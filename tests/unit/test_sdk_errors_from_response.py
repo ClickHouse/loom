@@ -8,11 +8,13 @@ refusal, an unknown route, a proxy error page), so a caller can catch
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Callable
-from typing import get_args
+from typing import Any, get_args
 
 import httpx
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 from loom.errors import (
     AnswerAlreadyStarted,
     AuthInsufficient,
@@ -55,6 +57,7 @@ from server.core.errors import (
     classified,
 )
 from server.core.refusals import REFUSALS_BY_REASON
+from server.memory.store import change_requests
 
 
 def test_code_in_detail_wins_over_status() -> None:
@@ -620,6 +623,40 @@ def test_a_write_from_a_run_that_lost_reads_is_sent_once() -> None:
 
     err = _sent("memory.set", answer, attempts=3)
     assert (err.detail["reason"], err.retryable, len(calls)) == ("derivation_pending", False, 1)
+
+
+class _Over:
+    """A ClickHouse client whose every read meets its memory ceiling."""
+
+    async def query_all(self, *_: Any, **__: Any) -> list[Any]:
+        raise DatabaseError(
+            "Code: 241. DB::Exception: Query memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)"
+        )
+
+
+@pytest.mark.parametrize(
+    "op", ["memory.change_requests", "memory.suggest_change", "memory.change_request_decide"]
+)
+def test_a_read_of_open_changes_past_its_ceiling_is_sent_once(op: str) -> None:
+    """Fails when the 503 a read of the open changes answers past its memory ceiling is
+    resent: each op that reads them is idempotent, and an SDK resends a 503 of such an op
+    unless the server classes it `configuration`, while the same read is refused again."""
+    calls: list[str] = []
+    with pytest.raises(LoomServerError) as raised:
+        asyncio.run(change_requests.open_change("o", "n", str(uuid.uuid4()), "f" * 64, ch=_Over()))
+    refused = raised.value
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.path)
+        detail = classified(refused.to_detail(), refused.status_code)
+        return httpx.Response(503, json={"detail": detail}, headers=refused.headers())
+
+    err = _sent(op, answer, attempts=3)
+    assert (err.detail["reason"], err.retryable, len(calls)) == (
+        "open_changes_past_ceiling",
+        False,
+        1,
+    )
 
 
 def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:

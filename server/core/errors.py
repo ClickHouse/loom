@@ -657,8 +657,9 @@ class LabelTooWideError(ValidationError):
     worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
     typed record, which is stored in its namespace too, names a namespace or a person, or
     removes a namespace its writer's memory row does not, or a decision's or another kind's
-    row, stored beside its record, would be stored apart from its namespace (`limit` 0).
-    Not retryable."""
+    row, stored beside its record, would be stored apart from its namespace (`limit` 0);
+    `unheld`, a change request's label names what its asker's labels no longer read, so its
+    own list would not show the request (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1444,8 +1445,9 @@ class NotProtectedError(LoomServerError):
 
 
 class ChangeRequestLimitError(LoomServerError):
-    """429 — the namespace holds 200 changes that agents asked for and no person decided
-    yet. Nothing was filed: tell the user what you would change."""
+    """429 — 200 changes that agents asked for wait for a person, of those the caller is
+    shown (`memory.change_requests`). Nothing was filed: tell the user what you would
+    change."""
 
     code = "CHANGE_REQUEST_LIMIT"
     status_code = 429
@@ -3050,6 +3052,20 @@ class BackendUnavailableError(LoomServerError):
     than `label_removals_max`, which hide copies from every caller. Nothing was changed,
     so it is `retryable`, but past `label_removals_max` the same confirm is refused again
     until the org holds fewer entries or an operator raises `LOOM_LABEL_REMOVALS_MAX`.
+    `memory.suggest_change` answers it so where it could not tell whether the caller reads
+    the label of what its run read: that label's set, read by its id when this replica's
+    copy of the shadow's sets lacks it, its grants or its items could not be read, or its
+    items are past one check's bound. Nothing was filed. It answers with `reason:
+    "open_changes_past_ceiling"`, `retryable: false`, no retry hint and the
+    `configuration` category, which no SDK resends, as `memory.change_requests` and
+    `memory.change_request_decide` do, when a statement of a read of the namespace's open
+    changes needs more memory than one statement may hold: the read groups the
+    namespace's change rows a range of memories and changes at a time, and reads the
+    changes it keeps a batch of their rows at a time, each far below it. A change stores a
+    bounded number of asks, so a fault reaches it, or one change of more than about a
+    million rows, as a build before the bound can store while both serve. Nothing was
+    filed or decided, and the refusal ends once the rows past the bound are deleted.
+    `namespace.worklist` lists its change requests as unavailable then.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is
