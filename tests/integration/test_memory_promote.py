@@ -209,9 +209,8 @@ async def test_promote_of_a_row_past_its_expiry_answers_as_a_missing_key(
 ) -> None:
     """A row whose expiry passed and that no sweep has taken answers as a key no row
     holds, whichever action its expiry names, and no shared row is written; a touch with
-    a new expiry brings the row back, and it is promoted. The row is locked in the mode
-    that refuses its expiry's action, so a sweep pass leaves it as it is; a `read_only`
-    lock refuses the touch too, until it is lifted."""
+    a new expiry brings the row back, and it is promoted. The row carries a lock for the
+    length of the case; a `read_only` lock refuses the touch too, until it is lifted."""
     from loom.errors import Locked
 
     from tests.integration._eventually import eventually
@@ -225,7 +224,7 @@ async def test_promote_of_a_row_past_its_expiry_answers_as_a_missing_key(
         ttl_seconds=3,  # the lock below lands while the row is still served
         on_expire=on_expire,
     )
-    held = await detector.memory.lock(key, reason="kept from the sweep", mode=lock_mode)
+    held = await detector.memory.lock(key, reason="held for the case", mode=lock_mode)
     assert held["locked"]
 
     async def hidden() -> bool:

@@ -67,7 +67,7 @@ async def _head(
     return str(memory_id)
 
 
-def _lapsed(head: dict[str, Any]) -> bool:
+def _past_expiry(head: dict[str, Any]) -> bool:
     expires_at = head["expires_at"]
     now = datetime.now(UTC).replace(tzinfo=None)
     return expires_at is not None and expires_at <= now
@@ -76,9 +76,9 @@ def _lapsed(head: dict[str, Any]) -> bool:
 async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
     live = await _head(conn, "live", 7)
     gone = await _head(conn, "gone", 3, tombstoned_at="2026-01-01T00:00:00")
-    lapsed = await _head(conn, "lapsed", 2, sensitivity="high", expires_at=PAST)
+    high_expired = await _head(conn, "high-expired", 2, sensitivity="high", expires_at=PAST)
     kept = await _head(conn, "kept", 5, sensitivity="high", expires_at=AHEAD)
-    # past its expiry with no stored sensitivity, and as `medium`: lapsed as a `high` one
+    # past its expiry with no stored sensitivity, and as `medium`: expired as a `high` one
     expired = await _head(conn, "expired", 10, expires_at=PAST)
     medium = await _head(conn, "medium", 10, sensitivity="medium", expires_at=PAST)
     ahead = await _head(conn, "ahead", 11, expires_at=AHEAD)
@@ -88,19 +88,19 @@ async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
     back = uuid.uuid4()
     await _head(conn, "back-old", 3, memory_id=back)
     await _head(conn, "back-new", 8, memory_id=back)
-    # the newest head is lapsed: the older live copy does not stand in for it
+    # the newest head is past its expiry: the older live copy does not stand in for it
     shadowed = uuid.uuid4()
     await _head(conn, "shadow-old", 1, memory_id=shadowed)
     await _head(conn, "shadow-new", 9, memory_id=shadowed, sensitivity="high", expires_at=PAST)
 
     await seal_as_boot(conn)
-    ids = [live, gone, lapsed, kept, expired, medium, ahead, theirs, elsewhere]
+    ids = [live, gone, high_expired, kept, expired, medium, ahead, theirs, elsewhere]
     ids += [str(back), str(shadowed)]
     for scope in (WHOLE_NAMESPACE, OWN_USER, OWN_SESSION):
         expected = {}
         for mid in ids:
             head = await pg_memory.head_by_id(mid, scope=scope, org="o", namespace="n")
-            if head is not None and not _lapsed(head):
+            if head is not None and not _past_expiry(head):
                 expected[mid] = int(head["version"])
         found = await pg_memory.live_versions_by_ids("o", "n", ids, scope=scope)
         assert found == expected, scope
@@ -116,27 +116,29 @@ async def test_a_version_tie_between_the_two_names_goes_to_the_namespaces_own_he
     """Fails when a read by id orders the heads of an id under the namespace and its
     derived shadow by version alone: at one version Postgres may answer either. The
     namespace's own answers, whose name sorts first (`COLLATE "C"`): the read of one id,
-    the version a correction compares, where a lapsed head of the namespace leaves the id
-    absent whatever its shadow holds, and both picks of a conflict's target and peers. A
-    newer head under either name answers before an older one."""
+    the version a correction compares, where a head of the namespace past its expiry
+    leaves the id absent whatever its shadow holds, and both picks of a conflict's target
+    and peers. A newer head under either name answers before an older one."""
     shadow = shadow_of("n")
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={shadow: (7,)})
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    tied, ahead, lapsed = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    tied, ahead, high_expired = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     # The shadow's heads are stored first, so a scan in stored order meets them first.
     in_shadow = {"ns": shadow, "label_set_id": 7, "status": "active"}
     await _head(conn, "tied", 3, memory_id=tied, **in_shadow)
     await _head(conn, "ahead", 5, memory_id=ahead, **in_shadow)
-    await _head(conn, "lapsed", 3, memory_id=lapsed, **in_shadow)
+    await _head(conn, "high-expired", 3, memory_id=high_expired, **in_shadow)
     await _head(conn, "tied", 3, memory_id=tied, status="conflicted")
     await _head(conn, "ahead", 4, memory_id=ahead, status="conflicted")
-    await _head(conn, "lapsed", 3, memory_id=lapsed, sensitivity="high", expires_at=PAST)
+    await _head(
+        conn, "high-expired", 3, memory_id=high_expired, sensitivity="high", expires_at=PAST
+    )
     await seal_as_boot(conn)
 
-    ids = [str(tied), str(ahead), str(lapsed)]
+    ids = [str(tied), str(ahead), str(high_expired)]
     heads = {
         mid: await pg_memory.head_by_id(mid, scope=WHOLE_NAMESPACE, org="o", namespace="n")
         for mid in ids
@@ -144,7 +146,7 @@ async def test_a_version_tie_between_the_two_names_goes_to_the_namespaces_own_he
     assert {mid: (h["namespace"], int(h["version"])) for mid, h in heads.items() if h} == {
         str(tied): ("n", 3),
         str(ahead): (shadow, 5),
-        str(lapsed): ("n", 3),
+        str(high_expired): ("n", 3),
     }
     found = await pg_memory.live_versions_by_ids("o", "n", ids, scope=WHOLE_NAMESPACE)
     assert found == {str(tied): 3, str(ahead): 5}

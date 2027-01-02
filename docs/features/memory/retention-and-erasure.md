@@ -241,14 +241,12 @@ expiries and observation timers.
 
 `memory.promote` answers a row past its expiry as a missing key (404
 `RESOURCE_NOT_FOUND`), whatever its `on_expire`. `memory.touch` with a new `ttl_seconds`
-brings the row back before a promote, unless a `read_only` lock holds it; a row whose
-expiry anonymizes it is brought back with `clear_expiry`, or with a new `ttl_seconds` and
-another `on_expire`. A row that carries an expiry ahead whose `on_expire` is `anonymize`
-is refused (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry.
-A redacted row is refused too (422 `VALIDATION_FAILED`, `reason` `redacted`), whether
-`memory.redact` or an `anonymize` expiry left its marker: it holds no text to share. A
-shared copy is a row of its own, and an expiry set on its source later leaves the copy's
-row as it is.
+brings the row back before a promote, unless a `read_only` lock holds it. A row that
+carries an expiry ahead whose `on_expire` is `anonymize` is refused (422
+`ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A redacted row
+is refused too (422 `VALIDATION_FAILED`, `reason` `redacted`), whether `memory.redact` or
+an `anonymize` expiry left its marker: it holds no text to share. A shared copy is a row
+of its own, and an expiry set on its source later leaves the copy's row as it is.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the

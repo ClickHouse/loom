@@ -71,6 +71,7 @@ from tests.unit.test_ledger_row_handler_namespace import (
     _a_key_dropped_at_a_past_time,
     _a_key_first_written_after_the_time_asked,
     _a_key_outside_the_read_scope_at_a_past_time,
+    _an_unlabelled_row_past_its_expiry,
     _another_users_row,
     _held_row,
 )
@@ -602,6 +603,7 @@ def test_a_keyed_call_by_id_and_its_replay_leave_one_row_each(env: _Env, transpo
     [
         _another_users_row,
         _a_high_row_past_its_expiry,
+        _an_unlabelled_row_past_its_expiry,
         _a_key_dropped_at_a_past_time,
         _a_key_outside_the_read_scope_at_a_past_time,
     ],

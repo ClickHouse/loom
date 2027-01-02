@@ -329,7 +329,7 @@ async def test_a_row_past_its_expiry_takes_no_attestation(control_plane_url) -> 
                 assert answer["verified_by"] == "" and answer["memory_id"] == ""
 
         assert await a.memory.get_by_id(w["memory_id"]) is None
-        # The key's history holds the row no read serves. The expiry sweep may have added
+        # The key's history still lists the set's version. The expiry sweep may have added
         # its delete above the set's version; no call above wrote one.
         stored = [r for r in await a.memory.history("standup_room") if r["tombstoned_at"] is None]
         assert [(r["version"], r["verified_by"]) for r in stored] == [(w["version"], "")]

@@ -39498,20 +39498,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row of any sensitivity past its `expires_at` as missing (`found=false`), as
       `memory.get` answers its key, and the reads by id a correction, a report reference,
       a removal request and a decision item make (`handlers.live_row_by_id`,
-      `handlers.live_versions_by_ids`, `decision_sample.served_decisions`) find no such
-      row. `memory.touch` and `memory.update_by_id` with `revive` reach a row past its
-      expiry on both builds (`tests/unit/test_memory_touch_expiry.py`,
-      `tests/unit/test_memory_expiry.py`). N-1 promotes a row past its expiry unless its
-      `on_expire` is `anonymize` (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`, rule 1442) or
-      it is a definition (422 `DEFINITION_PROMOTION_REFUSED`), and promotes a redacted row
-      that its label, review, block and `high` refusals pass; it serves by id a row past
-      its expiry unless the row is labelled `high`. While both builds serve, a call gets
-      the answer of the build that serves it. Both builds read and write the same rows, so
-      no operator step is needed and a rollback needs none. A copy N-1 writes in that time
-      stays shared on both builds until `memory.demote` retires it.
+      `handlers.live_versions_by_ids`, `decision_sample.served_decisions`,
+      `decision_sample.served_item_decisions`) find no such row. `memory.touch` and
+      `memory.update_by_id` with `revive` reach a row past its expiry on both builds
+      (`tests/unit/test_memory_touch_expiry.py`, `tests/unit/test_memory_expiry.py`). N-1
+      judges a row past its expiry and a redacted row by its other checks alone: the class
+      refusals first, then 422 `DEFINITION_PROMOTION_REFUSED` for a definition past its
+      expiry and 422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED` for an `on_expire` of
+      `anonymize` (rule 1442). It promotes a row that passes them, and it serves by id a
+      row past its expiry unless the row is labelled `high`. While both builds serve, a
+      call gets the answer of the build that serves it. Both builds read and write the
+      same rows, so no operator step is needed and a rollback needs none. A copy N-1
+      writes in that time stays shared on both builds until `memory.demote` retires it.
       `tests/unit/test_promote_refuses_anonymize_timer.py`,
       `tests/unit/test_promote_definition.py`, `tests/unit/test_memory_protection.py`,
       `tests/unit/test_ledger_row_handler_namespace.py`, `tests/unit/test_corrections.py`,
+      `tests/unit/test_learnings_dual_destination.py`,
       `tests/unit/test_memory_live_versions_sql.py`, `tests/unit/test_pg_memory_reads.py`,
       `tests/unit/test_decision_strata_draw.py`,
       `tests/integration/test_memory_promote.py`,

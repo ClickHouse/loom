@@ -16,7 +16,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-LIVE, GONE, BACK, LAPSED, KEPT, THEIRS, ELSEWHERE, ABSENT, EXPIRED, MEDIUM, AHEAD, TOUCHED = (
+LIVE, GONE, BACK, HIGH_EXPIRED, KEPT, THEIRS, ELSEWHERE, ABSENT, EXPIRED, MEDIUM, AHEAD, TOUCHED = (
     str(uuid.UUID(int=n)) for n in range(1, 13)
 )
 HOUR = "toIntervalHour(1)"
@@ -33,7 +33,7 @@ VERSIONS: list[tuple[str, str, str, str, int, str, str, str]] = [
     (BACK, "ns", "alice", "s2", 5, "now()", "", "NULL"),
     (BACK, "ns", "alice", "s2", 8, "NULL", "", "NULL"),
     # `high` rows: one past its expiry, one whose expiry is ahead.
-    (LAPSED, "ns", "alice", "s1", 4, "NULL", "high", f"now() - {HOUR}"),
+    (HIGH_EXPIRED, "ns", "alice", "s1", 4, "NULL", "high", f"now() - {HOUR}"),
     (KEPT, "ns", "alice", "s1", 6, "NULL", "high", f"now() + {HOUR}"),
     (THEIRS, "ns", "bob", "s1", 2, "NULL", "", "NULL"),
     (ELSEWHERE, "other", "alice", "s1", 2, "NULL", "", "NULL"),
@@ -46,7 +46,20 @@ VERSIONS: list[tuple[str, str, str, str, int, str, str, str]] = [
     (TOUCHED, "ns", "alice", "s1", 3, "NULL", "", f"now() - {HOUR}"),
     (TOUCHED, "ns", "alice", "s1", 6, "NULL", "", f"now() + {HOUR}"),
 ]
-IDS = [LIVE, GONE, BACK, LAPSED, KEPT, THEIRS, ELSEWHERE, ABSENT, EXPIRED, MEDIUM, AHEAD, TOUCHED]
+IDS = [
+    LIVE,
+    GONE,
+    BACK,
+    HIGH_EXPIRED,
+    KEPT,
+    THEIRS,
+    ELSEWHERE,
+    ABSENT,
+    EXPIRED,
+    MEDIUM,
+    AHEAD,
+    TOUCHED,
+]
 
 
 def _ch() -> LocalCH:
