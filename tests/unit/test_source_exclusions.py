@@ -16,7 +16,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.auth import machines, namespace_labels
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, request_work
 from server.core.errors import LoomServerError
 from server.core.label_scope import LabelScope
@@ -806,33 +807,65 @@ def test_an_exclusion_row_serves_retired_only_where_the_reader_s_labels_hide_non
     assert present["label_hmacs"] == [served_counts.label_hmac(ORG, HOME, audit_counts.ENTRY)]
 
 
+@pytest.mark.parametrize("lapsed", [(), (audit_counts.ENTRY,)], ids=["no_entry", "entry"])
 @pytest.mark.parametrize("labelled", [True, False])
-def test_an_exclusion_a_request_with_no_caller_sent_names_no_entry(
+def test_an_exclusion_a_request_with_no_caller_sent_names_the_namespaces_lapsed_entries(
     world: ops._World,
     library: ops._Library,
     copies: None,
     exclusion_rows: ExclusionRows,
     monkeypatch: pytest.MonkeyPatch,
     labelled: bool,
+    lapsed: tuple[str, ...],
 ) -> None:
-    """Fails when the row of an exclusion a request with no caller sent (sign-in off),
-    whose scope reads no removal, names entries otherwise than null, serves its `retired`
-    to a reader with a caller in an org that may hold a labelled row, where no entry it
-    counted under can be judged, or withholds it in an org that may hold none. A request
-    with no caller reads it."""
+    """A request with no caller (sign-in off, a host command) has a scope that reads no
+    removal, so its `retired` counts every copy it retired. Fails when its row names no
+    list (null), which no reader with a caller is served however the label state moves,
+    or other entries than a caller's row names: each lapsed removal entry of the
+    namespace, read as a principal that holds none. A reader that holds them is served
+    `retired`, in an org that may hold a labelled row or not, one that holds none of them
+    is not, and a request with no caller is."""
     _, uri = _counted(world, library, monkeypatch)
+    audit_counts._lapsed(monkeypatch, lapsed)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     _, stored = _audited(None, add=[uri])
-    assert (stored["retired"], stored["label_hmacs"]) == (1, None)
-    audit_counts._as(monkeypatch, "holds the removal", labelled=labelled)
+    named = [served_counts.label_hmac(ORG, HOME, entry) for entry in lapsed]
+    assert (stored["retired"], stored["label_hmacs"]) == (1, named)
+    audit_counts._as(monkeypatch, "holds the removal" if lapsed else "whole", labelled=labelled)
     served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
-    if labelled:
+    assert served == stored
+    if lapsed:
+        audit_counts._as(monkeypatch, "whole", labelled=labelled)
+        served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
         audit_counts._withheld(audit_counts.EXCLUDE, served)
-    else:
-        assert served == stored
     audit_counts._as(monkeypatch, None, labelled=labelled)
     served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
     assert served["retired"] == 1
+
+
+def test_an_exclusion_a_request_with_no_caller_sent_names_no_entry_when_they_are_unread(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row of an exclusion a request with no caller sent, where the
+    namespace's lapsed entries cannot be read, names a list, which a reader holding every
+    entry it names would be served, or fails the op: it names none (null), whose
+    `retired` no reader with a caller is served."""
+
+    async def unread(org: str, target: str, principals: Any) -> LabelScope:
+        raise LabelStateUnavailable
+
+    _, uri = _counted(world, library, monkeypatch)
+    monkeypatch.setattr(namespace_labels, "principal_scope", unread)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    _, stored = _audited(None, add=[uri])
+    assert (stored["retired"], stored["label_hmacs"]) == (1, None)
+    audit_counts._as(monkeypatch, "holds the removal", labelled=False)
+    served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
+    audit_counts._withheld(audit_counts.EXCLUDE, served)
 
 
 def test_an_exclusion_past_the_bound_of_entries_names_none(

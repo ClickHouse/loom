@@ -17,7 +17,7 @@ its answer does. Each op counts the source's copies in their home alone, never i
 shadow, so a counted copy carries no label set and is hidden from a reader only by a removal
 entry whose rule lapsed: the row records the keyed hash of each lapsed removal entry of the
 namespace the counts were decided or taken under (`labels`, kept by `counts_whole` or
-`keep_labels`), and each reader is served them where its labels hide no row they count
+`keep_entries`), and each reader is served them where its labels hide no row they count
 (`audit_counts_shown`, `served_counts.audit_subject`). The `knowledge.delete` row of a
 retirement page and of a released hold names the lapsed entries of its namespace when it is
 written, whoever writes it (`lapsed_labels`), and is judged the same way
@@ -103,12 +103,25 @@ async def counts_whole(org: str, namespace: str, *, op: str, records_entries: bo
 
 
 def keep_labels(org: str, namespace: str, scope: LabelScope | None) -> None:
-    """Keep, for the request's audit row, the label state `scope`, the request's label
-    scope of `namespace`, was built from (`labels`): none for a scope that could not be
-    read (None). For an op whose row counts what its caller's scope let it reach, as a
-    source's exclusion counts the copies it retired under the scope it read them with,
-    and for `counts_whole`. Reads nothing."""
+    """Keep, for the request's audit row, the label state `scope`, a label scope of
+    `namespace`, was built from (`labels`): none for a scope that could not be read
+    (None). For `counts_whole` and `keep_entries`. Reads nothing."""
     _labels.set(_decided(org, namespace, scope))
+
+
+async def keep_entries(org: str, namespace: str, scope: LabelScope, *, op: str) -> None:
+    """Keep, for the audit row of an op that counts what its caller's label scope of
+    `namespace`, `scope`, let it reach, as a source's exclusion counts the copies it
+    retired under the scope it read them with, that scope's label state (`keep_labels`).
+    A request with no caller has a scope that reads no removal, so for it the scope of a
+    principal that holds no entry is kept (`_entries_scope`), and the row names the
+    lapsed entries a caller's row names, as `counts_whole`'s `records_entries` does."""
+    kept = (
+        await _entries_scope(org, namespace, op=op)
+        if auth_context.current_auth() is None
+        else scope
+    )
+    keep_labels(org, namespace, kept)
 
 
 async def copies_served(
@@ -289,13 +302,13 @@ async def audit_counts_shown(
 
 def labels() -> list[str] | None:
     """The keyed hash of each removal entry of the namespace whose rule lapsed when this
-    request's counts were decided or taken (`counts_whole`, `keep_labels`), whoever holds
+    request's counts were decided or taken (`counts_whole`, `keep_entries`), whoever holds
     it, sorted (`label_hmac`): what its audit row names them by. None where the label state
     could not be read, where its removals went unread or past `label_removals_max`, and for
-    more than `LABELS_RECORDED_MAX` entries; also for a request with no caller whose op did
-    not ask `counts_whole` for them (`records_entries`). Only the audit subjects of the ops
-    whose rows record them call it, so a source read that asks `counts_whole` hashes
-    nothing."""
+    more than `LABELS_RECORDED_MAX` entries; also for a request with no caller whose op
+    asked neither `counts_whole` for them (`records_entries`) nor `keep_entries`. Only the
+    audit subjects of the ops whose rows record them call it, so a source read that asks
+    `counts_whole` hashes nothing."""
     decided = _labels.get()
     if decided is None:
         return None

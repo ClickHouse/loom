@@ -302,7 +302,9 @@ async def handle_knowledge_source_exclude(
                 src.org, item.home, retired, verb="delete", named=named
             )
         if scope is not None:  # what the audit row names (`exclude_audit_subject`)
-            served_counts.keep_labels(src.org, src.namespace, scope)
+            await served_counts.keep_entries(
+                src.org, src.namespace, scope, op="knowledge.source.exclude"
+            )
             note_list_changes(
                 src.org,
                 src.namespace,
