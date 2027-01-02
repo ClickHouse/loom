@@ -82567,6 +82567,8 @@ pub struct KnowledgeSourceBotThreads {
     pub keep_channels: Vec<String>,
     #[serde(default = "default_knowledge_source_bot_threads_keep_authors")]
     pub keep_authors: Vec<String>,
+    #[serde(default = "default_knowledge_source_bot_threads_keep_channel_prefixes")]
+    pub keep_channel_prefixes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87915,6 +87917,12 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceBotThreads {
         deserialize_with = "present_value"
     )]
     pub keep_authors: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub keep_channel_prefixes: Option<Vec<String>>,
 }
 impl Default for KnowledgeSourceUpdateInputKnowledgeSourceBotThreads {
     fn default() -> Self {
@@ -87927,6 +87935,7 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceBotThreads {
             exclude: None,
             keep_channels: None,
             keep_authors: None,
+            keep_channel_prefixes: None,
         }
     }
     pub fn exclude(mut self, exclude: bool) -> Self {
@@ -87945,6 +87954,14 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceBotThreads {
         keep_authors: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.keep_authors = Some(keep_authors.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn keep_channel_prefixes(
+        mut self,
+        keep_channel_prefixes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.keep_channel_prefixes =
+            Some(keep_channel_prefixes.into_iter().map(Into::into).collect());
         self
     }
 }

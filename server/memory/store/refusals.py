@@ -2034,6 +2034,7 @@ async def publication(
     retired: list[dict[str, Any]] | None = None,
     delivered: bool = False,
     content: bool = False,
+    admit: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[Sequence[Mapping[str, Any]]]:
     """Hold the policy admission through the complete memory/vector send.
 
@@ -2046,7 +2047,10 @@ async def publication(
     as the transaction's last statement (`content_deliveries.sending`); an erasure waits
     until the row is gone. Any other send raises under Postgres (`fence_slots`). Under
     ClickHouse alone every sender holds the fence through its send. The three modes share
-    the one body below."""
+    the one body below. `admit` runs once the send holds its place, its fence's stripes or
+    its committed content delivery row, before the refusal checks: what it raises refuses
+    the send, so a delete that takes that place first, or waits for the sends holding it,
+    is one the send's own read finds."""
     if delivered and content:
         raise ValueError("a send is a delivery's or a content send, not both")
     unfenced = delivered and pg.enabled()
@@ -2064,6 +2068,8 @@ async def publication(
             [], slots=fence_slots(rows), ch=_lease_client(ch), wait_s=_admission_wait_s()
         )
     async with fence as mark:
+        if admit is not None:
+            await admit()
         if pg.enabled():
             from server.memory.store import pg_memory
             from server.memory.store.rows import identity_key

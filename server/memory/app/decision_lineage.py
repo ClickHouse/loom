@@ -62,7 +62,7 @@ from server.memory.domain.lineage import (
     source_name_of,
 )
 from server.memory.domain.trust import attests, row_content_sha256
-from server.memory.store import MemoryRow, memory_rows_by_identity_keys, records
+from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
 from server.memory.store import decision_sources as store
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -805,10 +805,10 @@ async def _restored_rows(
     mark a person's restore (`restore_marked_by`): `memory.restore` writes no edge. A
     document's restore leaves such a row and its edge as they are, and counts it in none, so
     the cascade's next pass keeps the restore on the edges (R8), or releases them once every
-    document is back (R11). A row a restore of another of its documents brought back before
-    the read marks none, and its edge here turns live as the restore turns it; one brought
-    back after the read answers `back` (`_restore_one`). One read of those rows' edges,
-    none when no edge names such a row."""
+    document is back (R11). A row a restore of another of its documents brought back marks
+    none, and its edge here turns live as the restore turns it: read here when it was back
+    before the read, and by `_restore_one` when it came back after. One read of those rows'
+    edges, none when no edge names such a row."""
     keys = sorted(
         {e.key for e in edges if e.key in heads and served(heads[e.key]) and _own(heads[e.key], e)}
     )
@@ -907,9 +907,10 @@ async def restore_for_document(
     one write over the stamped versions: a write that does not land leaves the row
     answering to its documents, never as a person's restore. A row read tombstoned with its
     edge unstamped that its restore finds served was brought back by another call after
-    the read, a person's perhaps: its stamp is cleared and it counts in none, as a row a
-    person restored does (`_restore_one`). With a caller, the request's store figures are
-    held back before the first read (`_hold_figures`)."""
+    the read: by another document's restore when another own edge is live or stamped, and
+    it is restored and counted; else by a person's perhaps, and its stamp is cleared and it
+    counts in none, as a row a person restored does (`_restore_one`). With a caller, the
+    request's store figures are held back before the first read (`_hold_figures`)."""
     _hold_figures()
     edges = [
         e
@@ -1049,10 +1050,24 @@ async def clear_served_stamps(stamped: Sequence[LineageEdge]) -> None:
     restore found served, brought back by another call after the read, a person's perhaps,
     so the row's edges mark that restore. No pass clears a stamp on a served row while one
     of its documents is gone, so a failed write raises. An edge rewritten since the stamp
-    is left as stored and the clear answers as done: a person's restore that lands after
-    the stamp clears it first (`clear_person_restore`), but a privacy mark (`mark_source`)
-    rewrites it with the stamp kept, which then stays on the row a person restored."""
-    await _write_clears(stamped)
+    was cleared by a person's restore (`clear_person_restore`), or rewritten with the stamp
+    kept by a privacy mark (`mark_source`): after a short write the row's edges are read
+    again, with sequential consistency, and each of `stamped` that still carries the stamp
+    is cleared at its new version. One that moves again raises RuntimeError."""
+    if await _write_clears(stamped) == len(stamped):
+        return
+    e = stamped[0]
+    with sequential_reads():
+        edges = (await store.edges_of_decisions(e.org, [e.key])).get(e.key, [])
+    named = {(s.address, s.memory_id) for s in stamped}
+    still = [
+        x
+        for x in edges
+        if (x.address, x.memory_id) in named
+        and (x.state, x.kept_by) == ("retired", DOCUMENT_RESTORE)
+    ]
+    if still and await _write_clears(still) < len(still):
+        raise RuntimeError(f"the restore stamp of decision {e.memory_id} moved again")
 
 
 async def _write_clears(stamped: Sequence[LineageEdge]) -> int:
@@ -1093,7 +1108,9 @@ async def _restore_one(
     live that read served (`read_served`), which a restore of another of its documents
     brought back, or whose edge read stamped, which a document's restore cut short brought
     back, is this restore's to finish. Any other row found live was brought back by another
-    call after the read, a person's perhaps: `back`, which counts in none."""
+    call after the read: by another document's restore when another own edge is live or
+    carries a document restore's stamp (`_another_document_back`), which this restore
+    finishes too; else by a person's restore perhaps: `back`, which counts in none."""
     out = await restore_row(org, e.key[0], e.key[4])
     if out is None:
         return "replaced"  # its text was deleted or blacklisted, or its key is pinned
@@ -1102,10 +1119,30 @@ async def _restore_one(
     if not out.restored:
         if out.memory_id != e.memory_id or out.redacted:
             return "replaced"
-        if not read_served and e.kept_by != DOCUMENT_RESTORE:
+        if (
+            not read_served
+            and e.kept_by != DOCUMENT_RESTORE
+            and not await _another_document_back(org, e)
+        ):
             return "back"
     versions[e.key] = int(out.version or 0)
     return "restored"
+
+
+async def _another_document_back(org: str, e: LineageEdge) -> bool:
+    """Whether another own edge of the edge's row is `live` or carries a document
+    restore's stamp, as a restore of another of its documents leaves the row it brought
+    back: a person's restore writes no edge and clears a stamp before it writes the row
+    (`clear_person_restore`). One read of the key's edges, with sequential consistency so
+    a stamp written just before is seen."""
+    with sequential_reads():
+        edges = (await store.edges_of_decisions(org, [e.key])).get(e.key, [])
+    return any(
+        x.memory_id == e.memory_id
+        and x.address != e.address
+        and (x.state == "live" or (x.state, x.kept_by) == ("retired", DOCUMENT_RESTORE))
+        for x in edges
+    )
 
 
 async def other_writer(org: str, namespace: str, memory_key: str) -> bool:
@@ -1122,7 +1159,24 @@ async def other_writer(org: str, namespace: str, memory_key: str) -> bool:
 async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestoreOutput | None:
     """memory.restore of the extractor's row of the key; None when it is refused: its text
     by a deletion's content refusal or a blacklist pattern, each a 422, or the row beside
-    the pinned one that holds its key (409 PINNED_CONFLICT)."""
+    the pinned one that holds its key (409 PINNED_CONFLICT). A write sent back because the
+    key's head moved since its read (`HeadChangedError`: under Postgres, another replica's
+    commit, a person's restore perhaps) wrote nothing, and is made once more, which finds
+    that commit's row: a row found live answers as one another call brought back."""
+    try:
+        return await _restore_row_once(org, namespace, memory_key)
+    except pg_memory.HeadChangedError:
+        return await _restore_row_once(org, namespace, memory_key)
+
+
+def document_restore_call() -> bool:
+    """Whether this memory.restore is one a document's restore makes (`restore_row`)."""
+    return _DOCUMENT_RESTORE_CALL.get()
+
+
+async def _restore_row_once(
+    org: str, namespace: str, memory_key: str
+) -> MemoryRestoreOutput | None:
     from server.memory.app.restore import handle_memory_restore
 
     call = _DOCUMENT_RESTORE_CALL.set(True)
@@ -1160,7 +1214,7 @@ async def clear_person_restore(org: str, key: MemoryKey, memory_id: str) -> None
     write; one that stamps after it finds the row served and clears its stamp
     (`_restore_one`). One edge read, with sequential consistency so a stamp written just
     before is seen."""
-    if _DOCUMENT_RESTORE_CALL.get():
+    if document_restore_call():
         return
     with sequential_reads():
         edges = (await store.edges_of_decisions(org, [key])).get(key, [])

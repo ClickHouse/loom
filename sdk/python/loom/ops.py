@@ -31750,6 +31750,7 @@ class KnowledgeSourceBotThreads(TypedDict, total=False):
     exclude: NotRequired[bool]
     keep_channels: NotRequired[list[str]]
     keep_authors: NotRequired[list[str]]
+    keep_channel_prefixes: NotRequired[list[str]]
 
 
 class RuleOut(TypedDict, total=False):

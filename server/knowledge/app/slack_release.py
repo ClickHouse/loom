@@ -28,15 +28,20 @@ Registered at import for the release leg of `knowledge_source_governance`
   when the source is gone; once the list drops one of them the thread is kept (`cancel`),
   as the next pass writes it again. A thread the bot thread rule left out
   (`slack_domain.BOT_THREAD_MARK`) is removed while the rule is on and does not keep its
-  channel, and kept (`cancel`) once either changes; the next pass decides it again. Until
-  every live process runs the migration that stores the rule it stays deferred (`keep`):
-  a build that copies such threads may still take the source's turns.
+  channel, by its id or by the name the source's own sync state holds for it (a mirrored
+  source's under its mirror), and kept (`cancel`) once either changes; the next pass
+  decides it again. Until every live process runs the migration that stores the rule it
+  stays deferred (`keep`): a build that copies such threads may still take the source's
+  turns. The channel name prefixes count once every live process runs theirs, as the sync
+  applies them, and while no channel map of that state can be read the thread stays
+  deferred.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -48,11 +53,17 @@ from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import (
+    BOT_THREAD_PREFIXES_MIGRATION,
     BOT_THREADS_MIGRATION,
     BotThreads,
     ControlsUnreadable,
 )
-from server.knowledge.domain.sources import KnowledgeSource, channel_items, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    channel_items,
+    json_object,
+    slack_mirrored,
+)
 from server.knowledge.store import sources as sources_store
 
 log = logging.getLogger(__name__)
@@ -74,15 +85,9 @@ async def channel_change(
     again after the change; `keep` (asked next pass) when the state cannot be read."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
-    try:
-        with sequential_reads():
-            states = await sources_store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}
-            )
-    except Exception as e:  # noqa: BLE001 — an unread sync state decides nothing; the leg asks again next pass
-        log.warning("slack channel_change release: sync state unread: %s", type(e).__name__)
+    detail = await _sync_detail(src, "channel_change")
+    if detail is None:
         return {r.removal_id: "keep" for r in removals}
-    detail = json_object((states.get(src.name) or {}).get("detail", ""))
     raw = detail.get("slack_channels")
     entries: dict[str, Any] = raw if isinstance(raw, dict) else {}
     items = {i["id"]: i for i in channel_items(src.items)}
@@ -151,15 +156,9 @@ async def credential_revoked(
     (asked next pass) when the sync state cannot be read. No Slack request."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
-    try:
-        with sequential_reads():
-            states = await sources_store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}
-            )
-    except Exception as e:  # noqa: BLE001 — an unread sync state decides nothing; the leg asks again next pass
-        log.warning("slack credential_revoked release: sync state unread: %s", type(e).__name__)
+    detail = await _sync_detail(src, "credential_revoked")
+    if detail is None:
         return {r.removal_id: "keep" for r in removals}
-    detail = json_object((states.get(src.name) or {}).get("detail", ""))
     since = parse_iso_aware(detail.get("revoked_since"))
     return {r.removal_id: _revoked_verdict(r, since) for r in removals}
 
@@ -179,11 +178,15 @@ async def excluded_author(
     """Remove each record while an active Slack source's `exclude_authors` still names
     every entry that left the thread's messages out (the record's `rule_id`), so the
     next pass would leave it empty again, or for a thread the bot thread rule left out,
-    while the rule is on and does not keep the thread's channel; `cancel` once that no
-    longer holds, as the next pass writes the thread again. `keep` (asked next pass) when
-    the controls cannot be read, and for a bot thread until every live process runs the
-    migration that stores the rule, so a build that copies the thread and one that removes
-    it never take turns. No Slack request."""
+    while the rule is on and does not keep the thread's channel (`BotThreads.keeps_channel`,
+    by the name the source's own sync state holds for it: a channel its map holds no name
+    for matches no prefix); `cancel` once that no longer holds, as the next pass writes the
+    thread again. `keep` (asked next pass) when the controls cannot be read, for a bot
+    thread until every live process runs the migration that stores the rule, so a build
+    that copies the thread and one that removes it never take turns, and for a bot thread
+    under a rule with prefixes while no channel map of that state can be read
+    (`_channel_names`). The prefixes count only once every live process runs their
+    migration, as the sync applies them (`_bot_threads`). No Slack request."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
     try:
@@ -192,11 +195,50 @@ async def excluded_author(
         return {r.removal_id: "keep" for r in removals}
     listed = {slack_domain.excluded_mark(e) for e in controls.exclude_authors}
     rule = controls.bot_threads
+    names: Mapping[str, str] | None = {}
     if any(slack_domain.BOT_THREAD_MARK in _named(r) for r in removals):
         rule_live = await fleet_at_cached(BOT_THREADS_MIGRATION)
+        if rule.keep_channel_prefixes and not await fleet_at_cached(BOT_THREAD_PREFIXES_MIGRATION):
+            rule = replace(rule, keep_channel_prefixes=())
+        if rule_live and rule.exclude and rule.keep_channel_prefixes:
+            names = await _channel_names(src)
     else:
         rule_live = True  # no record asks
-    return {r.removal_id: _excluded_verdict(r, listed, rule, rule_live) for r in removals}
+    return {r.removal_id: _excluded_verdict(r, listed, rule, rule_live, names) for r in removals}
+
+
+async def _sync_detail(
+    src: KnowledgeSource, cause: str, *, mirror: str = ""
+) -> dict[str, Any] | None:
+    """The detail of the source's sync state in its namespace's row, or with `mirror` of
+    its own state under that mirror and its id (`source_sync.mirror_state`), read at
+    sequential consistency; None when the state cannot be read, which decides nothing
+    (`cause` names the evaluator in the log)."""
+    where, key = (mirror, src.source_id) if mirror else (src.namespace, src.name)
+    try:
+        with sequential_reads():
+            states = await sources_store.read_states(src.org, where, {key: src.source_id})
+    except Exception as e:  # noqa: BLE001 — an unread sync state decides nothing; the leg asks again next pass
+        log.warning("slack %s release: sync state unread: %s", cause, type(e).__name__)
+        return None
+    return json_object((states.get(key) or {}).get("detail", ""))
+
+
+async def _channel_names(src: KnowledgeSource) -> dict[str, str] | None:
+    """{channel id: name} as the source's own sync state holds them, the names its last
+    turn's channel lookups read: a mirrored source's under the mirror that holds its copies
+    (`src.mirror`, which the release leg names), where its turns keep its channels, any
+    other's in its namespace's row. None when that state cannot be read or holds no channel
+    map, and for a mirrored source that names no mirror: no name is then known, and the
+    records wait rather than match no prefix."""
+    mirrored = slack_mirrored(src)
+    if mirrored and not src.mirror:
+        return None
+    detail = await _sync_detail(src, "excluded_author", mirror=src.mirror if mirrored else "")
+    raw = detail.get("slack_channels") if detail is not None else None
+    if not isinstance(raw, dict):
+        return None
+    return {cid: str(e.get("name") or "") for cid, e in raw.items() if isinstance(e, dict)}
 
 
 def _named(r: Removal) -> set[str]:
@@ -204,16 +246,25 @@ def _named(r: Removal) -> set[str]:
     return set(filter(None, r.rule_id.split(",")))
 
 
-def _excluded_verdict(r: Removal, listed: set[str], rule: BotThreads, rule_live: bool) -> Verdict:
+def _excluded_verdict(
+    r: Removal,
+    listed: set[str],
+    rule: BotThreads,
+    rule_live: bool,
+    names: Mapping[str, str] | None,
+) -> Verdict:
     """`remove` while `listed` (the source's entries, each as `excluded_mark` records it)
     holds every entry the record names, the bot thread mark counting as listed while
-    `rule` leaves out threads of the record's channel; else `cancel`. A bot thread record
-    is `keep` until the rule is live on every process (`rule_live`)."""
+    `rule` leaves out threads of the record's channel, named as `names` holds it; else
+    `cancel`. A bot thread record is `keep` until the rule is live on every process
+    (`rule_live`), and while the channel names it needs are unread (`names` None)."""
     named = _named(r)
-    if slack_domain.BOT_THREAD_MARK in named and not rule_live:
-        return "keep"
-    if rule.exclude and slack_domain.channel_of(r.source_uri) not in rule.keep_channels:
-        listed = listed | {slack_domain.BOT_THREAD_MARK}
+    if slack_domain.BOT_THREAD_MARK in named:
+        if not rule_live or names is None:
+            return "keep"
+        channel = slack_domain.channel_of(r.source_uri)
+        if not rule.keeps_channel(channel, names.get(channel, "")):
+            listed = listed | {slack_domain.BOT_THREAD_MARK}
     return "remove" if named and named <= listed else "cancel"
 
 

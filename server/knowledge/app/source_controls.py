@@ -929,6 +929,7 @@ def _bot_threads_view(rule: BotThreads) -> dict[str, Any]:
         "exclude": rule.exclude,
         "keep_channels": list(rule.keep_channels),
         "keep_authors": list(rule.keep_authors),
+        "keep_channel_prefixes": list(rule.keep_channel_prefixes),
     }
 
 
