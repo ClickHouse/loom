@@ -25,7 +25,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from server.core import ch, jobs, label_scope, pg
+from server.core import ch, jobs, label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.erasure.store import steps_pg
 from server.knowledge.app import findings
@@ -610,6 +610,59 @@ async def test_a_finding_s_record_read_judges_each_head_by_its_writer_s_memory_r
         ("k-hidden", hidden, (lapsed,)),
         ("k-plain", plain, ()),
     ]
+
+
+async def test_a_head_is_high_when_its_writer_s_row_is_high_under_either_name_of_its_key(
+    stores: str,
+) -> None:
+    """`_WRITER_HIGH` on Postgres, over heads under a namespace and under its derived
+    shadow: a head is `high` when its writer's `memory_current` row at the key is `high`
+    under the namespace's target or under the target's shadow (`naming.key_names`),
+    whichever of the two the head itself is under. A head whose writer's row is `high`
+    under neither is not, though another writer's row at its key is `high`. Fails when a
+    head under the shadow misses a `high` row under the target, or when any head's answer
+    differs from the list below."""
+    org = unique_org("records")
+    shadow = naming.shadow_of(NS)
+    assert naming.key_names(shadow) == [NS, shadow]
+    # (the head's namespace, its key) -> the namespace its writer's `high` row is under,
+    # None for a writer whose row at the key is not `high`
+    heads = {
+        (NS, "k-target-own"): NS,
+        (NS, "k-target-other"): shadow,
+        (shadow, "k-shadow-own"): shadow,
+        (shadow, "k-shadow-other"): NS,
+        (NS, "k-target-plain"): None,
+        (shadow, "k-shadow-plain"): None,
+    }
+    for (namespace, key), high_at in heads.items():
+        await _head(org, key, namespace=namespace)
+        for at, agent, sensitivity in (
+            (high_at or namespace, "agent-1", "high" if high_at else "low"),
+            # another writer's row at the key, under the head's own namespace
+            (namespace, "agent-2", "high"),
+        ):
+            await pg.execute(
+                "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+                "memory_key, memory_id, version, seq, content_sha256, row) "
+                "VALUES ($1, $2, $3, 'u1', '-', $4, $5, 1, 1, '', $6)",
+                org,
+                at,
+                agent,
+                key,
+                uuid4(),
+                {"sensitivity": sensitivity},
+            )
+
+    rows = await pg.fetch(
+        f"SELECT r.namespace, r.memory_key, {pg_records._WRITER_HIGH} AS high "
+        "FROM loom.records r WHERE r.org = $1",
+        org,
+    )
+
+    assert {(r["namespace"], r["memory_key"]): r["high"] for r in rows} == {
+        head: high_at is not None for head, high_at in heads.items()
+    }
 
 
 async def test_a_finding_s_record_read_serves_no_head_past_its_end_but_a_kind_s(

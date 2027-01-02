@@ -567,12 +567,17 @@ _WRITER_HIDDEN = (
     "AND m.namespace = r.namespace AND m.agent = r.identity_agent AND m.user_id = r.user_id "
     "AND m.session_id = r.session_id AND m.memory_key = r.memory_key AND NOT {admits})"
 )
-# Whether the memory head of head `r`'s writer at its key, deleted or not, is `high`,
-# under the head's namespace or its derived shadow, the names a key is held under: the
-# reads that take `record_writers.writer_high` leave such a head out.
+# The two names a key of head `r`'s namespace is held under, as `naming.key_names` gives
+# them: the namespace's target (a derived shadow's name without its suffix, any other
+# name itself), then the target's derived shadow.
+_TARGET = f"regexp_replace(r.namespace, '^(.+){SHADOW_SUFFIX}$', '\\1')"
+_KEY_NAMES = f"{_TARGET}, {_TARGET} || '{SHADOW_SUFFIX}'"
+# Whether the memory head of head `r`'s writer at its key, deleted or not, is `high`
+# under either of those names: the reads that take `record_writers.writer_high` leave
+# such a head out.
 _WRITER_HIGH = (
     "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
-    f"AND m.namespace IN (r.namespace, r.namespace || '{SHADOW_SUFFIX}') "
+    f"AND m.namespace IN ({_KEY_NAMES}) "
     "AND m.agent = r.identity_agent AND m.user_id = r.user_id "
     "AND m.session_id = r.session_id AND m.memory_key = r.memory_key "
     "AND m.row->>'sensitivity' = 'high')"
