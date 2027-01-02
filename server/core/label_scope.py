@@ -3007,7 +3007,7 @@ _ENTITY_SUGGESTIONS = (
     "pairs of entity addresses the suggestion pass proposes to a namespace's admins, with "
     "their evidence, derived from its entity records and from the links of its own items "
     "that carry no label set and no removal entry, which every reader of it reads whatever "
-    "a grant does later"
+    "grants or settings change later"
 )
 _OWN_CORRECTIONS = (
     "a person's corrections of their own sessions, recorded by the session capture: one "

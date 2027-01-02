@@ -26,6 +26,7 @@ pytestmark = pytest.mark.skipif(
 BILLING = "entity:service/billing"
 NAMED = "entity:service/billing api"
 HIDDEN_NAME = "entity:service/payroll api"
+SET_NAME = "entity:service/ledger api"
 REMOVAL = ("ops#1:everyone",)
 UPTO = 10**18
 # the link reads themselves, before a world's fakes replace them
@@ -44,11 +45,14 @@ async def _links(tmp_path: Path, rows: list[dict[str, Any]]) -> Any:
 
 def _mixed() -> list[dict[str, Any]]:
     """A plain item, an item that carries a removal entry, a labelled item in the derived
-    shadow, and an item whose newest version took a removal, each mentioning both ends."""
+    shadow, a row of a label set under the namespace itself, which no write stores there
+    and the read still leaves out, and an item whose newest version took a removal, each
+    mentioning both ends."""
     return [
         *_mentions("kb://docs/plain.md", BILLING, NAMED),
         *_mentions("kb://docs/removed.md", BILLING, NAMED, HIDDEN_NAME, reach_removed=REMOVAL),
         *_mentions("kb://docs/labelled.md", BILLING, NAMED, ns="eng~derived", label_set_id=7),
+        *_mentions("kb://docs/set.md", BILLING, NAMED, SET_NAME, label_set_id=7),
         *_mentions("kb://docs/later.md", BILLING, NAMED, version=1),
         *_mentions("kb://docs/later.md", BILLING, NAMED, version=2, reach_removed=REMOVAL),
     ]

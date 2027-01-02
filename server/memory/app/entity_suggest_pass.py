@@ -17,7 +17,8 @@ again, and writes the same rows. A window reads no row newer than SETTLE_SECONDS
 may still land behind one it read, and plans its records and mentions a pool read at a
 time, off the event loop. A suggestion row is stored once for every admin of the
 namespace, so the mentions and co-mentions are read only from the items every reader of
-it reads, whatever a grant does later: those with no label set and no removal entry.
+it reads, whatever grants or settings change later: those with no label set and no removal
+entry.
 """
 
 from __future__ import annotations

@@ -528,12 +528,9 @@ async def entity_aliases_by_key(
     return out
 
 
-# The links of the items every reader of a namespace reads, whatever a grant does later:
-# stored under its own name, with no label set and no removal entry, which a link copies
-# from its owner head. A removal in force can lapse once a grant widens the namespace,
-# and nothing restates what the entity suggestion pass stored from the row then, so the
-# pass, whose one row per pair every admin of the namespace is served, reads these rows
-# alone. After FINAL, so a newest version that took a removal hides its older plain ones.
+# The links every reader of the namespace reads whatever changes later, tested after FINAL:
+# no label set and no removal entry, since a removal can lapse when a grant or setting changes
+# (docs/architecture/labels.md#lapsed-removals).
 _EVERY_READER: Final = "label_set_id = 0 AND empty(reach_removed)"
 # The entity mention addresses of the live links of a namespace's items every reader of it
 # reads (`_EVERY_READER`), each with its newest version up to `upto`, past the position

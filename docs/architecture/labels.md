@@ -5098,10 +5098,10 @@ carry its head's label:
   items that mention both, and serves it to every admin of the namespace, and the worklist
   counts those rows. It reads the mentions and co-mentions of the namespace's own items that
   carry no label set and no removal entry alone, on the newest version of each link
-  (`item_links.MENTION_FORMS_SINCE`, `CO_MENTIONS`). A removal in force can lapse once a
-  grant widens the namespace, and no pass restates a pair then, so an item that carries one opens
-  no suggestion and counts in none, even while every reader reads it
-  ([the suggestion pass](entity-identity.md#the-suggestion-pass)).
+  (`item_links.MENTION_FORMS_SINCE`, `CO_MENTIONS`). A removal in force can lapse when a
+  grant or setting changes ([lapsed removals](#lapsed-removals)), and no pass restates a pair
+  then, so an item that carries one opens no suggestion and counts in none, even while every
+  reader reads it ([the suggestion pass](entity-identity.md#the-suggestion-pass)).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not
