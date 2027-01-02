@@ -32,7 +32,7 @@ from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import IdentifiedHashes
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import content_passes, speaker_items
-from server.knowledge.app import content_documents, content_speaker
+from server.knowledge.app import content_documents, content_speaker, embed_drain
 from server.knowledge.app.content_documents import Text
 from server.knowledge.app.legal_holds import hold_row
 from server.knowledge.domain import content_batch as cb
@@ -253,6 +253,13 @@ async def _run(
     return run
 
 
+async def _embed(entry: content_directory.Entry) -> None:
+    """The embedding drain over the namespace's shards: each live version's queued chunks
+    embedded, their vectors and codes written."""
+    embed_drain._fair.clear()
+    await embed_drain.drain(entry.shard_ids())
+
+
 async def _named(entry: content_directory.Entry, key: str) -> list[str]:
     """The addresses whose stored turn rows carry the speaker key `key`, as a speaker step
     finds them."""
@@ -311,9 +318,13 @@ async def test_the_rewrite_reaches_the_shard_and_the_masking_pass_takes_the_rest
 ) -> None:
     entry = await directory_cases.place(unique_org("sp-shard"), "docs", shards.pooled[0])
     await _write(entry, MEETING, [(ANA, SHIP)], revision=1)
-    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=2)
     await _write(entry, STANDUP, [(ANA, LATER), (BEN, DEMO)], revision=1)
+    # Each revision embedded while it is the head, so every version the erasure ends
+    # holds vectors and their codes.
+    await _embed(entry)
+    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=2)
     standup = await _write(entry, STANDUP, [(BEN, DEMO)], revision=2)
+    await _embed(entry)
     run = await _run(entry)
     ana, ben = speaker_key("email", ANA.email), speaker_key("email", BEN.email)
     assert sorted(await _named(entry, ana)) == [MEETING, STANDUP]
@@ -358,6 +369,7 @@ async def test_the_rewrite_reaches_the_shard_and_the_masking_pass_takes_the_rest
     before = {v: await _version_rows(entry, uri, v) for uri, v in ended}
     assert all(rows["segments"] and rows["discussion_turns"] for rows in before.values())
     assert all(rows["chunk_terms"] and rows["postings"] for rows in before.values())
+    assert all(rows["vectors"] and rows["vector_codes"] for rows in before.values())
     await _mask(shards, monkeypatch)
     # Of an ended version only its `erased` head is left, which holds no title, tag, key or
     # sealed metadata; no shard table holds a row of its text, turns, terms or vectors.
@@ -453,6 +465,7 @@ async def test_a_held_document_is_left_and_the_census_keeps_the_saga_for_it(
 
     # The step writes the rest and completes, so main's later steps run.
     assert await speaker_saga._rewrite_shards(run) == 1
+    assert run.shards_held == 1
 
     versions = await _versions(entry, MEETING)
     assert _states(versions) == ["live"] and versions[0].content_version == held

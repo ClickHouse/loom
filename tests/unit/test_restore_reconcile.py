@@ -5341,7 +5341,7 @@ def _run_steps_of(
         yield
 
     async def start_run(*a: Any, **k: Any) -> Any:
-        return SimpleNamespace(detail={})
+        return SimpleNamespace(detail={}, shards_held=0)
 
     async def bump(*a: Any) -> None:
         if marks is not None:
