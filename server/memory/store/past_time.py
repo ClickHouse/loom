@@ -113,7 +113,7 @@ from server.erasure.domain.ledger_sql import (
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.decision_filters import keeps_high
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_THROUGH_SQL
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion, Turn
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -473,7 +473,9 @@ _BOUNDS_SQL = (
     + """, version > {k:UInt64} AND /*label*/) AS next_above,
                /*next_found*/ AS next_found_above, /*next_served*/ AS next_served_above,
                max(sensitivity = 'high') AS high,
-               maxIf(version, startsWith(redaction_reason, {anonymized:String}))
+               """
+    + ANONYMIZED_THROUGH_SQL
+    + """
                    AS anonymized_through,
                argMaxIf(redacted_at, version,
                         startsWith(redaction_reason, {anonymized:String})) AS anonymized_at,

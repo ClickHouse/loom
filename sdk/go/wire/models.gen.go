@@ -196,7 +196,7 @@ type AdminUsersOutput struct {
 	NextCursor               Optional[string]   `json:"next_cursor,omitempty"`
 	Truncated                *bool              `json:"truncated,omitempty"`
 	TotalPendingElevations   *int64             `json:"total_pending_elevations,omitempty"`
-	TotalActiveLast7D        *int64             `json:"total_active_last_7d,omitempty"`
+	TotalActiveLast7D        Optional[int64]    `json:"total_active_last_7d,omitempty"`
 	PlatformAdminsConfigured []string           `json:"platform_admins_configured"`
 	OrgAdminCount            Optional[int64]    `json:"org_admin_count,omitempty"`
 }
@@ -905,15 +905,16 @@ type AuditListInput struct {
 
 // AuditListOutput is the response from audit.list.
 type AuditListOutput struct {
-	IgnoredArgs      *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                       `json:"mirrored,omitempty"`
-	Degraded         *[]string                   `json:"degraded,omitempty"`
-	Rows             []AuditListRow              `json:"rows"`
-	NextCursor       Optional[string]            `json:"next_cursor,omitempty"`
-	DocumentHmacs    Optional[[]string]          `json:"document_hmacs,omitempty"`
-	DocumentSha256S  Optional[[]string]          `json:"document_sha256s,omitempty"`
-	DocumentSHA256Of Optional[map[string]string] `json:"document_sha256_of,omitempty"`
+	IgnoredArgs       *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                       `json:"mirrored,omitempty"`
+	Degraded          *[]string                   `json:"degraded,omitempty"`
+	Rows              []AuditListRow              `json:"rows"`
+	NextCursor        Optional[string]            `json:"next_cursor,omitempty"`
+	DocumentHmacs     Optional[[]string]          `json:"document_hmacs,omitempty"`
+	DocumentSha256S   Optional[[]string]          `json:"document_sha256s,omitempty"`
+	DocumentSHA256Of  Optional[map[string]string] `json:"document_sha256_of,omitempty"`
+	DocumentsWithheld Optional[bool]              `json:"documents_withheld,omitempty"`
 }
 
 // AuditListRow is a model used by Loom operations.
@@ -1844,6 +1845,7 @@ type ChangeRequestsOutput struct {
 	Audience    Optional[string]     `json:"audience,omitempty"`
 	Cards       *[]ChangeRequestCard `json:"cards,omitempty"`
 	Total       *int64               `json:"total,omitempty"`
+	Truncated   *bool                `json:"truncated,omitempty"`
 	NextCursor  *string              `json:"next_cursor,omitempty"`
 }
 
@@ -15042,6 +15044,7 @@ type KnowledgeSourceConsolidateOutput struct {
 	Offers               *[]ConsolidateGrantOffer    `json:"offers,omitempty"`
 	PreviewSHA256        *string                     `json:"preview_sha256,omitempty"`
 	CountsWithheld       *bool                       `json:"counts_withheld,omitempty"`
+	ReadPerItem          *bool                       `json:"read_per_item,omitempty"`
 }
 
 // KnowledgeSourceContainer is a model used by Loom operations.

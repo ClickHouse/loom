@@ -290,7 +290,7 @@ module ClickHouse
       CODE = "CELL_NOT_READY"
     end
 
-    # `CHANGE_REQUEST_LIMIT`: HTTP 429. 429 — the namespace holds 200 changes that agents asked for and no person decided yet.
+    # `CHANGE_REQUEST_LIMIT`: HTTP 429. 429 — 200 changes that agents asked for wait for a person, of those the caller is shown (`memory.change_requests`).
     class ChangeRequestLimit < Error
       CODE = "CHANGE_REQUEST_LIMIT"
     end
@@ -1360,7 +1360,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview, a cost summary by group or an admin audit summary would read past its bound.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end

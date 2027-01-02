@@ -563,9 +563,15 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
         sensitivity="",
         expires_at=None,
     )
-    past = datetime(2000, 1, 1)
-    rows = {"live": live, "expired": SimpleNamespace(**{**vars(live), "sensitivity": "high"})}
-    rows["expired"].expires_at = past
+    # A row of each level past its expiry, and one whose expiry is ahead.
+    past: dict[str, Any] = {"expires_at": datetime(2000, 1, 1)}
+    levels = ("", "low", "medium", "high")
+    rows: dict[str, Any] = {"live": live}
+    rows |= {
+        f"expired-{level}": SimpleNamespace(**{**vars(live), "sensitivity": level, **past})
+        for level in levels
+    }
+    rows["ahead"] = SimpleNamespace(**{**vars(live), "expires_at": datetime(2999, 1, 1)})
     asked: list[dict[str, Any]] = []
 
     async def get_by_id(memory_id: str, **kw: Any) -> Any:
@@ -580,9 +586,11 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
     # hash the row's write took of the value its stored text holds.
     assert found.source_trace == "correction:c1:price"
     assert found.written_sha256 == served_content_sha256(live.value)
-    # A tombstoned or absent row, and a `high` row past its retention, read as nothing.
+    # A tombstoned or absent row, and a row of any level past its expiry, read as nothing.
     assert asyncio.run(handlers.readable_by_id(ORG, NS, "absent")) is None
-    assert asyncio.run(handlers.readable_by_id(ORG, NS, "expired")) is None
+    for level in levels:
+        assert asyncio.run(handlers.readable_by_id(ORG, NS, f"expired-{level}")) is None, level
+    assert asyncio.run(handlers.readable_by_id(ORG, NS, "ahead")) is not None
     # Read in the named namespace, inside the request's read scope.
     assert all(kw["org"] == ORG and kw["namespace"] == NS and "scope" in kw for kw in asked)
 
@@ -1560,7 +1568,7 @@ def test_the_newest_correction_on_each_report_is_read_with_sequential_consistenc
     assert params == {"org": ORG, "ns": NS, "ids": ["r1", "r2"]}
 
 
-def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() -> None:
+def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_expiry() -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import reads
 
@@ -1571,15 +1579,17 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             asked.append((sql, params))
             return [
-                {"id": ids[0], "newest": 7, "deleted": 0, "lapsed": 0},
-                {"id": ids[1], "newest": 9, "deleted": 1, "lapsed": 0},
-                {"id": ids[2], "newest": 4, "deleted": 0, "lapsed": 1},
+                {"id": ids[0], "newest": 7, "deleted": 0, "expired": 0},
+                {"id": ids[1], "newest": 9, "deleted": 1, "expired": 0},
+                {"id": ids[2], "newest": 4, "deleted": 0, "expired": 1},
             ]
 
     found = asyncio.run(reads.versions_by_ids(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=_Ch()))
-    # A read by id serves neither a tombstoned row nor a `high` row past its retention.
+    # A read by id serves neither a tombstoned row nor a row past its expiry.
     assert found == {ids[0]: 7}
     ((sql, params),) = asked
+    # The expiry alone decides, whatever the row's level.
+    assert "argMax(ifNull(expires_at <= now(), 0), version) AS expired" in " ".join(sql.split())
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
     assert (params["org"], params["lk_n"], params["ids"]) == (ORG, [NS], ids)
     assert params["ls_t0"] == NS and "HAVING (namespace = {ls_t0:String})" in sql
@@ -1607,7 +1617,7 @@ def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
 
     class _Ch:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+            return [{"id": mid, "newest": 7, "deleted": 0, "expired": 0}]
 
     assert not pg.enabled()
     found = asyncio.run(reads.versions_by_ids(ORG, NS, [mid], scope=WHOLE_NAMESPACE, ch=_Ch()))
@@ -1649,12 +1659,12 @@ def test_a_stage_read_from_postgres_is_unchanged_when_clickhouse_lags(
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         return [
-            {"memory_id": uuid.UUID(m), "version": v, "lapsed": False} for m, v in newest.items()
+            {"memory_id": uuid.UUID(m), "version": v, "expired": False} for m, v in newest.items()
         ]
 
     class _Lagging:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+            return [{"id": mid, "newest": 7, "deleted": 0, "expired": 0}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchrow", fetchrow)

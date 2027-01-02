@@ -546,6 +546,10 @@ _HANDLER_ROWS = rows_by_substring(
                 "is_owner": 0,
             }
         ],
+        # the cuts of a read of open change requests, which counts its rows: none, so one
+        # range holds the namespace's rows; and what one change holds, which one row answers.
+        " AS cuts": [{"cuts": []}],
+        " AS stored": [{"labels": [], "stored": 0, "mine": 0}],
         "count()": [{"n": 1}],
     }
 )
@@ -1964,11 +1968,11 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
-    `.removed` and `.deferred` rows name, the page of rows about one document, the page of
-    one document's purges in a namespace's mirrors, the ids of the sources whose copies
-    live in a mirror, and the team ids its Slack links resolve through (in Postgres mode
-    the source rows and the sync states' copies are read from Postgres, which this drive
-    answers with none)."""
+    `.removed` and `.deferred` rows name, the page of rows about one document, with and
+    without the rows that list their addresses, the page of one document's purges in a
+    namespace's mirrors, the ids of the sources whose copies live in a mirror, and the
+    team ids its Slack links resolve through (in Postgres mode the source rows and the
+    sync states' copies are read from Postgres, which this drive answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1981,6 +1985,12 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
     document = A.DocumentMatch(["1" * 64], ["0" * 64], ["doc://a"], {"1" * 64: "0" * 64})
     await A.list_page(ORG, **scope, document=document, limit=101, ch=ch)
+    # For a reader whose label scope leaves a row out: no retirement row that lists its
+    # addresses.
+    await A.list_page(ORG, **scope, document=document, listed_deletes=False, limit=101, ch=ch)
+    # For a reader served the counts: no retirement row that names a removal entry it does
+    # not hold.
+    await A.list_page(ORG, **scope, document=document, listed_held=["a" * 16], limit=101, ch=ch)
     mirrors = {
         "scope_where": " AND namespace IN {mirrors:Array(String)}",
         "scope_params": {"mirrors": ["acl-" + "a" * 24]},
@@ -3955,6 +3965,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pin_edges(ORG, [edge], _UUID, ch=ch)
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
+    # The `deleted` edges of an erasure's keep, each at its read version, and what is left.
+    await store.delete_at_read(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
     await store.kept_edges(ORG, NS, 20, scope=LabelScope(targets=(NS,)), ch=ch)
     # A decision filter's check of the keys found: by one origin, and by `recorded` (any).
@@ -3969,6 +3981,10 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace's name alone left rows.
     await store.shadow_keys(ORG, NS, 2000, after="k0", ch=ch)
     await store.shadow_edges(ORG, NS, ["k1"], ch=ch)
+    # The keys of the page's range whose edges an erasure's keep marked, with the page's
+    # bound and without.
+    await store.erasure_marks(ORG, NS, 2000, after="k0", ch=ch)
+    await store.erasure_marks(ORG, NS, 2000, after="k0", upto="k9", ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
