@@ -151,6 +151,10 @@ async def test_one_binding_supplies_the_missing_bodies_without_moving_named_resu
         _INDEX.replace("table[3]", "table[3] = item"),
         _INDEX.replace("`table[3]` return", "`table[3]` = item do"),
         _INDEX.replace("does `table[3]` return", "happens when I delete `table[3]`"),
+        _INDEX.replace("does `table[3]` return", "happens if I assign 42 to `table[3]`"),
+        _INDEX.replace("does `table[3]` return", "happens if I overwrite `table[3]`"),
+        _INDEX.replace("does `table[3]` return", "happens if `table[3]` is removed"),
+        _INDEX.replace("does `table[3]` return", "does `table[3]` = 42 do"),
         _INDEX.replace("table[3]", "other[3]"),
         _INDEX.replace("table[3]", "'table[3]'"),
         _INDEX.replace("What does", "I reassign `table = other`. What does", 1),
@@ -172,6 +176,22 @@ def test_unrelated_or_ambiguous_requests_keep_the_ranked_order(query: str) -> No
     rows, st = (_index(), _named("other1")) if "table" in query else (_bus(), _named("Bus"))
     assert place_python_operations(st, rows, query, []) is rows
     assert not st.body_group and not st.direct_sources
+
+
+@pytest.mark.parametrize(
+    "setup", ["super().__init__()", "Base.__init__(self)", "self.install()", "self.values = values"]
+)
+def test_only_local_initialization_can_supply_both_named_operations(setup: str) -> None:
+    rows = _bus()
+    rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
+    rows[-2].body = rows[-2].body.replace("self.values = values", setup)
+    rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+    st = _state()
+    ranked = place_python_operations(st, rows, _PAIR, [])
+    if setup == "self.values = values":
+        assert ranked[2].unit_id == "Bus.accepts"
+    else:
+        assert ranked is rows and not st.body_group
 
 
 @pytest.mark.parametrize("i", [2, 5, 9])

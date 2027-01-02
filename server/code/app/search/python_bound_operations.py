@@ -133,8 +133,12 @@ def _example(query: str) -> _Example | None:
                 return None
             calls[node.func.attr] = node
         elif create and (item := _item(node, name)):
-            if re.search(
-                r"\b(?:del|delete|set|assign to|replace|write to)\s*$", parts[i - 1], re.I
+            # The subscript parses as a read even when the surrounding
+            # prose asks about assignment or deletion.
+            if not re.search(r"\bwhat (?:does|will|would)\s*$", parts[i - 1], re.I) or not re.match(
+                r"\s+(?:return|contain|hold|yield|produce|give|evaluate to|raise)\b",
+                parts[i + 1],
+                re.I,
             ):
                 return None
             calls["__getitem__"] = item
@@ -163,9 +167,10 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
     outline = ranked[idx]
     module = outline.symbol.partition("::")[0]
     source = module.removeprefix("src.").removesuffix(".__init__")
-    # A named method must be declared directly on the class. For indexing
-    # also exclude inherited lookup and allocation.
-    bases = r"(?:object)?" if "__getitem__" in example.calls else r"[\w., \[\]]*"
+    # Only consider inheritance when both methods are named and the
+    # example supplies a qualified constructor.
+    direct = not prefix or not example.create or "__getitem__" in example.calls
+    bases = r"(?:object)?" if direct else r"[\w., \[\]]*"
     if (
         outline.kind != "class_skeleton"
         or outline.via != "both"
@@ -206,6 +211,33 @@ def _direct(unit: CodeUnit, call: ast.Call | None) -> ast.FunctionDef | None:
     return fn
 
 
+def _local_init(fn: _Function) -> bool:
+    """A base initializer could install different methods on the instance."""
+    args = {arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    for step in fn.body:
+        if not isinstance(step, ast.Assign) or len(step.targets) != 1:
+            return False
+        target = step.targets[0]
+        if not (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+        ):
+            return False
+        value = step.value
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id in {"list", "tuple", "dict", "set", "frozenset"}
+            and len(value.args) == 1
+            and not value.keywords
+        ):
+            value = value.args[0]
+        if not isinstance(value, ast.Name) or value.id not in args or value.id == "self":
+            return False
+    return True
+
+
 def _members(
     ranked: list[CodeUnit], hidden: list[CodeUnit], idx: int, example: _Example
 ) -> tuple[tuple[int, ...], set[int]] | None:
@@ -236,6 +268,12 @@ def _members(
         if not (fn := _direct(local[methods[name]], call)):
             return None
         chain.append(fn)
+    header = _outline_source(outline).partition("\n")[0]
+    if "(" in header and not header.endswith(("():", "(object):")):
+        if not _local_init(chain[0]) or any(
+            isinstance(n, ast.Name) and n.id == "super" for fn in chain for n in ast.walk(fn)
+        ):
+            return None
     # The initializer is already in the chain. A lookup can construct another
     # instance through self.__class__ without replacing the receiver.
     slots = {n: [i] for n, i in methods.items() if n != "__init__"}
