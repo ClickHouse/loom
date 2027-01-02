@@ -358,9 +358,7 @@ async def _materialize(plan: ReadPlan, items: list[Admitted], input: KnowledgeLi
             row["superseded_at"],
         ) != (plan.org, namespace, uri, version, revision, item.document["ingested_at"], None):
             raise LostCorpus()
-        row["chunk_count"] = await store.list_chunk_count(
-            plan.org, namespace, uri, revision, item.serving
-        )
+        row["chunk_count"] = await store.list_chunk_count(plan.org, namespace, uri, revision)
         out.append(row)
     proofs = ListProofs(plan, input.include_superseded, tuple(items))
     await proofs.check()

@@ -28,7 +28,7 @@ LEFT_BEHIND: Final = 0
 # not a setting: a record per document; one write or outline reads a handful
 _RECORDS_MAX = 1_000
 # The elements of an `md_links` tuple, in column order.
-_LINK_FIELDS = ("section_key", "line", "raw", "target_namespace", "target_uri", "alt_uri")
+LINK_FIELDS = ("section_key", "line", "raw", "target_namespace", "target_uri", "alt_uri")
 
 
 class ParseRow(TypedDict):
@@ -260,7 +260,7 @@ def _record(row: dict[str, Any]) -> ParseRow:
     """A row read back, its named tuples (which the driver reads as dicts) as tuples."""
     row["sections"] = [SectionCol(**s) for s in row["sections"]]
     row["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in row["fm_links"]]
-    row["md_links"] = [tuple(link[k] for k in _LINK_FIELDS) for link in row["md_links"]]
+    row["md_links"] = [tuple(link[k] for k in LINK_FIELDS) for link in row["md_links"]]
     return cast(ParseRow, row)
 
 

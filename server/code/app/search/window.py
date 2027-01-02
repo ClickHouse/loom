@@ -22,6 +22,7 @@ from server.code.app.search.java_field_readers import place_java_readers
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
+from server.code.app.search.python_bound_operations import place_bound_operations
 from server.code.app.search.python_callback import place_python_callback
 from server.code.app.search.python_protocols import place_python_protocols
 from server.code.app.search.python_registry import place_python_registry
@@ -139,7 +140,10 @@ async def _order_window(
         allow_forwarded=allow_forwarded,
     )
 
-    ranked, saturation_explain, resolved = _spread_files(
+    ranked, saturation_explain, resolved = await _spread_files(
+        repo,
+        org,
+        ns,
         st,
         ranked,
         distinct,
@@ -191,7 +195,10 @@ async def _order_window(
     return ranked
 
 
-def _spread_files(
+async def _spread_files(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
     st: _SearchState,
     ranked: list[CodeUnit],
     distinct: list[CodeUnit],
@@ -221,6 +228,8 @@ def _spread_files(
         grouped = place_java_context(st, ranked, query, duplicates)
         if grouped is ranked:
             grouped = place_python_operations(st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = await place_bound_operations(repo, org, ns, st, ranked, query, duplicates)
         if grouped is ranked:
             grouped = place_python_callback(st, ranked, query, duplicates)
         if grouped is not ranked:

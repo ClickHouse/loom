@@ -92,6 +92,47 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     return out
 
 
+def _prepare_reader(
+    input: CodeSearchInput, bodies: str, offset: int, org: str, ns: str, *, restricted: bool
+) -> bool:
+    if bodies == "preview":
+        return True
+    # Only plain questions reach receiver selection in the hybrid ranking pass.
+    if (
+        bodies != "auto"
+        or offset
+        or restricted
+        or "=" not in input.query
+        or input.path_prefix
+        or input.exclude_unit_ids
+        or input.sort_by != "score"
+        or input.min_fan_in
+        or input.report
+        or input.focus_paths
+        or (input.delivered_ranges and not input.fresh)
+        or input.kind_prior
+        or input.track_path
+        or input.connectivity != "off"
+        or input.pr_leg_before
+        or input.allow_source_pick
+        or input.vector_model
+        or input.vector_shortlist
+        or input.legs not in (None, "hybrid")
+    ):
+        return False
+    from server.code.app.search.priors import query_names_file
+    from server.code.app.search.public_import import module_repository
+    from server.code.app.search.python_bound_operations import may_read_receiver
+    from server.code.app.search_fanout import FANOUT_MEMBER
+
+    return (
+        not FANOUT_MEMBER.get()
+        and may_read_receiver(input.query)
+        and not query_names_file(input.query)
+        and module_repository(org, ns) is not None
+    )
+
+
 async def _single_search(
     input: CodeSearchInput, org: str, ns: str, started: float
 ) -> CodeSearchOutput:
@@ -189,7 +230,19 @@ async def _single_search(
         return hit
 
     async with read.prepare_preview(
-        org, ns, enabled=bodies == "preview" and budget is None
+        org,
+        ns,
+        enabled=budget is None
+        and _prepare_reader(
+            input,
+            bodies,
+            offset,
+            org,
+            ns,
+            restricted=bool(
+                scope.constrained or recent_dirs or extra_terms or rerank not in ("", "none")
+            ),
+        ),
     ) as reader:
         res = await run_search(
             repo,
