@@ -1544,6 +1544,14 @@ async def holder_row(name: str, *, ch: Any = None) -> HolderRow | None:
     return HolderRow(str(row["holder"]), as_aware_utc(row["acquired_at"]), bool(row["stale"]))
 
 
+async def seconds_left(name: str, *, ch: Any = None) -> float:
+    """Seconds until a take may take `name` over from its holder, on the store's clock: the
+    longest a caller refused the name waits for it. 0 where nobody holds it or its TTL has
+    passed. LeaseUnavailable when the store cannot answer."""
+    state = (await _held(_store(ch), [name])).get(name)
+    return state.left_s if state is not None else 0.0
+
+
 async def release_as(name: str, holder: str, *, ch: Any = None) -> None:
     """Delete `name` while `holder` holds it, for a caller that holds no `Lease` of it,
     so it matches by holder: its takes name a holder no other take uses. The driver's
@@ -2144,6 +2152,7 @@ __all__ = [
     "lost_race",
     "release_as",
     "rows_renewed_within",
+    "seconds_left",
     "sweep_dead_keys",
     "take",
     "take_one_of_each",

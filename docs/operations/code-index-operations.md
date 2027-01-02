@@ -2112,7 +2112,7 @@ earlier one skipped, or changes a skip reason), the build tools it found, the co
 moved `scip_commit_jvm` to and whether it left sources out (`left_out`). When the last
 such pass left sources out, the first pass after an upgrade to a release with higher root
 rules, or after a build tool appears on the host, rebuilds every root: it clears
-`scip_commit_jvm`, with the detail `note inputs changed`, and runs as a full run, which
+`scip_commit_jvm`, `note inputs changed` in its detail, and runs as a full run, which
 downloads the entry's dependencies again. The cleared `scip_commit_jvm` row keeps the
 time of the pass that wrote the note, and a cleared watermark is no run, so every Java,
 Kotlin and Scala file reads as stale until the full pass moves it. A failed pass leaves
@@ -3451,7 +3451,7 @@ module that fails the tier again, from the base of the window it failed in, unti
 builds, whether or not the branch has moved. The unreachable modules of that pass run
 again with it, so the pass that builds it records them `unavailable` instead of clearing
 the tier. A failing `module` record that no retry key names clears `scip_commit_go`
-(detail `module failure`), so the next passes run every module until one finishes. A
+(`module failure` in its detail), so the next passes run every module until one finishes. A
 pass that finds an upload's batch moved it since the pass read it clears and builds
 nothing, and the next pass reads the batch's. The cleared commit is kept first
 (`scip_commit_go_deleted_since`), since a full Go run lists
@@ -3788,13 +3788,14 @@ lands before another upload can take the ID, or not at all. Parts of one batch s
 once are stored one after another, and one that waits five seconds for the others is
 answered `OVERLOADED`, to send again. A part whose insert got no answer, or whose pod
 stopped, keeps the claim for up to a minute, and every part of the batch is answered so
-until then. A first upload under an ID that holds parts and no record is refused too: a
-part sent late is kept past the record of its upload, and would count as one of the new
-upload's. A part sent again with other bytes makes another batch to the apply: before it
-applies them, it marks stale the files an earlier attempt of the batch wrote. The batch
-stays pending, and no watermark moves, where the record, read again after its parts,
-names another upload, as an ingest pod of the release before can leave it, or where an
-upload replaced a part the apply read. The apply reads the stored parts again once its
+until then, with the time left as its `retry_after_s`. Loom's own uploaders wait it out.
+A first upload under an ID that holds parts and no record is refused too: a part sent
+late is kept past the record of its upload, and would count as one of the new upload's.
+A part sent again with other bytes makes another batch to the apply: before it applies
+them, it marks stale the files an earlier attempt of the batch wrote. The batch stays
+pending, and no watermark moves, where the record, read again after its parts, names
+another upload, as an ingest pod of the release before can leave it, or where an upload
+replaced a part the apply read. The apply reads the stored parts again once its
 watermark has moved: where one was replaced as the move landed, or the store does not
 answer the read, it puts the watermark back and the batch stays pending, its files stale
 until the parts stored then apply. A reader can see the moved watermark for the length

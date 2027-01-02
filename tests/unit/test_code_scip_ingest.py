@@ -20,9 +20,15 @@ from server.code.api.models_ingest import CodeScipIngestInput
 from server.code.app import ingest as h
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
 from server.code.store.index.scip_staging import StoredPart
-from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
+from server.core import rmt_carry
+from server.core.errors import (
+    BackendUnavailableError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
 from server.settings import settings
-from tests.unit.claims_fake import memory_claims
+from tests.unit.claims_fake import FakeLockTable, memory_claims
 
 BATCH = str(uuid.UUID(int=7))
 SHA = "a" * 40
@@ -468,8 +474,6 @@ def test_both_uuid_spellings_are_accepted_as_sent(repo: _Repo, spelling: str) ->
 
 @pytest.fixture
 def lock_table(monkeypatch: pytest.MonkeyPatch) -> Any:
-    from tests.unit.claims_fake import FakeLockTable
-
     ch = FakeLockTable()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     return ch
@@ -506,6 +510,60 @@ def test_an_unfenced_upload_reads_no_lease(repo: _Repo, lock_table: Any) -> None
     lock_table.seed(_LEASE, "other-host:7:zz")
     assert _ingest().parts_received == 1
     assert lock_table.sql == []
+
+
+# -- the claim on a batch's ID, in the lock table ---------------------------------
+
+_CLAIM = f"code.scip_batch/o/n/{uuid.UUID(BATCH)}"
+
+
+@pytest.fixture
+def claimed(monkeypatch: pytest.MonkeyPatch) -> tuple[_Repo, FakeLockTable]:
+    """The store and a lock table whose clock only a test moves, with a wait of 50 ms."""
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(h, "_PART_CLAIM_WAIT_S", 0.05)
+    fake, table = _Repo(), FakeLockTable(clock=lambda: 1000.0)
+    monkeypatch.setattr(h, "CodeRepo", lambda: fake)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: table)
+    return fake, table
+
+
+def test_a_part_with_no_answer_keeps_its_batch_to_itself_until_its_claim_expires(
+    claimed: tuple[_Repo, FakeLockTable],
+) -> None:
+    """The insert may still land until the claim's TTL, so no part, of this upload or of
+    another, is stored before it; the refusal says how long that is."""
+    repo, table = claimed
+    insert = repo.insert_scip_part
+
+    async def unanswered(*_: Any, **__: Any) -> None:
+        rmt_carry.note_send("the part")
+        raise ConnectionError("no answer")
+
+    repo.insert_scip_part = unanswered  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        _ingest(seq=0)
+    repo.insert_scip_part = insert  # type: ignore[method-assign]
+    table.advance(20)
+    with pytest.raises(OverloadedError) as busy:
+        _ingest(seq=0)
+    assert (busy.value.extra["retry_after_s"], repo.parts) == (40, {})
+    table.advance(40.1)
+    assert _ingest(seq=0).parts_received == 1
+    assert table.keys == {}, "an answered part gives the claim up"
+
+
+@pytest.mark.parametrize(("held_s", "retry_after_s"), [(0.0, 1), (20.0, 40), (59.5, 1)])
+def test_a_part_refused_for_its_batchs_claim_waits_out_one_older_than_its_own_wait(
+    claimed: tuple[_Repo, FakeLockTable], held_s: float, retry_after_s: int
+) -> None:
+    """A claim taken while the part waited is of another part, and frees within moments."""
+    repo, table = claimed
+    table.seed(_CLAIM, "another-part", idle_s=held_s)
+    with pytest.raises(OverloadedError, match="send the part again") as busy:
+        _ingest()
+    assert busy.value.extra["retry_after_s"] == retry_after_s
+    assert (repo.parts, repo.batch, table.holder(_CLAIM)) == ({}, None, "another-part")
 
 
 # -- where MCP serves the upload ops, an upload needs a repository entry ----------

@@ -878,7 +878,8 @@ class Watermark(NamedTuple):
     writes its ID, its parts' digest and, for a late batch, the later commit there
     (`moved_detail`), a native pass's move the apply its claim named in the ID's place
     (`PASS_APPLY` and the commit, `entry_lock.pass_move_detail`, read by `pass_moved`),
-    or none where it named no apply, and a clear its reason."""
+    or none where it named no apply, and a clear its reason, with the batch's attempt whose
+    record it took where there was one (`cleared_detail`)."""
 
     commit: str
     version: int

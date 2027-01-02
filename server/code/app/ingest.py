@@ -397,6 +397,7 @@ def _require_same_upload(input: CodeScipIngestInput, batch: Mapping[str, Any] | 
 # not a setting: a statement under the claim has 9 s of its 60, for a part of megabytes, as
 # a shipped index's part has (`paths_ingest.PART_LEASE_TTL_S`)
 _PART_CLAIM_TTL_S = 60.0
+_PART_CLAIM_WAIT_S = 5.0
 
 
 async def _store_part(
@@ -416,12 +417,13 @@ async def _store_part(
     upload's parts."""
     name = f"code.scip_batch/{org}/{ns}/{uuid.UUID(input.batch_id)}"
     async with leases.holding(
-        name, ttl_s=_PART_CLAIM_TTL_S, wait_s=5.0, settle_writes=True
+        name, ttl_s=_PART_CLAIM_TTL_S, wait_s=_PART_CLAIM_WAIT_S, settle_writes=True
     ) as mine:
         if not mine:
             raise OverloadedError(
-                "another part of this scip batch is being stored; send the part again",
-                retry_after_s=1,
+                "another part of this scip batch is being stored, or was sent and not"
+                " answered; send the part again",
+                retry_after_s=await _claim_retry_s(name),
             )
         with own_write_reads():  # a record another replica wrote a moment ago counts
             batch = await repo.get_scip_batch(org, ns, input.batch_id)
@@ -449,6 +451,15 @@ async def _store_part(
         copies = await repo.stored_scip_part(org, ns, input.batch_id, input.seq)
         if batch is None or copies.hashes - {payload_hash}:
             await _record_batch(repo, org, ns, input, batch)
+
+
+async def _claim_retry_s(name: str) -> int:
+    """When to send a part again whose batch's claim stayed held for its wait. A claim older
+    than the wait may be one an unanswered insert keeps, which frees only at its TTL: the time
+    it has left. A younger one is of a part that came after this one began to wait: 1 s."""
+    left = await leases.seconds_left(name)
+    older = left <= _PART_CLAIM_TTL_S - _PART_CLAIM_WAIT_S
+    return max(1, math.ceil(left)) if older else 1
 
 
 async def _record_batch(

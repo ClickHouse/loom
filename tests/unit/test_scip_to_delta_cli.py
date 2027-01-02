@@ -10,7 +10,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from google.protobuf.message import DecodeError
@@ -830,3 +830,42 @@ def test_nested_module_direct_source_root_with_repeated_dir_reads_module_root(
     )
     assert proc.returncode == 0, proc.stderr
     assert list(_names(json.loads(out.read_text()))) == ["core/handler.go"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "waits", "status"),
+    [
+        ([(200, {})], [], 200),
+        ([(503, {"Retry-After": "40"}), (200, {})], [40], 200),
+        ([(503, {}), (503, {"Retry-After": "900"}), (200, {})], [1, 60], 200),
+        ([(503, {"Retry-After": "2"})] * 3, [2, 2], 503),
+        ([(422, {"Retry-After": "2"})], [], 422),
+    ],
+)
+def test_a_part_the_server_is_too_busy_for_is_sent_again_after_the_wait_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[tuple[int, dict[str, str]]],
+    waits: list[int],
+    status: int,
+) -> None:
+    """A part whose insert got no answer keeps its batch to itself for up to a minute: the
+    upload waits it out, under the same batch ID, and gives up after three sends."""
+    import httpx
+
+    spec = importlib.util.spec_from_file_location("scip_to_delta_upload", _CONVERTER)
+    assert spec is not None and spec.loader is not None
+    converter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(converter)
+    slept: list[int] = []
+    monkeypatch.setattr(converter, "time", SimpleNamespace(sleep=slept.append))
+    sent: list[dict] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        code, headers = answers[len(sent) - 1]
+        return httpx.Response(code, headers=headers)
+
+    body = {"batch_id": "b", "seq": 0, "total_parts": 1, "payload": "{}"}
+    with httpx.Client(transport=httpx.MockTransport(answer), base_url="http://loom") as client:
+        answered = converter._post_part(client, body)
+    assert (answered.status_code, slept, sent) == (status, waits, [body] * len(answers))

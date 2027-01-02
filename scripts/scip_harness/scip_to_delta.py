@@ -58,6 +58,7 @@ from typing import Any
 _HERE = Path(__file__).resolve().parent
 _VENDOR = _HERE / "vendor"
 _MAX_PART_BYTES = 8 * 1024 * 1024 - 4096  # headroom under the server cap
+_MAX_RETRY_WAIT_S = 60  # the longest the server keeps a batch to one unanswered part
 
 
 def _ensure_scip_pb2():
@@ -2354,6 +2355,21 @@ def write_delta(stream: DeltaStream, fh) -> dict:
     }
 
 
+def _post_part(client, body: dict):
+    """The answer to one part, sent again while the server answers 503, after the wait its
+    `Retry-After` names: a part whose insert got no answer keeps its batch to itself for up
+    to a minute. A part sent twice counts once."""
+    for last in (False, False, True):
+        r = client.post("/v1/code.scip_ingest", json=body)
+        if last or r.status_code != 503:
+            break
+        hint = r.headers.get("Retry-After", "")
+        wait = min(int(hint), _MAX_RETRY_WAIT_S) if hint.isdigit() else 1
+        print(f"  part {body['seq'] + 1}/{body['total_parts']}: 503, sent again in {wait} s")
+        time.sleep(wait)
+    return r
+
+
 def upload(
     payload,
     commit: str,
@@ -2377,23 +2393,20 @@ def upload(
     headers = {"Authorization": f"Bearer {token}"}
     with httpx.Client(base_url=loom_url, timeout=60.0, headers=headers) as client:
         for seq, part in enumerate(parts):
-            r = client.post(
-                "/v1/code.scip_ingest",
-                json={
-                    "batch_id": batch_id,
-                    "seq": seq,
-                    "total_parts": len(parts),
-                    "commit_sha": commit,
-                    "base_sha": base,
-                    "producer": producer,
-                    "payload": part,
-                    "org": org,
-                    "namespace": namespace,
-                    # Set by `loom code entry-lock`: refused once its lease moved.
-                    "entry_lease_holder": os.environ.get("LOOM_ENTRY_LEASE_HOLDER", ""),
-                },
-            )
-            r.raise_for_status()
+            body = {
+                "batch_id": batch_id,
+                "seq": seq,
+                "total_parts": len(parts),
+                "commit_sha": commit,
+                "base_sha": base,
+                "producer": producer,
+                "payload": part,
+                "org": org,
+                "namespace": namespace,
+                # Set by `loom code entry-lock`: refused once its lease moved.
+                "entry_lease_holder": os.environ.get("LOOM_ENTRY_LEASE_HOLDER", ""),
+            }
+            _post_part(client, body).raise_for_status()
             print(f"  part {seq + 1}/{len(parts)} uploaded")
         print(f"batch {batch_id}: waiting for apply…")
         for _ in range(120):

@@ -41568,18 +41568,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       record it read, so a record an upload wrote meanwhile stays the newest, where
       N-1's, at its host's clock, hides it.
       An N part that replaces one stored of an applied or failed batch makes the batch
-      pending again, where N-1 stores it and leaves the batch as it is. Under the ClickHouse
-      authority the tier's next N writer then marks the files an applied one wrote, until a
-      build applies them; under the Postgres authority it marks none.
-      An N part that changes nothing of a pending batch writes no record, where N-1 writes the pending
-      one again after each part: one an N-1 pod writes while an N worker applies the batch
-      has it applied twice, and the watermark is back at its commit until the tier's next
-      build. An N `code.scip_ingest` refuses a part whose commit, base, part count or
-      producer's tier is not its batch's, where N-1 takes it and gives a pending batch to
-      the part's upload, whose record N then holds the first upload's parts to. So while
-      N-1 ingest pods serve, two uploads under one ID can still mix, and a part of another
-      tier whose record has not landed when the N apply reads it again is applied as the
-      polled tier.
+      pending again, where N-1 stores it and leaves the batch as it is. The tier's next
+      N writer then marks the files an applied one wrote, until a build applies them.
+      An N part that changes nothing of a pending batch writes no record, where N-1
+      writes the pending one again after each part: one an N-1 pod writes while an N
+      worker applies the batch has it applied twice, and the watermark is back at its
+      commit until the tier's next build. An N `code.scip_ingest` refuses a part whose
+      commit, base, part count or producer's tier is not its batch's, where N-1 takes it
+      and gives a pending batch to the part's upload, whose record N then holds the
+      first upload's parts to. So while N-1 ingest pods serve, two uploads under one ID
+      can still mix, and a part of another tier whose record has not landed when the N
+      apply reads it again is applied as the polled tier.
       N stores each part, and before a first part its batch's record, under a claim on the
       ID, which N-1 neither takes nor reads, so a part sent to an N-1 pod can still land
       under the record of another upload to an N pod.
