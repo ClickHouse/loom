@@ -110,9 +110,31 @@ def test_subject_phrase_strips_a_correction_lead() -> None:
     assert not explicit_correction("the cache region is now malmo")
     assert undo_wording("undo that, it is osaka again")
     assert named_subject("undo that, it is osaka again") == ""
-    assert named_subject("revert the cache region") == "the cache region"
-    assert named_subject("go back to what we had for the cache region") == "the cache region"
+    assert named_subject("revert the cache region") == "cache region"
+    assert named_subject("go back to what we had for the cache region") == "cache region"
     assert again_value("undo that, it is osaka again") == "osaka"
+
+
+@pytest.mark.parametrize(
+    ("text", "subject"),
+    [
+        ("go back to what we had for the cache region", "cache region"),
+        ("roll back the build target change", "build target"),
+        ("put the cache region back the way it was", "cache region"),
+        ("restore the cache region", "cache region"),
+        ("revert that last primary shard change", "primary shard"),
+        ("undo the build target change", "build target"),
+        ("undo the last cache region correction", "cache region"),
+        ("revert the previous build target update", "build target"),
+        ("restore the latest primary shard edit", "primary shard"),
+        ("revert the edit", "edit"),
+        ("revert the change", "change"),
+    ],
+)
+def test_an_undo_names_the_stored_subject(text: str, subject: str) -> None:
+    assert undo_wording(text)
+    assert named_subject(text) == subject
+    assert not undo_wording("the cache region is osaka")
 
 
 @pytest.mark.asyncio
@@ -293,6 +315,61 @@ async def test_a_subject_floor_row_does_not_mark_the_cosine_verdict(env: NS) -> 
     )
     assert res.verdict == "clear"
     assert not res.review and not res.peers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("undo", "live_value", "old_value"),
+    [
+        (
+            "go back to what we had for the cache region",
+            "the cache region is malmo",
+            "the cache region is osaka",
+        ),
+        (
+            "roll back the build target change",
+            "the build target is west",
+            "the build target is east",
+        ),
+        (
+            "put the cache region back the way it was",
+            "the cache region is malmo",
+            "the cache region is osaka",
+        ),
+        (
+            "restore the cache region",
+            "the cache region is malmo",
+            "the cache region is osaka",
+        ),
+        (
+            "revert that last primary shard change",
+            "the primary shard is sigma2",
+            "the primary shard is delta7",
+        ),
+        (
+            "undo the build target change",
+            "the build target is west",
+            "the build target is east",
+        ),
+    ],
+)
+async def test_undo_phrasings_restore_the_stored_subject(
+    env: NS, monkeypatch: pytest.MonkeyPatch, undo: str, live_value: str, old_value: str
+) -> None:
+    env.rows.append(_row("m-live", "k-live", live_value, dist=0.44))
+    pred = _row("m-old", "k-old", old_value, dist=0.0)
+    pred["status"] = "superseded"
+    pred["superseded_by"] = "m-live"
+
+    async def history(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [pred]
+
+    monkeypatch.setattr("server.memory.store.conflicts.superseded_predecessors", history)
+    res = await _check(undo)
+    assert res.verdict == "reverts"
+    assert res.restore_peer is not None
+    assert res.restore_peer.memory_id == "m-old"
+    assert [p.memory_id for p in res.refined_peers] == ["m-live"]
 
 
 @pytest.mark.asyncio

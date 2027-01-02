@@ -215,8 +215,11 @@ supersedes that older memory anywhere below the conflict threshold. `is now` sup
 it only when the peer is also below the conflict resolver's floor (0.60): a pair between
 that floor and the conflict threshold keeps the verdict the cosine check already reaches.
 The older row becomes `superseded`, its history keeps it, and the write stays active.
-Wording that undoes the change (`undo`, `revert`, `go back to`, or `it is ... again`)
-restores the superseded row and retires the live one. The undo text is not stored.
+Wording that undoes the change (`undo`, `revert`, `restore`, `roll back`, `go back to`,
+`put ... back`, `the way it was`, or `it is ... again`) restores the superseded row and
+retires the live one. The undo may name the subject with a leading `that`, `the`, `last`,
+`previous` or `latest`, or a trailing `change`, `correction`, `update` or `edit`. Those
+words are left out of the match. The undo text is not stored.
 A pair already at the conflict threshold keeps the namespace policy's verdict.
 `LOOM_CONFLICT_SUBJECT_FLOOR=0` leaves this reach off.
 

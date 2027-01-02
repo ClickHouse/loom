@@ -90,6 +90,7 @@ from server.memory.domain.subject_phrase import (
     again_value,
     correction_wording,
     explicit_correction,
+    named_matches,
     named_subject,
     same_subject,
     subject_phrase,
@@ -1033,8 +1034,7 @@ def _subject_row(row: Mapping[str, Any], new_value: str) -> bool:
     if undo_wording(new_value):
         # An unnamed undo ("undo that, it is osaka again") names no subject, so it
         # matches none of these rows. The predecessor is found by the value it names.
-        named = named_subject(new_value)
-        return bool(named) and peer == named
+        return named_matches(named_subject(new_value), peer)
     want = subject_phrase(new_value)
     return bool(want) and peer == want
 
@@ -1094,7 +1094,7 @@ def _pick_predecessor(
         if not subject:
             continue
         if named:
-            if subject != named:
+            if not named_matches(named, subject):
                 continue
         elif subject not in live_subjects:
             continue
