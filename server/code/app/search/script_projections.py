@@ -297,6 +297,9 @@ def _last_alternative(fn: _Procedure, steps: list[Any], recursion: int | None) -
             if stmt.type in {"variable_declaration", "lexical_declaration"}:
                 setup.update(_children(stmt))
                 continue
+            if stmt.type == "expression_statement":
+                # Include intervening effects only if another guard or exit follows.
+                continue
             if stmt.type not in _EXITS:
                 if stmt.type != "if_statement":
                     break
@@ -432,11 +435,19 @@ def _absent_test(test: Any, reads: set[Any], mentioned: set[bytes]) -> bool | No
     )
 
 
-def _absent_guard(step: Any, reads: set[Any], mentioned: set[bytes]) -> bool:
+def _absent_guard(step: Any, reads: set[Any], mentioned: set[bytes], param: bytes) -> bool:
     """Only skip a branch when its test must fail on the supplied object."""
     if step.type != "if_statement" or step.child_by_field_name("alternative"):
         return False
     test = _only(step.child_by_field_name("condition"))
+    # The exported wrapper passes the supplied object literal directly.
+    if (
+        test
+        and test.type == "unary_expression"
+        and test.child_by_field_name("operator").type == "!"
+        and test.child_by_field_name("argument").text == param
+    ):
+        return True
     terms = []
     while (
         test
@@ -567,18 +578,22 @@ def _validation_lines(
     shared = {fn.params[0].text, defaults}
     nodes = []
     for node in [*steps[:-1], *_children(result)]:
-        if _absent_guard(node, reads, mentioned) or _declared_for_assignment(fn, node):
+        if _declared_for_assignment(fn, node):
             continue
-        # The caller supplies an object literal. The exported wrapper
-        # passes it directly, so the missing-object case cannot run.
-        if (
-            node.type == "if_statement"
-            and node.child_by_field_name("alternative") is None
-            and (test := _only(node.child_by_field_name("condition")))
-            and test.type == "unary_expression"
-            and test.child_by_field_name("operator").type == "!"
-            and test.child_by_field_name("argument").text == fn.params[0].text
-        ):
+        if _absent_guard(node, reads, mentioned, fn.params[0].text):
+            # A skipped branch can still introduce a function-scoped name.
+            # Let a later read pull in its declaration through _dependencies.
+            if any(
+                n.type
+                in {
+                    "variable_declaration",
+                    "for_in_statement",
+                    "function_declaration",
+                    "generator_function_declaration",
+                }
+                for n in named_descendants(node)
+            ):
+                nodes.append(node)
             continue
         nodes.append(node)
         pair = node.type == "pair"

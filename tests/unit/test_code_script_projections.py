@@ -719,6 +719,24 @@ async def test_a_scalar_conversion_can_precede_recursive_descent() -> None:
     assert worker.body.rstrip().endswith("if (!isNaN(scalar)) return scalar * 2;")
 
 
+async def test_a_check_after_a_call_still_precedes_the_recursive_step() -> None:
+    rows = _rows(large=True)
+    _replace(
+        rows[9],
+        "return value;",
+        """validate(value);
+    if (!value.child) throw RangeError();
+    return menu(value.child, index, mode);""",
+    )
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 715)
+    assert page
+    worker = page[0][1]
+    assert "validate(value);" in worker.body
+    assert worker.body.rstrip().endswith("if (!value.child) throw RangeError();")
+
+
 async def test_a_write_through_an_alias_keeps_its_input_on_a_short_page() -> None:
     rows = _rows()
     _replace(rows[7], "check(options);", "check(options);\n    var out = data;")
@@ -768,6 +786,25 @@ async def test_the_returned_alias_can_precede_the_validator_call() -> None:
     wrapper = page[0][2]
     assert "const original = data;" in wrapper.body
     assert "return out.length ? out : original;" in wrapper.body
+
+
+@pytest.mark.parametrize("test", ["opts.max", "!opts", "opts.max && opts.seed"])
+async def test_a_skipped_branch_can_declare_a_variable_read_afterward(test: str) -> None:
+    rows = _rows(large=True)
+    _replace(
+        rows[0],
+        "var seed",
+        f"if ({test}) {{ var limit = opts.max; }}\n    "
+        "if (limit === undefined) throw RangeError();\n    var seed",
+    )
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 765)
+    assert page
+    validator = page[0][0]
+    assert validator.granularity == "preview"
+    assert f"if ({test}) {{ var limit = opts.max; }}" in validator.body
+    assert "if (limit === undefined) throw RangeError();" in validator.body
 
 
 @pytest.mark.parametrize(
