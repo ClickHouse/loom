@@ -158,7 +158,7 @@ def default_inbox(namespace: str) -> str:
 
 
 def reserved_for_questions(inbox: str, namespace: str) -> bool:
-    """Whether `inbox.register` refuses `inbox` as a new inbox of `namespace`: a name with
+    """Whether `inbox.register` refuses `inbox` as an inbox of `namespace`: a name with
     the question prefix is the default question inbox of the namespace it spells, which
     only that namespace registers, so no namespace can take another's first."""
     return inbox.startswith(QUESTION_INBOX_PREFIX) and inbox != default_inbox(namespace)
