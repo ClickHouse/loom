@@ -123,6 +123,10 @@ async def test_a_document_written_through_the_content_writer_reads_back(
 ) -> None:
     shard = await _pooled()
     entry = await directory_cases.place(unique_org("content-tier"), "docs", shard.shard)
+    # Placement inserts each bucket's lease released. A take skips its wait for one only
+    # under synchronous durability, and the wait outlasts a write's start bound, so on a
+    # Postgres without a synchronous standby the write would refuse.
+    monkeypatch.setattr(settings, "pg_durability", "synchronous")
     monkeypatch.setattr(content_writer, "_writers", content_writer._Writers())
     listener = writer_listener.Listener(writer_listener.bind(0, 1))
     content_writer.set_pod_address(f"127.0.0.1:{listener.port}")

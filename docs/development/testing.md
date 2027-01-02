@@ -443,8 +443,9 @@ TIER="LOOM_CONTENT_WRITER_PORT=7800 LOOM_CONTENT_WRITER_PORTS=8 LOOM_CONTENT_WRI
 env $TIER LOOM_CONTENT_BACKUP_DESTINATION=http://127.0.0.1:9/backups/dev \
   LOOM_BACKGROUND_WORKERS=off make server &
 until curl -fsS localhost:7777/v1/health >/dev/null; do sleep 1; done
-python -m server.cli content shard add --warehouse dev-pooled --database loom_content_1 \
-  --writer localhost:8123 --apply
+python -m server.cli content shard add --warehouse dev-pooled \
+  --database "${LOOM_CH_DATABASE:-loom}_content_1" \
+  --writer "$LOOM_CH_HOST:${LOOM_CH_PORT:-8123}" --apply
 env $TIER LOOM_TEST_WRITER_LISTENERS=1 pytest tests/integration/test_content_tier_pg.py
 ```
 
@@ -454,10 +455,13 @@ env $TIER LOOM_TEST_WRITER_LISTENERS=1 pytest tests/integration/test_content_tie
   two active replicas (`batch_logs.check_replicated`) and refuses to start without them.
   Run it before the first server starts. It swaps the tables last, so a run stopped part
   way leaves the table as it was, and a run again finishes the move.
-- `loom content shard add` registers database `loom_content_1` of the same ClickHouse as a
-  pooled shard and makes its tables. Under the Postgres authority every `loom` command
-  refuses until a server's boot has recorded the authority, so it runs once a server
-  answers its health check. Run again, it changes nothing.
+- `loom content shard add` registers database `<LOOM_CH_DATABASE>_content_1` of the
+  server's ClickHouse as a pooled shard and makes its tables. The recipe takes that
+  ClickHouse from the exported `LOOM_CH_HOST` and `LOOM_CH_PORT`, which the test reads
+  too: a writer at another address puts the shard on whichever ClickHouse answers there.
+  Under the Postgres authority every `loom` command refuses until a server's boot has
+  recorded the authority, so it runs once a server answers its health check. Run again, it
+  changes nothing.
 - Each web process binds the first free port from `LOOM_CONTENT_WRITER_PORT` among
   `LOOM_CONTENT_WRITER_PORTS`, on every interface whatever `LOOM_BIND_HOST` says, so the
   secret is drawn at random for each run.
