@@ -377,7 +377,8 @@ class SpeakerRun:
         default=None, repr=False
     )
     # The documents on content shards a legal hold left at this run's `speaker.rewrite`
-    # (`_rewrite_shards`), which a restore's replay fails for once every step ran.
+    # (`_rewrite_shards`). A restore's replay runs no census, so it raises SpeakerShardsHeld
+    # for them after its last step.
     shards_held: int = 0
 
     @property
@@ -2251,9 +2252,9 @@ async def _rewrite_shards(run: SpeakerRun) -> int:
     row read page by page (`_shard_pages`), each document changed by `shard_plan`, the
     rewrite through the content writer and the versions ended with `erased` heads, which the
     masking pass takes with their rows. The documents written. A document an active legal
-    hold names is left, and the census counts it (`SHARD_HELD`); the run keeps how many
-    (`shards_held`), which a restore's replay, which runs no census, fails for once every
-    step ran (`replay_steps`)."""
+    hold names is left, and the census counts it (`SHARD_HELD`). The count is kept on the
+    run (`shards_held`): a restore's replay runs no census, so it raises SpeakerShardsHeld
+    after its last step (`replay_steps`)."""
     if not pg.enabled():
         return 0
     from server.knowledge.app import content_speaker  # Postgres mode only
