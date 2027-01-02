@@ -366,6 +366,11 @@ async def _focus_window(
                 and not st.result.path_prefix
                 and calls[0].path.endswith(".py")
             ):
+                from server.code.app.search.python_factory_handlers import place_factory_handlers
+
+                handlers = place_factory_handlers(st, calls, query, duplicates)
+                if handlers is not calls:
+                    return handlers
                 protocols = await place_python_protocols(
                     repo, org, ns, st, calls, query, duplicates
                 )

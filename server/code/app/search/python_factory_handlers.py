@@ -1,0 +1,398 @@
+"""Find the Python handlers registered for the literal keys in an example."""
+
+from __future__ import annotations
+
+import ast
+import re
+
+from server.code.app.search.factory_member import _wildcard
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.priors import (
+    _source_mention,
+    asks_for_implementation,
+    is_generated_file,
+)
+from server.code.app.search.python_bindings import binding_counts, writes_attribute
+from server.code.app.search.python_context_manager import _arguments, _owner_rebound
+from server.code.app.search.python_operations import _methods, _names_owner
+from server.code.app.search.ranked_python import plain_function, production_source, source_lines
+from server.code.app.search.receiver_methods import _consistent_outlines, _method, _unchanged
+from server.code.app.search.related_methods import _eligible, _place
+from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
+from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.py_member_reads import _binding_nodes
+from server.code.domain.units import CodeUnit
+
+
+def _example(query: str, page: list[CodeUnit]) -> ast.Call | None:
+    parts = query.split("`")
+    if len(parts) % 2 == 0 or any(not p.strip() or "#" in p for p in parts[1::2]):
+        return None
+    text = "\n".join(p.strip() for p in parts[1::2])
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    match [s for s in tree.body if not isinstance(s, ast.Expr)]:
+        case [
+            ast.Assign(
+                targets=[ast.Name(id=var)],
+                value=ast.Call(func=ast.Name(id=name), args=[ast.Dict() as data]) as call,
+            ) as setup
+        ]:
+            pass
+        case _:
+            return None
+    # Only follow a call on the assigned object, optionally wrapped in a named function.
+    uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == var]
+    bindings = binding_counts(ast.walk(tree))
+    if (
+        len(uses) != 2
+        or bindings[var] != 1
+        or bindings[name]
+        or any(k.arg is None for k in call.keywords)
+        or len({k.arg for k in call.keywords}) != len(call.keywords)
+        or any(
+            isinstance(n, (ast.NamedExpr, ast.comprehension, ast.Lambda)) for n in ast.walk(tree)
+        )
+        or any(
+            not isinstance(n, (ast.Dict, ast.List, ast.Tuple, ast.Constant, ast.Load))
+            for n in ast.walk(data)
+        )
+    ):
+        return None
+    after = tree.body[tree.body.index(setup) + 1 :]
+    calls = [n for stmt in after for n in ast.walk(stmt) if isinstance(n, ast.Call)]
+    root = bare_name(page[0].symbol)
+    module = module_scope(page[0].path).removeprefix("src.")
+    match calls:
+        case [ast.Call(func=ast.Attribute(value=ast.Name(id=obj), attr=method))] if (
+            obj == var and method == root and page[0].symbol.count("::") == 2
+        ):
+            return call
+        case [
+            ast.Call(func=outer, args=[ast.Call() as inner], keywords=[]),
+            ast.Call(func=ast.Attribute(value=ast.Name(id=obj), attr=method)) as action,
+        ] if (
+            obj == var
+            and inner is action
+            and ast.get_source_segment(text, outer) in {root, f"{module}.{root}"}
+            and any(
+                u.kind == "function"
+                and u.symbol.count("::") == 2
+                and bare_name(u.symbol) == method
+                and production_source(u, methods=True)
+                for u in page
+            )
+        ):
+            return call
+    return None
+
+
+def _items(mapping: ast.Dict) -> dict[str, ast.expr]:
+    items = {
+        k.value: v
+        for k, v in zip(mapping.keys, mapping.values, strict=True)
+        if isinstance(k, ast.Constant) and isinstance(k.value, str)
+    }
+    return items if len(items) == len(mapping.keys) else {}
+
+
+def _targets(data: ast.expr, table: ast.Dict) -> list[tuple[str, str]]:
+    # A dictionary under an unrelated option can contain keys that look like operations.
+    handlers = _items(table)
+    found: list[tuple[str, str]] = []
+    pending = [data]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, (ast.List, ast.Tuple)):
+            pending.extend(reversed(value.elts))
+        elif isinstance(value, ast.Dict):
+            items = _items(value)
+            if not items and value.keys:
+                return []
+            for key, child in items.items():
+                if key not in handlers:
+                    continue
+                match handlers[key]:
+                    case ast.Attribute(value=ast.Name(id=module), attr=fn):
+                        found.append((module, fn))
+                        pending.append(child)
+                    case _:
+                        return []
+    return list(dict.fromkeys(found))
+
+
+def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict] | None:
+    package = units[0].path.removeprefix("src/").partition("/")[0]
+    assignment = re.compile(rf"(?m)^{re.escape(name)}\s*(?:[:=]|[|+]=)")
+    candidates = []
+    for u in units:
+        if not u.path.endswith(".py") or not u.path.removeprefix("src/").startswith(package + "/"):
+            continue
+        if bare_name(unnumbered(u.symbol)) == name and production_source(u):
+            return None
+        if u.symbol or name not in u.body or not _source_mention(u.path):
+            continue
+        if len(u.body) > MAX_BODY_CHARS or assignment.search(u.body):
+            candidates.append(u)
+    if len(candidates) != 1:
+        return None
+    unit = candidates[0]
+    if is_generated_file(unit.path) or not source_lines(unit):
+        return None
+    try:
+        body = ast.parse(unit.body).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    match body:
+        case [
+            ast.Assign(
+                targets=[ast.Name(id=target)], value=ast.Call(func=ast.Name(), keywords=options)
+            )
+        ] if target == name:
+            tables = [kw.value for kw in options if isinstance(kw.value, ast.Dict)]
+            if (
+                len(tables) == 1
+                and all(kw.arg for kw in options)
+                and len({kw.arg for kw in options}) == len(options)
+            ):
+                return unit, tables[0]
+    return None
+
+
+def _statements(
+    units: list[CodeUnit], path: str, names: set[str], skip: CodeUnit | None = None
+) -> list[tuple[CodeUnit, ast.Module]] | None:
+    """Bound the work even if every snippet mentions a candidate binding."""
+    remaining = 4 * MAX_BODY_CHARS
+    pieces = []
+    for u in units:
+        if u.path != path or u.symbol or u is skip:
+            continue
+        if not ("*" in u.body and "import" in u.body) and not any(name in u.body for name in names):
+            continue
+        remaining -= len(u.body)
+        if remaining < 0 or _wildcard(u) or not source_lines(u):
+            return None
+        try:
+            pieces.append((u, ast.parse(u.body)))
+        except (SyntaxError, ValueError, RecursionError):
+            return None
+    return pieces
+
+
+def _imported(
+    units: list[CodeUnit], registration: CodeUnit, registry: str, alias: str, names: set[str]
+) -> str:
+    """Require a single earlier import from the package containing the registration."""
+    package = module_scope(registration.path).rpartition(".")[0]
+    imported = ""
+    pieces = _statements(units, registration.path, {registry, alias}, registration)
+    if not pieces:
+        return ""
+    for u, tree in pieces:
+        counts = binding_counts(ast.walk(tree))
+        if counts[registry] or writes_attribute(ast.walk(tree), names):
+            return ""
+        if not counts[alias]:
+            continue
+        if counts[alias] != 1 or imported or u.end_line >= registration.start_line:
+            return ""
+        for stmt in tree.body:
+            if not isinstance(stmt, ast.ImportFrom):
+                continue
+            source = "." * stmt.level + (stmt.module or "")
+            if source not in {package, package.removeprefix("src."), "."}:
+                continue
+            for item in stmt.names:
+                if (item.asname or item.name) == alias:
+                    imported = item.name
+        if not imported:
+            return ""
+    return f"{package}.{imported}" if imported else ""
+
+
+def _callback(
+    rows: list[CodeUnit],
+    hidden: list[CodeUnit],
+    query: str,
+    local: str,
+    call: ast.Call,
+) -> int | None:
+    if not isinstance(call.func, ast.Attribute):
+        return None
+    owners = re.findall(rf"\b(\w+)`? (?:called|named) `?{re.escape(local)}\b", query)
+    if len(owners) != 1:
+        return None
+    owner = owners[0]
+    for outline in rows[:_FIRST_PAGE]:
+        if outline.kind != "class_skeleton" or bare_name(outline.symbol) != owner:
+            continue
+        module = outline.symbol.partition("::")[0]
+        trial = [outline, *(u for u in rows if u is not outline)]
+        methods = _methods(trial, outline.symbol)
+        index = methods.get(call.func.attr)
+        if (
+            index is None
+            or index >= _POOL_KEEP
+            or not production_source(outline)
+            or is_generated_file(outline.path)
+            or _owner_rebound(query, module, owner)
+            or not _names_owner(trial, hidden, module, owner, query)
+            or not isinstance(fn := _method(trial[index]), ast.FunctionDef)
+            or _arguments(fn, call, bound=True) is None
+        ):
+            return None
+        checked = [index]
+        if (init := methods.get("__init__")) is not None:
+            checked.append(init)
+            # An indexed constructor can carry an adjacent field's trailing comment.
+            source = "".join(source_lines(trial[init]))
+            prefix = trial[init].body.removesuffix(source)
+            if (
+                source
+                and prefix
+                and all(line.lstrip().startswith("#") for line in prefix.splitlines())
+            ):
+                trial[init] = trial[init].model_copy(update={"body": source})
+        if _consistent_outlines(trial, hidden, {outline.symbol}, checked) and _unchanged(
+            trial, {n: [i] for n, i in methods.items()}, [fn], hidden
+        ):
+            return next(i for i, u in enumerate(rows) if u.unit_id == trial[index].unit_id)
+    return None
+
+
+def _functions(rows: list[CodeUnit], hidden: list[CodeUnit], module: str) -> dict[str, int]:
+    """Index unique top-level definitions, checking hidden hits for competing bindings."""
+    units = rows + hidden
+    path = module.replace(".", "/") + ".py"
+    functions: dict[str, list[int]] = {}
+    for i, hit in enumerate(units):
+        parent, _, name = unnumbered(hit.symbol).rpartition("::")
+        if parent == module:
+            functions.setdefault(name, []).append(i)
+    pieces = _statements(units, path, set(functions))
+    if pieces is None:
+        return {}
+    rebound = binding_counts(n for _, tree in pieces for n in _binding_nodes(tree))
+    return {
+        name: indices[0]
+        for name, indices in functions.items()
+        if len(indices) == 1
+        and indices[0] < min(len(rows), _POOL_KEEP)
+        and not rebound[name]
+        and rows[indices[0]].symbol == f"{module}::{name}"
+        and rows[indices[0]].path == path
+        and production_source(rows[indices[0]])
+        and not is_generated_file(path)
+    }
+
+
+def _select(
+    rows: list[CodeUnit], hidden: list[CodeUnit], query: str, setup: ast.Call
+) -> tuple[int, ...]:
+    units = rows + hidden
+    if not isinstance(setup.func, ast.Name) or not (
+        registration := _registration(units, setup.func.id)
+    ):
+        return ()
+    unit, table = registration
+    targets = _targets(setup.args[0], table)
+    aliases = {alias for alias, _ in targets}
+    names = {name for _, name in targets}
+    if len(aliases) != 1 or len(names) >= _FIRST_PAGE:
+        return ()
+    if _owner_rebound(query, module_scope(unit.path), setup.func.id) or not (
+        module := _imported(units, unit, setup.func.id, aliases.pop(), names)
+    ):
+        return ()
+    functions = _functions(rows, hidden, module)
+    attempts = 0
+    handlers = []
+    helpers = []
+    options = {k.arg: k.value.id for k in setup.keywords if isinstance(k.value, ast.Name)}
+    for _, name in targets:
+        index = functions.get(name)
+        if index is None or not (fn := plain_function(rows[index], hidden)):
+            return ()
+        handlers.append(index)
+        bound = binding_counts(ast.walk(fn))
+        for node in _binding_nodes(ast.Module(body=fn.body, type_ignores=[])):
+            if attempts >= _FIRST_PAGE:
+                break
+            if not isinstance(node, ast.Call):
+                continue
+            match node.func:
+                case ast.Name(id=helper) if helper.startswith("_") and not bound[helper]:
+                    if (candidate := functions.get(helper)) is None:
+                        continue
+                    attempts += 1
+                    callee = plain_function(rows[candidate], hidden)
+                    if callee and _arguments(callee, node, bound=False) is not None:
+                        helpers.append(candidate)
+                case ast.Attribute(
+                    value=ast.Attribute(value=ast.Name(id=obj), attr=option), attr=method
+                ) if option in options:
+                    attempts += 1
+                    args = fn.args.posonlyargs + fn.args.args
+                    if (
+                        args
+                        and obj == args[0].arg
+                        and bound[obj] == 1
+                        and not writes_attribute(ast.walk(fn), {option, method})
+                    ):
+                        callback = _callback(rows, hidden, query, options[option], node)
+                        if callback is not None:
+                            helpers.append(callback)
+    return tuple(dict.fromkeys(handlers + helpers))
+
+
+def place_factory_handlers(
+    st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
+) -> list[CodeUnit]:
+    """Keep the named operation and its registered handlers together."""
+    if not ranked or not ranked[0].path.endswith(".py") or "{" not in query or "=" not in query:
+        return ranked
+    from server.code.app.search.function_question import asks_for_behavior_source, group_subject
+
+    budget = st.result.budget
+    page = ranked[:_FIRST_PAGE]
+    if (
+        len(query) > 2048
+        or not query.endswith("?")
+        or "`" not in query
+        or len(ranked) + len(hidden) > 3 * _POOL
+        or any(u.namespace for u in hidden)
+        or not st.definition_rows
+        or any(r.get("ambiguous_scope") for r in st.definition_rows)
+        or st.imported_id
+        or st.supporting_ids
+        or st.result.path_prefix
+        or (budget is not None and not budget.left_ms())
+        or ranked[0].kind != "function"
+        or not production_source(ranked[0], methods=True)
+        or not _eligible(st, ranked, query, fixed=_FIRST_PAGE)
+        or not asks_for_implementation(query)
+        or not asks_for_behavior_source(query)
+        or not (setup := _example(query, page))
+        or not (selected := _select(ranked, hidden, query, setup))
+        or (budget is not None and not budget.left_ms())
+    ):
+        return ranked
+    # Preserve the direct calls, including a resolved class ahead of its callback.
+    ids = {str(row["chunk_id"]) for row in st.definition_rows}
+    words = set(re.findall(r"\b\w+\b", query))
+    direct = tuple(
+        i
+        for i, u in enumerate(page)
+        if i == 0 or u.unit_id in ids or bare_name(unnumbered(u.symbol)) in words
+    )
+    group = tuple(dict.fromkeys((*direct, *selected)))
+    if not group_subject(query, page, tuple(ranked[i].unit_id for i in group)):
+        return ranked
+    placed = _place(st, ranked, query, hidden, selected, priority=group, reserved=direct)
+    if placed is not ranked:
+        st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
+    return placed

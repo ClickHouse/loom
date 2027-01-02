@@ -1,0 +1,246 @@
+"""Resolve a literal input against the handlers passed to a Python factory."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.python_factory_handlers import place_factory_handlers
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _SearchState
+from server.code.domain.deadline import Budget
+from server.code.domain.units import CodeUnit
+from tests.unit.test_code_related_methods import _order, _state
+
+_QUERY = (
+    "In Python cart, I use `job = Plan({'bundle': [{'round': 3}, {'round': 8}]})`. "
+    "I call `cart.summary.finish_order(job.apply_rules([]))`. What result does it return?"
+)
+_CALLBACK = (
+    "I use a `Meter` called `meter`. I use `job = Plan({'bundle': {'round': 2}}, meter=meter)`. "
+    "When I call `job.apply_rules([])`, what values does it return?"
+)
+_REGISTRATION = "Plan = build(handlers={'bundle': ops.bundle, 'round': ops.round_off})"
+
+
+def _unit(module: str, name: str, body: str, line: int, kind: str = "function") -> CodeUnit:
+    return CodeUnit(
+        unit_id=name or f"{module}:{line}",
+        path=f"cart/{module}.py",
+        symbol=f"cart.{module}::{name}" if name else "",
+        start_line=line,
+        end_line=line + len(body.splitlines()) - 1,
+        kind=kind,
+        body=body + "\n",
+        via="vector",
+    )
+
+
+def _case(*, callback: bool = False) -> tuple[_SearchState, list[CodeUnit]]:
+    action = _unit("api", "Job::apply_rules", "    def apply_rules(self, data): ...", 10)
+    bundle = _unit("ops", "bundle", "def bundle(job, parts): return _fold(parts)", 6)
+    rows = [
+        _unit("summary", "finish_order", "def finish_order(results): return list(results)", 1),
+        bundle,
+        action,
+        _unit("plans", "build", "def build(handlers): return Runner(handlers)", 5),
+        _unit("plans", "guess", "def guess(): return None", 8),
+        _unit("ops", "round_off", "def round_off(job, value): return int(value)", 9),
+        _unit("plans", "", _REGISTRATION, 11, "other"),
+        _unit("ops", "_fold", "def _fold(parts): return sum(parts)", 3),
+        _unit("plans", "", "from cart import ops", 1, "other"),
+    ]
+    if callback:
+        bundle.body = "def bundle(job, parts): return job.process(parts)\n"
+        rows[5].body = "def round_off(job, value): return job.meter.add_fee(value)\n"
+        rows[0] = action
+        rows[1] = _unit(
+            "fees",
+            "Meter",
+            "class Meter:\n    def add_fee(self, n):\n    # … body elided …",
+            1,
+            "class_skeleton",
+        )
+        rows[2] = _unit("fees", "record", "def record(): pass", 12)
+        rows[7] = _unit("fees", "Meter::add_fee", "    def add_fee(self, n): return n + 1", 2)
+        rows.append(bundle)
+    for i, row in enumerate(rows, 1):
+        row.score = 1 / i
+        row.vector_rank = i
+        if i <= 3 or row is bundle or row.unit_id == "plans:11":
+            row.via = "both"
+    state = _state()
+    state.definition_rows = [
+        {
+            "chunk_id": row.unit_id,
+            "symbol_ids": [row.symbol],
+            "kind": row.kind,
+            "scope": row.symbol,
+            "path": row.path,
+        }
+        for row in rows[int(callback) : 2]
+    ]
+    state.work["named_definitions"] = len(state.definition_rows)
+    return state, rows
+
+
+@pytest.mark.parametrize("callback", [True, False])
+async def test_resolved_calls_stay_ahead_of_registered_handlers_and_their_helpers(
+    callback: bool,
+) -> None:
+    state, rows = _case(callback=callback)
+    saved = [u.model_copy() for u in rows]
+    query = _CALLBACK if callback else _QUERY
+    expected = (
+        ["Job::apply_rules", "Meter", "bundle", "round_off", "Meter::add_fee"]
+        if callback
+        else ["finish_order", "bundle", "Job::apply_rules", "round_off", "_fold"]
+    )
+    order = await _order(state, rows, query)
+    assert [u.unit_id for u in order[:5]] == expected
+    assert rows == saved
+    assert [u.score for u in order] == [u.score for u in rows]
+    assert state.result.pool == order
+    assert state.body_group == tuple(expected)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        state,
+        order,
+        top_k=5,
+        token_budget=2400,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert [u.unit_id for u in state.result.units if u.body and not u.elided] == expected
+    small, short_rows = _case(callback=callback)
+    assert await _order(small, short_rows, query, k=2) == order
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("cart.summary", "other.summary"),
+        _QUERY.replace("cart.summary.finish_order(job.apply_rules([]))", "job.apply_rules([])"),
+        _QUERY.replace("job.apply_rules", "another.apply_rules"),
+        _QUERY.replace("I call", "I set `job = Other()`. I call"),
+        _QUERY.replace("3}", "3, **options}"),
+        _QUERY.replace("3}", "3, 'round': 2}"),
+        _QUERY.replace("3}", "limit}"),
+        _QUERY.replace("'bundle'", "'metadata'"),
+        _QUERY.replace("What result does it return?", "Which tests call it?"),
+        _QUERY.replace("What result does it return?", "Where is the function defined?"),
+        _QUERY.replace("What result does it return?", "What does `guess()` return?"),
+    ],
+)
+def test_the_question_must_apply_the_literal_input_to_the_named_call(query: str) -> None:
+    state, rows = _case()
+    assert place_factory_handlers(state, rows, query, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _unit("plans", "", _REGISTRATION, 13, "other"),
+        _unit("plans", "", "ops = other", 2, "other"),
+        _unit("plans", "", "from other import Plan", 13, "other"),
+        _unit("plans", "", "from other import *", 2, "other"),
+        _unit("plans", "", "ops.round_off = replacement", 2, "other"),
+        _unit("ops", "", "round_off = replacement", 20, "other"),
+        _unit("ops", "round_off#2", "def round_off(job, x): return 0", 20),
+        _unit("other", "Plan", "class Plan: pass", 1, "class_skeleton"),
+    ],
+)
+def test_conflicting_definitions_including_hidden_hits_block_placement(other: CodeUnit) -> None:
+    state, rows = _case()
+    assert place_factory_handlers(state, rows, _QUERY, [other]) is rows
+    assert not state.body_group
+    rows.append(other)
+    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize(
+    ("index", "source"),
+    [
+        (8, "from other import ops"),
+        (8, "if ok: from cart import ops"),
+        (8, "from cart import ops as old"),
+        (6, _REGISTRATION.replace("ops.round_off", "lookup()")),
+        (6, _REGISTRATION.replace("ops.round_off", "ops.round_off, **other")),
+        (6, _REGISTRATION.replace("ops.round_off", "ops.round_off, 'round': ops.bundle")),
+        (6, _REGISTRATION.replace("ops.round_off", "ops.missing")),
+        (6, _REGISTRATION.replace("Plan =", "Other =")),
+        (6, _REGISTRATION[:-1]),
+        (5, "def another(job, value): return value"),
+    ],
+)
+def test_a_plain_import_and_one_complete_handler_map_are_required(index: int, source: str) -> None:
+    state, rows = _case()
+    rows[index].body = source + "\n"
+    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+
+
+def test_package_aliases_and_relative_imports_bind_the_same_handlers() -> None:
+    state, rows = _case()
+    rows[6].body = _REGISTRATION.replace("ops.", "actions.") + "\n"
+    rows[8].body = "from . import ops as actions\n"
+    for row in rows:
+        row.path = "src/" + row.path
+        if row.symbol:
+            row.symbol = "src." + row.symbol
+    order = place_factory_handlers(state, rows, _QUERY, [])
+    assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
+
+
+def test_only_a_direct_call_on_the_supplied_option_adds_a_method() -> None:
+    state, rows = _case(callback=True)
+    rows[5].body = "def round_off(job, value): job.meter = other; return job.meter.add_fee(value)\n"
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert "Meter::add_fee" not in state.body_group
+
+
+def test_a_closure_or_shadowed_binding_is_not_a_direct_helper() -> None:
+    state, rows = _case()
+    rows[1].body = "def bundle(job, parts): return lambda: _fold(parts)\n"
+    order = place_factory_handlers(state, rows, _QUERY, [])
+    assert order[3].unit_id == "round_off"
+    assert "_fold" not in state.body_group
+
+
+def test_a_short_deadline_or_partial_search_keeps_the_order() -> None:
+    state, rows = _case()
+    state.result.budget = Budget(ms=0)
+    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    state.result.budget = None
+    state.result.legs_timed_out = ["vector"]
+    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    state.result.legs_timed_out = []
+    rows[5].namespace = "another"
+    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("replaces", [False, True])
+def test_a_comment_above_the_initializer_keeps_its_method_writes_visible(replaces: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[1].body = (
+        "class Meter:\n    def __init__(self):\n    # … body elided …\n"
+        "    def add_fee(self, n):\n    # … body elided …\n"
+    )
+    rows[1].end_line = 5
+    rows[7].start_line = rows[7].end_line = 5
+    write = "self.add_fee = other" if replaces else "self.total = 0"
+    init = _unit("fees", "Meter::__init__", f"    def __init__(self): {write}", 2)
+    init.body = "# extra field\n" + init.body
+    rows.append(init)
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is not replaces
+    assert init.body.startswith("# extra field")
