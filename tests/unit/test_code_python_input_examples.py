@@ -917,3 +917,42 @@ def setup_module():
     result = await _two_results(rows, st)
     assert "test_choice_order" not in [u.unit_id for u in result[:2]]
     assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("operation", "target"),
+    [
+        ("patch('tools.read', replacement).start()", "read"),
+        ("with patch('tools.read', return_value={'a': 'red'}): yield", "read"),
+        ("patch.object(tools, 'read', replacement).start()", "read"),
+        ("monkeypatch.setattr(tools, 'read', replacement)", "read"),
+        ("monkeypatch.setattr('tools.read', replacement)", "read"),
+        ("monkeypatch.setattr('tools.decode', 'new')", "decode"),
+        ("monkeypatch.setattr('tools.other', replacement)", "other"),
+    ],
+)
+async def test_an_autouse_fixture_can_replace_the_forwarded_call(
+    operation: str, target: str
+) -> None:
+    rows, st = _rows()
+    source = f"""import tools
+import pytest
+from unittest.mock import patch
+
+def replacement(*args):
+    return {{'a': 'red'}}
+
+@pytest.fixture(autouse=True)
+def substitute(monkeypatch):
+    {operation}
+
+{_EXAMPLE}"""
+    _extracted_module(rows, rows[-1], source)
+    assert any("@pytest.fixture" in u.body and operation in u.body for u in rows)
+    result = await _two_results(rows, st)
+    if target == "decode":
+        assert not st.body_group
+    else:
+        assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+        assert st.body_group == ("decode", "test_choice_order")
+    assert st.supporting_ids == (("Reader::expand",) if target == "other" else ())

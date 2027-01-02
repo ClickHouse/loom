@@ -143,13 +143,21 @@ class _TestScope(NamedTuple):
     def changes(self, targets: set[str]) -> bool:
         # Imports, fixtures and setup hooks can be ranked in any order.
         # Check all of them against the same candidate before promoting it.
-        if self.bindings & targets or writes_attribute(self.nodes, targets):
+        if self.bindings & targets:
             return True
-        # Explicit setters were checked above. Keep rejecting setters passed
+        # Explicit setters name their target. Keep rejecting setters passed
         # around as values.
         setters: set[ast.AST] = set()
         for node in self.nodes:
             match node:
+                case ast.Call(
+                    func=ast.Attribute(attr="setattr" | "delattr"),
+                    args=[ast.Constant(value=str(path)), *_],
+                ) if "." in path and len(node.args) <= 2:
+                    # With a dotted target the second argument is the replacement.
+                    if path.rpartition(".")[2] in targets:
+                        return True
+                    setters.update((node, node.func))
                 case ast.Call(
                     func=ast.Name(id="setattr" | "delattr")
                     | ast.Attribute(attr="setattr" | "delattr"),
@@ -178,7 +186,8 @@ class _TestScope(NamedTuple):
                     fn in self.patches and method not in {"object", "multiple"}
                 ):
                     return True
-        return any(node not in setters and namespace_access(node) for node in self.nodes)
+        remaining = [node for node in self.nodes if node not in setters]
+        return writes_attribute(remaining, targets) or any(map(namespace_access, remaining))
 
 
 def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestScope | None:
@@ -261,7 +270,7 @@ def _inherited(cls: ast.ClassDef, package: str) -> set[tuple[str, str]]:
     return set()
 
 
-def _forwarded_component(public: ast.FunctionDef, rows: list[CodeUnit]) -> str:
+def _forwarded_call(public: ast.FunctionDef, rows: list[CodeUnit]) -> tuple[str, str] | None:
     """Require the wrapper to pass its input and one component to the same call."""
     args = public.args
     params = [*args.posonlyargs, *args.args]
@@ -275,7 +284,7 @@ def _forwarded_component(public: ast.FunctionDef, rows: list[CodeUnit]) -> str:
         or not call.args
         or any(k.arg is None for k in call.keywords)
     ):
-        return ""
+        return None
     match [*call.args, *(k.value for k in call.keywords)]:
         case [ast.Name(id=source), ast.Name(id=component)] if source == params[0].arg:
             bound = binding_counts(ast.walk(public))
@@ -291,12 +300,12 @@ def _forwarded_component(public: ast.FunctionDef, rows: list[CodeUnit]) -> str:
                         if any(
                             "__defaults__" in u.body or "__kwdefaults__" in u.body for u in rows
                         ):
-                            return ""
+                            return None
                         component = value.id
                         break
             if not bound[component] and not bound[call.func.id]:
-                return component
-    return ""
+                return call.func.id, component
+    return None
 
 
 def _tested_methods(parts: list[CodeUnit], package: str, component: str) -> set[tuple[str, str]]:
@@ -424,8 +433,9 @@ def _companion(
     topic = stem.removeprefix("test_")
     if topic == stem or not topic or not bare_name(test.symbol).startswith(stem + "_"):
         return ()
-    if not (component := _forwarded_component(public, rows)):
+    if not (forwarded := _forwarded_call(public, rows)):
         return ()
+    delegate, component = forwarded
     methods = _tested_methods(parts, package, component)
     outlines = {u.symbol: u for u in ranked[:_FIRST_PAGE] if u.kind == "class_skeleton"}
     matches: list[int] = []
@@ -443,7 +453,7 @@ def _companion(
             or not _checks_topic(fn, topic)
         ):
             continue
-        if scope.changes({cls, name, component}) or not _owner_available(
+        if scope.changes({cls, name, component, delegate}) or not _owner_available(
             rows, outline, name, component
         ):
             return ()
