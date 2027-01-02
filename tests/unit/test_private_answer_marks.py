@@ -70,6 +70,11 @@ _PLAIN_PRIVATE: dict[tuple[str, str], tuple[int, str]] = {
     ),
     ("server/memory/app/read_receipts.py", "keep_part"): (1, "files receipts, as above"),
     ("server/memory/app/read_receipts.py", "flush_deferred"): (1, "files receipts, as above"),
+    ("server/memory/app/search/overlay.py", "_overlaid"): (
+        1,
+        "pg_memory.gap filters deliveries by the resolved user and session. The caller "
+        "resolves the label scope before the block and checks publication after it.",
+    ),
 }
 
 
