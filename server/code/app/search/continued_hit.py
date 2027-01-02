@@ -121,7 +121,13 @@ def _write(node: Any) -> bool:
                 return False
             node = parent
             continue
-        if parent.type != "parenthesized_expression" and not parent.type.endswith("_pattern"):
+        if parent.type not in {
+            "parenthesized_expression",
+            "as_expression",
+            "non_null_expression",
+            "type_assertion",
+            "satisfies_expression",
+        } and not parent.type.endswith("_pattern"):
             return bool(parent.type == "update_expression")
         node = parent
     return True

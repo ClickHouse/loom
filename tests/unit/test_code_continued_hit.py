@@ -279,6 +279,27 @@ async def test_do_not_trade_source_without_an_exact_continuation_and_option(reas
     assert await _reply(st, page, cap, query, bodies) == budget_units(page, cap, bodies=bodies)[0]
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        "(options as Config).mode = 'all';",
+        "options!.mode = 'all';",
+        "delete (options as any)['mode'];",
+        "(<Config>options).mode = 'all';",
+        "(options satisfies Config).mode = 'all';",
+    ],
+)
+async def test_typescript_assertions_cannot_hide_a_write(write: str) -> None:
+    st, page, whole = _page()
+    first, helper = page
+    tail = st.repeated_units[0]
+    first.path = tail.path = whole.path = "lib/merge.ts"
+    assert (await _reply(st, page, _cap(whole, helper)))[0] == whole
+    tail.body = tail.body.replace("copy(input);", write, 1)
+    whole.body = first.body + tail.body.removeprefix(_MARKER)
+    assert await _reply(st, page, _cap(whole, helper)) == page
+
+
 async def test_a_direct_call_can_use_spare_budget_without_an_option() -> None:
     st, page, whole = _page()
     query = "What does combine(rows) return?"
