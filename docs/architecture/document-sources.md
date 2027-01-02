@@ -4535,14 +4535,14 @@ false; ordinary delegation drops it. See the
 
 A multi-entry MCP batch refuses every response-bearing marked entry with the same
 instruction to send it individually, including denied and empty entries. Notifications
-remain silent. A source worker's calls of a turn are refused there before they run, with
-the same instruction (`Operation.retains_no_payload`, `Operation.sent_alone`): any of them
-may be marked once it proves a per-item source's turn, and a write that had landed would
-be written again by the call sent alone. It discards each marked entry's complete frame before buffering it or
-awaiting another entry. Single calls and one-entry arrays
-retain checked reads. Each entry gets fresh local state before routing or screening;
-the enclosing HTTP request keeps a monotonic mark through later ordinary entries,
-streaming and cleanup. Middleware task boundaries do not clear that owner.
+remain silent. It discards each marked entry's complete frame before buffering it or
+awaiting another entry. A source worker's calls of a turn are refused there before they
+run, with the same instruction (`Operation.retains_no_payload`, `Operation.sent_alone`):
+any of them may be marked once it proves a per-item source's turn, and a write that had
+landed would be written again by the call sent alone. Single calls and one-entry arrays
+retain checked reads. Each entry gets fresh local state before routing or screening; the
+enclosing HTTP request keeps a monotonic mark through later ordinary entries, streaming
+and cleanup. Middleware task boundaries do not clear that owner.
 
 A mirrored source's documents are never kept past it: `remove` retires every one it owns,
 or removes them for good with `delete_documents`, and so do a disconnect, a SCIM deactivation, the owner

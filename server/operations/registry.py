@@ -290,7 +290,7 @@ def retains_no_payload(name: str) -> bool:
     return op is not None and op.retains_no_payload
 
 
-def sent_alone(name: str) -> bool:
+def refused_in_batch(name: str) -> bool:
     """Whether MCP refuses the op a caller names inside a multi-entry batch before it
     runs: it retains no payload (`Operation.retains_no_payload`) or is sent alone
     (`Operation.sent_alone`); False for a name no op has."""
@@ -310,6 +310,6 @@ __all__ = [
     "OPERATIONS_BY_NAME",
     "criticality",
     "index_by_name",
+    "refused_in_batch",
     "retains_no_payload",
-    "sent_alone",
 ]

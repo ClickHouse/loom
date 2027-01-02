@@ -1084,6 +1084,7 @@ def test_a_claim_in_an_mcp_batch_is_refused_before_it_takes_a_lease(
     assert world.leases and upstream_budgets.holds(key)
 
 
+@pytest.mark.parametrize("loom_op", [False, True], ids=["tool", "loom_op"])
 @pytest.mark.parametrize("call", ["commit", "renew", "stored"])
 def test_a_turn_s_call_in_an_mcp_batch_is_refused_before_it_runs(
     world: ops._World,
@@ -1092,12 +1093,14 @@ def test_a_turn_s_call_in_an_mcp_batch_is_refused_before_it_runs(
     claims: Any,
     monkeypatch: pytest.MonkeyPatch,
     call: str,
+    loom_op: bool,
 ) -> None:
     """A `commit`, `renew` or `stored` of a per-item source's turn is marked once it proves
     the turn, and an MCP batch of more than one entry never sends a marked entry's result:
-    each is refused there before it runs (`Operation.sent_alone`), so nothing of it lands
-    and the call sent again alone writes once. Fails when the call reaches the turn in the
-    batch, or is answered to be sent alone after it ran; sent alone, it runs, marked."""
+    each is refused there before it runs (`Operation.sent_alone`), called by its own tool
+    or through `loom_op`, so nothing of it lands and the call sent again alone writes once.
+    Fails when the call reaches the turn in the batch, or is answered to be sent alone
+    after it ran; sent alone, it runs, marked, and succeeds."""
     from unittest.mock import AsyncMock
 
     from server.knowledge.api import ops_source_worker
@@ -1139,12 +1142,13 @@ def test_a_turn_s_call_in_an_mcp_batch_is_refused_before_it_runs(
         return await prove(*a, **k)
 
     monkeypatch.setattr(turns, "current", proving)
-    answered = wired.frames(op, {**body, **extra}, batch=True)
+    answered = wired.frames(op, {**body, **extra}, batch=True, loom_op=loom_op)
     assert answered.status_code == 200, answered.text
     entry, ping = answered.json()
     assert entry["error"]["message"] == mcp._SEND_ALONE and "result" not in entry
     assert ping["result"] == {}
     assert proved == written == []
-    alone = wired.frames(op, {**body, **extra}, batch=False)
+    alone = wired.frames(op, {**body, **extra}, batch=False, loom_op=loom_op)
     assert alone.status_code == 200 and "error" not in alone.json(), alone.text
+    assert not alone.json()["result"].get("isError"), alone.text
     assert (proved, written) == ([call], [op.name])
