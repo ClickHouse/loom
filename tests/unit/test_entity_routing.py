@@ -24,6 +24,13 @@ def test_help_finds_entity_history_for_the_words_of_identity(query: str) -> None
     assert "a namespace admin changes identity in the dashboard" in rows[0]["purpose"]
 
 
+def test_alias_help_keeps_email_actions_reachable() -> None:
+    assert mcp_op.catalog("Alias", limit=1)["ops"][0]["op"] == "entity.history"
+    for action in ("add", "remove"):
+        query = f"{action} email alias"
+        assert mcp_op.catalog(query, limit=1)["ops"][0]["op"] == f"person.alias_{action}"
+
+
 def test_the_history_description_says_identity_is_per_namespace_and_who_decides() -> None:
     text = TOOL_DESCRIPTIONS["entity.history"]
     assert "per namespace" in text and "`identity` block" in text
