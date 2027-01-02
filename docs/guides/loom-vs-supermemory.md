@@ -7,7 +7,7 @@ seo:
 
 # ClickHouse Loom vs Supermemory
 
-_Updated December 14, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 Supermemory is a memory and context engine with a hosted API, coding-agent plugins, an MCP server and a local install. ClickHouse Loom is a memory and code-index server you run, where a lesson stays attached to the indexed code it describes. ClickHouse makes ClickHouse Loom.
 
@@ -23,7 +23,7 @@ Do not pick ClickHouse Loom when you want the memory API Supermemory's README de
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "dateModified": "2026-12-14",
+  "dateModified": "2027-01-01",
   "mainEntity": [
     {
       "@type": "Question",

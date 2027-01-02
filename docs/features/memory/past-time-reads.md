@@ -672,12 +672,27 @@ The search reads the version history of the addressed namespace and nothing else
    version. A key left out for a hidden version is still searched when the caller's newest
    version of it today under a name is one that name's history lacks or one the retention
    window removes: the guards count it in `pending` or `retention_window`, as a read of
-   that key answers and as a namespace without the hidden version counts it. For a caller
-   whose labels can leave a version out, the set judges that window at a horizon, the
-   second it is built plus a margin, the deadline of one leg but 30 s at least; where a
-   window is in force and the guards judge after that second, the search serves nothing
-   and answers 503 `BACKEND_UNAVAILABLE` with `reason: "search_outlived_horizon"`: send it
-   again.
+   that key answers and as a namespace without the hidden version counts it. So is a key a
+   delete ended since where the retention window removes every delete since, or, for a
+   caller whose labels read label columns, when the caller's newest version of it today
+   under a name is one the window removes or that name's history lacks. For a caller who
+   reads the shadow, a key held under both names is searched by the version a read of the
+   key at that time serves: a name whose newest version today the retention window removes
+   or whose history lacks it serves none, nor does a name whose version then is of a life
+   the window has passed, or states no start under `stated_dates_only`, so the key is
+   searched by the other name's version then, if that name held one. Under the Postgres
+   memory authority, where the shadow's newest version of the key today is another
+   person's kept version, a read of the key leaves the shadow out, but the search still
+   counts the caller's own versions there that are `high`, consolidated, anonymized or
+   deleted, so such a key can be left out though a read of it serves the namespace's
+   version. The set judges the window at a horizon, the second it is built plus a margin,
+   the deadline of one leg but 30 s at least. For a caller whose labels can leave a
+   version out, where a window is in force and the guards judge after that second, the
+   search serves nothing and answers 503 `BACKEND_UNAVAILABLE` with
+   `reason: "search_outlived_horizon"`: send it again. A caller with nothing to leave out
+   is not refused: a delete the window removes only after that second still leaves its key
+   out, so such a search may count a key fewer in `retention_window` than a read of that
+   key then.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -1341,7 +1356,7 @@ Every code above is a 422. Three more refusals are not about the request's field
 | --------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VALIDATION_FAILED`   | 422    | A read needs more rows, time or memory than the deployment allows one request ([limits](#limits)). The message says how to narrow it.                                                                                                                                                                                                                                                                                                                 |
 | `PROJECTION_BEHIND`   | 503    | Under the Postgres memory authority, ClickHouse does not yet hold every revision the namespace committed that the caller's label scope admits, and the wait at the barrier ran out. Retryable. A `memory.record.query` that waits there waits for every revision, one the scope does not admit included, and also answers it while a memory delivery of the namespace is parked, and a retry answers the same until an operator restores publication. |
-| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable. A search at a past time answers it with `search_outlived_horizon` when its guards judge its candidates after its set's horizon ([search and ask](#search-and-ask)).                                                                                         |
+| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable. A search at a past time by a caller whose labels can leave a version out answers it with `search_outlived_horizon` when a retention window is in force and its guards judge its candidates after its set's horizon ([search and ask](#search-and-ask)).     |
 
 `memory.bulk_get` with a time field reads each key under the identity the request names,
 without the fallback to the user's other sessions that today's read applies.

@@ -40237,7 +40237,93 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_entity_pairs_served_items.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1484. **`admin.users` reads an account's contact email, password flag and evidence of a
+1484. **What a coding session was served, the per-namespace figures no caller is known for
+      and an org's row of `fleet.cost` follow only rows the caller may read** (no migration,
+      no setting, no wire field; `session_memory.judged_counts`, `session_memory.servings`,
+      `session_memory.served_past_cap`, `session_receipt._receipt`,
+      `namespace_health._compute`, `history_policy._count_rows`, `admin_fleet_cost`). Where
+      the caller's label scope may hide a row of a namespace, or the shadow holds a row of a
+      label set the scope was not built with, N counts a receipt toward `memories_served`
+      (`session.list`, `code.agent_sessions`) and lists it in `session.receipt` only where
+      the caller is served every row of its key under the namespace's own name and its
+      derived shadow, after a wait for Postgres under its authority that withholds the
+      namespace when it fails; N-1 counts and lists every receipt, those of hidden rows and
+      of keys no row holds included. N's count of a page of sessions sends a second
+      statement, as private work, for the namespaces it judges, and in an org that may hold
+      a labelled row N checks each shadow's label sets once a request, in private
+      statements, one batch for each read that finds shadows not yet checked; for the count
+      of a page of sessions, a caller whose labels hide no row gets the same answer from
+      both builds, and the same statements where the org holds no labelled row. N's
+      `session.receipt` answers `no_such_session` to an administrator the session reached
+      only through receipts of memories hidden from it, where N-1 answers an empty receipt,
+      and answers a retryable 503 where a failed wait withheld the only servings it would
+      show. Where the reads half fails for an administrator the session reached only through
+      receipts, N answers that half's error, where N-1 answers a degraded receipt, whether
+      or not a label hides a row. For `session.receipt` past 512 namespaces served, the cut
+      and the 513th namespace differ for every caller: N marks the receipt `truncated` only
+      where the caller reads each of the 513 found and sees a receipt it is served in each,
+      sending a private count statement beside the halves, under their statement timeout,
+      unless it does not read all 513, its runs or calls are already cut, or it administers
+      all 513 and its scope hides no row there, and marking no cut, noted
+      `session: cut_unread`, where that count fails; N-1 marks it whenever a 513th namespace
+      holds a receipt and sends no statement; and N lists the servings of the 513th
+      namespace where the caller reads it, where N-1 leaves that namespace out. N counts the
+      health summary `context.pack` renders and the live-row count of a `breadth_within`
+      fraction over the rows every reader of the namespace reads, where N-1 counts every row
+      of the namespace's own name, a row under a lapsed removal entry too, so N's summary
+      can count fewer rows and N's fraction can be larger. N stores the summary under
+      `namespace_health/2`, and not at all when a read of the removals failed, and N-1 under
+      `namespace_health/1`, so neither serves the other's, and each replica serves packs
+      from its own. N's `fleet.cost` grouped by org leaves out the restricted namespaces the
+      caller may not read and answers 503 where a restricted set cannot be read; N-1 counts
+      every namespace and asks for no restricted set. A call is answered by the build of the
+      replica it reaches, so each holds for every call once every replica runs N. N-1's
+      stored summaries expire by their TTL, and a rollback needs no step.
+      `tests/unit/test_session_served_labels_local_ch.py`,
+      `tests/unit/test_session_receipt.py`,
+      `tests/unit/test_namespace_counts_every_reader_local_ch.py` and
+      `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1485. **A search at a past time ranks a key by the name a read by key serves, and counts a
+      key deleted since as its head today answers** (no migration, no setting, no stored
+      form, no wire field). For a caller who reads the namespace's shadow, N's as-of set
+      (`past_time_search._by_name`) ranks a key first by its version under a name whose
+      readable head today the head check serves and whose version at the record time
+      passes the set's tests, is of a life the retention window has not passed and, under
+      `stated_dates_only`, states its start, as a read by key finds and serves it, before
+      one under a name whose head the retention window removes, that is a delete the
+      history does not hold, that the history lacks, or, under the Postgres authority,
+      whose head today is another person's kept version, and tests the anonymizing expiry
+      against the highest head of the names that count. Under the Postgres authority that
+      holds for the pick alone: a read by key leaves such a name out whole, and both
+      builds still count its `high` and consolidated versions, its anonymizing expiry and
+      its deletes. N-1 ranks by the version a read by key would pick at the time asked,
+      whatever each name's head today, the life of its version and its stated start are,
+      and tests that version against the anonymizing expiry, so where the window removes
+      the namespace's head or has passed the life of its version then, where the
+      namespace's version then states no start under `stated_dates_only`, or, under the
+      Postgres authority, where the shadow's head today is another person's kept version,
+      the guards serve the other name's version, the matched text differs, and N-1 answers
+      no hit where N serves one. N also ranks a key a delete ended after the record time
+      where the head check answers for it before the rule reads that delete: for a caller
+      whose labels read label columns where a readable head today is one the history lacks
+      or the window removes, and for a caller with nothing to leave out where the window
+      removes each such delete as a head by the set's horizon, with no refusal past it;
+      the guards count it `retention_window` or `pending`, where N-1 leaves the key out
+      and counts no gap for it. The hits, the coverage gaps, the hits' `rank_score`,
+      `candidates_total` and the statements a request counts can then differ between
+      builds. A search has no cursor, so each request answers whole on the build that
+      serves it. N's statement for a shadow reader joins the heads today onto each name's
+      rows before it groups them by key and reads the window's days where it reduces each
+      name, and for a caller with nothing to leave out reads the window's days and binds
+      `now_s`, `w_ns` and `w_fallback` outside the Postgres authority, at the cost
+      measured in the change. A rollback needs no step.
+      `tests/unit/test_past_time_search_hidden_versions.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1486. **`admin.users` reads an account's contact email, password flag and evidence of a
       person only from the namespaces its caller reads, and the admin audit aggregates
       leave out the repositories the gate does not show their caller** (no migration, no
       setting, no stored form; `admin_users._account_scope`, `admin_users._contacts`,

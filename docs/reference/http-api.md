@@ -321,7 +321,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/credentials.list` | `platform_admin` | `credentials.list` of the deployment (`scope` deployment), for a platform admin: the deployment's own credentials, never an org's, which its org admins list with the op. |
 | `POST /v1/admin/embedding_endpoint.set` | `platform_admin` | An org's embedding route as the operator changes it: admit a host for the org (a private one with the address ranges approved for it), hold the route or lift the hold, or clear it, so its calls go to the deployment's embedding provider. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read. |
-| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read. |
+| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and the namespaces the caller may read there. |
 | `POST /v1/admin/model_calls.set` | `platform_admin` | `org.set_model_calls` as the operator sends it, a cost and abuse switch: a platform admin also locks or unlocks the setting (`locked`), and switches a locked org back on. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
 | `POST /v1/admin/models` | `platform_admin` | Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables. |

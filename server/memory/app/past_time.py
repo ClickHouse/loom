@@ -2425,7 +2425,11 @@ async def read_ranked(
     force, the search is refused with `search_outlived_horizon`, which depends on the time,
     the caller's labels and the namespace's window alone, so no gap count depends on a
     version the caller may not read. It takes no default, so no caller that ranks an as-of
-    set skips the refusal by leaving it out.
+    set skips the refusal by leaving it out. The set of a caller with nothing to leave out
+    reads no head today, so it is None there, though that set tests its deletes at the
+    same second: read past it, a delete that falls due after it still ends its key, so the
+    search may miss that key's `retention_window` count, which depends on no version the
+    caller may not read.
 
     The caller has waited at the Postgres authority's barrier. The statements run under
     the ceilings of a caller-shaped read. A store or a ledger that fails fails the

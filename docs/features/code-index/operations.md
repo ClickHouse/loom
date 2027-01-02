@@ -853,6 +853,14 @@ can take another method's place from that type. The first result and the
 file order stay the same. The displaced method moves to the helper's old
 position in the pool.
 
+For a Go example with scalar fields and a single tag option, a bounded
+first page can show the public call and the option check beside the private
+method. A result with `granularity: preview` marks each source line with
+its 1-based number and a tab. The result keeps the full span. A gap can
+omit comments or part of a slice branch.
+Follow `next` for the full method. Include only visible lines in
+`delivered_ranges`.
+
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
 repository-relative `path`, inclusive `start_line` and `end_line` (1-based,

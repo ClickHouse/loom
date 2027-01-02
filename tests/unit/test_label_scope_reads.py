@@ -1534,6 +1534,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "answer only leaves more of a trace's hits that name no row out "
         "(`key_holders.trace_hits_read`)"
     ),
+    "server.memory.store.reads:memory_shadows_holding_other_sets": (
+        "which derived shadows hold a memory row of a label set outside each one's live sets, "
+        "past the label condition: it reads label set ids alone and serves no row, and its "
+        "answer only makes a coding session's receipts in more namespaces judged "
+        "(`key_holders.reads_every_memory_set_in`)"
+    ),
+    "server.memory.store.receipt_reads:_every_row_served": (
+        "the memory keys a coding session's receipts name that the caller is served every row "
+        "of: it reads the rows of both names of each namespace where the caller's label "
+        "condition may hide one, at the keys the receipts name, those the condition leaves out "
+        "too, and tests the condition on each, since a receipt names a key and not the row that "
+        "served it; a key with a row the condition leaves out, or with none, keeps its receipts "
+        "out of the count and the list, and no row is served"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:chunk_rows",
@@ -1613,6 +1627,7 @@ LABEL_ORDERED: frozenset[str] = frozenset(
         "server.memory.store.reads:live_heads_of_key",
         "server.memory.store.reads:read_chunks",
         "server.memory.store.reads:read_entity_summaries",
+        "server.memory.store.receipt_reads:_every_row_served",
     }
 )
 

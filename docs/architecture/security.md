@@ -2037,15 +2037,15 @@ exist:
   activity there or in an evidence pack's `grants` file, and its owner row gives no
   account a contact email, a password flag or the evidence of a person.
 - The platform-admin diagnostics that name a namespace, an agent or a request
-  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped by
-  namespace or agent), and the counts of `audit.summary`, leave the namespace's rows out in
-  their statements for each caller the gate refuses at viewer, before a group, a sum or a
-  limit, and `events.tail` or `audit.summary` naming it answers as for a namespace with no
-  rows. A number keyed by nothing inside a namespace is whole: `fleet.cost` grouped by org
-  includes its rows. When the restricted set of an org they read cannot be read, the reads
-  that leave rows out answer 503; `fleet.cost` grouped by org does not ask for it.
-  `audit.summary` also leaves out, as an org-wide `audit.list` does, the rows of a
-  namespace whose default label the request does not hold, of a collection the caller
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` in every
+  grouping), and the counts of `audit.summary`, leave the namespace's rows out in their
+  statements for each caller the gate refuses at viewer, before a group, a sum or a limit,
+  and `events.tail` or `audit.summary` naming it answers as for a namespace with no rows.
+  `fleet.cost` grouped by org counts the namespaces of each org the caller may read: a row
+  that took the others would tell their cost beside the rows grouped by namespace. When
+  the restricted set of an org they read cannot be read, the reads that leave rows out
+  answer 503. `audit.summary` also leaves out, as an org-wide `audit.list` does, the rows
+  of a namespace whose default label the request does not hold, of a collection the caller
   cannot read and of a repository the gate does not show it (in an org other than its
   token's own, each one a platform grant there does not admit it to; 503 where the
   repository registry cannot be read), an erasure row under `-` that names one, and a row

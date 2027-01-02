@@ -1743,6 +1743,16 @@ The handler is `server/insights/app/session_receipt.py`.
   namespace, key and request, so a memory two legs of one search noted is one serving, and
   one whose versions `memory.history` lists is one, at the newest of them. It lists the
   first 5,000 in time order.
+- **A serving the caller's labels may hide is left out.** In a namespace where the caller's
+  label scope may hide a row, the statement keeps a receipt only where the scope admits
+  every row of its key under the namespace's own name and its derived shadow, before the
+  cut; a key no row holds now is left out there too. Under the Postgres authority that
+  statement waits for ClickHouse to hold what Postgres committed there, and a wait that
+  fails leaves out every receipt of those namespaces and notes `servings_unpublished`;
+  when nothing else shows, the receipt answers that wait's error. Elsewhere every receipt
+  is kept. A namespace the caller administers shows the session
+  only where the session's calls, turns or runs lie in it or a serving there is kept
+  ([labels](labels.md#what-a-coding-session-was-served)).
 - **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
   inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
   compares text hashes: a pin or a verification writes a version and changes no text. A
@@ -1772,10 +1782,16 @@ The handler is `server/insights/app/session_receipt.py`.
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
   caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
-  `branch` are empty and `client` is the one the turns name. The whole receipt is cached for 30
-  seconds per caller, reach, label scope, session and window; a later page checks the reach again.
+  `branch` are empty and `client` is the one the turns name. The count of the cut past 512
+  namespaces served (`session_memory.served_past_cap`) is read beside them too, under the same
+  statement timeout; when it fails, it marks no cut and `degraded` notes `session: cut_unread`. The
+  whole receipt is cached for 30 seconds per caller, reach, label scope, session and window; a later
+  page checks the reach again.
 
-`session.list` counts a page's servings with `served_counts`, by the session's id alone.
+`session.list` counts a page's servings with `served_counts`, by the session's id alone, and
+counts again, as private work, each namespace where the caller's labels may hide a row, a
+receipt there only where the caller is served every row of its key
+(`judged_served_counts`).
 
 ## Cost
 
