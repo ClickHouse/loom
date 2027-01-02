@@ -330,6 +330,24 @@ a repository's instruction file to Loom
 How the command and the lint are built:
 [one instruction source](../../architecture/coding-session-control.md#one-instruction-source).
 
+## Check commands in agent instructions
+
+`loom code lint-instructions` checks inline code and fenced command lines against the
+indexed commit. It never runs the commands. A missing script or Make target appears
+with its file, line and command in the text and `--json` reports. Use `--fail-on-stale`
+to exit with status 1 when a reference is stale.
+
+The CLI checks `npm run build`, `yarn run build`, `pnpm run build` and `make lint`
+against the nearest `package.json` or Makefile, starting in the instruction file's
+directory. Use `--glob '**/AGENTS.md'` to include nested files. A command can select
+another directory with `cd web && npm run build`, `npm --prefix web run build`,
+`pnpm --dir web run build` or `make -C web lint`.
+
+The check skips workspace selectors, dynamic names and unreadable files. It checks
+`yarn build` and `pnpm build` only when the name is unambiguous. Make targets can
+come from included files or pattern rules. An unresolved include or a dynamically
+generated target leaves that Makefile unchecked.
+
 ## Why these rules
 
 Nothing in a session without hooks prompts a recall, and a listed memory tool is one

@@ -114,7 +114,7 @@ const guidance = "https://code.claude.com/docs/en/memory";
         A path is a repository file with a directory and a short extension. The same rule skips a URL, an @handle, a glob, a placeholder such as <code>path/to</code> or <code>example</code>, and a version number. A path counts when it exists at the repository root or beside the instruction file. A name whose first directory is not in the repository, such as a log the file tells the agent to write, is left out.
       </Text>
       <Text>
-        Backtick names such as <code>DB::IColumn::insert</code> are counted and not checked. The page skips files over 1,000,000 bytes, the default limit for indexing. A repository whose file list GitHub cuts off is not checked, because a missing path would not be trustworthy. A submodule's files are not in that list.
+        Only the <code>loom code lint-instructions</code> CLI checks package scripts and Make targets. Backtick names such as <code>DB::IColumn::insert</code> are counted and not checked. The page skips files over 1,000,000 bytes, the default limit for indexing. A repository whose file list GitHub cuts off is not checked, because a missing path would not be trustworthy. A submodule's files are not in that list.
       </Text>
       <Text>
         The rules are the ones in <Link href={sourceUrl}><code>server/code/app/index/instructions_lint.py</code></Link>.

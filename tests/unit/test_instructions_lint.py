@@ -589,3 +589,206 @@ def test_a_source_over_the_cap_leaves_its_copies_their_references_and_no_drift(
         (COPILOT, ""),
         (source, "over code_ingest_max_file_bytes"),
     ]
+
+
+def test_lint_commands_at_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": "Build with `npm run build`, then `npm run test:old`.\n"
+            "```sh\nyarn build\nyarn run removed\npnpm build\npnpm run missing\n"
+            "make -j4 lint VAR=value\nmake gone\n```\n`yarn removed` and `pnpm missing`",
+            "package.json": '{"scripts":{"build":"echo ok"}}',
+            "Makefile": "lint:\n",
+        },
+    )
+    # The working copy may have changed since the indexed commit.
+    (tmp_path / "w/package.json").write_text("{}")
+    report = asyncio.run(lint_repo(cfg))
+    assert [(f.ref.value, f.ref.line) for f in report.files[0].stale] == [
+        ("npm run test:old", 1),
+        ("yarn run removed", 4),
+        ("pnpm run missing", 6),
+        ("make gone", 8),
+        ("yarn removed", 10),
+        ("pnpm missing", 10),
+    ]
+    assert "AGENTS.md" in render_report(report)
+    assert "command make gone:8 [code block]" in render_report(report)
+    assert report.to_dict()["files"][0]["stale"][0] == {
+        "kind": "command",
+        "ref": "npm run test:old",
+        "line": 1,
+        "in_code_block": False,
+        "suggestions": [],
+    }
+    assert _lint_exit(monkeypatch, cfg, fail_on_stale=True) == 1
+    assert _lint_exit(monkeypatch, cfg, fail_on_stale=False) == 0
+
+
+def test_lint_commands_resolve_directories(tmp_path: Path) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": "`cd web && npm run build`\n`npm --prefix web run build`\n"
+            "`pnpm --dir web run build`\n`make -C web lint`\n`make -C web root`\n"
+            "`npm --prefix web run root`\n~~~sh\ncd web && npm run build\nmake -j 4 lint\n~~~",
+            "package.json": '{"scripts":{"root":"true"}}',
+            "Makefile": "root:\n",
+            "web/package.json": '{"scripts":{"build":"true"}}',
+            "web/Makefile": "lint:\n",
+            "web/docs/AGENTS.md": "`npm run build`\n`make lint`\n`npm run root`",
+        },
+    )
+    report = asyncio.run(lint_repo(cfg, globs=["**/AGENTS.md"]))
+    assert [[f.ref.value for f in file.stale] for file in report.files] == [
+        ["make -C web root", "npm --prefix web run root"],
+        ["npm run root"],
+    ]
+
+
+def test_lint_commands_skip_uncertain_references(tmp_path: Path) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": "make sure to check\n`yarn install` `yarn add x` `pnpm exec tsc` "
+            "`npm install` `pnpm install` `pnpm tsc` `npm run <name>` `make $TARGET` "
+            "`npm --workspace web run test` `pnpm --filter web test` `yarn workspace web test` "
+            "`cd ../other && npm run test` `make -C /tmp test` `npm run test:$MODE` "
+            "`npm --prefix absent run test` `pnpm run install` "
+            "`echo 'x && npm run absent && y'` `make lint # && npm run absent`",
+            "package.json": '{"devDependencies":{"typescript":"*"}}',
+            "Makefile": "lint:\n",
+        },
+    )
+    report = asyncio.run(lint_repo(cfg))
+    assert [f.ref.value for f in report.files[0].stale] == ["pnpm run install"]
+
+
+@pytest.mark.parametrize(
+    ("rules", "expected"),
+    [
+        ("include rules.mk\n-include extras.mk\n", ["make gone"]),
+        ("./lint:\ntest-%:\n", ["make gone"]),
+        (".DEFAULT:\n\t@echo fallback\n", []),
+        ("include missing.mk\n", []),
+        ("-include missing.mk\n", []),
+        ("$(name):\n", []),
+        ("$(eval $(rules))\n", []),
+        ("include ../outside.mk\n", []),
+    ],
+)
+def test_lint_make_rules(tmp_path: Path, rules: str, expected: list[str]) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": "`make lint` `make test-api` `make data` `make gone`",
+            "Makefile": rules,
+            "rules.mk": "lint: data\n",
+            "extras.mk": "test-%:\n",
+            "data": "ok",
+        },
+    )
+    assert [f.ref.value for f in asyncio.run(lint_repo(cfg)).files[0].stale] == expected
+
+
+@pytest.mark.parametrize("manifest", ["{}", "{", "[]", '{"scripts":null}', "x" * 512])
+def test_lint_commands_unreadable_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest: str
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 128)
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": "`npm run test` `make lint` `src/old.py`",
+            "src/exists.py": "",
+            "Makefile": "broken rule",
+            "package.json": manifest,
+        },
+    )
+    report = asyncio.run(lint_repo(cfg))
+    refs = [f.ref.value for f in report.files[0].stale]
+    assert refs == (["src/old.py", "npm run test"] if manifest == "{}" else ["src/old.py"])
+
+
+def test_lint_commands_skip_linked_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.index import gitrepo
+
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": "`npm run test` `make lint`",
+            "Makefile": "include rules.mk\n",
+            "package.json": "{}",
+            "rules.mk": "other:\n",
+        },
+    )
+    head = asyncio.run(gitrepo.head_sha(cfg.git_dir, cfg.git_branch))
+    modes = asyncio.run(gitrepo.ls_tree_modes(cfg.git_dir, head))
+    modes["package.json"] = modes["rules.mk"] = gitrepo.LINK_MODE
+
+    async def linked(git_dir: str, sha: str) -> dict[str, str]:
+        return modes
+
+    monkeypatch.setattr(gitrepo, "ls_tree_modes", linked)
+    assert asyncio.run(lint_repo(cfg)).stale_count == 0
+
+
+def test_lint_commands_keep_shell_directory_and_make_options(tmp_path: Path) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": '```sh\ncd "web" && npm run build # use the nested package\n'
+            "npm run build\nnpm run root\n```\n"
+            "`make -j4 -C web clean` `make -j4 -C web gone` `make -C web clean`",
+            "package.json": '{"scripts":{"root":"true"}}',
+            "web/package.json": '{"scripts":{"build":"true"}}',
+            "web/Makefile": ".PHONY: clean\nlint:\n",
+        },
+    )
+    report = asyncio.run(lint_repo(cfg))
+    assert [(f.ref.value, f.ref.line) for f in report.files[0].stale] == [
+        ("npm run root", 4),
+        ("make -j4 -C web gone", 6),
+    ]
+
+
+def test_lint_commands_npm_defaults_and_last_make_target(tmp_path: Path) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": "`npm run env` `npm run restart` `npm run start` "
+            "`pnpm run env` `yarn run restart` `npm --prefix web run start` "
+            "`make scripts` `make scripts/build` `make -C scripts build` "
+            "`make -C scripts build.sh` `make gone`",
+            "scripts/build.sh": "echo ok",
+            "package.json": "{}",
+            "server.js": "",
+            "web/package.json": "{}",
+            "Makefile": "CC=gcc\n# No rules left\n",
+        },
+    )
+    report = asyncio.run(lint_repo(cfg))
+    assert [f.ref.value for f in report.files[0].stale] == [
+        "pnpm run env",
+        "yarn run restart",
+        "npm --prefix web run start",
+        "make gone",
+    ]
+
+
+def test_lint_multiple_make_goals_check_each_even_after_an_implicit_rule(tmp_path: Path) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "app/AGENTS.md": "`make -C web build gone` and `make build gone`",
+            "app/Makefile": "lint:\n",
+            "app/web/build": "",
+            "app/build.sh": "echo ok",
+        },
+    )
+    report = asyncio.run(lint_repo(cfg, globs=["**/AGENTS.md"]))
+    assert [f.ref.value for f in report.files[0].stale] == [
+        "make -C web build gone",
+        "make build gone",
+    ]

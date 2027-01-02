@@ -1,4 +1,4 @@
-"""Instruction-file drift: do the paths (and symbols) an agent-instruction
+"""Instruction-file drift: do the paths, commands and symbols an agent-instruction
 file names still exist at the indexed head?
 
 CLAUDE.md, AGENTS.md, copilot-instructions and skill files are read into every agent
@@ -26,6 +26,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.code.app.index.instruction_commands import CommandChecks, commands
 from server.code.domain.index import instruction_sync as sync
 from server.settings import settings
 
@@ -91,7 +92,7 @@ _OVER_CAP = "over code_ingest_max_file_bytes"  # why a file was not linted
 
 @dataclass
 class Ref:
-    kind: str  # path | symbol
+    kind: str  # path | symbol | command
     value: str
     line: int
     in_code_block: bool = False
@@ -322,6 +323,7 @@ async def lint_repo(
     regular = tree - links
     targets = files if files else select_targets(tree, globs)
     checker = repo if symbols else None
+    checks = CommandChecks(cfg.git_dir, head, tree, links)
     reports: list[FileReport] = []
     texts: dict[str, str] = {}  # the regular files read that `_sync_drift` may read too
     copies: dict[str, sync.SyncBlock] = {}  # the regular instruction files holding a copy
@@ -359,12 +361,12 @@ async def lint_repo(
         if block:
             held.append((path, text, block))
         else:
-            reports.append(await _lint_file(cfg, tree, path, text, text, checker))
+            reports.append(await _lint_file(cfg, tree, path, text, text, checker, checks))
     # A generated copy's references are its source's: reported there once when this run
     # read the source, else here.
     for path, text, block in held:
         scanned = sync.blanked(text, block) if block.source in linted else text
-        reports.append(await _lint_file(cfg, tree, path, text, scanned, checker))
+        reports.append(await _lint_file(cfg, tree, path, text, scanned, checker, checks))
     order = {path: i for i, path in enumerate(targets)}
     reports.sort(key=lambda r: order[r.path])
     by_path = {r.path: r for r in reports}
@@ -386,7 +388,13 @@ async def lint_repo(
 
 
 async def _lint_file(
-    cfg: Any, tree: set[str], path: str, text: str, scanned: str, repo: Any | None
+    cfg: Any,
+    tree: set[str],
+    path: str,
+    text: str,
+    scanned: str,
+    repo: Any | None,
+    checks: CommandChecks,
 ) -> FileReport:
     """The report of `path`, holding `text`, on the references in `scanned`. With `repo` (a
     CodeRepo), qualified names are checked against loom.code_symbols."""
@@ -399,6 +407,12 @@ async def _lint_file(
             rows = await repo.symbols_by_name(cfg.org, cfg.namespace, ref.value, limit=1)
             resolved[ref.value] = bool(rows)
     report = lint_text(path, scanned, tree, symbol_exists=resolved)
+    for cmd in commands(path, scanned):
+        missing = await checks.missing(cmd)
+        if missing is not None:
+            report.refs += 1
+            if missing:
+                report.stale.append(Finding(Ref("command", cmd.text, cmd.line, cmd.fenced)))
     report.tokens = len(text) // 4
     return report
 
