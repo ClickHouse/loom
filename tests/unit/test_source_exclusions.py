@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import context as auth_context
 from server.auth import machines, namespace_labels
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, request_work
@@ -732,12 +733,15 @@ def _counted(
     """An assigned source with one live copy that carries the removal entry
     `audit_counts.ENTRY`, in an org that may hold a labelled row, where the writer holds
     each lapsed removal entry `lapsed` of the namespace and the store's label check judges
-    the copies by that scope; the source and the copy's address."""
+    the copies by that scope; the source and the copy's address. A request with no caller
+    reads the plain filter, no removal, as `namespace_labels.request_scope` answers it."""
     src = world.assign()
     uri = _seed_counted(library, src)
 
     async def holds(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         names = tuple(targets or ())
+        if auth_context.current_auth() is None:
+            return LabelScope(targets=names)
         return LabelScope(targets=names, lapsed_held={n: lapsed for n in names})
 
     async def possible(org: str) -> bool:
@@ -821,10 +825,10 @@ def test_an_exclusion_a_request_with_no_caller_sent_names_the_namespaces_lapsed_
     """A request with no caller (sign-in off, a host command) has a scope that reads no
     removal, so its `retired` counts every copy it retired. Fails when its row names no
     list (null), which no reader with a caller is served however the label state moves,
-    or other entries than a caller's row names: each lapsed removal entry of the
-    namespace, read as a principal that holds none. A reader that holds them is served
-    `retired`, in an org that may hold a labelled row or not, one that holds none of them
-    is not, and a request with no caller is."""
+    or other entries than a caller's row names, such as the none its own scope names:
+    each lapsed removal entry of the namespace, read as a principal that holds none. A
+    reader that holds them is served `retired`, in an org that may hold a labelled row or
+    not, one that holds none of them is not, and a request with no caller is."""
     _, uri = _counted(world, library, monkeypatch)
     audit_counts._lapsed(monkeypatch, lapsed)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)

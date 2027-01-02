@@ -55,7 +55,7 @@ LABELS_RECORDED_MAX: Final = 1_000
 _HMAC_CHARS: Final = 16
 
 # The org, namespace and label scope this request's counts were decided or taken under
-# (`counts_whole`, `keep_labels`), whose lapsed removal entries its audit row names
+# (`counts_whole`, `keep_entries`), whose lapsed removal entries its audit row names
 # (`labels`). Unset, or where the label state cannot vouch for them, None.
 _labels: ContextVar[tuple[str, str, LabelScope] | None] = ContextVar(
     "loom_served_counts_labels", default=None
@@ -72,19 +72,19 @@ async def counts_whole(org: str, namespace: str, *, op: str, records_entries: bo
     its label scope keeps every row there and in the derived shadow
     (`label_scope.keeps_every_row`). An op asks once per request, before any count is read.
     The scope is taken inside `request_work.uncollected()`: the decision serves no row, so
-    the run's record takes none of the sets the scope lets in. Its label state is kept for
-    the audit row (`keep_labels`), none where it could not be read. A scope that cannot be
-    read answers False, noted in `degraded` (`label_scope_unread`), and the op answers as to
-    a caller whose labels may hide a document. Where it answers False the request's store
+    the run's record takes none of the sets the scope lets in. A scope that cannot be read
+    answers False, noted in `degraded` (`label_scope_unread`), and the op answers as to a
+    caller whose labels may hide a document. Where it answers False the request's store
     figures are held back (`request_work.withhold_store_parts`): the rows the op reads are
     the same for every caller, but their size moves with what they count. A request with no
-    caller (auth off) has no reader to hide a row from, and is answered them. It hashes
-    nothing, since only the ops that write such a row ask for the hashes. `records_entries`
-    is passed by the ops whose audit row names the lapsed entries (a source removal, a
-    retention change, an exclusion rule): a request with no caller has a scope that reads no
-    removal, so for them it reads the scope of a principal that holds no entry
-    (`_entries_scope`), and the row names the lapsed entries a caller's row names. Any other
-    op with no caller keeps none and reads nothing more."""
+    caller (auth off) has no reader to hide a row from, and is answered them. Keeps, for
+    the audit row, the label state the scope was built from (`labels`), none where the
+    scope could not be read; it hashes nothing. `records_entries` is passed by the ops
+    whose audit row names the lapsed entries (a source removal, a retention change, an
+    exclusion rule): a request with no caller has a scope that reads no removal, so for
+    them it reads the scope of a principal that holds no entry (`_entries_scope`), and the
+    row names the lapsed entries a caller's row names. Any other op with no caller keeps
+    none and reads nothing more."""
     _whole.set(None)
     scope: LabelScope | None = None
     try:
@@ -96,32 +96,23 @@ async def counts_whole(org: str, namespace: str, *, op: str, records_entries: bo
         whole = False
     if auth_context.current_auth() is None:
         scope = await _entries_scope(org, namespace, op=op) if records_entries else None
-    keep_labels(org, namespace, scope)
+    _labels.set(_decided(org, namespace, scope))
     if not whole:
         request_work.withhold_store_parts()
     return whole
 
 
-def keep_labels(org: str, namespace: str, scope: LabelScope | None) -> None:
-    """Keep, for the request's audit row, the label state `scope`, a label scope of
-    `namespace`, was built from (`labels`): none for a scope that could not be read
-    (None). For `counts_whole` and `keep_entries`. Reads nothing."""
-    _labels.set(_decided(org, namespace, scope))
-
-
-async def keep_entries(org: str, namespace: str, scope: LabelScope, *, op: str) -> None:
+async def keep_entries(org: str, namespace: str, scope: LabelScope | None, *, op: str) -> None:
     """Keep, for the audit row of an op that counts what its caller's label scope of
     `namespace`, `scope`, let it reach, as a source's exclusion counts the copies it
-    retired under the scope it read them with, that scope's label state (`keep_labels`).
-    A request with no caller has a scope that reads no removal, so for it the scope of a
-    principal that holds no entry is kept (`_entries_scope`), and the row names the
-    lapsed entries a caller's row names, as `counts_whole`'s `records_entries` does."""
-    kept = (
-        await _entries_scope(org, namespace, op=op)
-        if auth_context.current_auth() is None
-        else scope
-    )
-    keep_labels(org, namespace, kept)
+    retired under the scope it read them with, the label state that scope was built from
+    (`labels`). A request with no caller has a scope that reads no removal, so for it the
+    scope of a principal that holds no entry is kept (`_entries_scope`), and the row
+    names the lapsed entries a caller's row names, as `counts_whole`'s `records_entries`
+    does; none where that scope could not be read. Reads nothing for a caller."""
+    if auth_context.current_auth() is None:
+        scope = await _entries_scope(org, namespace, op=op)
+    _labels.set(_decided(org, namespace, scope))
 
 
 async def copies_served(
