@@ -37,6 +37,7 @@ import pytest
 
 from server.core import ch as ch_module
 from server.core import label_scope, pg, request_work
+from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.past_time import record_bound_ns, resolve_instants
 from server.memory.api.models_crud import MemoryListInput
@@ -85,7 +86,8 @@ class _Version:
     the second value of its text's stored vector, when it was recorded (or its stamp),
     when it is stated to hold from, whether it is a delete, its status, its sensitivity,
     its tags, the reason it was redacted at its record time ('' for none), when it
-    expires, when its life was first written, and when it is stated to hold until."""
+    expires (None for never), when its life was first written, and when it is stated to
+    hold until."""
 
     namespace: str
     key: str
@@ -261,13 +263,18 @@ async def _search(
     world: datetime = _ASKED,
     reader: LabelScope = _ONE_NAME,
     current: _Version | None = None,
+    heads: tuple[_Version, ...] | None = None,
 ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
     """What a search under `reader`'s scope at the time asked, about the record alone or
     about `world` as a world time too, answers over a namespace where the key `m` holds
     the versions `history` and, when that holds a version, the head today `current`
-    (`_CURRENT` by default) above them, and the statements the request counted."""
-    held = (*history, current or _CURRENT) if history else ()
-    ch = clickhouse(_setup(held, _heads(held)), reader)
+    (`_CURRENT` by default) above them, and the statements the request counted. Given
+    `heads`, the history holds `history` alone and the heads today are `heads`, which it
+    may lack."""
+    if heads is None:
+        history = (*history, current or _CURRENT) if history else ()
+        heads = _heads(history)
+    ch = clickhouse(_setup(history, heads), reader)
     times = {"known_as_of": _ASKED} | ({"as_of": world} if world_time else {})
     input = MemorySearchInput(org=ORG, namespace=NS, query=_QUERY, **times)
     instants = search.asked("memory.search", input)
@@ -695,6 +702,463 @@ async def test_a_shadow_readers_search_beside_a_hidden_version_answers_as_never_
     assert _hits(answer_without) == _WITHOUT_M
     assert answer == answer_without
     assert counted == counted_without
+
+
+# The retention window of a case that asks for one: it has passed no life first written
+# at `_WRITTEN`, and has passed one first written at `_LONG_AGO`.
+_WINDOW_DAYS = 365
+_LONG_AGO = datetime(2024, 12, 1, tzinfo=UTC)
+# The shapes of the readable head today of the key `m`, each with the gap the head check
+# counts it in: a newer version the history lacks; a newer version the history holds,
+# past its own expiry, or of a life the window has passed; a delete the history lacks,
+# past its own expiry.
+_HEAD_CHECKS = {
+    "pending": "pending",
+    "expired": "retention_window",
+    "aged": "retention_window",
+    "deleted": "retention_window",
+}
+
+
+def _gap(answer: Any, reason: str) -> int | None:
+    """The count `answer`'s coverage puts on the memory gap `reason`; None for no count."""
+    for gap in answer["coverage"]["gaps"]:
+        if gap["kind"] == "memory" and gap["reason"] == reason:
+            return gap["count"]
+    return None
+
+
+# The layouts of the key `m`: its versions under the namespace for a reader who reads no
+# shadow, whose search takes the set's one-name statement, the hidden ones under the
+# removal; or, for `READER`, who reads the shadow and whose search takes the statement
+# that judges each name apart, a version hidden in one of the two ways under the name of
+# the versions the reader reads (`_named`'s B).
+_LAYOUTS = ("one-name", *HIDDEN)
+
+
+def _reader(layout: str) -> LabelScope:
+    return _ONE_NAME if layout == "one-name" else READER
+
+
+def _readable_in(layout: str, **fields: Any) -> _Version:
+    """A version of `m` the reader of `layout` reads, under the name of its hidden ones."""
+    return _readable(**fields) if layout == "one-name" else _named(layout, "B", **fields)
+
+
+def _hidden_as(layout: str, **fields: Any) -> _Version:
+    """A version of `m` hidden from the reader of `layout`."""
+    return _hidden(**fields) if layout == "one-name" else _hidden_in(layout, **fields)
+
+
+def _answered_first(
+    monkeypatch: pytest.MonkeyPatch, layout: str, check: str
+) -> tuple[tuple[_Version, ...], _Version]:
+    """The versions of `m` above the time asked that the history holds, and the readable
+    head of `m` today of the shape `check` (`_HEAD_CHECKS`), written at `_TODAY` under the
+    name of `layout`'s hidden versions. A shape the retention window removes puts the
+    window in force."""
+    text = "harbor crane mike, today"
+    if check == "pending":
+        return (), _readable_in(layout, at=_TODAY, text=text)
+    monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
+    if check == "deleted":
+        return (), _readable_in(layout, at=_TODAY, text=text, deleted=True, expires_at=_TODAY)
+    aged = {"created": _LONG_AGO} if check == "aged" else {"expires_at": _TODAY}
+    today = _readable_in(layout, at=_TODAY, text=text, **aged)
+    return (today,), today
+
+
+async def _beside_head_today(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    check: str,
+    readable: _Version,
+    hidden: _Version,
+    *,
+    world_time: bool,
+) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
+    """The search by the reader of `layout` over a namespace where the key `m` holds
+    `readable`, `hidden` and the readable head today of the shape `check`, and over one
+    where it holds those but `hidden`."""
+    above, today = _answered_first(monkeypatch, layout, check)
+    reader = _reader(layout)
+    with_hidden = await _search(
+        clickhouse,
+        (readable, hidden, *above),
+        world_time=world_time,
+        reader=reader,
+        heads=(today,),
+    )
+    without = await _search(
+        clickhouse, (readable, *above), world_time=world_time, reader=reader, heads=(today,)
+    )
+    return with_hidden, without
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("check", _HEAD_CHECKS)
+@pytest.mark.parametrize("layout", _LAYOUTS)
+async def test_a_hidden_deciding_version_leaves_the_head_check_of_the_readable_head_today(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    check: str,
+    world_time: bool,
+    deleted: bool,
+) -> None:
+    """A key whose head at the time asked is a hidden version, or a hidden delete, above
+    one the reader reads under the same name, and whose readable head today under that
+    name the history lacks or the retention window removes (past its own expiry, of a
+    life the window has passed, or a delete past its own expiry), is counted in that gap
+    as in the namespace without the hidden version, about the record alone and about a
+    world time the head starts by, for a reader who reads no shadow and for one who reads
+    it: the head check answers for a key before the label check, from the readable head
+    today. The answer and the statements the request counts, with their parameters, are
+    that namespace's. Fails when the set the legs rank leaves the key out for its hidden
+    deciding version: the namespace without it ranks the key for its readable version,
+    and the head check counts it. The life's shape fails when the set tests the window on
+    another column than the head's first write, and the delete's when it tests live heads
+    alone."""
+    (answer, counted), (answer_without, counted_without) = await _beside_head_today(
+        clickhouse,
+        monkeypatch,
+        layout,
+        check,
+        _readable_in(layout),
+        _hidden_as(layout, at=_BETWEEN, deleted=deleted),
+        world_time=world_time,
+    )
+    assert _hits(answer_without) == _WITHOUT_M
+    assert _gap(answer_without, _HEAD_CHECKS[check]) == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize(
+    "marked",
+    [
+        {"at": _LATER, "sensitivity": "high"},
+        {"at": _LATER, "redaction": ANONYMIZED_REASON},
+        {"tags": ("consolidated",)},
+    ],
+    ids=["high", "anonymized", "consolidated"],
+)
+@pytest.mark.parametrize("check", ["pending", "expired"])
+@pytest.mark.parametrize("layout", _LAYOUTS)
+async def test_a_hidden_version_that_may_only_leave_a_key_out_leaves_the_head_check(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    check: str,
+    marked: dict[str, Any],
+) -> None:
+    """A key the reader reads, with a hidden version under the same name that is `high`
+    or that an expiry anonymized, after the time asked, or one a consolidation wrote
+    below the readable head, and whose readable head today under that name the history
+    lacks or the retention window removes, is counted in that gap as in the namespace
+    without the hidden version, for a reader who reads no shadow and for one who reads
+    it: the head check answers before the guards that drop such a key. The answer and
+    the statements the request counts, with their parameters, are that namespace's.
+    Fails when the set the legs rank leaves the key out for the hidden version whatever
+    the readable head today is."""
+    (answer, counted), (answer_without, counted_without) = await _beside_head_today(
+        clickhouse,
+        monkeypatch,
+        layout,
+        check,
+        _readable_in(layout, at=_BETWEEN),
+        _hidden_as(layout, **marked),
+        world_time=False,
+    )
+    assert _hits(answer_without) == _WITHOUT_M
+    assert _gap(answer_without, _HEAD_CHECKS[check]) == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize("check", ["pending", "expired"])
+@pytest.mark.parametrize("layout", _LAYOUTS)
+async def test_a_hidden_head_today_leaves_a_key_whose_hidden_version_decides_out(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, layout: str, check: str
+) -> None:
+    """A key whose head at the time asked is a hidden version above one the reader reads
+    under the same name, and whose head today under that name is a hidden version the
+    history lacks or the window removes, is no hit and takes no place among the
+    candidates, for a reader who reads no shadow and for one who reads it: the answer and
+    the statements the request counts, with their parameters, are those of a namespace
+    that never held the key. The set's head test reads the readable heads today alone."""
+    readable, hidden = _readable_in(layout), _hidden_as(layout, at=_BETWEEN)
+    kept = "harbor crane mike, kept"
+    if check == "pending":
+        history, today = (readable, hidden), _hidden_as(layout, at=_TODAY, text=kept)
+    else:
+        monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
+        today = _hidden_as(layout, at=_TODAY, text=kept, expires_at=_TODAY)
+        history = (readable, hidden, today)
+    reader = _reader(layout)
+    answer, counted = await _search(
+        clickhouse, history, world_time=False, reader=reader, heads=(today,)
+    )
+    answer_without, counted_without = await _search(clickhouse, (), world_time=False, reader=reader)
+    assert _hits(answer_without) == _WITHOUT_M
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_each_names_readable_head_today_is_judged_against_that_names_versions(
+    clickhouse: Any, way: str
+) -> None:
+    """A key whose head at the time asked under name B is a hidden version above one the
+    reader reads, whose readable head today under B the history lacks, and whose name A
+    holds a readable version newer than that head, in the history and as A's head today,
+    is counted `pending` as in the namespace without the hidden version: the head check
+    judges each name's head against that name's history (`judge_names`). The answer and
+    the statements the request counts, with their parameters, are that namespace's. Fails
+    when the set compares a name's head today with the newest readable version of either
+    name, which A's version is."""
+    today = _named(way, "B", at=_TODAY, text="harbor crane mike, today")
+    other = _named(way, "A", at=_TODAY + timedelta(days=1), text="harbor crane mike, other")
+    readable, hidden = _named(way, "B"), _hidden_in(way, at=_BETWEEN)
+    heads = (today, other)
+    answer, counted = await _search(
+        clickhouse, (readable, hidden, other), world_time=False, reader=READER, heads=heads
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, (readable, other), world_time=False, reader=READER, heads=heads
+    )
+    assert _hits(answer_without) == _WITHOUT_M
+    assert _gap(answer_without, "pending") == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_key_the_names_read_today_keep_carries_their_head(
+    clickhouse: Any, way: str
+) -> None:
+    """A key whose name B holds a readable version at the time asked, newer than name A's,
+    below a hidden version after that time which is B's newest, is a hit with A's version
+    for a reader who reads the shadow: a read by key leaves out a name whose head today
+    the reader may not read, and where the names whose newest version the reader may read
+    keep the key, the set carries their head, though the versions the reader may read
+    alone keep it too. Fails when the set carries the head of the versions the reader may
+    read alone, B's, whose text the read serves none of."""
+    older = _named(way, "A")
+    newer = _named(way, "B", at=_BETWEEN, text="harbor crane mike, newer", near=0.15)
+    hidden = _hidden_in(way, at=_LATER)
+    answer, _ = await _search(
+        clickhouse, (older, newer, hidden), world_time=False, reader=READER, heads=(older, hidden)
+    )
+    assert _hits(answer) == _SERVED
+
+
+# Another person's kept set in the shadow, which the reader does not read: each statement
+# leaves its versions out, as ones never written (`label_scope.unkept_and`), and the head
+# of a row key one of them is stored over is taken from its history below it.
+_KEPT_FOR_P = (4, ("user:p#kept",))
+_KEEPS_FOR_P = replace(READER, kept={SHADOW: frozenset({MINE[0], _KEPT_FOR_P[0]})})
+
+
+@pytest.mark.parametrize("stored", ["readable", "kept"])
+async def test_a_head_taken_below_a_kept_version_is_judged_as_the_guards_take_it(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """For a reader of the shadow, a key whose readable version in the shadow at the time
+    asked lies below a hidden version that decides then, and whose readable head today
+    there is one the retention window removes, is counted `retention_window` as in the
+    namespace without the hidden version, also where another person's kept version is
+    stored over that head: the guards take that name's head from its history below the
+    kept version (`store.past_time._heads_taken`), and the set takes it alike. Fails when
+    the set reads the stored heads alone, which leaves such a key no head under that name
+    and out of the set, where the namespace without the hidden version counts it."""
+    monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
+    way = "kept-for-another"
+    readable, hidden = _named(way, "B"), _hidden_in(way, at=_BETWEEN)
+    today = _named(way, "B", at=_TODAY, text="harbor crane mike, today", expires_at=_TODAY)
+    kept = _Version(
+        SHADOW, "m", _KEPT_FOR_P, "harbor crane mike, kept", 0.3, at=_TODAY + timedelta(hours=1)
+    )
+    above, head = ((today, kept), kept) if stored == "kept" else ((today,), today)
+    answer, counted = await _search(
+        clickhouse,
+        (readable, hidden, *above),
+        world_time=False,
+        reader=_KEEPS_FOR_P,
+        heads=(head,),
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, (readable, *above), world_time=False, reader=_KEEPS_FOR_P, heads=(head,)
+    )
+    assert _hits(answer_without) == _WITHOUT_M
+    assert _gap(answer_without, "retention_window") == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+# When a head that falls due after a search starts at `_NOW` passes its own expiry, and the
+# horizon of the search's set under a leg deadline of at most 30 s: the second the set
+# tests the retention window at, 30 s after the start at least (`_HORIZON_FLOOR_S`).
+_FALLS_DUE, _HORIZON = _NOW + timedelta(seconds=5), _NOW + timedelta(seconds=30)
+_PAST_HORIZON = _HORIZON + timedelta(seconds=1)
+# The read class's deadline and the caller-shaped ceiling, with the margin past the start
+# at which the set tests the window: a leg deadline of 30 s from either or both, none, a
+# short one under the floor, and a long one above it from either setting alone.
+_DEADLINES = pytest.mark.parametrize(
+    ("read_s", "ceiling_s", "margin_s"),
+    [
+        (30.0, 30.0, 30),
+        (30.0, 0.0, 30),
+        (0.0, 30.0, 30),
+        (0.0, 0.0, 30),
+        (5.0, 0.0, 30),
+        (60.0, 0.0, 60),
+        (0.0, 60.0, 60),
+    ],
+    ids=["both", "read-class", "ceiling", "none", "short", "long-read-class", "long-ceiling"],
+)
+
+
+def _guards_read_at(
+    monkeypatch: pytest.MonkeyPatch,
+    at: datetime,
+    *,
+    read_s: float = 30.0,
+    ceiling_s: float = 30.0,
+    window_days: int = _WINDOW_DAYS,
+) -> None:
+    """Put a retention window of `window_days` in force (none for 0), the read class's
+    deadline at `read_s` and the caller-shaped ceiling at `ceiling_s`, and the guards'
+    instant at `at`."""
+    monkeypatch.setattr(reads.settings, "retention_memory_days", window_days)
+    monkeypatch.setattr(reads.settings, "ch_timeout_read_s", read_s)
+    monkeypatch.setattr(reads.settings, "ch_caller_shaped_max_execution_s", ceiling_s)
+    monkeypatch.setattr(reads, "utc_now", lambda: at)
+
+
+@_DEADLINES
+@pytest.mark.parametrize("layout", _LAYOUTS)
+async def test_a_readable_head_due_before_the_guards_read_is_counted_as_without_the_hidden_one(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    read_s: float,
+    ceiling_s: float,
+    margin_s: int,
+) -> None:
+    """A key whose head at the time asked is a hidden version above one the reader reads,
+    and whose readable head today passes its own expiry after the search starts and
+    before its guards read at the set's horizon, is counted `retention_window` as in the
+    namespace without the hidden version, for a reader who reads no shadow and for one who
+    reads it, whichever setting bounds a leg: the guards judge at their own instant, and
+    the set tests the window at the start plus the leg deadline, 30 s at least. The answer
+    and the statements the request counts are that namespace's. Fails when the set tests
+    the window at the search's start, which leaves the key out; when the guards judge at
+    that start, which serves the readable version without the hidden one; when they refuse
+    at the horizon itself; or when the margin is the leg deadline alone (none or 5 s), the
+    floor alone, or one setting's deadline alone (a 60 s deadline from the other)."""
+    at = _NOW + timedelta(seconds=margin_s)
+    _guards_read_at(monkeypatch, at, read_s=read_s, ceiling_s=ceiling_s)
+    text = "harbor crane mike, today"
+    today = _readable_in(layout, at=_TODAY, text=text, expires_at=_FALLS_DUE)
+    readable, hidden = _readable_in(layout), _hidden_as(layout, at=_BETWEEN)
+    reader = _reader(layout)
+    answer, counted = await _search(
+        clickhouse, (readable, hidden, today), world_time=False, reader=reader, heads=(today,)
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, (readable, today), world_time=False, reader=reader, heads=(today,)
+    )
+    assert _hits(answer_without) == _WITHOUT_M
+    assert _gap(answer_without, "retention_window") == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize(
+    ("read_s", "ceiling_s"), [(30.0, 30.0), (0.0, 0.0)], ids=["deadline", "no-deadline"]
+)
+@pytest.mark.parametrize("hidden", [True, False], ids=["hidden", "readable"])
+@pytest.mark.parametrize("layout", _LAYOUTS)
+async def test_a_search_whose_guards_read_past_its_horizon_is_refused(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    hidden: bool,
+    read_s: float,
+    ceiling_s: float,
+) -> None:
+    """With the retention window in force, a search by a reader whose labels can leave a
+    version out, whose guards read a second past the set's horizon (the start plus 30 s,
+    with a 30 s leg deadline or none), serves nothing and is refused with the retryable
+    `search_outlived_horizon`, whether or not the namespace holds a hidden version: the
+    refusal depends on the time, the reader's labels and the window alone. The readable
+    head today passes its own expiry at the guards' second, after the horizon, so without
+    the refusal the set with the hidden version leaves the key out and counts no gap for
+    it, where the namespace without it counts the key `retention_window`. Fails when the
+    guards answer past the horizon."""
+    _guards_read_at(monkeypatch, _PAST_HORIZON, read_s=read_s, ceiling_s=ceiling_s)
+    text = "harbor crane mike, today"
+    today = _readable_in(layout, at=_TODAY, text=text, expires_at=_PAST_HORIZON)
+    held = (_readable_in(layout), *([_hidden_as(layout, at=_BETWEEN)] if hidden else []))
+    with pytest.raises(BackendUnavailableError) as refused:
+        await _search(
+            clickhouse, (*held, today), world_time=False, reader=_reader(layout), heads=(today,)
+        )
+    assert refused.value.extra["reason"] == "search_outlived_horizon"
+    assert refused.value.extra["retryable"] is True
+    assert refused.value.extra["retry_after_s"] == 1
+
+
+@pytest.mark.parametrize("layout", _LAYOUTS)
+async def test_a_search_past_its_horizon_with_no_window_in_force_answers(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    """With no retention window in force, a search by a reader whose labels can leave a
+    version out answers though its guards read past the set's horizon, as the namespace
+    without the hidden version does: no head falls due as time passes. Fails when the
+    search is refused past its horizon with no window."""
+    _guards_read_at(monkeypatch, _PAST_HORIZON, window_days=0)
+    today = _readable_in(layout, at=_TODAY, text="harbor crane mike, today")
+    readable, hidden = _readable_in(layout), _hidden_as(layout, at=_BETWEEN)
+    reader = _reader(layout)
+    answer, counted = await _search(
+        clickhouse, (readable, hidden), world_time=False, reader=reader, heads=(today,)
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, (readable,), world_time=False, reader=reader, heads=(today,)
+    )
+    assert _hits(answer_without) == _WITHOUT_M
+    assert _gap(answer_without, "pending") == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize(
+    ("read_s", "ceiling_s"), [(30.0, 30.0), (0.0, 0.0)], ids=["deadline", "no-deadline"]
+)
+async def test_a_head_due_before_the_guards_read_is_not_served(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, read_s: float, ceiling_s: float
+) -> None:
+    """For a reader with nothing to leave out, whose set reads no heads today, a key whose
+    head passes its own expiry after the search starts and before its guards read is no
+    hit and counts `retention_window`, and the search answers though the guards read past
+    the horizon the set of a reader with something to leave out has, with the window in
+    force. Fails when the guards judge at the search's start, where the head has not
+    passed its expiry, or when they refuse a reader with nothing to leave out."""
+    _guards_read_at(monkeypatch, _PAST_HORIZON, read_s=read_s, ceiling_s=ceiling_s)
+    today = _readable(at=_TODAY, text="harbor crane mike, today", expires_at=_FALLS_DUE)
+    answer, _ = await _search(
+        clickhouse,
+        (_readable(), today),
+        world_time=False,
+        reader=LabelScope(targets=(NS,)),
+        heads=(today,),
+    )
+    assert _hits(answer) == _WITHOUT_M
+    assert _gap(answer, "retention_window") == 1
 
 
 async def _listed(

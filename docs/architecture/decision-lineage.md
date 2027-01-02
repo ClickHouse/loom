@@ -1343,8 +1343,10 @@ records only the retirements a hold keeps back. `knowledge.source.inspect`
 answers a namespace admin the source's records of the last 30 days that removed, purged
 or deferred a document, counted by mechanism and cause, and its newest listing decision:
 its pass, the listing's size and digest, the profile digest and the documents it
-retired. For a mirrored source, whose records name copies the caller may not read, it
-answers a platform admin alone.
+retired. For a source whose copies live in a mirror, whose records name copies the
+caller may not read, it answers nobody, and for any other source only an admin whose
+labels hide no document of the namespace
+([labels](labels.md#counts-over-every-document)).
 
 `document_removals.privacy_remove` writes the records first, then a tombstone for each
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route
@@ -1932,7 +1934,7 @@ stands behind writes them `deleted`, with the label and the mark a purge under a
 cause writes, so the pass judges that row; once it takes the row, under the shadow's name
 alone or with the row living on under the namespace's name, the pass deletes them too, at
 a later turn where that delete fails. One that took the namespace's name alone, on an
-earlier build or a build N-1 replica ([rolling upgrades](rolling-upgrades.md), rule 1472),
+earlier build or a build N-1 replica ([rolling upgrades](rolling-upgrades.md), rule 1481),
 deleted every edge too and left a key with no edge at all in the shadow, which its edges
 cannot tell from a decision whose edges the cascade dropped when its documents left with
 no privacy cause, which stays served. Of a page's keys with no edge whose newest version
@@ -3676,7 +3678,9 @@ reader still reads, so it is split by version rather than moved whole.
   decisions another source supports that it retires among the others. Its
   counts and its list come from one read of the source's lineage
   (`decision_narrowing.preview`), and the list reads the versions of the decisions it
-  judges alone.
+  judges alone. A caller whose label scope leaves a row of the collection out is answered
+  `decisions` null, decided before that read: a decision carries the removal entries of
+  the documents it was mined from.
 - **Left and run again.** One run of a source's split works at a time, under its lease:
   the switch's and its retirement's never split the same decisions together, and a run
   that finds another holding the lease does nothing. A run starts no decision's retire
@@ -4660,5 +4664,9 @@ statement as `external` (rule 1017). Per-item decisions, their keys and their re
 N's (rule 1059). A purged decision's recorded label is N's: an edge N-1 writes or rewrites
 records none, and N counts it only for a caller whose scope leaves no row of the
 namespace out (rule 1358). The purge of what a purge of the namespace's name alone left in
-the derived shadow is N's (rule 1448), and so is the purge of what such a purge under the
-erasure cause left there, found by the erasure's records (rule 1472).
+the derived shadow is N's (rule 1448). The lineage worker's judgment of a row a move stored
+back under the namespace's name in place of the move's tombstone there, and the `deleted`
+edges a purge under an erasure cause writes where it keeps a row there, which the pass
+deletes once the row is gone, are N's (rule 1480), and so is the purge of what a purge of
+the namespace's name alone under the erasure cause left in the derived shadow, found by the
+erasure's records (rule 1481).

@@ -2884,9 +2884,19 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_sources.erasure_marks("acme", "team", 10, after="k", ch=c)
     await decision_sources.erasure_marks("acme", "team", 10, after="k", upto="m", ch=c)
     before = len(client.sent)
-    await decision_purge.erase_edges("acme", [("team", "agent-x", "u1", "s1", "k")])
+    deleted = dataclasses.replace(
+        _EDGE,
+        key=("team", "agent-x", "u1", "s1", "k"),
+        source_uri="",
+        state="deleted",
+        cause="erasure",
+        kept_by="pinned",
+    )
+    async with _reads_answer(client, [decision_sources._row(deleted, 4) | {"changed_at": None}]):
+        await decision_purge.erase_edges("acme", [deleted.key])
     erased = client.sent[before:]
-    assert erased and all(sent.get("select_sequential_consistency") == 1 for _, sent in erased)
+    assert [sql.split()[0] for sql, _ in erased] == ["SELECT", "DELETE", "SELECT"]
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in erased)
     # The rows under the namespace's name of the keys whose head in the shadow is a move's
     # tombstone: whether the memory lives on there, and after a purge, whether it went.
     await decision_residue._heads_here("acme", "team", ["k1"])

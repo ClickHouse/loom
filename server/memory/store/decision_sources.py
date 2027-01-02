@@ -1149,7 +1149,8 @@ async def delete_at_read(
     for part in ch_params.chunks_multi(list(edges), widths=_drop_widths):
         bound = {"org": org, "keys": [edge_key(e) for e in part], "vers": [e.version for e in part]}
         with own_write_reads():
-            # a purge's own path (`decision.purge`) does not hold the lineage
+            # the residue pass's delete of the `deleted` edges an erasure's keep left:
+            # housekeeping, with no record of its own
             with governance_journal.not_journalled("store.derived"):
                 await client.execute(f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound)
             left |= {_key_of(r) for r in await client.query_all(_LEFT_AT_READ, bound)}
