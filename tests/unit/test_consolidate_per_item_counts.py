@@ -162,6 +162,25 @@ def test_a_callers_confirm_that_counts_copies_read_per_item_is_refused_before_an
     assert world.reads == [] and world.journal == [] and world.removed == []
 
 
+def test_a_registration_read_per_item_kept_with_a_reason_withholds_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when another registration of the tenant read per item that is kept with a
+    `duplicate_reason`, which the consolidation does not count, withholds the counts from a
+    caller whose labels hide no copy, or refuses its confirm: finishing such a registration
+    first by hand is what lets the consolidation run."""
+    kept = _src(OTHER, "wiki", access="observed", duplicate_reason="read by support only")
+    world.others = [kept]
+    world.held[f"source-id:{kept.source_id}@{MIRROR}"] = {"u1", "u2", "h1"}
+    _signed_in(monkeypatch)
+    out = _call()
+    [retiring] = out.retiring
+    assert out.counts_withheld is False and out.read_per_item is False
+    assert len(out.preview_sha256) == 64 and retiring.items is not None
+    done = _call(dry_run=False, preview_sha256=out.preview_sha256)
+    assert done.retiring[0].done and world.removed == ["wiki"]
+
+
 def test_a_request_that_reads_every_copy_counts_them_and_its_confirm_acts_on_them(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

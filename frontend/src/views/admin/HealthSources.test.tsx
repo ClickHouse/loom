@@ -1780,6 +1780,9 @@ describe("Health → Sources → Duplicates", () => {
     expect(steps.textContent).toContain("knowledge.source.update with add_items");
     expect(steps.textContent).toContain("remove the duplicate with its documents (knowledge.source.remove)");
     expect(steps.textContent).toContain("knowledge.source.update with duplicate_reason");
+    expect(steps.textContent).toContain("grant the readers listed above who lose reach first");
+    expect(steps.textContent).toContain("to a survivor that reads an item list");
+    expect(steps.textContent).toContain("served to nobody and listed label_item_gone");
     expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });

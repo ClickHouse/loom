@@ -120,6 +120,7 @@ async def test_an_admin_is_answered_no_count_over_copies_read_per_item_and_canno
     dry = await w.ok("oa", OP, body)
     [retiring] = dry["retiring"]
     assert (dry["counts_withheld"], dry["preview_sha256"]) == (True, "")
+    assert dry["read_per_item"] is True
     assert (retiring["items"], retiring["shared"], retiring["only_here"]) == (None, None, None)
     assert (retiring["labelled_rows"], retiring["outcome"]) == (None, "retire")
     assert {"l", "r"} <= set(dry["losing_reach"]), dry["losing_reach"]
