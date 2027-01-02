@@ -508,7 +508,11 @@ def _dispatch_methods(
         if not isinstance(method, ast.FunctionDef) or method.decorator_list:
             return None
         methods.append(method)
-    return None if current.scope and len(methods) > 1 else methods
+    # A receiver can have a protocol declaration alongside the implementation.
+    # Combining two implementations would follow calls an override bypasses.
+    if len(methods) > 1 and (current.scope or sum(map(_concrete, methods)) > 1):
+        return None
+    return methods
 
 
 def _concrete(fn: ast.FunctionDef) -> bool:
@@ -707,8 +711,6 @@ def _callback_sources(
                 return None, False
             body, same_job = checked
             if current == root and _concrete(method):
-                if concrete:
-                    return None, False
                 concrete = True
             if current.owns_job and _iterates_handlers(
                 method,

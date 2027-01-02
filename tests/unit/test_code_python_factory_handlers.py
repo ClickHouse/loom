@@ -3521,6 +3521,43 @@ async def test_a_class_assignment_can_replace_the_entry(binding: str, promoted: 
         assert not state.body_group
 
 
+@pytest.mark.parametrize(
+    ("base", "derived", "promoted"),
+    [
+        ("dispatch", "items", False),
+        ("items", "dispatch", False),
+        ("stub", "dispatch", True),
+        ("dispatch", "inherited", True),
+    ],
+)
+async def test_a_delegated_method_needs_one_implementation(
+    base: str, derived: str, promoted: bool
+) -> None:
+    actions = {
+        "dispatch": "return self.RULES['round'](self, self.data['round'])",
+        "items": "return self.data.get('round')",
+        "stub": "...",
+    }
+    state, rows = _case(callback=True)
+    rows[0].body = "    def apply_rules(self, data): return self.run(data)\n"
+    rows[3] = _class_factory("self.data = data; self.meter = meter")
+    if derived != "inherited":
+        rows[3].body = rows[3].body.replace(
+            "    return Runner",
+            f"        def run(self, data): {actions[derived]}\n    return Runner",
+        )
+        rows[3].end_line += 1
+    rows.append(_unit("api", "Job::run", f"    def run(self, data): {actions[base]}", 13))
+    rows[6].start_line = rows[6].end_line = 15
+    rows.append(_unit("plans", "", "from cart.api import Job", 2, "other"))
+    order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}"))
+    if promoted:
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("where", ["ranked", "decorator", "module"])
 @pytest.mark.parametrize("member", ["apply_rules", "run", "__init__", "unrelated"])
 async def test_a_decorator_can_replace_the_entry_or_its_delegate(where: str, member: str) -> None:
