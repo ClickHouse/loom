@@ -3050,25 +3050,24 @@ what an earlier one left.
   back with that move: nothing in the rows tells it from an ask filed at the mirror.
   Under the Postgres authority the mirror's head went before the check, and the next
   assignment finishes the purge with the stored stamp: it copies the requests written
-  since, purges and deletes the stamp. A purge finished with no stamp stored (the move
-  ran on an older build, the deployment moved to the Postgres authority since, whose copy
-  takes no control state, the org moved to another cell since, whose move copies no
-  stamp, or a move of the decision the other way stored its own stamp over it) cannot
-  tell a request filed after the copy from one a redaction deleted in the namespace, so
-  it checks every request and copies none. A key
-  whose request the namespace lacks then stays `purging`, the mirror's rows kept, that
-  request among them, and the copy serving in the namespace. Each widening names it
-  `decisions_left` in its `degraded` and its key in the log line
-  `decisions left in the mirror`, and assigning the source again does not clear it: it
-  clears once the namespace holds each such request at a version as new, as when the same
-  agent session asks for the change again there, or once an erasure takes the request from
-  the mirror. An ask or a person's decision on a change reads the memory's head
-  again once its write holds its place, its stripe of the fence or, under the Postgres
-  authority, its committed content delivery row, answers 404 when the head is gone, and
-  draws its version then (`change_requests.suggest`): the purge deletes the heads inside
-  the fence, and under the Postgres authority before its wait for the content sends, so
-  none lands in the mirror once they are gone. The purge is called again while its
-  mutations run, for up to 30 seconds or the rest of the widening's budget (else
+  since, purges and deletes the stamp. A purge finished with no stamp stored (the move ran
+  on an older build, the deployment moved to the Postgres authority since, whose copy
+  takes no control state, the org moved to another cell since, whose move copies no stamp,
+  or a move of the decision the other way stored its own stamp over it) cannot tell a
+  request filed after the copy from one a redaction deleted in the namespace, so it checks
+  every request and copies none. A key whose request the namespace lacks then stays
+  `purging`, the mirror's rows kept, that request among them, and the copy serving in the
+  namespace. Each widening names it `decisions_left` in its `degraded` and its key in the
+  log line `decisions left in the mirror`, and assigning the source again does not clear
+  it: it clears once the namespace holds each such request at a version as new, as when
+  the same agent session asks for the change again there, or once an erasure takes the
+  request from the mirror. An ask or a person's decision on a change reads the memory's
+  head again once its write holds its place, its stripe of the fence or, under the
+  Postgres authority, its committed content delivery row, answers 404 when the head is
+  gone, and draws its version then (`change_requests.suggest`): the purge deletes the
+  heads inside the fence, and under the Postgres authority before its wait for the content
+  sends, so none lands in the mirror once they are gone. The purge is called again while
+  its mutations run, for up to 30 seconds or the rest of the widening's budget (else
   `purging`). A confirmed move leaves one hash-only `decision.version` audit row in the
   namespace (action `moved`), which carries the label of the decision as the move read it:
   the move copies the label columns, and a decision a narrowing carried into the mirror
@@ -3206,38 +3205,40 @@ what an earlier one left.
   there for the earlier copy; one stamped at or above that version was written since, and
   is copied. A record with no version of its own, a history record, may have been written
   at any time: one the namespace's versions pair with none, as for another text than
-  theirs, no redaction there takes, and it is copied. A record an erasure scrubbed, paired
-  by its stamp alone, goes with a scrubbed version too. A redaction that runs after that
-  read, while the move copies, is not seen: the rows it deletes may be written again. Nor
-  does the pairing count a version written in the namespace while a copy ran, between its
-  versions and its records; a version written there after its redaction ran, which,
-  repeating a taken record's text after another text, pairs that record with a version no
-  redaction scrubbed, so it is written again; or a record's own copy stamp once a later
-  repeat copied versions the mirror wrote since that copy: the record is paired at the
-  newest of those, so one a redaction took with an earlier version of a text a later
-  version repeats may be written again. Everything else the mirror wrote is copied,
-  whenever it wrote it. The change requests alone count from a stamp (above): a redaction
-  deletes every one, on any version, so no version tells them apart. Only a key whose
-  mirror row is gone is recognised by its edges, copied after every row in one statement,
-  and its records, copied last: a namespace that holds a live or kept edge of the key
-  under a memory id the mirror's edges of the key name, its head under one of those ids,
-  and records holds the whole copy, so the key is only purged from the mirror again; so
-  does one with no record when the mirror's key holds no record in any version and none of
-  the copy's edges, in any state, names one (`record_ids`), as for a decision with none,
-  whose move copies none, and one that holds no record while a redaction there took each
-  record it would hold (`_records_redacted`): the mirror's key holds a record the earlier
-  copy could have written that the namespace's versions pair with, and each of those
-  belongs to a version the namespace holds scrubbed, or the mirror's key holds none, as a
-  purge that deleted its records but was not confirmed leaves it, and for each text of the
-  versions the namespace holds up to the newest of the mirror's (every version where none
-  of the mirror's is left), the newest version holding it, which a copy's record stating
-  that text pairs with, is scrubbed and comes before the live head's run of copies. Any
-  other with that head and edges and no record, while the mirror's key still holds a
-  record or, where it holds none, one of its edges names one, is a move stopped before its
-  records whose source went since by another hand (its own purge runs only once the
-  records landed): it is removed at the head's version, and the key is `purging` until
-  that is confirmed. Such a removal, and one of edges with no head beside them, checks and
-  carries no change request: once another writer took the mirror's rows no store holds the
+  theirs, no redaction there takes, and it is copied. A record an erasure scrubbed states
+  no text: it is paired as if it stated the text of the version its own stamp falls on,
+  the newest the namespace holds at or before it, so it goes with that version or a later
+  one repeating its text, such as a pin. A redaction that runs after that read, while the
+  move copies, is not seen: the rows it deletes may be written again. Nor does the pairing
+  count a version written in the namespace while a copy ran, between its versions and its
+  records; a version written there after its redaction ran, which, repeating a taken
+  record's text after another text, pairs that record with a version no redaction
+  scrubbed, so it is written again; or a record's own copy stamp once a later repeat
+  copied versions the mirror wrote since that copy: the record is paired at the newest of
+  those, so one a redaction took with an earlier version of a text a later version repeats
+  may be written again. Everything else the mirror wrote is copied, whenever it wrote it.
+  The change requests alone count from a stamp (above): a redaction deletes every one, on
+  any version, so no version tells them apart. Only a key whose mirror row is gone is
+  recognised by its edges, copied after every row in one statement, and its records,
+  copied last: a namespace that holds a live or kept edge of the key under a memory id the
+  mirror's edges of the key name, its head under one of those ids, and records holds the
+  whole copy, so the key is only purged from the mirror again; so does one with no record
+  when the mirror's key holds no record in any version and none of the copy's edges, in
+  any state, names one (`record_ids`), as for a decision with none, whose move copies
+  none, and one that holds no record while a redaction there took each record it would
+  hold (`_records_redacted`): the mirror's key holds a record the earlier copy could have
+  written that the namespace's versions pair with, and each of those belongs to a version
+  the namespace holds scrubbed, or the mirror's key holds none, as a purge that deleted
+  its records but was not confirmed leaves it, and for each text of the versions the
+  namespace holds up to the newest of the mirror's (every version where none of the
+  mirror's is left), the newest version holding it, which a copy's record stating that
+  text pairs with, is scrubbed and comes before the live head's run of copies. Any other
+  with that head and edges and no record, while the mirror's key still holds a record or,
+  where it holds none, one of its edges names one, is a move stopped before its records
+  whose source went since by another hand (its own purge runs only once the records
+  landed): it is removed at the head's version, and the key is `purging` until that is
+  confirmed. Such a removal, and one of edges with no head beside them, checks and carries
+  no change request: once another writer took the mirror's rows no store holds the
   decision, so a request filed on the copy goes with that last copy, as the decision purge
   takes the mirror's requests with its rows. An edge names records only once a placement
   pins it, so a decision no other document was placed onto, such as one only the document

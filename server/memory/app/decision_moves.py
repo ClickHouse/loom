@@ -199,8 +199,9 @@ from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import (
     RecordStamp,
     Version,
-    _run_start,
+    record_is_scrubbed,
     records_of_versions,
+    run_start,
     same_text,
 )
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -1367,8 +1368,9 @@ def _records_gone(
     takes, and it is not named. A copy writes every record at one version drawn after the
     versions it copies (`records.copy_records`), so each is paired at that newest version,
     not at the source's own stamp: a later version repeating the record's text, such as a
-    pin, pairs it at the target and not at the source. A record an erasure scrubbed,
-    paired by its stamp alone, goes with a scrubbed version too. Not counted: a version
+    pin, pairs it at the target and not at the source. A record an erasure scrubbed
+    states no text and is paired by its stamp alone, so it is paired as if it stated the
+    text of the version its own stamp falls on (`_paired_at`). Not counted: a version
     written in the target while a copy ran, between its versions and its records; a
     version written there after its redaction ran, which repeating a taken record's text
     after another text pairs that record with a version no redaction scrubbed; and a
@@ -1380,7 +1382,9 @@ def _records_gone(
         return {}
     after = min((v for v in source if v > upto), default=None)
     earlier = [
-        s._replace(first_version=upto) for s in stamps if after is None or s.first_version < after
+        s._replace(first_version=_paired_at(held, s, upto))
+        for s in stamps
+        if after is None or s.first_version < after
     ]
     # A redaction of every version takes each record the versions pair with at all.
     paired = set(records_of_versions(held, [v.version for v in held], earlier, live=None))
@@ -1390,6 +1394,28 @@ def _records_gone(
         records_of_versions(held, scrubbed, earlier, live=None if live is None else live.version)
     )
     return {s.record_id: s.record_id in gone for s in earlier if s.record_id in paired}
+
+
+def _paired_at(held: Sequence[Version], stamp: RecordStamp, upto: int) -> int:
+    """The stamp `_records_gone` pairs the source's record `stamp` at among the versions
+    `held` in the target: `upto`, the newest the target holds of the source's, above which
+    the earlier copy wrote every record. A record an erasure scrubbed states no text, and
+    one paired by its stamp alone goes with the newest version at or below it, so it is
+    stamped at the newest version at or below `upto` holding the text of the version its
+    own stamp falls on (the newest non-tombstone version the target holds at or before the
+    older of its stamp and `upto`), the version the redaction paired the copy by that text
+    with: a later version repeating it, such as a pin, pairs it as for any record."""
+    if not record_is_scrubbed(stamp.record_json):
+        return upto
+    marks = [v for v in held if not v.tombstoned and v.version <= upto]
+    own = max(
+        (v for v in marks if v.version <= stamp.first_version),
+        key=lambda v: v.version,
+        default=None,
+    )
+    if own is None:
+        return upto
+    return max(v.version for v in marks if v.content_sha256 == own.content_sha256)
 
 
 def _texts_taken(held: Sequence[Version], source: Collection[int]) -> bool:
@@ -1410,7 +1436,7 @@ def _texts_taken(held: Sequence[Version], source: Collection[int]) -> bool:
     run = None
     if live is not None:
         texts = {v.version: v.content_sha256 for v in held}
-        run = _run_start(sorted(texts), texts, live.version)
+        run = run_start(sorted(texts), texts, live.version)
     return bool(newest) and all(
         at in scrubbed and (run is None or at < run) for at in newest.values()
     )
@@ -2659,8 +2685,9 @@ async def _records_redacted(
     """The keys of `at` (the source's key -> the key its copy is at in the target) whose
     copy, holding no record, a redaction there took the records of, one that had landed
     whole, told by the target's versions read under the memory ids `ids` names for the key
-    and the source's, with the journal's under the Postgres authority, so a version not in
-    ClickHouse yet still bounds the records the earlier copy could have written: for a key
+    and the source's (`key_versions`, with the journal's under the Postgres authority, so a
+    version not in ClickHouse yet still bounds the records the earlier copy could have
+    written): for a key
     of `sourced`, whose source holds records, it holds one the earlier copy could have
     written that the target's versions pair with, and each of those belongs to a version
     the target holds scrubbed (`_records_gone`); for one whose source holds none, as a
@@ -2674,13 +2701,10 @@ async def _records_redacted(
             )
             if not any(v.redacted for v in held):
                 return False
-            source = set(await store.memory_versions(org, from_store, memory_key))
-            if pg.enabled():
-                # A version the journal holds that ClickHouse does not yet is the source's too.
-                journal = await pg_memory.key_versions(
-                    (org, *extractor_key(from_store, memory_key)), sorted(ids[memory_key])
-                )
-                source |= {v.version for v in journal}
+            of_source = await key_versions(
+                (org, *extractor_key(from_store, memory_key)), sorted(ids[memory_key])
+            )
+            source = {v.version for v in of_source}
             if memory_key not in sourced:
                 return _texts_taken(held, source)
             stamps = await kind_records(

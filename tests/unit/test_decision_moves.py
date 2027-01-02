@@ -676,7 +676,10 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
         return None
 
     async def key_versions(key: Any, memory_ids: Any) -> list[Version]:
-        assert key[:2] == (ORG, COLLECTION) and ID in memory_ids
+        assert key[:2] in ((ORG, COLLECTION), (ORG, MIRROR)) and ID in memory_ids
+        if key[1] == MIRROR:
+            journal = w.journal_only if w.pg else []
+            return [Version(v, "sha") for v in [*w.source_versions, *journal]]
         return list(w.target_history)
 
     async def kind_records(key: Any, schemas: Any) -> list[RecordStamp]:
@@ -1977,6 +1980,14 @@ _STAMPS = [
 # A record a person erasure emptied and kept: it states no text.
 _ERASED_JSON = '{"scrubbed": true, "scope": "ch-1", "origin_item": "page-1"}'
 
+# The collection's copy of a deleted key whose newest text a redaction there scrubbed.
+_NEWEST_SCRUBBED = [
+    Version(40, FIRST),
+    Version(41, EARLIER),
+    Version(42, NOW, redacted=True),
+    Version(43, NOW, tombstoned=True, redacted=True),
+]
+
 
 def _held(world: _World, kind: str, *cols: str) -> list[tuple[Any, ...]]:
     """`cols` of each row of `kind` the collection holds, sorted."""
@@ -2261,8 +2272,8 @@ def test_a_repeat_copies_a_record_a_redaction_of_an_earlier_version_of_its_text_
             ],
             {_RID: True},
         ),
-        # A person erasure scrubbed the record at the source and kept it: paired by its
-        # stamp alone, it goes with the scrubbed version.
+        # A person erasure scrubbed the record at the source and kept it: it states no text
+        # and is paired as if it stated its own version's, which the redaction scrubbed.
         (
             [
                 Version(41, EARLIER),
@@ -2271,6 +2282,33 @@ def test_a_repeat_copies_a_record_a_redaction_of_an_earlier_version_of_its_text_
             ],
             {41, 42},
             [RecordStamp(_RID, 42, _ERASED_JSON, SCHEMA_NAME)],
+            {_RID: True},
+        ),
+        # An erased record of an earlier version the redaction scrubbed, outside the live
+        # head's run, went with it.
+        (
+            [Version(40, FIRST), Version(41, EARLIER, redacted=True), Version(42, NOW)],
+            {40, 41, 42},
+            [RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME)],
+            {_OLD: True},
+        ),
+        # A redaction of the newest text kept the earlier version's record, which an
+        # erasure at the source scrubbed since: its rewrite is copied over the copy.
+        (
+            _NEWEST_SCRUBBED,
+            {40, 41, 42},
+            [RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME)],
+            {_OLD: False},
+        ),
+        # An erased record of a version a pin repeats pairs with the pin.
+        (
+            [
+                Version(41, NOW),
+                Version(42, NOW, redacted=True),
+                Version(110, NOW, tombstoned=True, redacted=True),
+            ],
+            {40, 41, 42},
+            [RecordStamp(_RID, 41, _ERASED_JSON, SCHEMA_NAME)],
             {_RID: True},
         ),
         # A target that holds no version of the source's holds none of its records.
@@ -2302,15 +2340,6 @@ _DELETED_SINCE = [
     Version(40, FIRST),
     Version(41, EARLIER, redacted=True),
     Version(43, EARLIER, tombstoned=True, redacted=True),
-]
-
-
-# The collection's copy of a deleted key whose newest text a redaction there scrubbed.
-_NEWEST_SCRUBBED = [
-    Version(40, FIRST),
-    Version(41, EARLIER),
-    Version(42, NOW, redacted=True),
-    Version(43, NOW, tombstoned=True, redacted=True),
 ]
 
 
@@ -2392,6 +2421,9 @@ def test_a_copy_holding_no_record_landed_only_when_a_redaction_took_each(
             {KEY},
         ),
         ([Version(41, EARLIER, redacted=True), Version(42, NOW)], [40, 41, 42], set()),
+        # A pin in the collection repeats the copy's text, whose run keeps the record a
+        # redaction of the copy's version leaves.
+        ([Version(40, NOW, redacted=True), Version(41, NOW)], [40], set()),
         # A person wrote another text after the copy, whose versions a redaction scrubbed:
         # the copy's record went with them, whatever the later version holds.
         (
