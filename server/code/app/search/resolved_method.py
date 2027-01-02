@@ -17,7 +17,7 @@ from server.code.app.search.related_methods import _eligible
 from server.code.app.search.rust_evidence import _scope_matches
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
-from server.code.domain.extract.chunker import _ELIDE_DEFAULT, _ELIDE_MARKER, continuation_prefixes
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.tokenize import _subtokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.state import IndexState
@@ -59,11 +59,26 @@ def _requests(query: str) -> str:
     return " ".join(s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?"))
 
 
+def _field_lines(body: str) -> str:
+    # An elided signature can lose its closing parenthesis. Restrict its
+    # effect to that declaration and indented continuations. A parenthesis
+    # in a comment or docstring must never mask a subsequent field.
+    lines = []
+    signature = None
+    for line in body.split("\n"):
+        indent = len(line) - len(line.lstrip())
+        if signature is not None and indent > signature:
+            continue
+        if re.match(r"\s*(?:pub(?:\([^)]*\))? +)?(?:async +)?(?:def|fn) +\w+", line):
+            signature = indent
+            continue
+        signature = None
+        lines.append(_without_arguments(line))
+    return "\n".join(lines)
+
+
 def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
-    # An outline keeps only the first line of each method. Its closing
-    # parenthesis may be missing, but the next field is outside the signature.
-    marker = _ELIDE_DEFAULT if outline.path.endswith(".py") else _ELIDE_MARKER["rust"]
-    fields = "\n".join(_without_arguments(part) for part in outline.body.split(marker))
+    fields = _field_lines(outline.body)
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
     if outline.path.endswith(".py"):
         members.update(re.findall(r"(?m)(?:^|=)[ \t]*(\w+)[ \t]*(?=:|=(?!=))", fields))

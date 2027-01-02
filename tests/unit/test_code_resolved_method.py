@@ -292,6 +292,37 @@ async def test_a_multiline_signature_keeps_the_field_after_it() -> None:
     assert "capacity = 7" in after[0].body and after[1].elided
 
 
+@pytest.mark.parametrize("pair", [False, True])
+async def test_an_open_interval_in_documentation_cannot_hide_a_field(pair: bool) -> None:
+    source = (
+        'class Queue:\n    """Holds values in (0, 10]."""\n    capacity = 7\n'
+        "    def get(self):\n        return self.items[0]\n"
+        "    def take_one(self):\n"
+        "        if not self.items:\n            raise IndexError('empty queue')\n"
+        "        return self.items.pop()\n"
+    )
+    parsed = parse_python("stream.py", source.encode())
+    chunks = chunk_file(parsed)
+    outline = next(c for c in chunks if c.kind == "class_skeleton")
+    called = next(c for c in chunks if c.scope.endswith("::take_one"))
+    st, page, _ = _siblings() if pair else _example(True)
+    index = 1 if pair else 0
+    page[index].body = outline.content
+    if not pair:
+        page = page[:2]
+        st.result.pool = page
+    method = 3 if pair else 1
+    page[method].body = called.content
+    page[method].end_line = page[method].start_line + len(called.content.splitlines()) - 1
+    cap = budget_units(page, 0)[1] - 1
+    query = _PAIR if pair else "I use Queue.take_one. What does it return?"
+    before, _ = budget_units(page, cap)
+    assert "capacity = 7" in before[index].body and before[method].elided
+    assert (await _reply(st, page, cap, query))[method].body == page[method].body
+    after = await _reply(st, page, cap, query + " What is the default capacity?")
+    assert after == before
+
+
 async def test_a_method_that_cannot_fit_does_not_trade_away_other_bodies() -> None:
     st, page, cap = _example()
     page[1].body = "    // source\n" * 200 + page[1].body
