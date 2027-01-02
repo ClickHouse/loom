@@ -14,21 +14,24 @@ import asyncio
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, Final
 
 from server.core import ch, content_directory, content_placement, past_time
 from server.core.content_directory import Entry, Resolution
 from server.core.content_placement import Placed, Verdict
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import BackendUnavailableError, ErasureRunningError, NamespaceRestoring
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.content_postings import full_keys
+from server.knowledge.domain.date_range import DateRange
 from server.knowledge.store import vector_codes
 from server.knowledge.store.content_postings import DOC_KEY8
 from server.knowledge.store.content_search import HeadCheck, head_terms
 
 GET: Final = "/* content:get */"
 LIST: Final = "/* content:list */"
+LIST_ORDERED: Final = "/* content:list_ordered */"
 GREP_TERMS: Final = "/* content:grep_terms */"
 GREP_SIZES: Final = "/* content:grep_sizes */"
 GREP: Final = "/* content:grep */"
@@ -58,6 +61,12 @@ HEAD_COLUMNS: Final = (
     "wrapped_key",
     "access_checked_at",
     "ins_time",
+    "protected_by",
+    "ingested_at",
+    "dated_at",
+    "created_at",
+    "source_kind",
+    "format",
 )
 # The states a history read serves a version in: never an erased or withdrawn one.
 KEPT_STATES: Final = ("live", "superseded", "deleted")
@@ -372,15 +381,85 @@ def get_sql(
 # -- knowledge.list -----------------------------------------------------------------------
 
 
+# The mark a mirrored copy's tags carry: a list of deleted documents leaves copies out.
+_COPY_TAG: Final = "source-id:"
+
+
 @dataclass(frozen=True)
 class ListFilter:
-    """What a list keeps beyond the head check: deleted documents too
-    (`include_superseded`), addresses under one of `prefixes`, and heads carrying one of
-    `tags`."""
+    """What a list keeps beyond the head check, each as main's list keeps it: deleted
+    documents too (`include_superseded`); addresses under one of `prefixes`; heads carrying
+    one of `tags` in any case (every one, `tags_every`) and none of `tags_none` as written;
+    heads dated inside `dated` (`dated_at`); with `protected`, the heads a person protected
+    one by one or under one of its prefixes ('' covers the namespace); and with
+    `deleted_since`, the deleted heads alone, deleted since then, no mirrored copy among
+    them."""
 
     deleted: bool = False
     prefixes: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
+    tags_every: bool = False
+    tags_none: tuple[str, ...] = ()
+    dated: DateRange | None = None
+    protected: tuple[str, ...] | None = None
+    deleted_since: datetime | None = None
+
+
+def _list_terms(
+    params: dict[str, Any], scope: AccessScope, check: HeadCheck, keep: ListFilter, org_id: int
+) -> list[str]:
+    """The terms over the newest heads `h` a list passes, values bound in `params`."""
+    if keep.deleted_since is not None:
+        params["l_deleted_since"] = to_naive_utc(keep.deleted_since)
+        params["l_copy"] = _COPY_TAG
+        states = [
+            "h.state = 'deleted'",
+            "h.ins_time >= {l_deleted_since:DateTime64(3)}",
+            "NOT arrayExists(t -> startsWith(t, {l_copy:String}), h.tags)",
+        ]
+    else:
+        params["l_states"] = ["live", "deleted"] if keep.deleted else ["live"]
+        states = ["toString(h.state) IN {l_states:Array(String)}"]
+    terms = [*states, *head_terms(params, scope, check, org_id=org_id)]
+    if keep.prefixes:
+        params["l_prefixes"] = list(keep.prefixes)
+        terms.append("arrayExists(p -> startsWith(h.source_uri, p), {l_prefixes:Array(String)})")
+    tags = [t for t in keep.tags if t]
+    if tags:
+        params["l_tags"] = tags
+        held = "hasAll" if keep.tags_every else "hasAny"
+        terms.append(
+            f"{held}(arrayMap(t -> lowerUTF8(t), h.tags), "
+            "arrayMap(t -> lowerUTF8(t), {l_tags:Array(String)}))"
+        )
+    left_out = [t for t in keep.tags_none if t]
+    if left_out:
+        params["l_tags_none"] = left_out
+        terms.append("NOT hasAny(h.tags, {l_tags_none:Array(String)})")
+    if keep.dated is not None and keep.dated.since is not None:
+        params["l_dated_since"] = keep.dated.since
+        terms.append("h.dated_at >= {l_dated_since:DateTime}")
+    if keep.dated is not None and keep.dated.until is not None:
+        params["l_dated_until"] = keep.dated.until
+        terms.append("h.dated_at <= {l_dated_until:DateTime}")
+    if keep.protected is not None:
+        params["l_protected"] = list(keep.protected)
+        terms.append(
+            "(h.protected_by != '' OR "
+            "arrayExists(p -> startsWith(h.source_uri, p), {l_protected:Array(String)}))"
+        )
+    return terms
+
+
+def _chunk_counts(versions: str) -> str:
+    """Each version's chunk count of the versions `versions` selects (ns_id, doc_key,
+    content_version): its first segment's count, by `segments`' key."""
+    return (
+        "SELECT ns_id, doc_key, content_version, max(chunk_count) AS chunk_count FROM segments "
+        f"WHERE content_version IN (SELECT content_version FROM {versions}) "
+        "AND org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND chunk = 0 "
+        "GROUP BY ns_id, doc_key, content_version"
+    )
 
 
 def list_sql(
@@ -400,24 +479,15 @@ def list_sql(
     `owned` (`vector_codes.owned_term`), each passing when it is live (or deleted, for
     `keep.deleted`) and passes the head check and `keep`. One row each of the first `limit`
     passing heads, and one of the window's last head (`last`), passing or not, with
-    `scanned`, the heads the window read."""
+    `scanned`, the heads the window read, and `chunk_count`, the chunks of the head's
+    version (its first segment's count; 0 for a version with no text)."""
     params: dict[str, Any] = {
         "org_id": org_id,
         "ns": list(ns_ids),
         "window": window,
         "limit": limit,
-        "l_states": ["live", "deleted"] if keep.deleted else ["live"],
     }
-    terms = [
-        "toString(h.state) IN {l_states:Array(String)}",
-        *head_terms(params, scope, check, org_id=org_id),
-    ]
-    if keep.prefixes:
-        params["l_prefixes"] = list(keep.prefixes)
-        terms.append("arrayExists(p -> startsWith(h.source_uri, p), {l_prefixes:Array(String)})")
-    if keep.tags:
-        params["l_tags"] = list(keep.tags)
-        terms.append("hasAny(h.tags, {l_tags:Array(String)})")
+    terms = _list_terms(params, scope, check, keep, org_id)
     mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
     window_heads = newest_heads(
         _past(params, "doc_key", after, inclusive=False) + mine,
@@ -431,11 +501,72 @@ def list_sql(
         "FROM h)"
     )
     data = (
-        f"WITH {window_heads} SELECT 1 AS found, ns_id, hex(doc_key) AS doc_key_hex, "
-        f"content_version, {_columns('w')}, passed, rank, last, scanned FROM ({seen}) AS w "
+        f"WITH {window_heads} SELECT 1 AS found, w.ns_id AS ns_id, "
+        "hex(w.doc_key) AS doc_key_hex, w.content_version AS content_version, "
+        f"{_columns('w')}, passed, rank, last, scanned, c.chunk_count AS chunk_count "
+        f"FROM ({seen}) AS w LEFT JOIN ({_chunk_counts('h')}) AS c ON c.ns_id = w.ns_id "
+        "AND c.doc_key = w.doc_key AND c.content_version = w.content_version "
         "WHERE (passed = 1 AND rank <= {limit:UInt32}) OR last"
     )
     return f"{LIST} {placed(data)}", params
+
+
+# The time of a head each time order of a list sorts by, newest first, to the second as
+# main's columns hold it; a row answers it as `listed_at`.
+ORDER_TIMES: Final[Mapping[str, str]] = MappingProxyType(
+    {"ingested": "ingested_at", "recent": "dated_at", "deleted": "toDateTime(ins_time)"}
+)
+
+
+def list_ordered_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    keep: ListFilter,
+    *,
+    order: str,
+    after: tuple[datetime, str] | None,
+    limit: int,
+    owned: Mapping[int, tuple[int, int]] | None = None,
+    sealed: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """`knowledge.list` of `ns_ids` on one shard newest first by `order`'s time
+    (`ORDER_TIMES`: the write time, the document's date, or when a deleted head landed), as
+    `listed_at`, then by address descending, as main orders a list: the first `limit`
+    newest heads past `after` (time, address) that pass as `list_sql`'s do, of every
+    document the shard owns of a namespace of `owned`, each with its version's
+    `chunk_count`, and with `sealed` its sealed row (`enc`). It reads every head of its
+    namespaces, and the page once, in a scalar subquery."""
+    at = ORDER_TIMES[order]
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "limit": limit}
+    terms = _list_terms(params, scope, check, keep, org_id)
+    if after is not None:
+        params["l_at"], params["l_uri"] = to_naive_utc(after[0]), after[1]
+        terms.append(f"({at}, h.source_uri) < ({{l_at:DateTime}}, {{l_uri:String}})")
+    mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
+    extra = ("enc",) if sealed else ()
+    columns = ("ns_id", "doc_key", "content_version", *HEAD_COLUMNS, *extra, "listed_at")
+    page = (
+        f"(SELECT groupArray(tuple({', '.join(columns)})) FROM (SELECT *, {at} AS listed_at "
+        f"FROM h WHERE {' AND '.join(terms)} ORDER BY listed_at DESC, source_uri DESC "
+        "LIMIT {limit:UInt32})) AS _page"
+    )
+    named = ", ".join(f"tupleElement(t, {i}) AS {c}" for i, c in enumerate(columns, start=1))
+    items = [
+        newest_heads(mine, extra=extra),
+        page,
+        f"w AS (SELECT {named} FROM (SELECT arrayJoin(_page) AS t))",
+    ]
+    enc = ", w.enc AS enc" if sealed else ""
+    data = (
+        f"WITH {', '.join(items)} SELECT 1 AS found, w.ns_id AS ns_id, "
+        "hex(w.doc_key) AS doc_key_hex, w.content_version AS content_version, "
+        f"{_columns('w')}{enc}, w.listed_at AS listed_at, c.chunk_count AS chunk_count FROM w "
+        f"LEFT JOIN ({_chunk_counts('w')}) AS c ON c.ns_id = w.ns_id "
+        "AND c.doc_key = w.doc_key AND c.content_version = w.content_version"
+    )
+    return f"{LIST_ORDERED} {placed(data)}", params
 
 
 # -- knowledge.grep -----------------------------------------------------------------------
@@ -579,7 +710,9 @@ __all__ = [
     "HEAD_COLUMNS",
     "KEPT_STATES",
     "LIST",
+    "LIST_ORDERED",
     "NEWEST",
+    "ORDER_TIMES",
     "ListFilter",
     "Pick",
     "Read",
@@ -589,6 +722,7 @@ __all__ = [
     "grep_sql",
     "grep_terms_sql",
     "keyed",
+    "list_ordered_sql",
     "list_sql",
     "newest_heads",
     "placed",

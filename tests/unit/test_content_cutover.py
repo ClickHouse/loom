@@ -133,6 +133,43 @@ def test_a_head_holds_the_chunks_its_commit_recorded_else_the_newest_below_it() 
     }
 
 
+def test_a_heads_dates_kind_and_format_are_derived_as_mains_documents_columns_are() -> None:
+    """To the second: the write time; the source's last change inside [1970, 2100), else
+    the write time; the creation the source recorded, or none; the source kind and the
+    format. A time that is no ISO text is no time."""
+    written = datetime(2026, 3, 4, 5, 6, 7, 890_000)
+    meta = {
+        "source_modified_at": "2026-02-01T10:00:00.5+02:00",
+        "source_created_at": "2025-12-31T23:59:59Z",
+        "source_kind": "meeting",
+    }
+    row = {"ingested_at": written.isoformat(), "metadata": json.dumps(meta), "format": "md"}
+    assert cc.head_dates(row) == {
+        "ingested_at": datetime(2026, 3, 4, 5, 6, 7),
+        "dated_at": datetime(2026, 2, 1, 8, 0, 0),
+        "created_at": datetime(2025, 12, 31, 23, 59, 59),
+        "source_kind": "meeting",
+        "format": "md",
+    }
+    for modified in ("2100-01-01T00:00:00Z", "1969-12-31T23:59:59Z", "yesterday", 12):
+        dates = cc.head_dates({**row, "metadata": {**meta, "source_modified_at": modified}})
+        assert dates["dated_at"] == datetime(2026, 3, 4, 5, 6, 7)
+    for created in ("1899-12-31T23:59:59Z", "2300-01-01T00:00:00Z", "yesterday", 12):
+        dates = cc.head_dates({**row, "metadata": {**meta, "source_created_at": created}})
+        assert dates["created_at"] is None
+    early = {**meta, "source_created_at": "1969-07-20T20:17:40Z"}
+    assert cc.head_dates({**row, "metadata": early})["created_at"] == datetime(
+        1969, 7, 20, 20, 17, 40
+    )
+    assert cc.head_dates({"ingested_at": written}) == {
+        "ingested_at": datetime(2026, 3, 4, 5, 6, 7),
+        "dated_at": datetime(2026, 3, 4, 5, 6, 7),
+        "created_at": None,
+        "source_kind": "",
+        "format": "",
+    }
+
+
 def test_a_document_is_sealed_under_the_source_its_tags_or_address_name() -> None:
     """Fails when a mirrored copy, tagged `source-id:<id>` in its namespace's mirror, or an
     inactive source's document is filed under the direct writes' source."""
@@ -330,6 +367,9 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "hidden_visible": [segments.passage_id(passage)],
         "protected_at": datetime(2026, 1, 1, 10),
         "hidden_checked": 1,
+        # With no write time the head's dates are the epoch (`head_dates`).
+        **cb.HEAD_DATES,
+        "format": "md",
     }
     # The description and the change note, which no segment holds, are sealed too.
     assert cc.sealed_fields(row) == {
@@ -340,7 +380,8 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "change_note": "fixed typo",
     }
     assert cc.head_columns({"protected_at": "2026-01-01T10:00:00+00:00"}) == {
-        "protected_at": datetime(2026, 1, 1, 10)
+        "protected_at": datetime(2026, 1, 1, 10),
+        **cb.HEAD_DATES,
     }
 
 

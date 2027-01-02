@@ -1064,7 +1064,7 @@ async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
     assert await cw.run(_bucket(), _mixed_writes()) == [None] * 4
     [log] = _logs(fakes)
     inserted = [(name, rows) for name, rows in fakes.calls if name in cb.INSERT_ORDER]
-    assert _digest(log.payload) == "5197609dcd3f1b62"
+    assert _digest(log.payload) == "d9125501c9d1383e"
     assert [(name, _digest(_canonical(rows))) for name, rows in inserted] == [
         ("segments", "8455f39369e0b549"),
         ("chunk_terms", "88d07ae96a7d0856"),
@@ -1081,7 +1081,7 @@ async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
         ("term_df", "80367462f7a5d19b"),
         ("term_df", "76cab11b893b6bbd"),
         ("term_df", "1b180d4a0a61b7c5"),
-        ("heads", "a2484a45ed64192b"),
+        ("heads", "ef989e3f03f535a2"),
     ]
 
 

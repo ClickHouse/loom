@@ -44,6 +44,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
@@ -70,6 +71,7 @@ from server.core.content_placement import Placed
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.single_flight import SingleFlight
+from server.core.tag_sql import TagFilter
 from server.insights.domain.analysis import LOG_TEXT_CUT
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import access_scope, content_bm25, recall_check, vector_leg
@@ -77,6 +79,7 @@ from server.knowledge.app import content_search as app
 from server.knowledge.domain import content_glossary
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain import content_search as domain
+from server.knowledge.domain import vector_lists as vl
 from server.knowledge.domain.access_groups import (
     NIL_SOURCE,
     AccessScope,
@@ -93,6 +96,7 @@ from server.knowledge.domain.content_postings import (
 from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.content_search import Fused, Ranked
 from server.knowledge.domain.content_vectors import code_scores, int8_of, sign_code
+from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.vector_lists import Candidate, Rescored, Slice, SliceStats
 from server.knowledge.store import content_search as store
 from server.knowledge.store import content_term_stats, vector_codes
@@ -1556,6 +1560,160 @@ async def test_the_page_passes_only_live_readable_shown_and_kept_heads_and_reads
     assert [s[0] for s in row["segments"]] == [0]
 
 
+def _key(n: int) -> bytes:
+    """A document key whose posting key is `n`."""
+    return n.to_bytes(8, "big") + bytes(8)
+
+
+@needs_ch
+async def test_a_filtered_statement_ranks_only_the_documents_whose_newest_head_passes(
+    shard: SearchShard,
+) -> None:
+    """Both legs keep a row only of a document whose newest landed head is live and passes
+    the search's filters, before either ranks: its tags as written, its format, its
+    session, its class, its address, its write time, its date, and its creation."""
+    rng = np.random.default_rng(5)
+    vectors = rng.normal(size=(6, DIM)).astype(np.float32)
+    shard.insert(
+        "vector_codes",
+        [
+            vector_codes.code_row(
+                ORG,
+                NS,
+                vl.ChunkVector(_key(n), 100 + n, 0, "m", int8_of(v).values),
+                list_=0,
+                group_index=1,
+            )
+            for n, v in enumerate(vectors, start=1)
+        ],
+    )
+    _wide(shard, [1], 6)
+    _insert(shard, "postings", [_posting(ALPHA, n) for n in range(1, 7)])
+    jan = datetime(2026, 1, 1)
+
+    def head(n: int, **columns: Any) -> dict[str, Any]:
+        return {
+            **_head(n, source_uri=f"doc://{'a' if n < 4 else 'b'}/{n}"),
+            "doc_key": _key(n),
+            "tags": ["Even"] if n % 2 == 0 else [],
+            "format": "md" if n < 4 else "html",
+            "session_id": f"s{n % 3}",
+            "source_class": "derived" if n == 1 else "asserted",
+            "ingested_at": jan + timedelta(days=n),
+            "dated_at": jan + timedelta(days=10 * n),
+            "created_at": jan + timedelta(days=n) if n in (2, 3) else None,
+            "source_kind": "meeting" if n == 3 else "",
+            **columns,
+        }
+
+    # Doc 6's newest head deleted it: no filter brings it back.
+    shard.insert("heads", [head(n) for n in range(1, 7)])
+    shard.insert("heads", [head(6, head_version=2, state="deleted")])
+    queries = {"m": vector_codes.leg_query(rng.normal(size=DIM).astype(np.float32))}
+    client: Any = shard
+
+    async def kept(f: store.SearchFilter) -> tuple[list[int], list[int]]:
+        sql, params, _ = store.candidate_sql(
+            ORG,
+            [NS],
+            [Slice(NS, "m", 0)],
+            queries,
+            _scope(ANA),
+            [TermRead(NS, ALPHA)],
+            {ALPHA: 1.0},
+            10.0,
+            keep=10,
+            lexical=10,
+            coarse=64,
+            kept=f,
+        )
+        settings_ = store.candidate_settings(threads=4, min_rows=1000, query_id="q")
+        found = await store.candidates(client, 1, ORG, sql, params, settings_)
+        vector = sorted(postings.doc_key8(c.doc_key) for c in found.vector)
+        lexical = sorted(h.doc_key8 for h in found.lexical)
+        return vector, lexical
+
+    def both(*docs: int) -> tuple[list[int], list[int]]:
+        return list(docs), list(docs)
+
+    assert await kept(store.SearchFilter()) == both(1, 2, 3, 4, 5)
+    even = TagFilter(("Even",), "exact_any")
+    assert await kept(store.SearchFilter(tags=even)) == both(2, 4)
+    assert await kept(store.SearchFilter(tags=TagFilter(("even",), "exact_any"))) == both()
+    assert await kept(store.SearchFilter(tags=TagFilter((), "exact_any", ("Even",)))) == both(
+        1, 3, 5
+    )
+    assert await kept(store.SearchFilter(tags=even, formats=("md",))) == both(2)
+    assert await kept(store.SearchFilter(prefixes=("doc://b/",))) == both(4, 5)
+    assert await kept(store.SearchFilter(sessions=("s1",))) == both(1, 4)
+    assert await kept(store.SearchFilter(classes=("derived",))) == both(1)
+    assert await kept(store.SearchFilter(written_since=jan + timedelta(days=4))) == both(4, 5)
+    dated = DateRange(jan + timedelta(days=20), jan + timedelta(days=40))
+    assert await kept(store.SearchFilter(dated=dated)) == both(2, 3, 4)
+    # A meeting is dated by its creation: doc 3 was created on day 3.
+    by_creation = store.SearchFilter(dated=dated, created_kinds=("meeting",))
+    assert await kept(by_creation) == both(2, 4)
+    # Created inside a range: a document that records no creation is left out.
+    created = DateRange(jan, jan + timedelta(days=2))
+    assert await kept(store.SearchFilter(created=created)) == both(2)
+    # A pair read keeps the same documents, its IDF counted from every row it read; beta
+    # has no posting, so the pair's rows alone are found.
+    _insert(shard, "pair_postings", [_posting(PAIR, n) for n in range(1, 7)])
+
+    async def paired(f: store.SearchFilter | None) -> list[int]:
+        sql, params, _ = store.candidate_sql(
+            ORG,
+            [NS],
+            [],
+            {},
+            _scope(ANA),
+            [TermRead(NS, BETA)],
+            {BETA: 1.0},
+            10.0,
+            keep=10,
+            lexical=10,
+            coarse=64,
+            pair_reads=[PairRead(NS, PAIR, 10)],
+            rarer_idfs={PAIR: 1.0},
+            n=6,
+            pair_chunks={PAIR: 6},
+            kept=f,
+        )
+        settings_ = store.candidate_settings(threads=4, min_rows=1000, query_id="q")
+        found = await store.candidates(client, 1, ORG, sql, params, settings_)
+        return sorted(h.doc_key8 for h in found.lexical)
+
+    assert await paired(None) == [1, 2, 3, 4, 5, 6]
+    assert await paired(store.SearchFilter(tags=even)) == [2, 4]
+
+
+@needs_ch
+async def test_the_page_checks_a_searchs_filters_on_the_head_it_serves(
+    shard: SearchShard,
+) -> None:
+    """A candidate read at a head that passed the filters is left out when the head the
+    page serves no longer passes them."""
+    member = {"org_id": ORG, "ns_id": NS, "source_id": NIL_SOURCE, "org": "acme"}
+    shard.insert(
+        "access_members", [{**member, "namespace": "docs", "access_group": G_ANA, "principal": ANA}]
+    )
+    extra = {"format": "md", "session_id": "s1", "ingested_at": datetime(2026, 1, 5)}
+    extra |= {"dated_at": datetime(2026, 1, 5), "created_at": None, "source_kind": ""}
+    shard.insert("heads", [_head(1, **extra), _head(2, **{**extra, "format": "html"})])
+    client: Any = shard
+    keys = [_page_key(1), _page_key(2)]
+
+    async def passed(f: store.SearchFilter) -> list[int]:
+        sql, params = store.page_sql(ORG, keys, _scope(ANA), HeadCheck(filters=f))
+        rows = await store.page(client, sql, params, "q")
+        return sorted(int.from_bytes(bytes.fromhex(r["doc_key_hex"]), "big") for r in rows)
+
+    assert await passed(store.SearchFilter()) == [1, 2]
+    assert await passed(store.SearchFilter(formats=("md",))) == [1]
+    assert await passed(store.SearchFilter(sessions=("s2",))) == []
+    assert await passed(store.SearchFilter(created=DateRange(since=datetime(2026, 1, 1)))) == []
+
+
 @needs_ch
 async def test_the_page_reads_each_table_once(shard: SearchShard, tmp_path: Path) -> None:
     """The heads, the segments and the access members, one part each, are each read once:
@@ -2306,6 +2464,44 @@ def test_a_search_takes_its_lexical_weight_from_its_caller() -> None:
     fuses the lexical leg at another weight than the one it means."""
     with pytest.raises(TypeError, match="lexical_weight"):
         app.search("acme", ["docs"], "alpha beta", frozenset({ANA}), limit=20)
+
+
+async def test_a_lexical_only_search_embeds_nothing_and_sends_the_lexical_leg_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    fakes.lexical = True
+    answer = await fakes.search(lexical_only=True)
+    [(_, params)] = fakes.sent
+    assert "x_terms" in params and "slices" not in params
+    assert "embed" not in {kind for kind, _ in fakes.asked}
+    # No namespace is named as waiting on its vectors, and the recall check has no sample.
+    assert (answer.coverage, fakes.offered) == ([], 0)
+    with pytest.raises(ValueError, match="one leg"):
+        await fakes.search(lexical_only=True, vector_only=True)
+
+
+async def test_a_filtered_search_sends_its_filters_to_each_leg_and_to_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    checks: list[HeadCheck] = []
+    page_sql = store.page_sql
+
+    def recorded(org_id: int, keys: Any, scope: Any, check: HeadCheck, **kw: Any) -> Any:
+        checks.append(check)
+        return page_sql(org_id, keys, scope, check, **kw)
+
+    monkeypatch.setattr(store, "page_sql", recorded)
+    f = store.SearchFilter(formats=("md",), sessions=("s1",))
+    await fakes.search(filters=f)
+    [(_, params)] = fakes.sent
+    assert (params["f_formats"], params["f_sessions"], params["k_ns"]) == (["md"], ["s1"], [NS])
+    assert checks and {c.filters for c in checks} == {f}
+    # A filtered leg is no sample of its recall.
+    assert fakes.offered == 0
+    await fakes.search()
+    assert fakes.offered == 1
 
 
 async def test_a_search_sends_one_statement_a_shard_and_its_class_of_c(

@@ -35,7 +35,8 @@ from server.knowledge.domain.document_heads import TEXT_KEYS
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.section_split import blank_markers, marker_lines
 from server.knowledge.domain.segments import ChunkWindow, Segment
-from server.knowledge.domain.sources import SOURCE_ID_TAG_PREFIX, SOURCE_TAG_PREFIX
+from server.knowledge.domain.source_fields import CREATED_KEY
+from server.knowledge.domain.sources import SOURCE_ID_TAG_PREFIX, SOURCE_TAG_PREFIX, json_object
 
 # The head columns main's head row carries as they are, beside the identity the copy sets.
 _CARRIED: Final = (
@@ -293,8 +294,54 @@ def _time(value: Any) -> datetime | None:
     return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
 
 
+# Main's `dated_at` takes a source's last change only inside [1970, 2100); a creation time
+# is kept where its `DateTime64` column holds it, as main's parse of it does.
+_EPOCH: Final = datetime(1970, 1, 1)
+_DATED_END: Final = datetime(2100, 1, 1)
+_CREATED_START: Final = datetime(1900, 1, 1)
+_CREATED_END: Final = datetime(2300, 1, 1)
+
+
+def _source_time(value: Any) -> datetime | None:
+    """A time a source wrote in a version's metadata, ISO 8601 text, as naive UTC to the
+    second; None for anything else (`JSONExtractString` reads a text value alone)."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        at = _time(value)
+    except ValueError:
+        return None
+    return at.replace(microsecond=0) if at is not None else None
+
+
+def head_dates(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The head's dates, source kind and format (`content_batch.HEAD_DATES`) from main's
+    row `row`, as `loom.documents` derives them from it: its write time, to the second
+    (`ingested_at`); its source's last change (`source_modified_at`) where that is a time
+    inside [1970, 2100), else its write time, to the second (`dated_at`); its creation at
+    its source (`source_created_at`), None when it records none or none the column holds;
+    its `source_kind`; and its `format`."""
+    raw = row.get("metadata")
+    meta = raw if isinstance(raw, Mapping) else json_object(str(raw or ""))
+    ingested = (_time(row.get("ingested_at")) or _EPOCH).replace(microsecond=0)
+    modified = _source_time(meta.get("source_modified_at"))
+    dated = modified if modified is not None and _EPOCH <= modified < _DATED_END else ingested
+    created = _source_time(meta.get(CREATED_KEY))
+    if created is not None and not _CREATED_START <= created < _CREATED_END:
+        created = None
+    kind = meta.get("source_kind")
+    return {
+        "ingested_at": ingested,
+        "dated_at": dated,
+        "created_at": created,
+        "source_kind": kind if isinstance(kind, str) else "",
+        "format": str(row.get("format") or ""),
+    }
+
+
 def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
-    """The plain head columns of main's head row `row`, typed as the shard's columns."""
+    """The plain head columns of main's head row `row`, typed as the shard's columns, its
+    dates among them (`head_dates`)."""
     out: dict[str, Any] = {c: str(row[c]) for c in _CARRIED if row.get(c) is not None}
     out |= {c: int(row[c] or 0) for c in _COUNTS if c in row}
     out |= {c: [str(v) for v in row[c] or ()] for c in _LISTS if c in row}
@@ -306,7 +353,7 @@ def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "hidden_checked" in row:
         out["hidden_checked"] = int(bool(row["hidden_checked"]))
-    return out
+    return out | head_dates(row)
 
 
 def sealed_fields(row: Mapping[str, Any]) -> dict[str, Any]:

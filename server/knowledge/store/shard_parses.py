@@ -126,6 +126,25 @@ def _checked(sealed: Mapping[str, Any]) -> bool:
     return not int(sealed.get("check_off") or 0)
 
 
+async def records_of(
+    org: str, namespace: str, doc_keys: Sequence[bytes], columns: Sequence[str]
+) -> dict[str, Joined]:
+    """The record current for each live document of `namespace` among `doc_keys`, with
+    `columns` opened under their plain names, by address: a read of some documents, judged
+    for no label scope beyond the caller's own read of them (a list's `property_equals`)."""
+    if not doc_keys:
+        return {}
+    found = await shard_tables.joined(
+        org,
+        [namespace],
+        _TABLE,
+        ("source_uri", "doc_version", "content_sha256", *columns),
+        where=_LIVE_RECORD + " AND doc_key IN {r_docs:Array(FixedString(16))}",
+        params={"r_docs": sorted(set(doc_keys))},
+    )
+    return {str(r.row["source_uri"]): r for r in found if _current(r)}
+
+
 async def repos_of_namespaces(
     org: str, namespaces: Sequence[str], *, limit: int = REPOS_OF_NAMESPACES_MAX
 ) -> list[str]:
@@ -379,6 +398,7 @@ __all__ = [
     "identical_bodies",
     "over_budget",
     "parse_coverage",
+    "records_of",
     "repos_of_namespaces",
     "unresolved_links",
     "warned",

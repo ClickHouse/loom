@@ -16,6 +16,7 @@ cutover."""
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -375,7 +376,14 @@ def test_no_op_worker_boot_step_or_cli_command_reaches_the_twins() -> None:
             if name in words:
                 named.setdefault(name, set()).add(where)
     outside = {name: found - twin_files for name, found in importers.items() if found - twin_files}
-    assert outside == {"shard_tables": {"server/knowledge/app/content_hit_documents.py"}}
+    # The list's twin opens a deleted head's sealed row and reads a property's records.
+    assert outside == {
+        "shard_tables": {
+            "server/knowledge/app/content_hit_documents.py",
+            "server/knowledge/app/shard_reads.py",
+        },
+        "shard_parses": {"server/knowledge/app/shard_reads.py"},
+    }
     assert named == {
         "content_collect": {"server/memory/app/stack_knowledge.py"},
         "content_source_states": {
@@ -399,6 +407,29 @@ def test_a_carried_row_opens_as_it_was_sealed() -> None:
     opened = content_batch.open_carried("discussion_turns", sealed, key, ORG, NS)
     assert opened["recording_link"] == "https://rec.example/1"
     assert "recording_link_enc" not in opened and opened["revision"] == 3
+
+
+# What the list's and search's twins take beyond PR 1's reads, each by the files that may
+# name it: no op, worker, boot step or CLI command passes them until the switch does.
+_FILTER_NAMES = {
+    "SearchFilter": {"server/knowledge/store/content_search.py", "server/knowledge/app/content_search.py"},
+    "ListPlace": {"server/knowledge/app/shard_reads.py"},
+    "list_ordered_sql": {"server/knowledge/store/shard_reads.py", "server/knowledge/app/shard_reads.py"},
+    "ORDER_TIMES": {"server/knowledge/store/shard_reads.py", "server/knowledge/app/shard_reads.py"},
+    "shard_parses.records_of": {"server/knowledge/app/shard_reads.py"},
+    "lexical_only=": {"server/knowledge/app/content_search.py"},
+    "shard_reads.list_page": set(),
+}  # fmt: skip
+
+
+def test_no_op_worker_boot_step_or_cli_command_passes_the_list_or_search_filters() -> None:
+    named: dict[str, set[str]] = {name: set() for name in _FILTER_NAMES}
+    for path in (ROOT / "server").rglob("*.py"):
+        text = path.read_text()
+        for name in _FILTER_NAMES:
+            if re.search(rf"\b{re.escape(name)}", text):
+                named[name].add(str(path.relative_to(ROOT)))
+    assert named == _FILTER_NAMES
 
 
 def _hit(uri: str, chunk: int, score: float, namespace: str = "docs") -> Any:

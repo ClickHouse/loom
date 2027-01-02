@@ -165,6 +165,19 @@ ERASURE_OPS: Final = frozenset({Op.ERASE, Op.SCRUB})
 # scrub sets them, and only them.
 PERSON_COLUMNS: Final = tuple(scopes.PERSON_COLUMNS)
 
+# The head's plain dates, source kind and format, derived from a version's row and metadata
+# as main's `loom.documents` derives them (`content_cutover.head_dates`), each with the value
+# a head stores for none.
+HEAD_DATES: Final[Mapping[str, Any]] = MappingProxyType(
+    {
+        "ingested_at": datetime(1970, 1, 1),
+        "dated_at": datetime(1970, 1, 1),
+        "created_at": None,
+        "source_kind": "",
+        "format": "",
+    }
+)
+
 # The head columns an entry may set. The writer sets the keys, `head_version`, `state`,
 # `writer_bucket`, `access_group` and the sealing columns; `ins_time` is the server's.
 HEAD_COLUMNS: Final = frozenset(
@@ -201,6 +214,7 @@ HEAD_COLUMNS: Final = frozenset(
         "reach_removed",
         "derived_from_run",
         "access_checked_at",
+        *HEAD_DATES,
     }
 )
 
@@ -242,6 +256,7 @@ HEAD_DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "reach_removed": [],
         "derived_from_run": "",
         "access_checked_at": "",
+        **HEAD_DATES,
     }
 )
 HEAD_KEYS: Final = (

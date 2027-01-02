@@ -28,20 +28,24 @@ import itertools
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Final
 from uuid import UUID
 
 from server.core import bm25, ch, ch_params
 from server.core.ch_errors import NOTHING_TO_KILL_CODE, error_code
 from server.core.content_placement import Placed
+from server.core.datetimes import to_naive_utc
 from server.core.label_scope import LabelScope, namespaces_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
+from server.core.tag_sql import TagFilter, tag_where
 from server.insights.domain.analysis import LOG_TEXT_CUT
 from server.knowledge.domain import content_glossary
 from server.knowledge.domain.access_groups import PRINCIPAL_NAMESPACE, AccessScope
 from server.knowledge.domain.content_glossary import Synonyms
 from server.knowledge.domain.content_postings import Hit, PairRead, TermRead
 from server.knowledge.domain.content_search import ChunkKey
+from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.vector_lists import Candidate, Slice
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import vector_codes
@@ -194,6 +198,122 @@ def _run_range(j: int, shared: bool) -> str:
     )
 
 
+@dataclass(frozen=True)
+class SearchFilter:
+    """knowledge.search's filters on a passage's document, each over its newest head as
+    main's applies it to a chunk's row (`search._uncarried_filters`, `_carried_filters`):
+    its tags as written (`tags`: any one or every one, and none excluded), an address
+    under one of `prefixes`, one of `sessions`, of `classes` and of `formats`, written at
+    or after `written_since` (`since_seconds`), dated inside `dated` (`dated_at`, or for a
+    document of one of `created_kinds` that records its creation, that time), and created
+    inside `created` at its source (a document that records no creation is left out)."""
+
+    tags: TagFilter | None = None
+    prefixes: tuple[str, ...] = ()
+    sessions: tuple[str, ...] = ()
+    classes: tuple[str, ...] = ()
+    formats: tuple[str, ...] = ()
+    written_since: datetime | None = None
+    dated: DateRange | None = None
+    created: DateRange | None = None
+    created_kinds: tuple[str, ...] = ()
+
+
+def filter_terms(params: dict[str, Any], kept: SearchFilter, alias: str = "h") -> list[str]:
+    """The terms over the heads `alias` that pass `kept`, values bound in `params`."""
+    terms: list[str] = []
+    if kept.tags is not None:
+        terms.append(tag_where(kept.tags, params, column=f"{alias}.tags"))
+    prefixes = [p for p in kept.prefixes if p]
+    if prefixes:
+        params["f_prefixes"] = prefixes
+        terms.append(
+            f"arrayExists(p -> startsWith({alias}.source_uri, p), {{f_prefixes:Array(String)}})"
+        )
+    for name, column, values in (
+        ("f_sessions", "session_id", kept.sessions),
+        ("f_classes", "source_class", kept.classes),
+        ("f_formats", "format", kept.formats),
+    ):
+        if values:
+            params[name] = list(values)
+            terms.append(f"toString({alias}.{column}) IN {{{name}:Array(String)}}")
+    if kept.written_since is not None:
+        params["f_written"] = to_naive_utc(kept.written_since).replace(microsecond=0)
+        terms.append(f"{alias}.ingested_at >= {{f_written:DateTime}}")
+    created = f"{alias}.created_at"
+    dated = f"{alias}.dated_at"
+    if kept.created_kinds and kept.dated is not None:
+        params["f_created_kinds"] = list(kept.created_kinds)
+        dated = (
+            f"if(toString({alias}.source_kind) IN {{f_created_kinds:Array(String)}} "
+            f"AND {created} IS NOT NULL, assumeNotNull({created}), {alias}.dated_at)"
+        )
+        if kept.dated.since is not None:
+            # As main's: a document of these kinds changed last no earlier than its
+            # creation, so its date passes the lower bound too.
+            terms += _window_terms(
+                params, "f_changed", f"{alias}.dated_at", DateRange(kept.dated.since)
+            )
+    if kept.dated is not None:
+        terms += _window_terms(params, "f_dated", dated, kept.dated)
+    if kept.created is not None:
+        terms.append(f"{created} IS NOT NULL")
+        terms += _window_terms(params, "f_created", created, kept.created)
+    return terms
+
+
+def _window_terms(params: dict[str, Any], name: str, column: str, window: DateRange) -> list[str]:
+    """The terms that keep `column` inside `window`, both bounds inclusive."""
+    terms = []
+    if window.since is not None:
+        params[f"{name}_since"] = window.since
+        terms.append(f"{column} >= {{{name}_since:DateTime}}")
+    if window.until is not None:
+        params[f"{name}_until"] = window.until
+        terms.append(f"{column} <= {{{name}_until:DateTime}}")
+    return terms
+
+
+# The columns of each document's newest landed head a filtered search judges it by.
+_FILTER_COLUMNS: Final = (
+    "state",
+    "tags",
+    "source_uri",
+    "session_id",
+    "source_class",
+    "format",
+    "ingested_at",
+    "dated_at",
+    "created_at",
+    "source_kind",
+)
+
+
+def kept_sql(params: dict[str, Any], ns_ids: Sequence[int], kept: SearchFilter, owned: str) -> str:
+    """The `WITH` item `kept`: the (namespace, posting key) of each document of `ns_ids`
+    whose newest landed head is live and passes `kept`, of the key range `owned` selects.
+    The legs keep a row only of such a document (`kept_term`), before they rank; the page's
+    head check judges the head it serves by the same terms (`head_terms`)."""
+    params["k_ns"] = list(ns_ids)
+    newest = ", ".join(
+        f"argMax({c}, (heads.content_version, heads.head_version)) AS {c}" for c in _FILTER_COLUMNS
+    )
+    terms = ["h.state = 'live'", *filter_terms(params, kept)]
+    return (
+        f"kept AS (SELECT ns_id, {DOC_KEY8.format('doc_key')} AS key8 FROM (SELECT ns_id, "
+        f"doc_key, {newest} FROM heads PREWHERE org_id = {{org_id:UInt64}} "
+        f"AND ns_id IN {{k_ns:Array(UInt64)}}{owned} WHERE heads.state != 'withdrawn' "
+        f"GROUP BY ns_id, doc_key) AS h WHERE {' AND '.join(terms)})"
+    )
+
+
+def kept_term(key8: str) -> str:
+    """' AND' the term that keeps a leg's row only of a document `kept` holds, its posting
+    key read by `key8`."""
+    return f" AND (ns_id, {key8}) IN (SELECT ns_id, key8 FROM kept)"
+
+
 # The columns every read of the lexical leg returns.
 _READ_COLUMNS = (
     "ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, "
@@ -216,12 +336,14 @@ def lexical_sql(
     rarer_idfs: Mapping[int, float] | None = None,
     n: int = 0,
     pair_chunks: Mapping[int, int] | None = None,
+    filtered: bool = False,
 ) -> str:
     """The lexical leg over `ns_ids` of one shard: its best `keep` chunk versions a group
     index by BM25, over the postings of the planner's `reads` of the namespaces there and
     the pair rows of its `pair_reads` (`_pair_rows`), each kept when its namespace's bitmap
     in the statement (`_r<i>`, in `ns_ids` order) holds its group index, of the documents
-    the shard owns of a namespace of `owned`. A chunk under two group indexes after a
+    the shard owns of a namespace of `owned`, and, when `filtered`, of the documents the
+    statement's `kept` holds (`kept_term`). A chunk under two group indexes after a
     permission change is two rows with one score. With the glossary leg's `synonyms`
     (`_glossary_sql`), the best `room` that the names alone found come apart. How the reads
     become ranges: docs/architecture/content-shards.md#the-lexical-leg. Values bound in
@@ -238,6 +360,8 @@ def lexical_sql(
         x_keep=keep,
     )
     mine = vector_codes.owned_term(params, owned or {}, "doc_key8")
+    if filtered:
+        mine += kept_term("doc_key8")
     where = f"org_id = {{org_id:UInt64}} AND {vector_codes.readable_term(ns_ids)}{mine}"
     whole: dict[int, list[int]] = {}
     cut: dict[int, list[_Cut]] = {}
@@ -296,6 +420,7 @@ def lexical_sql(
             n=n,
             pair_chunks=pair_chunks or {},
             owned=owned or {},
+            filtered=filtered,
         )
         union = f"(SELECT *, {idf} AS idf, 0 AS pair FROM ({union})) UNION ALL ({rows})"
         idf = "idf"
@@ -329,13 +454,16 @@ def _pair_rows(
     n: int,
     pair_chunks: Mapping[int, int],
     owned: Mapping[int, tuple[int, int]],
+    filtered: bool = False,
 ) -> str:
     """The rows the pair `reads` of one shard find that the caller reads, each with its
     pair's IDF and marked as a pair's: each read its own scan of one (namespace, pair) to
     its limit, of the keys the shard owns of a namespace of `owned`, and the IDF from the
     rows the shard read of the pair, with `rarer_idfs`, the scope's `n` and each pair's
     `pair_chunks`, the shard's counted chunks of the namespaces that read it
-    (docs/architecture/content-shards.md#the-lexical-leg). Values bound in `params`."""
+    (docs/architecture/content-shards.md#the-lexical-leg). When `filtered`, the rows of
+    documents the statement's `kept` holds alone, after the IDF is counted from every row
+    read. Values bound in `params`."""
     at = {ns: i for i, ns in enumerate(ns_ids)}
     terms = sorted({r.term for r in reads})
     params.update(
@@ -395,7 +523,7 @@ def _pair_rows(
         "WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl, "
         "{x_pair_chunks:Array(UInt64)} AS _pc "
         f"SELECT {_READ_COLUMNS}, {idf} AS idf, 1 AS pair FROM ({tallied}) "
-        f"WHERE readable SETTINGS {_PAIR_READ}"
+        f"WHERE readable{kept_term('doc_key8') if filtered else ''} SETTINGS {_PAIR_READ}"
     )
 
 
@@ -492,6 +620,7 @@ def candidate_sql(
     rarer_idfs: Mapping[int, float] | None = None,
     n: int = 0,
     pair_chunks: Mapping[int, int] | None = None,
+    kept: SearchFilter | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The candidate statement of one shard over the scope's namespaces `ns_ids` there: the
     caller's readable bitmap of each, computed once; the vector leg over `slices` (none: the
@@ -502,11 +631,19 @@ def candidate_sql(
     `rarer_idfs`, `n` and `pair_chunks` (`lexical_sql`); each namespace's `placement` row;
     and the bitmaps' counts of each namespace's rows and of the caller's readable ones. Both
     legs keep only the documents the shard owns of a namespace of `owned`, one spread over
-    shards. A follow-up below a shard's bound (`after`) reads the vector leg alone. Its
-    text, its values and the settings it runs with beside the candidate settings
-    (`vector_codes.LegParts.settings`)."""
+    shards. With the request's filters `kept`, both legs keep only the documents whose
+    newest head passes them (`kept_sql`). A follow-up below a shard's bound (`after`) reads
+    the vector leg alone. Its text, its values and the settings it runs with beside the
+    candidate settings (`vector_codes.LegParts.settings`)."""
     params: dict[str, Any] = {"org_id": org_id}
     items = vector_codes.readable_sql(params, scope, ns_ids, shown=shown)
+    docs = ""
+    if kept is not None:
+        key8 = DOC_KEY8.format("doc_key")
+        items.append(
+            kept_sql(params, ns_ids, kept, vector_codes.owned_term(params, owned or {}, key8))
+        )
+        docs = kept_term(key8)
     arms: list[str] = []
     run_with: dict[str, Any] = {}
     if slices:
@@ -520,6 +657,7 @@ def candidate_sql(
             after=after,
             org_lists=org_lists,
             owned=owned,
+            docs=docs,
         )
         params.update(parts.params)
         items += parts.items
@@ -553,6 +691,7 @@ def candidate_sql(
             rarer_idfs=rarer_idfs,
             n=n,
             pair_chunks=pair_chunks,
+            filtered=kept is not None,
         )
         values = {
             "kind": str(_LEXICAL),
@@ -1058,11 +1197,13 @@ class PageKey:
 class HeadCheck:
     """What the page's head check applies beyond the access scope: main's label scope (None
     reads every label, for a caller main's gate already narrowed), whether the request
-    shows hidden passages, and whether it reads shared documents alone."""
+    shows hidden passages, whether it reads shared documents alone, and a search's
+    filters (`SearchFilter`), which its candidates passed on the head they were read at."""
 
     labels: LabelScope | None = None
     include_hidden: bool = False
     shared_only: bool = False
+    filters: SearchFilter | None = None
 
 
 # The head columns the page reads, each its newest head row's for the version.
@@ -1083,6 +1224,12 @@ _HEAD_COLUMNS = (
     "access_checked_at",
     "source_class",
     "revision",
+    "session_id",
+    "format",
+    "ingested_at",
+    "dated_at",
+    "created_at",
+    "source_kind",
 )
 _KEYS = ("org_id", "ns_id", "doc_key", "content_version")
 _CANDIDATE_TYPE = "Array(Tuple(UInt64, FixedString(16), UInt64, UInt32, UInt8, UInt64, UInt8))"
@@ -1168,6 +1315,8 @@ def head_terms(
         terms.append(withheld)
     if check.shared_only:
         terms.append("h.user_id = '-'")
+    if check.filters is not None:
+        terms += filter_terms(params, check.filters)
     return terms
 
 
@@ -1254,6 +1403,7 @@ __all__ = [
     "SEGMENTS",
     "HeadCheck",
     "PageKey",
+    "SearchFilter",
     "ShardAnswer",
     "Sizes",
     "WordCounts",
@@ -1266,7 +1416,10 @@ __all__ = [
     "candidates",
     "completion",
     "completion_sql",
+    "filter_terms",
     "head_terms",
+    "kept_sql",
+    "kept_term",
     "lexical_sql",
     "page",
     "page_sql",

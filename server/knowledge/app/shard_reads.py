@@ -14,29 +14,33 @@ import base64
 import time
 from collections.abc import AsyncGenerator, Awaitable, Collection, Mapping, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import ch, ch_errors, content_directory, pg
 from server.core.content_directory import Entry, Resolution
+from server.core.datetimes import utc_now
 from server.core.label_scope import LabelScope
 from server.core.naming import is_mirror_name
 from server.core.read_envelope import LegCoverage
 from server.knowledge.app import access_scope, document_rules, hidden_reads
 from server.knowledge.app.content_search import hedged
 from server.knowledge.app.grep import GREP_DEADLINE_S, passage_lines
+from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import content_postings, content_seal, grep_match, segments
 from server.knowledge.domain import shard_reads as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_seal import DocumentKey, SourceKey, doc_address
+from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.grep_match import DocText, Found, Mode
 from server.knowledge.domain.hidden_text import ServedPassage
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.shard_reads import Window
-from server.knowledge.store import shard_heads, shard_holds, source_keys
+from server.knowledge.domain.sources import json_object
+from server.knowledge.store import shard_heads, shard_holds, shard_parses, shard_tables, source_keys
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
@@ -88,28 +92,44 @@ class ContentGet:
 
 @dataclass(frozen=True)
 class ListedDocument:
-    """A document as a list serves it: its newest head's plain columns."""
+    """A document as a list serves it: its newest head's plain columns, its version's chunk
+    count and, for a list of deleted documents, when its deleting head landed and the
+    fields its head seals that main's list of them reads (`DELETED_FIELDS`)."""
 
     source_uri: str
     title: str
     tags: tuple[str, ...]
     revision: int
     content_version: int
+    chunk_count: int
     deleted: bool
     user_id: str
     agent: str
     source_class: str
     ins_time: datetime
+    ingested_at: datetime
+    dated_at: datetime
+    deleted_at: datetime | None = None
+    fields: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ListPlace:
+    """Where a list newest first resumes: past the document at `source_uri` at `at`, its
+    time in the list's order."""
+
+    at: datetime
+    source_uri: str
 
 
 @dataclass(frozen=True)
 class ContentListing:
-    """A list's page, in key order, and the document key it reads past next (None: the
-    namespace's last head was read). A page the caller's access thinned is short with a
-    next key."""
+    """A list's page, and where the next one starts (None: the namespace's last head was
+    read): past a document key in key order, or past a `ListPlace` newest first. A page
+    the caller's access or a property thinned is short with a next place."""
 
     documents: list[ListedDocument]
-    after: bytes | None
+    after: bytes | ListPlace | None
     coverage: list[LegCoverage]
 
 
@@ -490,18 +510,54 @@ async def live(org: str, namespace: str, uris: Sequence[str]) -> set[str]:
 # -- knowledge.list -----------------------------------------------------------------------
 
 
-def _listed(row: Mapping[str, Any]) -> ListedDocument:
+# The fields a list of deleted documents answers from a head's sealed row, beside its plain
+# columns, as main's `documents.list_deleted` reads them: its own, then its metadata's.
+DELETED_FIELDS: Final = ("description", "doc_id", "blob_size", "blob_content_type")
+DELETED_METADATA: Final = (
+    "source_modified_at",
+    "source_item_type",
+    "ingested_format",
+    "source_kind",
+    "source_created_at",
+)
+
+
+def _deleted_fields(sealed: Mapping[str, Any]) -> dict[str, Any]:
+    """A deleted head's fields main's list of deleted documents reads, from its sealed row:
+    its own (`DELETED_FIELDS`, `has_blob`, `original_filename`) and its metadata's text
+    values (`DELETED_METADATA`, '' for none), as `JSONExtractString` reads them."""
+    meta = json_object(str(sealed.get("metadata") or ""))
+    out: dict[str, Any] = {c: sealed.get(c) for c in DELETED_FIELDS}
+    out["description"] = str(out["description"] or "")
+    out["doc_id"] = str(out["doc_id"] or "")
+    out["blob_size"] = int(out["blob_size"] or 0)
+    out["blob_content_type"] = str(out["blob_content_type"] or "")
+    out["has_blob"] = bool(sealed.get("blob_path"))
+    out["original_filename"] = str(sealed.get("original_filename") or "")
+    for key in DELETED_METADATA:
+        value = meta.get(key)
+        out[key] = value if isinstance(value, str) else ""
+    return out
+
+
+def _listed(row: Mapping[str, Any], fields: Mapping[str, Any] | None = None) -> ListedDocument:
+    deleted = row["state"] != "live"
     return ListedDocument(
         source_uri=str(row["source_uri"]),
         title=str(row["title"]),
         tags=tuple(row["tags"] or ()),
         revision=int(row["revision"]),
         content_version=int(row["content_version"]),
-        deleted=row["state"] != "live",
+        chunk_count=int(row["chunk_count"] or 0),
+        deleted=deleted,
         user_id=str(row["user_id"]),
         agent=str(row["agent"]),
         source_class=fenced_class(str(row["source_class"])),
         ins_time=row["ins_time"],
+        ingested_at=row["ingested_at"],
+        dated_at=row["dated_at"],
+        deleted_at=row["listed_at"] if deleted and fields is not None else None,
+        fields=fields or {},
     )
 
 
@@ -518,50 +574,148 @@ def _window(
     )
 
 
+@dataclass(frozen=True)
+class _Newest:
+    """A place in a list newest first, as `domain.merged` compares keys: a later place in
+    the list is the greater."""
+
+    at: datetime
+    source_uri: str
+
+    def __lt__(self, other: _Newest) -> bool:
+        return (other.at, other.source_uri) < (self.at, self.source_uri)
+
+
+def _place(row: Mapping[str, Any]) -> _Newest:
+    return _Newest(row["listed_at"], str(row["source_uri"]))
+
+
+def _newest_window(rows: Sequence[dict[str, Any]], *, size: int) -> Window[_Newest, dict[str, Any]]:
+    """A shard's page newest first: its rows, the place of its last, and whether it read
+    all `size` rows it could."""
+    ordered = sorted(rows, key=_place)
+    return Window(ordered, _place(ordered[-1]) if ordered else None, len(ordered) >= size)
+
+
+async def _with_properties(
+    org: str, namespace: str, rows: Sequence[dict[str, Any]], pairs: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """Those of `rows`, live heads of `namespace`, whose current parse record holds every
+    pair of `pairs` exactly (a key it lacks never matching), as `property_equals` keeps
+    them: records are sealed on a shard, so they are read for these documents and judged
+    here (`shard_parses.records_of`)."""
+    live = [r for r in rows if r["state"] == "live"]
+    if not live:
+        return []
+    found = await shard_parses.records_of(
+        org, namespace, [bytes.fromhex(str(r["doc_key_hex"])) for r in live], ("properties_enc",)
+    )
+    held = {
+        uri
+        for uri, record in found.items()
+        if all((record.row["properties"] or {}).get(k) == v for k, v in pairs.items())
+    }
+    return [r for r in live if r["source_uri"] in held]
+
+
 async def list_page(
     org: str,
     namespace: str,
     principals: frozenset[bytes],
     *,
     limit: int = 50,
-    after: bytes | None = None,
+    after: bytes | ListPlace | None = None,
     prefixes: Sequence[str] = (),
     tags: Sequence[str] = (),
+    tags_every: bool = False,
+    tags_none: Sequence[str] = (),
+    since: datetime | None = None,
+    until: datetime | None = None,
+    order: str = "key",
+    property_equals: Mapping[str, str] | None = None,
+    protected: Sequence[str] | None = None,
+    deleted_only: bool = False,
     include_superseded: bool = False,
     shared_only: bool = False,
     strict: bool = False,
     audience: Collection[str] = (),
     labels: LabelScope | None = None,
 ) -> ContentListing:
-    """A page of `namespace`'s documents past the document key `after`, in key order, as a
-    caller of `principals` reads them: live ones (deleted ones too, `include_superseded`),
-    under one of `prefixes` and carrying one of `tags` when given. One statement a shard
-    holding the namespace, each reading `knowledge_content_list_scan_heads` heads; the page
-    ends at the least last key of a shard whose window was full."""
+    """A page of `namespace`'s documents as a caller of `principals` reads them, each with
+    its version's chunk count: live ones (deleted ones too, `include_superseded`), under
+    one of `prefixes`, carrying one of `tags` in any case (every one, `tags_every`) and
+    none of `tags_none`, dated inside `since` and `until` (`DateRangeEmptyError` for an
+    `until` before `since`), whose current parse record holds every pair of `property_equals`,
+    and, with `protected` (the namespace's protected prefixes), the protected ones, as
+    main's list keeps them. `order`: in key order past the document key `after` (`key`),
+    or newest first past the `ListPlace` `after` by the write time (`ingested`) or the
+    document's date (`recent`). `deleted_only`: the deleted documents still inside the
+    restore window, newest deletion first, no mirrored copy, with the fields main's list
+    of them reads (`DELETED_FIELDS`), under `prefixes` alone. In key order one statement
+    a shard holding the namespace reads `knowledge_content_list_scan_heads` heads and the
+    page ends at the least last key of a shard whose window was full; newest first, one
+    statement a shard reads every head of the namespace. With `property_equals` each shard
+    passes up to `knowledge_content_list_scan_heads` heads, whose records one more read
+    judges, and the page ends where a shard's full window did."""
+    dated = date_range(since, until)  # refuses an `until` before `since`
+    if deleted_only:
+        keep = ListFilter(prefixes=tuple(prefixes), deleted_since=utc_now() - RESTORE_WINDOW)
+        order = "deleted"
+    else:
+        keep = ListFilter(
+            include_superseded,
+            tuple(prefixes),
+            tuple(tags),
+            tags_every,
+            tuple(tags_none),
+            dated,
+            tuple(protected) if protected is not None else None,
+        )
     resolution, scope = await _scope(org, [namespace], principals, audience=audience, strict=strict)
     if namespace not in resolution.placed:
         return ContentListing([], None, _coverage(resolution.left_out))
     check = HeadCheck(labels, False, shared_only)
-    keep = ListFilter(include_superseded, tuple(prefixes), tuple(tags))
     window = settings.knowledge_content_list_scan_heads
+    # A property is judged here, so each shard passes every head its window reads.
+    size = window if property_equals else limit
+    newest = order in store.ORDER_TIMES
 
     async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
         [entry] = held
-        sql, params = store.list_sql(
-            entry.org_id,
-            [entry.ns_id],
-            scope,
-            check,
-            keep,
-            after=(entry.ns_id, after) if after is not None else None,
-            limit=limit,
-            window=window,
-            owned=content_directory.owned_keys(held, shard),
-        )
+        owned = content_directory.owned_keys(held, shard)
+        if not newest:
+            key = after if isinstance(after, bytes) else None
+            sql, params = store.list_sql(
+                entry.org_id,
+                [entry.ns_id],
+                scope,
+                check,
+                keep,
+                after=(entry.ns_id, key) if key is not None else None,
+                limit=size,
+                window=window,
+                owned=owned,
+            )
+        else:
+            place = (after.at, after.source_uri) if isinstance(after, ListPlace) else None
+            sql, params = store.list_ordered_sql(
+                entry.org_id,
+                [entry.ns_id],
+                scope,
+                check,
+                keep,
+                order=order,
+                after=place,
+                limit=size,
+                owned=owned,
+                sealed=deleted_only,
+            )
         return await hedged(
             shard,
             LIST_KIND,
-            lambda client, qid: store.run(client, sql, params, store.keyed(qid, in_order=True)),
+            lambda client, qid: store.run(
+                client, sql, params, store.keyed(qid, in_order=not newest)
+            ),
             [e.ns_id for e in held],
         )
 
@@ -569,12 +723,57 @@ async def list_page(
     coverage = _coverage(read.left_out)
     if namespace not in read.entries:
         return ContentListing([], None, coverage)
-    windows = [_window(rows, window, limit=limit) for rows in read.answers.values()]
-    rows, cut = domain.merged(windows, lambda r: bytes.fromhex(str(r["doc_key_hex"])))
-    page = rows[:limit]
-    if len(page) == limit:
-        cut = bytes.fromhex(str(page[-1]["doc_key_hex"]))
-    return ContentListing([_listed(r) for r in page], cut, coverage)
+    answers = list(read.answers.values())
+    if not newest:
+        windows = [_window(rows, window, limit=size) for rows in answers]
+        if property_equals:
+            windows = [
+                replace(w, rows=await _with_properties(org, namespace, w.rows, property_equals))
+                for w in windows
+            ]
+        rows, cut = domain.merged(windows, lambda r: bytes.fromhex(str(r["doc_key_hex"])))
+        page = rows[:limit]
+        next_key: bytes | ListPlace | None = cut
+        if len(page) == limit:
+            next_key = bytes.fromhex(str(page[-1]["doc_key_hex"]))
+    else:
+        ordered = [_newest_window(rows, size=size) for rows in answers]
+        if property_equals:
+            ordered = [
+                replace(w, rows=await _with_properties(org, namespace, w.rows, property_equals))
+                for w in ordered
+            ]
+        rows, end = domain.merged(ordered, _place)
+        page = rows[:limit]
+        next_key = ListPlace(end.at, end.source_uri) if end is not None else None
+        if len(page) == limit:
+            next_key = ListPlace(page[-1]["listed_at"], str(page[-1]["source_uri"]))
+    if not deleted_only:
+        return ContentListing([_listed(r) for r in page], next_key, coverage)
+    opened = await _sealed_rows(org, read.entries[namespace], page)
+    return ContentListing(
+        [_listed(r, _deleted_fields(opened.get(str(r["doc_key_hex"]), {}))) for r in page],
+        next_key,
+        coverage,
+    )
+
+
+async def _sealed_rows(
+    org: str, entry: Entry, rows: Sequence[Mapping[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Each of `rows`' sealed head row (`enc`), opened under its version's document key
+    (`shard_tables.version_keys`), by its document key's hex; none for a head whose key
+    neither its source nor a hold opens, or that seals nothing."""
+    keys = await shard_tables.version_keys(org, {entry.ns_id: entry}, rows)
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        doc_key, version = _version_of(r)
+        key = keys.get((entry.ns_id, doc_key, version))
+        if key is None or not r["enc"]:
+            continue
+        at = content_seal.place("heads", "enc", entry.org_id, entry.ns_id, doc_key, version)
+        out[str(r["doc_key_hex"])] = dict(content_seal.unseal(str(r["enc"]), key, at))
+    return out
 
 
 # -- knowledge.grep -----------------------------------------------------------------------
