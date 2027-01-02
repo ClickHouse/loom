@@ -186,6 +186,7 @@ from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from typing import Any, Protocol
 from unittest import mock
+from urllib.parse import quote
 
 import httpx
 import numpy as np
@@ -807,11 +808,14 @@ async def rung(
     measured. A resumed run starts from the results and points of the run it resumes
     (`earlier`, `points`), with the hours its services ran that no spend entry counts added
     to its spend: those that run kept them, at their prices, or, when it was killed before
-    it logged its spend, those since it started (`started_at`, saved with its results until
-    its spend replaces it). Its spend, the earlier entries and its hours at `--hourly-usd`,
-    is read against `--spend-cap-usd` every minute (`capped`). On the way out, whether it
-    ended or failed, its spend is logged, the results are saved, and its services are
-    dropped, or kept for the rung's suites; a run stopped at its cap drops them even with
+    it logged its spend, those since it started (`started_at`). Before it spends, the
+    results are saved with its start and what it runs on (`running`: the organization, the
+    services at their prices and `--hourly-usd`), which its spend replaces, so `drop` and
+    `guard` take the services of a run killed before then (`adopted`). Its spend, the
+    earlier entries and its hours at `--hourly-usd`, is read against `--spend-cap-usd` every
+    minute (`capped`). On the way out, whether it ended or failed, its spend is logged, the
+    results are saved, and its services are dropped, recorded as kept until the drop takes
+    them, or kept for the rung's suites; a run stopped at its cap drops them even with
     `--keep-services`, and raises CapReached."""
     started, now = time.monotonic(), time.time()
     results: dict[str, Any] = {**(earlier or {}), "rung": args.rung}
@@ -826,10 +830,15 @@ async def rung(
         unlogged.append(_spend(what, hours, args.hourly_usd))
     if unlogged:
         results["spend"] = [*results.get("spend", []), *unlogged]
-    results["started_at"] = now
-    results["spend_cap"] = {"usd": args.spend_cap_usd}
     prices: dict[str, float] = args.service
     hourly_usd: float = args.hourly_usd
+    results["started_at"] = now
+    results["running"] = {
+        "cloud_org": args.cloud_org,
+        "services": dict(prices),
+        "hourly_usd": hourly_usd,
+    }
+    results["spend_cap"] = {"usd": args.spend_cap_usd}
 
     def meter() -> float:
         hours = (time.monotonic() - started) / 3600
@@ -837,6 +846,7 @@ async def rung(
 
     stopped = False
     try:
+        save(results)
         await capped(
             lambda: _connected(args, results, save, keep, list(points)), meter, args.spend_cap_usd
         )
@@ -845,7 +855,7 @@ async def rung(
         results["spend_cap"]["reached"] = e.dollars
         raise
     finally:
-        del results["started_at"]
+        del results["started_at"], results["running"]
         hours = (time.monotonic() - started) / 3600
         spent = _spend(
             f"rung {args.rung}, {args.corpus} corpus, {', '.join(legs(args))}", hours, hourly_usd
@@ -870,20 +880,24 @@ async def rung(
                 "with `content_scale.py drop`",
                 file=sys.stderr,
             )
-        save(results)  # before the drop, so a drop that raises leaves them saved
+        else:
+            # Kept, with no endpoints as no suite runs on them, until the drop below takes
+            # them: a run killed in the drop's waits on Cloud leaves them to `drop`, which
+            # takes them by their ids, and `guard`, as a service the drop leaves standing is.
+            results["kept"] = {"cloud_org": args.cloud_org, "services": dict(prices), "at": ended}
+        save(results)
         if not kept_now:
             left = await drop_services(args.cloud_org, list(prices))
             if left:
-                # Kept from the run's end with no endpoints, as no suite runs on part of
-                # them: `drop` takes them by their ids and `guard` meters them.
-                standing = {s: usd for s, usd in prices.items() if s in left}
-                results["kept"] = {"cloud_org": args.cloud_org, "services": standing, "at": ended}
-                save(results)
+                results["kept"]["services"] = {s: usd for s, usd in prices.items() if s in left}
                 print(
                     f"services NOT dropped, kept for `content_scale.py drop` and `guard`: "
                     f"{', '.join(left)}",
                     file=sys.stderr,
                 )
+            else:
+                del results["kept"]
+            save(results)
     return results
 
 
@@ -3326,9 +3340,14 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
 def _cloud_api(org: str, transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
     """The ClickHouse Cloud API of organization `org`, with the key `CLOUD_KEY` names."""
     auth = (os.environ.get(CLOUD_KEY[0], ""), os.environ.get(CLOUD_KEY[1], ""))
-    return httpx.AsyncClient(
-        base_url=f"{CLOUD_API}/organizations/{org}", auth=auth, timeout=60, transport=transport
-    )
+    base_url = f"{CLOUD_API}/organizations/{_segment(org)}"
+    return httpx.AsyncClient(base_url=base_url, auth=auth, timeout=60, transport=transport)
+
+
+def _segment(value: str) -> str:
+    """`value` as one segment of a Cloud API path, quoted with its dots, so that an id such
+    as `abc/backups` or `..` addresses no other resource."""
+    return quote(value, safe="").replace(".", "%2E")
 
 
 async def service_refusal(
@@ -3355,17 +3374,23 @@ async def service_refusal(
     async with _cloud_api(org, transport) as http:
         for service, (flag, endpoint) in zip(services, used, strict=True):
             try:
-                r = await http.get(f"/services/{service}")
+                r = await http.get(f"/services/{_segment(service)}")
                 if r.status_code == httpx.codes.NOT_FOUND:
                     return f"the Cloud API finds no service {service} in {org}: --service"
                 r.raise_for_status()
-                endpoints = r.json()["result"].get("endpoints") or []
-                hosts = {_label(point["host"]) for point in endpoints}
+                served = serves(r.json()["result"].get("endpoints") or [], endpoint)
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 return f"the Cloud API did not read service {service}: {type(e).__name__}: {e}"
-            if _label(endpoint) not in hosts:
+            if not served:
                 return f"service {service} is not {flag} {endpoint}'s: --service names {named}"
     return None
+
+
+def serves(endpoints: Sequence[Mapping[str, Any]], endpoint: str) -> bool:
+    """Whether the service the Cloud API lists `endpoints` for serves `endpoint`
+    (`host:port` or a host): its host's first DNS label is theirs, whatever the port, as a
+    private link host, which the list leaves out, shares it on a port of its own."""
+    return _label(endpoint) in {_label(point["host"]) for point in endpoints}
 
 
 def _label(endpoint: str) -> str:
@@ -3416,7 +3441,7 @@ async def drop_services(
 
 async def _stop(http: httpx.AsyncClient, service: str) -> bool:
     """`service` stopped; False, with nothing to stop, when the API no longer finds it."""
-    r = await http.patch(f"/services/{service}/state", json={"command": "stop"})
+    r = await http.patch(f"/services/{_segment(service)}/state", json={"command": "stop"})
     if r.status_code == httpx.codes.NOT_FOUND:
         return False
     r.raise_for_status()
@@ -3426,7 +3451,7 @@ async def _stop(http: httpx.AsyncClient, service: str) -> bool:
 
 async def _delete(http: httpx.AsyncClient, service: str) -> None:
     """`service` deleted and gone: Cloud terminates it after the call answers."""
-    (await http.delete(f"/services/{service}")).raise_for_status()
+    (await http.delete(f"/services/{_segment(service)}")).raise_for_status()
     await _until(http, service, "terminated", DELETE_WAIT_S)
 
 
@@ -3435,7 +3460,7 @@ async def _until(http: httpx.AsyncClient, service: str, state: str, wait_s: floa
     longer finds being `terminated`; TimeoutError past `wait_s`."""
     deadline = time.monotonic() + wait_s
     while True:
-        r = await http.get(f"/services/{service}")
+        r = await http.get(f"/services/{_segment(service)}")
         if r.status_code == httpx.codes.NOT_FOUND and state == "terminated":
             return
         r.raise_for_status()
@@ -3444,6 +3469,26 @@ async def _until(http: httpx.AsyncClient, service: str, state: str, wait_s: floa
         if time.monotonic() > deadline:
             raise TimeoutError(f"service {service} was not {state} in {wait_s:.0f} s")
         await asyncio.sleep(STATE_POLL_S)
+
+
+def adopted(results: dict[str, Any]) -> None:
+    """The services of a run killed before it logged its spend kept from now, as its own
+    drop would have left them standing, the hours since it started added to its spend at
+    its `--hourly-usd`: over the services and the embedder, and past the kill, as a resumed
+    run counts them. Its start and its record of what it ran on (`running`) go."""
+    running = results.pop("running")
+    now = time.time()
+    hours = (now - results.pop("started_at")) / 3600
+    what = "services of a run killed before its spend, until dropped"
+    results["spend"] = [
+        *(results.get("spend") or []),
+        _spend(what, hours, running["hourly_usd"]),
+    ]
+    results["kept"] = {
+        "cloud_org": running["cloud_org"],
+        "services": running["services"],
+        "at": now,
+    }
 
 
 def drop_refusal(results: Mapping[str, Any], services: Sequence[str] = ()) -> str | None:

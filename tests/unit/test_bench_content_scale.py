@@ -583,7 +583,7 @@ def test_a_hosted_run_is_refused_on_an_id_the_cloud_api_does_not_find_or_of_anot
 
 
 def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ) -> None:
     for name in hosted.CLOUD_KEY:
         monkeypatch.setenv(name, "key")
@@ -603,6 +603,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     async def rung(args: Any, save: Any, keep: Any, *, earlier: Any, points: Any) -> Any:
         assert gates.Model.read(args.model).narrowest_draws == 40
         assert read == ["svc-w", "svc-s"]  # the services were read before the run
+        assert cli.run_lock(out) is None  # held by the run while it lives
         if args.resume:
             resumed.append((earlier, points))
             return earlier
@@ -647,6 +648,14 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     [(earlier, found)] = resumed
     assert earlier == json.loads(out.read_text())
     assert [(p.n, m) for p, m in found] == [(1e5, meta)]
+
+    # Not while another run writes the same results.
+    held = cli.run_lock(out)
+    assert held is not None
+    with held:
+        assert cli.main([*argv, "--resume"]) == 2
+    assert f"refused: another run, or a drop, writes {out}" in capsys.readouterr().err
+    assert len(resumed) == 1
 
 
 def test_drop_stops_the_kept_services_or_one_and_adds_each_ones_hours_to_the_spend(
@@ -824,6 +833,112 @@ def test_guard_stops_once_a_drop_took_every_kept_service(
 
     assert cli.main(["guard", "--results", str(out)]) == code
     assert "no service is kept" in capsys.readouterr().err
+
+
+def _killed_results(out: Path, **extra: Any) -> None:
+    """What a run killed an hour in, before it logged its spend, leaves: its start, what it
+    ran on and its cap, beside the spend of the run it resumed."""
+    running = {"cloud_org": "o", "services": {"svc-w": 5.0, "svc-s": 4.0}, "hourly_usd": 10.0}
+    spend = [{"what": "rung H1", "hours": 3.0, "dollars": 30.0}]
+    killed = {"started_at": 0.0, "running": running, "spend_cap": {"usd": 100.0}}
+    out.write_text(json.dumps({"rung": "H1", "spend": spend, **killed, **extra}))
+
+
+def test_drop_takes_the_services_of_a_run_killed_before_its_spend_with_their_hours(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    dropped: list[tuple[str, list[str]]] = []
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        dropped.append((org, list(services)))
+        return []
+
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    monkeypatch.setattr(hosted, "time", SimpleNamespace(time=lambda: 3600.0))
+    out = tmp_path / "h1.json"
+    # A run that recorded no ids is refused as before: they were in its argv alone.
+    _killed_results(out)
+    found = json.loads(out.read_text())
+    del found["running"]
+    out.write_text(json.dumps(found))
+    assert cli.main(["drop", "--results", str(out)]) == 2
+    assert "the run kept no services" in capsys.readouterr().err
+
+    _killed_results(out)
+    assert cli.main(["drop", "--results", str(out)]) == 0
+
+    assert dropped == [("o", ["svc-w", "svc-s"])]
+    found = json.loads(out.read_text())
+    assert not {"started_at", "running", "kept"} & set(found)
+    # The hour since it started at its --hourly-usd, the services' and the embedder's.
+    killed = "services of a run killed before its spend, until dropped"
+    assert found["spend"][1:] == [
+        {"what": killed, "hours": 1.0, "dollars": 10.0},
+        {"what": "services kept until dropped: svc-w, svc-s", "hours": 0.0, "dollars": 0.0},
+    ]
+
+
+def test_guard_meters_and_drops_the_services_of_a_run_killed_before_its_spend(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    dropped: list[tuple[str, list[str]]] = []
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        dropped.append((org, list(services)))
+        return []
+
+    now = [3600.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += 3600.0
+
+    clock = SimpleNamespace(time=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    monkeypatch.setattr(hosted, "time", clock)
+    monkeypatch.setattr(cli, "time", clock)
+    out = tmp_path / "h1.json"
+    _killed_results(out)
+
+    assert cli.main(["guard", "--results", str(out)]) == 1
+
+    # $30 resumed, $10 for the hour before the guard and $9 an hour kept: $103 at hour seven.
+    assert dropped == [("o", ["svc-w", "svc-s"])]
+    found = json.loads(out.read_text())
+    assert found["spend_cap"] == {"usd": 100.0, "reached": 103.0}
+    killed = "services of a run killed before its spend, until dropped"
+    assert found["spend"][1:] == [
+        {"what": killed, "hours": 1.0, "dollars": 10.0},
+        {"what": "services kept until dropped: svc-w, svc-s", "hours": 7.0, "dollars": 63.0},
+    ]
+    assert not {"started_at", "running", "kept"} & set(found)
+
+
+@pytest.mark.parametrize("command", ["drop", "guard"])
+def test_drop_and_guard_leave_the_services_of_a_run_that_still_runs(
+    command, tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        raise AssertionError("a running run's services are its own")
+
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    out = tmp_path / "h1.json"
+    _killed_results(out)
+    before = out.read_text()
+    held = cli.run_lock(out)
+    assert held is not None
+
+    with held:
+        assert cli.main([command, "--results", str(out)]) == 2
+
+    assert "refused: the run is still running" in capsys.readouterr().err
+    assert out.read_text() == before
 
 
 def _points(

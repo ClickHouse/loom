@@ -53,14 +53,16 @@ def writer_service(
     writer: str,
     transport: httpx.BaseTransport | None = None,
 ) -> str:
-    """The id of the service of `services` whose endpoints name `writer`."""
+    """The id of the service of `services` that serves `writer`, matched as the run matched
+    it (`serves`): a private link host is not among the endpoints the Cloud API lists."""
+    from bench.content_scale_hosted import serves
+
     base = f"{settings.content_cloud_api_url.rstrip('/')}/v1/organizations/{quote(org, safe='')}"
     with httpx.Client(base_url=base, auth=key, timeout=60, transport=transport) as http:
         for service in services:
             r = http.get(f"/services/{quote(service, safe='')}")
             r.raise_for_status()
-            endpoints = r.json()["result"].get("endpoints") or []
-            if any(f"{e.get('host')}:{e.get('port')}" == writer for e in endpoints):
+            if serves(r.json()["result"].get("endpoints") or [], writer):
                 return service
     raise GateError(f"no kept service serves the writer {writer}")
 
