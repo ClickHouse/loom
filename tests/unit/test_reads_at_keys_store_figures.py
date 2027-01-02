@@ -184,6 +184,7 @@ SERVED: dict[str, Read] = {
         IDENTITY, "k", ["sha"], ch=ch
     ),
     "history key_versions": lambda ch: history.key_versions(ORG, NS, "k", limit=5, ch=ch),
+    "pending_heads_by_keys": lambda ch: reads.pending_heads_by_keys(ORG, NS, ["k"], cap=5, ch=ch),
     "upstream ladder_versions": lambda ch: upstream_reads.ladder_versions(
         ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch
     ),
@@ -310,7 +311,9 @@ WHATEVER: dict[str, Read] = {
     "served_key_rows": lambda ch: reads.served_key_rows(
         ORG, NS, "k", besides=("a", "-", "-"), scope=WHOLE_NAMESPACE, ch=ch
     ),
-    "pending_heads_by_keys": lambda ch: reads.pending_heads_by_keys(ORG, NS, ["k"], cap=5, ch=ch),
+    "pending_heads_by_keys, every_row": lambda ch: reads.pending_heads_by_keys(
+        ORG, NS, ["k"], cap=5, every_row=True, ch=ch
+    ),
     "fact_ids_by_keys": lambda ch: reads.fact_ids_by_keys(ORG, NS, ["k"], ch=ch),
     "key_heads_across_sessions": lambda ch: reads.key_heads_across_sessions(
         ORG, NS, "a", "-", ["k"], scope=WHOLE_NAMESPACE, ch=ch
@@ -610,7 +613,7 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
     org_labels(possible)
     for name in (
         "served_key_rows",
-        "pending_heads_by_keys",
+        "pending_heads_by_keys, every_row",
         "fact_ids_by_keys",
         "key_heads_across_sessions",
     ):
@@ -651,6 +654,7 @@ async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", no_heads)
+    monkeypatch.setattr(pg_memory, "live_key_heads", _nothing)
     monkeypatch.setattr(pg_memory, "key_heads_by_name", no_heads)
     monkeypatch.setattr(pg_memory, "holds_readable_fact", no_fact)
     monkeypatch.setattr(pg_memory, "guidance_heads_in", no_heads)
@@ -668,6 +672,7 @@ async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
                 "guidance_heads",
                 "working memory render",
                 "records active_decision_records",
+                "pending_heads_by_keys",
             )
         },
         **PG_SERVED,
