@@ -1168,7 +1168,7 @@ Add or remove a hold's targets, or change its matter.
 | `hold` | `Hold` |  |
 | `would_run` | `WouldRun` | What removing the targets lets run; empty fields when nothing waits. |
 | `changed` | `bool` | False on a dry run and when nothing changed. |
-| `warnings` | `list[str]` | As on a place: one sentence per rolling source the hold names after the change. |
+| `warnings` | `list[str]` | As on a place: one sentence per rolling source the hold names after the change, and for a caller whose hold counts are withheld one per repository target added that is not a repository they read in the code index. |
 
 ## `knowledge.links.audit`
 

@@ -236,11 +236,12 @@ class KnowledgeLegalHoldPlaceInput(PerItemInput, AudienceInput):
     # What to preserve: sources by name, documents by address, repositories' document
     # sets (1-500 once repeats are dropped, each address a link is held at counting as
     # one; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). A
-    # repository with no document in the namespace answers BAD_CONFIG `unknown_repository`.
-    # When your labels may hide a document of the namespace, a link is held at every
-    # address it may name a document by, and a repository whether or not it has a document
-    # there. A mirrored source or a repository answers 503 OVERLOADED `rollout_incomplete`
-    # until every server runs this release.
+    # repository with no document in the namespace answers BAD_CONFIG `unknown_repository`,
+    # except to a caller whose hold counts are withheld (`counts_withheld`), who has it
+    # held whether or not it has one. When your labels may hide a document of the
+    # namespace, a link is held at every address it may name a document by. A mirrored
+    # source or a repository answers 503 OVERLOADED `rollout_incomplete` until every
+    # server runs this release.
     targets: list[HoldTargetInput] = Field(..., min_length=1, max_length=_MAX_TARGET_ITEMS)
     # Answer what the hold would cover; write nothing. Default false.
     dry_run: bool = False
@@ -257,7 +258,10 @@ class KnowledgeLegalHoldPlaceOutput(AudienceEcho):
     # False on a dry run.
     placed: bool
     # One sentence per rolling source the hold names: its copies stay past their window,
-    # and the purge a revoked credential asks for waits until the hold is released.
+    # and the purge a revoked credential asks for waits until the hold is released. For a
+    # caller whose hold counts are withheld, one more per repository target that is not a
+    # repository they read in the code index, which a mistyped id is too; none when the
+    # code index's registry cannot be read, which `degraded` then notes.
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -273,9 +277,10 @@ class KnowledgeLegalHoldUpdateInput(PerItemInput, AudienceInput):
     # Targets to add (up to 500 on the hold once repeats are dropped, each address a link
     # is held at counting as one; more answers BAD_CONFIG `target_limit`; at most 1,000
     # entries sent). A repository with no document in the namespace answers BAD_CONFIG
-    # `unknown_repository`. When your labels may hide a document of the namespace, a link
-    # is held at every address it may name a document by, and a repository whether or not
-    # it has a document there.
+    # `unknown_repository`, except to a caller whose hold counts are withheld
+    # (`counts_withheld`), who has it held whether or not it has one. When your labels may
+    # hide a document of the namespace, a link is held at every address it may name a
+    # document by.
     add_targets: list[HoldTargetInput] = Field(default_factory=list, max_length=_MAX_TARGET_ITEMS)
     # Targets to remove, at most 1,000 entries; a hold keeps at least one.
     remove_targets: list[HoldTargetInput] = Field(
@@ -303,7 +308,9 @@ class KnowledgeLegalHoldUpdateOutput(AudienceEcho):
     would_run: WouldRun
     # False on a dry run and when nothing changed.
     changed: bool
-    # As on a place: one sentence per rolling source the hold names after the change.
+    # As on a place: one sentence per rolling source the hold names after the change, and
+    # for a caller whose hold counts are withheld one per repository target added that is
+    # not a repository they read in the code index.
     warnings: list[str] = Field(default_factory=list)
 
 

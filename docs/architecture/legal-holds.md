@@ -51,8 +51,9 @@ Reads take no lease: they read `FINAL`.
   `repo:<id>` tag, its 10-hex id or its git remote where that names a host, an owner
   and a name, and is stored as the id. `place` and `update` refuse one with no document
   of the namespace (`detail.reason` `unknown_repository`) to an admin whose hold counts
-  are answered; any other admin has it held with no read of its documents, whether or
-  not it has one ([counts and labels](#counts-and-labels)).
+  are answered; any other admin has it accepted with no check of its documents, whether
+  or not it has one, and warned when it is not a repository they read in the code index
+  ([counts and labels](#counts-and-labels)).
 
 A refusal that names a target's value (`detail.reason` `unknown_source`,
 `unknown_document` or `unknown_target`) writes it as a quoted name, whole between single
@@ -583,10 +584,15 @@ admin, `place`, `update`, `release`, `list` and `get` answer the hold with
 answer are not run; those that count a placement's or a change's audit row run as private
 work (below). The decision is made from the label state alone, before any count is read,
 so the answer does not depend on whether a hidden document is held. Nor does whether a
-`repository` target is accepted: for an admin whose counts are withheld, `place` and
-`update` read none of its documents and hold it whether or not the namespace has one
-(`_validated`), where an admin whose counts are answered is refused one with none as
-`unknown_repository`.
+`repository` target is accepted: for an admin whose counts are withheld, the check of
+`place` and `update` reads none of its documents and accepts it whether or not the
+namespace has one (`_validated`), where an admin whose counts are answered is refused one
+with none as `unknown_repository`; a placement's audit row still counts them, as private
+work (below). What tells such an admin a mistyped id is state they read: a sentence in
+`warnings` for each repository they name that is not one they read in the code index
+(`code_readers.readable_repo`, which answers an unknown and an unreadable repository
+alike, one reach check of each). While the code index's registry cannot be read the
+sentences are left out, `degraded` names `hold_warnings_unread`, and the target is kept.
 
 The label state names the sets this process loaded, so it cannot vouch for a shadow
 document stored under a set it has not loaded yet, or under one no longer stored. The

@@ -2932,15 +2932,17 @@ coverage answers `mirrored: true` on that target, since nobody's read counts the
 `repository` target names a repository by its `repo:<id>` tag, its id or its git remote,
 and covers every document the code ingest pass keeps for it in the namespace
 (`repo-doc:<id>:<path>`); `place` and `update` refuse one with no document there as
-`unknown_repository`, unless your labels may hide a document of the namespace: then it is
-held whether or not it has one. A document target, an `if_removed` one and a removed one
-may also be a Google Drive or Slack link to a stored document: the hold stores and
-answers the document's address, and a link that names no live document, nor one deleted
-within the 89-day restore window, is refused as `unknown_document`. When your labels may
-hide a document of the namespace, a document target is held as every address it may name a
-document by instead: the value as typed and each of its other forms, a link's thread and
-channel-day among them, so one link can add several targets, a copy you cannot read is
-held too, and nothing is refused as `unknown_document`. Removing a target the hold names
+`unknown_repository`, except when your hold counts are withheld (`counts_withheld`): then
+it is held whether or not it has one, and `warnings` names each such repository that you
+do not read in the code index, which a mistyped id is too. A document target, an
+`if_removed` one and a removed one may also be a Google Drive or Slack link to a stored
+document: the hold stores and answers the document's address, and a link that names no
+live document, nor one deleted within the 89-day restore window, is refused as
+`unknown_document`. When your labels may hide a document of the namespace, a document
+target is held as every address it may name a document by instead: the value as typed
+and each of its other forms, a link's thread and channel-day among them, so one link can
+add several targets, a copy you cannot read is held too, and nothing is refused as
+`unknown_document`. Removing a target the hold names
 removes that target alone; removing another value removes each of its forms the hold names
 that no kept target's forms give. A hold's answers show a copy you cannot read as an
 address that holds nothing
