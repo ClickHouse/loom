@@ -12046,7 +12046,7 @@ their label, read in a statement of their own (`steps_labels.count_reached`), th
 versions at an address no hold covers, the document drafts at such an address, by their
 ids, outside a derived shadow, which stores none (`label_reach._reached_drafts`), and
 under the Postgres authority the heads (`steps_pg.count_pg_reached`) and the versions on
-content shards no hold names (`content_erasure.label_reached_left`), each as
+content shards no hold names (`content_erasure.left_on_shards`), each as
 `label_reached:<table>`. A count fails the erasure's try and reopens
 `label_reached.erase`, whose next run erases them. An episode is not counted, since a
 version that stays may still carry its label. A row of such a write or derivation stored
@@ -12064,14 +12064,15 @@ it stays until an erasure whose plan admits its set.
 Under the Postgres authority the step reaches the documents a content shard holds by the
 label their heads carry (`content.heads`, `label_scope.CONTENT_HEAD_TABLES`), right after
 the namespace's cell documents, through the namespace's writers
-(`content_erasure.erase_label_reached`, [content shards](content-shards.md#erasure)): a
-document whose latest version the plan takes has every version ended with an `erased`
-head, and one whose latest version stays has the taken versions alone ended. A document an
-active hold names waits on its shard, with a `hold_waits` row of the scope
+(`content_erasure.end_label_reached_on_shards`, [content
+shards](content-shards.md#erasure)): a document whose latest version the plan takes has
+every version ended with an `erased` head, and one whose latest version stays has the taken
+versions alone ended. Their originals stay on the shard until the namespace is dropped. A
+document an active hold names waits on its shard, with a `hold_waits` row of the scope
 `label_reached` per hold that names those versions, which the shard's release leg ends. Its
-drafts go as a cell document's do. The versions the plan leaves count into
-`label_outside`, less those a held document's waits name, and the census counts those the
-step would end now as `label_reached:content.heads`.
+drafts go as a cell document's do. The versions the plan leaves count into `label_outside`,
+less those a held document's waits name, and the census counts those the step would end now
+as `label_reached:content.heads`.
 
 A capture's turns stored apart go with the facts it stored beside them. Their evidence
 rows (`loom.memory_evidence`) carry no label column, so in a derived shadow the step finds

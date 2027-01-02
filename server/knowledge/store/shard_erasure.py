@@ -7,9 +7,9 @@ sequential consistency. ClickHouse-only and Loom Lite never call this module.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, NamedTuple
+from typing import Any, Final
 
 from server.core import ch, ch_params
 from server.knowledge.domain.content_batch import PERSON_COLUMNS
@@ -126,7 +126,8 @@ async def naming(
 LABEL_REACHED: Final = "/* content:erasure_label_reached */"
 
 
-class Reach(NamedTuple):
+@dataclass(frozen=True)
+class Reach:
     """What an erasure of a label namespace reaches in one content namespace: the versions
     whose newest head row holds a label set of `sets` or a removal entry of `entries`, and
     the sets its plan admits (None: every one)."""
@@ -135,6 +136,12 @@ class Reach(NamedTuple):
     entries: tuple[str, ...]
     admitted: tuple[int, ...] | None
 
+    @classmethod
+    def of(
+        cls, sets: Iterable[int], entries: Iterable[str], admitted: Iterable[int] | None
+    ) -> Reach:
+        return cls(tuple(sets), tuple(entries), None if admitted is None else tuple(admitted))
+
     def params(self) -> dict[str, Any]:
         out: dict[str, Any] = {"sets": list(self.sets), "entries": list(self.entries)}
         if self.admitted is not None:
@@ -142,35 +149,41 @@ class Reach(NamedTuple):
         return out
 
 
-_REACHES = "{} IN {{sets:Array(UInt64)}} OR hasAny({}, {{entries:Array(String)}})"
+def _reached(label_set: str, removed: str) -> str:
+    """A head row whose label set, the column `label_set`, is one of the reach's sets, or
+    whose removal entries, the column `removed`, hold one of its entries."""
+    sets = f"{label_set} IN {{sets:Array(UInt64)}}"
+    return f"({sets} OR hasAny({removed}, {{entries:Array(String)}}))"
 
 
 def _versions_sql(reach: Reach, where: str) -> str:
     """Each version of the namespace `$ns_id` by its newest head row, of the documents with
-    a head row `reach` reaches, as `where` keeps them, but a version an erasure ended or
-    whose batch did not land (`erased`, `withdrawn`), whose rows the masking pass takes:
-    its address, whether `reach` reaches it (`reached`) and whether its plan takes it
-    (`taken`)."""
+    a head row `reach` reaches, as `where` keeps them, but one an erasure ended, whose rows
+    the masking pass takes: an `erased` version, and a `withdrawn` one, whose batch did not
+    land, once its newest row keeps no key (an erasure's `cb.ERASED_COLUMNS`). Its address,
+    whether it is `withdrawn`, whether `reach` reaches it (`reached`) and whether its plan
+    takes it (`taken`)."""
     taken = (
         "reached" if reach.admitted is None else "reached AND set_id IN {admitted:Array(UInt64)}"
     )
     at = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
     return f"""
-SELECT doc_key, content_version, uri, ({_REACHES.format("set_id", "removed")}) AS reached,
-       {taken} AS taken
+SELECT doc_key, content_version, uri, newest = 'withdrawn' AS withdrawn,
+       {_reached("set_id", "removed")} AS reached, {taken} AS taken
 FROM (
     SELECT doc_key, content_version,
            argMax(source_uri, head_version) AS uri,
            toString(argMax(state, head_version)) AS newest,
+           argMax(wrapped_key, head_version) AS wrapped,
            argMax(label_set_id, head_version) AS set_id,
            argMax(reach_removed, head_version) AS removed
     FROM heads
     WHERE {at}{where} AND doc_key IN (
         SELECT doc_key FROM heads
-        WHERE {at}{where} AND ({_REACHES.format("label_set_id", "reach_removed")}))
+        WHERE {at}{where} AND {_reached("label_set_id", "reach_removed")})
     GROUP BY doc_key, content_version
 )
-WHERE newest NOT IN ('erased', 'withdrawn')"""
+WHERE newest != 'erased' AND (newest != 'withdrawn' OR wrapped != '')"""
 
 
 @dataclass(frozen=True)
@@ -204,7 +217,9 @@ async def label_reached(
 ) -> list[ReachedDocument]:
     """Up to `limit` documents of `ns_id` on the shard behind `c` with a version `reach`
     takes, in key order past the document `after`, of those the shard owns where `owned`
-    keeps them, each with the versions the erasure ends."""
+    keeps them, each with the versions the erasure ends. A withdrawn version never heads its
+    document, so the latest version that decides between all and the taken ones is the
+    latest other one."""
     params, where = _reach_params(org_id, ns_id, reach, owned)
     params["limit"] = limit
     if after is not None:
@@ -213,7 +228,7 @@ async def label_reached(
     rows = await c.query_all(
         f"""{LABEL_REACHED}
 SELECT doc_key, argMax(uri, content_version) AS address,
-       if(argMax(taken, content_version), groupArray(content_version),
+       if(argMaxIf(taken, content_version, NOT withdrawn), groupArray(content_version),
           groupArrayIf(content_version, taken)) AS versions
 FROM ({_versions_sql(reach, where)})
 GROUP BY doc_key

@@ -5,12 +5,14 @@ the namespaces it reads; the outside count and the census's count.
 tests/integration/test_content_erasure_pg.py runs it on Postgres and ClickHouse.
 
 A defect this fails on: a read that takes a version by a head row older than its newest, ends
-again one an erasure ended or one whose batch did not land, keeps the older versions of a
-document whose latest version it takes or takes the latest version of one whose latest
+again one an erasure ended, leaves a withdrawn version whose newest row still holds its key,
+lets a withdrawn version decide whether the whole document goes, keeps the older versions of
+a document whose latest version it takes or takes the latest version of one whose latest
 version the plan leaves, reads a document another shard owns, or pages past a document; a
 step that ends a held document's version, writes its wait outside the writer or with another
-scope, or writes after a flip or a restore; an outside count that counts a version the
-release of a held document ends; a census that counts a held document."""
+scope, writes after a flip or a restore, or reads the placement for a shard with nothing
+reached; an outside count that counts a version the release of a held document ends; a
+census that counts a held document."""
 
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ from server.core.errors import (
 from server.erasure.app import label_reach
 from server.knowledge.app import content_erasure as ce
 from server.knowledge.app import content_holds, content_writer
+from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_holds import ShardHolds
 from server.knowledge.store import shard_erasure, shard_holds
@@ -86,16 +89,18 @@ class _LocalHeads:
         set_id: int = 0,
         removed: Iterable[str] = (),
         ns_id: int = 11,
+        key: str = "wrapped",
     ) -> None:
-        """A head row of `doc`'s `version`, newer than every row written before it."""
+        """A head row of `doc`'s `version`, newer than every row written before it, with the
+        wrapped document key `key` ('' as an erasure leaves it)."""
         self.head_version += 1
         removals = ", ".join(f"'{r}'" for r in removed)
         insert = (
             "INSERT INTO heads (org_id, ns_id, doc_key, content_version, head_version, state, "
-            "org, namespace, writer_bucket, source_uri, access_group, label_set_id, "
-            f"reach_removed) VALUES (7, {ns_id}, '{_key(doc).decode()}', {version}, "
-            f"{self.head_version}, '{state}', 'acme', 'team~derived', 0, 'doc://{doc}', "
-            f"'{'0' * 16}', {set_id}, [{removals}])"
+            "org, namespace, writer_bucket, source_uri, access_group, wrapped_key, "
+            f"label_set_id, reach_removed) VALUES (7, {ns_id}, '{_key(doc).decode()}', "
+            f"{version}, {self.head_version}, '{state}', 'acme', 'team~derived', 0, "
+            f"'doc://{doc}', '{'0' * 16}', '{key}', {set_id}, [{removals}])"
         )
         clickhouse_local.run(["USE loom", insert], "SELECT 1", path=self.path)
 
@@ -117,8 +122,9 @@ async def test_on_the_real_table_a_document_goes_whole_or_by_its_taken_versions(
 ) -> None:
     """Each version is judged by its newest head row, an ended one left out: a document
     whose latest version the plan takes loses every version, one whose latest version stays
-    its taken versions alone, and a version an erasure ended or whose batch did not land is
-    not ended again. A removal entry reaches as a set does."""
+    its taken versions alone, and a version an erasure ended is not ended again. A withdrawn
+    version, whose batch did not land, is ended while its newest row keeps its key, and
+    never decides whether the whole document goes. A removal entry reaches as a set does."""
     heads = _LocalHeads(tmp_path)
     heads.write("whole", 1)
     heads.write("whole", 2, set_id=7)
@@ -126,8 +132,18 @@ async def test_on_the_real_table_a_document_goes_whole_or_by_its_taken_versions(
     heads.write("kept", 2)
     heads.write("removal", 1, removed=[ENTRY])
     heads.write("ended", 1, set_id=7)
-    heads.write("ended", 1, "erased", set_id=7)
+    heads.write("ended", 1, "erased", set_id=7, key="")
     heads.write("withdrawn", 1, "withdrawn", set_id=7)
+    # An erasure left it withdrawn, with no key.
+    heads.write("withdrawn-ended", 1, set_id=7)
+    heads.write("withdrawn-ended", 1, "withdrawn", set_id=7)
+    heads.write("withdrawn-ended", 1, "withdrawn", set_id=7, key="")
+    # A withdrawn latest version leaves the live one the document's latest.
+    heads.write("withdrawn-latest", 1)
+    heads.write("withdrawn-latest", 2, "withdrawn", set_id=7)
+    # Ended with the rest when the latest version is taken.
+    heads.write("withdrawn-older", 1, "withdrawn")
+    heads.write("withdrawn-older", 2, set_id=7)
     # Its erased latest version leaves the older one as the latest.
     heads.write("erased-head", 1, "superseded", set_id=7)
     heads.write("erased-head", 2, "erased")
@@ -150,6 +166,9 @@ async def test_on_the_real_table_a_document_goes_whole_or_by_its_taken_versions(
         "outside-older": (1, 2),
         "removal": (1,),
         "whole": (1, 2),
+        "withdrawn": (1,),
+        "withdrawn-latest": (2,),
+        "withdrawn-older": (1, 2),
     }
     assert [d.doc_key for d in found] == sorted(d.doc_key for d in found)
 
@@ -162,6 +181,9 @@ async def test_on_the_real_table_a_document_goes_whole_or_by_its_taken_versions(
         "outside-older": (1, 2),
         "removal": (1,),
         "whole": (1, 2),
+        "withdrawn": (1,),
+        "withdrawn-latest": (2,),
+        "withdrawn-older": (1, 2),
     }
     # The versions the plan leaves: set 9's, less those a held document's wait ends.
     count = shard_erasure.count_outside
@@ -203,6 +225,7 @@ class _Shards:
         self.holds = 0
         # The rows the directory holds once a page's read returns, when they change.
         self.after_read: list[Directory] | None = None
+        self.directory_reads = 0
 
 
 @pytest.fixture
@@ -210,6 +233,7 @@ def shards(monkeypatch: pytest.MonkeyPatch) -> _Shards:
     f = _Shards()
 
     async def org_entries(_org: str, names: Any = None) -> list[Directory]:
+        f.directory_reads += 1
         return [e for e in f.entries if names is None or e.namespace in names]
 
     async def writer_client(shard_id: int) -> str:
@@ -257,12 +281,13 @@ def _doc(name: str, *versions: int) -> ReachedDocument:
 async def test_a_label_reach_ends_each_pages_versions_through_the_writers_in_batches(
     shards: _Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A page of documents at a time, each past the last document of the one before; the
-    versions go to the writers `content_erasure_page_versions` a batch, as `erased` heads
-    of an erasure step."""
-    monkeypatch.setattr(settings, "content_erasure_page_versions", 2)
+    """`content_label_reach_page_documents` documents a page, each page past the last
+    document of the one before; the versions go to the writers
+    `content_erasure_page_versions` a batch, as `erased` heads of an erasure step."""
+    monkeypatch.setattr(settings, "content_label_reach_page_documents", 2)
+    monkeypatch.setattr(settings, "content_erasure_page_versions", 3)
     shards.pages["shard1"] = [[_doc("a", 1, 2), _doc("b", 4)], [_doc("c", 5)]]
-    ended, held = await ce.erase_label_reached(TEAM, [7], [ENTRY], [7], saga=SAGA)
+    ended, held = await ce.end_label_reached_on_shards(TEAM, [7], [ENTRY], [7], saga=SAGA)
     assert (ended, held) == (4, {})
     reach = Reach((7,), (ENTRY,), (7,))
     assert shards.asked == [
@@ -272,8 +297,11 @@ async def test_a_label_reach_ends_each_pages_versions_through_the_writers_in_bat
     assert [
         [(e.op, e.source_uri, e.content_version, e.erasure) for e in b] for b in shards.sent
     ] == [
-        [(cb.Op.ERASE, "doc://a", 1, True), (cb.Op.ERASE, "doc://a", 2, True)],
-        [(cb.Op.ERASE, "doc://b", 4, True)],
+        [
+            (cb.Op.ERASE, "doc://a", 1, True),
+            (cb.Op.ERASE, "doc://a", 2, True),
+            (cb.Op.ERASE, "doc://b", 4, True),
+        ],
         [(cb.Op.ERASE, "doc://c", 5, True)],
     ]
 
@@ -287,7 +315,7 @@ async def test_a_label_reach_skips_a_held_document_with_a_wait_per_hold_naming_i
     shards.holds = 2
     shards.named = {_key("held"): (1, 2)}
     shards.pages["shard1"] = [[_doc("held", 3, 4), _doc("free", 1)]]
-    ended, held = await ce.erase_label_reached(TEAM, [7], [], None, saga=SAGA)
+    ended, held = await ce.end_label_reached_on_shards(TEAM, [7], [], None, saga=SAGA)
     assert (ended, held) == (1, {_key("held"): (3, 4)})
     [[carry], [end]] = shards.sent
     assert (carry.op, carry.source_uri, carry.content_version) == (cb.Op.CARRY, "doc://held", 3)
@@ -314,11 +342,13 @@ async def test_a_label_reach_reads_on_each_shard_the_documents_its_buckets_there
         }
     )
     shards.entries = [spread]
-    await ce.erase_label_reached(spread, [7], [], None)
+    assert await ce.end_label_reached_on_shards(spread, [7], [], None) == (0, {})
     assert [(c, owned) for c, *_rest, owned in shards.asked] == [
         ("shard1", {11: content_directory.bucket_keys(0, 1, 4)}),
         ("shard2", {11: content_directory.bucket_keys(2, 3, 4)}),
     ]
+    # Nothing reached on either shard: no placement read and nothing sent.
+    assert (shards.directory_reads, shards.sent) == (0, [])
 
 
 async def test_a_label_reach_page_after_a_flip_or_a_restore_or_under_a_move_writes_nothing(
@@ -330,23 +360,23 @@ async def test_a_label_reach_page_after_a_flip_or_a_restore_or_under_a_move_writ
     flipped = Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 1, 2),), "generation": 4})
     shards.after_read = [flipped]
     with pytest.raises(BackendUnavailableError) as moved:
-        await ce.erase_label_reached(TEAM, [7], [], None)
+        await ce.end_label_reached_on_shards(TEAM, [7], [], None)
     assert moved.value.extra["reason"] == "namespace_moved"
     shards.pages["shard1"] = [[_doc("a", 1)]]
     shards.after_read = [Directory(**{**TEAM.__dict__, "state": "restoring"})]
     with pytest.raises(NamespaceRestoring):
-        await ce.erase_label_reached(TEAM, [7], [], None)
+        await ce.end_label_reached_on_shards(TEAM, [7], [], None)
     assert shards.sent == []
 
     async def held(_entry: Directory, _entries: Any) -> list[None]:
-        raise content_writer.WriterStarting(30)
+        raise WriterStarting(30)
 
     moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
     shards.pages["shard1"] = [[_doc("a", 1)]]
     shards.after_read = [moving]
     monkeypatch.setattr(content_writer, "submit", held)
     with pytest.raises(MoveHoldsWriters):
-        await ce.erase_label_reached(TEAM, [7], [], None)
+        await ce.end_label_reached_on_shards(TEAM, [7], [], None)
 
 
 async def test_the_namespaces_a_label_reach_reads_leave_a_dropped_one_and_wait_out_a_restore(
@@ -387,7 +417,7 @@ async def test_the_outside_count_leaves_what_each_shards_held_documents_waits_en
     monkeypatch.setattr(shard_erasure, "count_outside", count_outside)
     low, high = bytes(16), b"\xff" * 16
     held = {low: (1,), high: (2, 3)}
-    assert await ce.label_reached_outside(spread, [7, 9], [], [7], held=held) == 6
+    assert await ce.outside_on_shards(spread, [7, 9], [], [7], held=held) == 6
     reach = Reach((7, 9), (), (7,))
     assert [(c, r, leaving) for c, r, leaving, _owned in counted] == [
         ("shard1", reach, {low: (1,)}),
@@ -395,7 +425,7 @@ async def test_the_outside_count_leaves_what_each_shards_held_documents_waits_en
     ]
     # A plan that admits every set leaves nothing.
     counted.clear()
-    assert await ce.label_reached_outside(spread, [7], [], None, held={}) == 0
+    assert await ce.outside_on_shards(spread, [7], [], None, held={}) == 0
     assert counted == []
 
 
@@ -405,9 +435,9 @@ async def test_the_census_counts_the_versions_left_at_documents_no_hold_names(
     shards.holds = 1
     shards.named = {_key("held"): (1,)}
     shards.pages["shard1"] = [[_doc("held", 3, 4), _doc("late", 1, 2)]]
-    assert await ce.label_reached_left(TEAM, [7], [], None) == 2
+    assert await ce.left_on_shards(TEAM, [7], [], None) == 2
     assert shards.sent == []
     # Holds that cannot be read hold everything: the census fails and runs again.
     shards.holds = -1
     with pytest.raises(HoldsUnreadableError):
-        await ce.label_reached_left(TEAM, [7], [], None)
+        await ce.left_on_shards(TEAM, [7], [], None)

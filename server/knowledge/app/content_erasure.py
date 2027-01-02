@@ -30,12 +30,13 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   (docs/architecture/content-shards.md#moving-a-namespace). It writes no wait: the hold rule
   the release runs ends each version whose key it deleted once no hold keeps it
   (`content_holds.release_holds`).
-- A label reach step (`erase_label_reached`, the shard part of `label_reached.erase`) ends
-  through the same writers the versions of a namespace's documents that an erased label
-  name reaches and the erasure's plan admits: every version of a document whose latest
-  version it takes, the taken versions alone of one whose latest version stays. A document
-  an active legal hold names is skipped, with a `hold_waits` row per hold of the scope
-  `label_reached` that names those versions.
+- A label reach step (`end_label_reached_on_shards`, the shard part of
+  `label_reached.erase`) ends through the same writers the versions of a namespace's
+  documents that an erased label name reaches and the erasure's plan admits: every version
+  of a document whose latest version it takes, the taken versions alone of one whose latest
+  version stays. A document an active legal hold names is skipped, with a `hold_waits` row
+  per hold of the scope `label_reached` that names those versions. Their originals stay, as
+  the user step's do: a shard deletes an original only with its namespace's drop.
 - The release leg (`finish_waits`) runs a wait once no active hold names its document, by
   the scope its row names: the user step for a user's, and for a namespace's, a list's or a
   label reach's, whose waits the cutover carries from the cell or a label reach step
@@ -521,11 +522,7 @@ async def label_reach_placed(org: str, namespaces: Sequence[str]) -> dict[str, E
     return placed
 
 
-def _reach(sets: Sequence[int], entries: Sequence[str], admitted: Sequence[int] | None) -> Reach:
-    return Reach(tuple(sets), tuple(entries), None if admitted is None else tuple(admitted))
-
-
-async def erase_label_reached(
+async def end_label_reached_on_shards(
     entry: Entry,
     sets: Sequence[int],
     entries: Sequence[str],
@@ -547,7 +544,7 @@ async def erase_label_reached(
     batch = int(settings.content_erasure_page_versions)
     ended = 0
     held: dict[bytes, tuple[int, ...]] = {}
-    async for page, named in _reached_pages(entry, _reach(sets, entries, admitted)):
+    async for page, named in _reached_pages(entry, Reach.of(sets, entries, admitted)):
         await _check_still_placed(entry)
         waits = [
             _reach_waits(entry, d, named[d.doc_key], erasure) for d in page if d.doc_key in named
@@ -567,7 +564,7 @@ async def erase_label_reached(
     return ended, held
 
 
-async def label_reached_outside(
+async def outside_on_shards(
     entry: Entry,
     sets: Sequence[int],
     entries: Sequence[str],
@@ -580,7 +577,7 @@ async def label_reached_outside(
     their release ends (`shard_erasure.count_outside`): none when every set is admitted."""
     if admitted is None:
         return 0
-    reach = _reach(sets, entries, admitted)
+    reach = Reach.of(sets, entries, admitted)
     n = 0
     for shard_id in entry.shard_ids():
         c = await content_directory.writer_client(shard_id)
@@ -592,13 +589,13 @@ async def label_reached_outside(
     return n
 
 
-async def label_reached_left(
+async def left_on_shards(
     entry: Entry, sets: Sequence[int], entries: Sequence[str], admitted: Sequence[int] | None
 ) -> int:
-    """The versions `erase_label_reached` would end now on `entry`'s shards, read as it
-    reads them, of the documents no active hold names: those stored after its read."""
+    """The versions `end_label_reached_on_shards` would end now on `entry`'s shards, read as
+    it reads them, of the documents no active hold names: those stored after its read."""
     n = 0
-    async for page, named in _reached_pages(entry, _reach(sets, entries, admitted)):
+    async for page, named in _reached_pages(entry, Reach.of(sets, entries, admitted)):
         n += sum(len(d.versions) for d in page if d.doc_key not in named)
     return n
 
@@ -607,19 +604,22 @@ async def _reached_pages(
     entry: Entry, reach: Reach
 ) -> AsyncIterator[tuple[list[ReachedDocument], dict[bytes, tuple[int, ...]]]]:
     """The documents of `entry` with a version `reach` takes, on each of its shards those the
-    shard owns (`Entry.owned`), `content_erasure_page_versions` documents a page in key
-    order, each page with the holds that name each of its documents one names.
-    HoldsUnreadableError when the holds cannot be read."""
+    shard owns (`Entry.owned`), in pages of `content_label_reach_page_documents` in key
+    order, none empty. Each page comes with the numbers of the active holds that name each
+    of its held documents, by document key (`shard_holds.named`). HoldsUnreadableError when
+    the holds cannot be read."""
     holds = await content_holds.read(entry)
     for shard_id in entry.shard_ids():
         c = await content_directory.writer_client(shard_id)
         owned = content_directory.owned_keys([entry], shard_id)
         after: bytes | None = None
         while True:
-            limit = int(settings.content_erasure_page_versions)
+            limit = int(settings.content_label_reach_page_documents)
             page = await shard_erasure.label_reached(
                 c, entry.org_id, entry.ns_id, reach, limit, after=after, owned=owned
             )
+            if not page:
+                break
             keys = [d.doc_key for d in page]
             yield page, await shard_holds.named(c, entry.org_id, entry.ns_id, holds.shard, keys)
             if len(page) < limit:

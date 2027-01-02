@@ -23,13 +23,14 @@ its target's holds. The episodes and the drafts at a held address stay too, and 
 release takes them: the episodes with the document or by the labels of its versions, and
 the drafts by the ids their address's wait row names, a `DRAFT_WAIT_SCOPE` row. Under the
 Postgres authority a namespace placed on a content shard has its documents there ended by
-the same rule, through its writers (`content_erasure.erase_label_reached`), and a held one
-waits there with a `WAIT_SCOPE` row the shard's release leg runs. It counts the rows its
-plan leaves into `detail` as `label_outside`, the shards' versions among them, less what
-the release takes, which the receipt answers as `derived_outside_scope`. A rerun
-recomputes the same rows, so it erases nothing twice. A row an earlier erasure left
-outside its requester's plan is reached again by a later erasure of the name, since every
-earlier incarnation is. The reads that decide what the step erases and counts are decision
+the same rule, through its writers (`content_erasure.end_label_reached_on_shards`), but for
+their originals, which stay on the shard (docs/architecture/content-shards.md#erasure); a
+held one waits there with a `WAIT_SCOPE` row the shard's release leg runs. It counts the
+rows its plan leaves into `detail` as `label_outside`, the shards' versions among them, less
+what the release takes, which the receipt answers as `derived_outside_scope`. A rerun
+recomputes the same rows, so it erases nothing twice. A row an earlier erasure left outside
+its requester's plan is reached again by a later erasure of the name, since every earlier
+incarnation is. The reads that decide what the step erases and counts are decision
 statements (`ch.decision_reads`).
 """
 
@@ -51,6 +52,7 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import machines
@@ -157,9 +159,10 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
     of every namespace go first; then, a namespace at a time, a derived shadow before its
     target (`_by_plan`), the turns of a shadow (`_turns`) and right after them the
     ClickHouse rows of the namespace; then the documents, episodes and drafts of each
-    (`_erase_documents_of`), and its documents on content shards (`_erase_on_shards`). So
-    the turns are judged on the heads every namespace keeps, before the rows that name
-    them go, the shadow's and its target's alike. The rows erased."""
+    (`_erase_documents_of`), and its documents on content shards
+    (`content_erasure.end_label_reached_on_shards`). So the turns are judged on the heads
+    every namespace keeps, before the rows that name them go, the shadow's and its target's
+    alike. The rows erased."""
     row = _ROW.get()
     detail: dict[str, Any] = json.loads(str(row.get("detail") or "{}")) if row else {}
     plan = detail.get(PLAN_KEY)
@@ -185,7 +188,9 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
             taken, waiting[n] = await _erase_documents_of(org, erasure_id, n, r, a, reference)
             erased += taken
             if n in placed:
-                taken, shard_waiting[n] = await _erase_on_shards(placed[n], r, a, erasure_id)
+                taken, shard_waiting[n] = await _content_erasure().end_label_reached_on_shards(
+                    placed[n], r.label_set_ids, r.entries, a, saga=erasure_id
+                )
                 erased += taken
         for n, r, a in passes:
             # After the erase: a key it took whole leaves no version to count, and a held
@@ -194,7 +199,9 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
                 org, n, r.label_set_ids, r.entries, a, waiting=waiting.get(n, {})
             )
             if n in placed:
-                left += await _outside_on_shards(placed[n], r, a, shard_waiting.get(n, {}))
+                left += await _content_erasure().outside_on_shards(
+                    placed[n], r.label_set_ids, r.entries, a, held=shard_waiting.get(n, {})
+                )
     detail[OUTSIDE_KEY] = left
     row["detail"] = json.dumps(detail)
     return erased
@@ -244,12 +251,25 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
                 kept = None if admitted is None else tuple(admitted)
                 reach = pg_steps.LabelReach(sets, entries, kept)
                 counts.update(await pg_steps.count_pg_reached(org, n, reach))
-            if n in placed and (versions := await _left_on_shards(placed[n], r, admitted)):
+            if n in placed and (
+                versions := await _content_erasure().left_on_shards(
+                    placed[n], sets, entries, admitted
+                )
+            ):
                 counts[SHARD_VERSIONS] = versions
             for table, count in counts.items():
                 key = f"{REACHED_RESIDUE}{table}"
                 out[key] = out.get(key, 0) + count
     return out
+
+
+def _content_erasure() -> ModuleType:
+    """`server.knowledge.app.content_erasure`, the step's part on content shards, imported
+    at first use: only the Postgres authority has shards, and that module imports this
+    one."""
+    from server.knowledge.app import content_erasure
+
+    return content_erasure
 
 
 async def _placed(org: str, names: Sequence[str]) -> dict[str, Entry]:
@@ -259,42 +279,8 @@ async def _placed(org: str, names: Sequence[str]) -> dict[str, Entry]:
     shard."""
     if not pg.enabled():
         return {}
-    # Postgres mode only, and each of these imports this module.
-    from server.knowledge.app import content_erasure
-
-    return await content_erasure.label_reach_placed(org, names)
-
-
-async def _erase_on_shards(
-    entry: Entry, r: labels.Reached, admitted: Sequence[int] | None, erasure_id: str
-) -> tuple[int, dict[bytes, tuple[int, ...]]]:
-    """`content_erasure.erase_label_reached` of what `r` reaches and `admitted` admits."""
-    from server.knowledge.app import content_erasure
-
-    return await content_erasure.erase_label_reached(
-        entry, r.label_set_ids, r.entries, admitted, saga=erasure_id
-    )
-
-
-async def _outside_on_shards(
-    entry: Entry,
-    r: labels.Reached,
-    admitted: Sequence[int] | None,
-    held: Mapping[bytes, Sequence[int]],
-) -> int:
-    """`content_erasure.label_reached_outside` of what `r` reaches and `admitted` leaves."""
-    from server.knowledge.app import content_erasure
-
-    return await content_erasure.label_reached_outside(
-        entry, r.label_set_ids, r.entries, admitted, held=held
-    )
-
-
-async def _left_on_shards(entry: Entry, r: labels.Reached, admitted: Sequence[int] | None) -> int:
-    """`content_erasure.label_reached_left` of what `r` reaches and `admitted` admits."""
-    from server.knowledge.app import content_erasure
-
-    return await content_erasure.label_reached_left(entry, r.label_set_ids, r.entries, admitted)
+    placed: dict[str, Entry] = await _content_erasure().label_reach_placed(org, names)
+    return placed
 
 
 async def admitted_reach(

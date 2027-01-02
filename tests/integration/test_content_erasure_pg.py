@@ -12,7 +12,7 @@ write of an erased revision is refused, a new one that read no head lands; an ac
 keeps the namespace's id, deletes its permission feed rows and ends what it does not name,
 its key step cleared; a step that fails after its key step clears it; and a label reach
 ends every version of a document whose latest version it takes and the taken ones alone of
-another, whose content the masking pass then deletes, leaves a held document a wait of its
+another, whose rows the masking pass then deletes, leaves a held document a wait of its
 scope whose release ends those versions, and counts the versions its plan leaves and those
 stored after its read."""
 
@@ -387,7 +387,9 @@ REACHED = 7
 OTHER = 8
 SAGA = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 FOREVER = float("inf")
-# The tables a version's content lives in, keyed by its document key or its first 8 bytes.
+# The tables the masking pass deletes an erased version's rows from, keyed by its document
+# key or its first 8 bytes. Its original stays in `document_blobs`
+# (docs/architecture/content-shards.md#erasure).
 _BY_KEY = ("segments", "chunk_terms", "vectors", "vector_codes", "embed_queue")
 
 
@@ -417,7 +419,7 @@ async def _write_twice(
 
 
 async def _content_rows(entry: content_directory.Entry, uri: str, version: int) -> int:
-    """The rows of one version of the document in the tables that hold its content."""
+    """The rows of one version of the document in the tables the masking pass masks."""
     c = await content_directory.writer_client(entry.shard_of(doc_address(uri)))
     key = doc_address(uri)
     params = {"o": entry.org_id, "n": entry.ns_id, "v": version, "k": key, "k8": doc_key8(key)}
@@ -436,8 +438,8 @@ async def test_a_label_reach_ends_a_documents_versions_by_its_latest_and_the_mas
 ) -> None:
     """Every version of a document whose latest version carries the label ends, and only the
     labelled version of one whose latest version does not; a document of another label
-    stays, and a second run ends nothing. After the masking pass and its daily step no table
-    of the shard holds the ended versions' content, and their erased heads keep no key,
+    stays, and a second run ends nothing. After the masking pass and its daily step none of
+    the tables it masks holds the ended versions' rows, and their erased heads keep no key,
     title or person."""
     # A masking run masks the heads inserted up to now.
     monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
@@ -452,7 +454,9 @@ async def test_a_label_reach_ends_a_documents_versions_by_its_latest_and_the_mas
     ended = [*((MINE, v) for v in whole), (THEIRS, taken)]
     assert all([await _content_rows(entry, uri, v) for uri, v in ended])
 
-    assert await content_erasure.erase_label_reached(entry, [REACHED], [], None, saga=SAGA) == (
+    assert await content_erasure.end_label_reached_on_shards(
+        entry, [REACHED], [], None, saga=SAGA
+    ) == (
         3,
         {},
     )
@@ -460,8 +464,8 @@ async def test_a_label_reach_ends_a_documents_versions_by_its_latest_and_the_mas
     assert await _versions(entry, THEIRS) == [(taken, "erased"), (kept, "live")]
     assert [s for _, s in await _versions(entry, "doc://other")] == ["live"]
     assert await _text(org, MINE) is None and await _text(org, THEIRS) == "v2 " + THEIRS
-    assert await content_erasure.label_reached_left(entry, [REACHED], [], None) == 0
-    assert await content_erasure.erase_label_reached(entry, [REACHED], [], None) == (0, {})
+    assert await content_erasure.left_on_shards(entry, [REACHED], [], None) == 0
+    assert await content_erasure.end_label_reached_on_shards(entry, [REACHED], [], None) == (0, {})
 
     shard_id = entry.shard_of(doc_address(MINE))
     c = await content_directory.writer_client(shard_id)
@@ -493,7 +497,9 @@ async def test_a_label_reach_waits_on_a_held_document_until_the_release_ends_its
     )
     versions = tuple(v for v, _ in await _versions(entry, MINE))
     held = {doc_address(MINE): versions}
-    reached = await content_erasure.erase_label_reached(entry, [REACHED], [], None, saga=SAGA)
+    reached = await content_erasure.end_label_reached_on_shards(
+        entry, [REACHED], [], None, saga=SAGA
+    )
     assert reached == (0, held)
     assert [s for _, s in await _versions(entry, MINE)] == ["superseded", "live"]
     c = await content_directory.writer_client(entry.shard_of(doc_address(MINE)))
@@ -511,7 +517,7 @@ async def test_a_label_reach_waits_on_a_held_document_until_the_release_ends_its
         ]
 
     assert await waits() == [(1, SAGA, 0, label_reach.WAIT_SCOPE, "-", versions)]
-    assert await content_erasure.label_reached_left(entry, [REACHED], [], None) == 0
+    assert await content_erasure.left_on_shards(entry, [REACHED], [], None) == 0
     assert await _text(org, MINE) == "v2 " + MINE
 
     # While the hold is active the leg runs nothing.
@@ -538,15 +544,15 @@ async def test_the_census_and_the_outside_count_read_the_versions_on_the_shard(
     assert await cw.submit(entry, [_write(entry, MINE, "in the plan", label_set_id=REACHED)])
     assert await cw.submit(entry, [_write(entry, THEIRS, "outside it", label_set_id=OTHER)])
     sets, plan = [REACHED, OTHER], [REACHED]
-    assert await content_erasure.erase_label_reached(entry, sets, [], plan) == (1, {})
-    assert await content_erasure.label_reached_outside(entry, sets, [], plan, held={}) == 1
+    assert await content_erasure.end_label_reached_on_shards(entry, sets, [], plan) == (1, {})
+    assert await content_erasure.outside_on_shards(entry, sets, [], plan, held={}) == 1
     held = {doc_address(THEIRS): [v for v, _ in await _versions(entry, THEIRS)]}
-    assert await content_erasure.label_reached_outside(entry, sets, [], plan, held=held) == 0
-    assert await content_erasure.label_reached_outside(entry, sets, [], None, held={}) == 0
+    assert await content_erasure.outside_on_shards(entry, sets, [], plan, held=held) == 0
+    assert await content_erasure.outside_on_shards(entry, sets, [], None, held={}) == 0
 
     late = _write(entry, "doc://late", "stored after", label_set_id=REACHED)
     assert await cw.submit(entry, [late]) == [None]
-    assert await content_erasure.label_reached_left(entry, sets, [], plan) == 1
-    assert await content_erasure.erase_label_reached(entry, sets, [], plan) == (1, {})
-    assert await content_erasure.label_reached_left(entry, sets, [], plan) == 0
+    assert await content_erasure.left_on_shards(entry, sets, [], plan) == 1
+    assert await content_erasure.end_label_reached_on_shards(entry, sets, [], plan) == (1, {})
+    assert await content_erasure.left_on_shards(entry, sets, [], plan) == 0
     assert [s for _, s in await _versions(entry, THEIRS)] == ["live"]

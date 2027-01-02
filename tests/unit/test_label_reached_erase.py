@@ -599,9 +599,9 @@ def _placed(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(content_erasure, "label_reach_placed", placed)
-    monkeypatch.setattr(content_erasure, "erase_label_reached", erase)
-    monkeypatch.setattr(content_erasure, "label_reached_outside", outside)
-    monkeypatch.setattr(content_erasure, "label_reached_left", left)
+    monkeypatch.setattr(content_erasure, "end_label_reached_on_shards", erase)
+    monkeypatch.setattr(content_erasure, "outside_on_shards", outside)
+    monkeypatch.setattr(content_erasure, "left_on_shards", left)
     return entries
 
 
