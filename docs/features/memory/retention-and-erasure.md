@@ -2837,18 +2837,25 @@ each workspace the namespace's Slack sources read) against the rows' address has
 which it computes from the forms it was given, and against the clear addresses of person
 deletes, moves, restores and source retirements. A delete by a person, a move, an
 exclusion from a source and its letting back in, a restore, the delete a released hold
-lets run and an erasure that waited for a hold are found the same way. The answer's
-`document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
-sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
-address each keyed hash names (each null on a read without `document`), so a client
-tells which list of an exclusion row names the document, since one call may exclude one
-document and let another back in, and which removal row a purge row follows when a Slack
-permalink names a thread and its channel day. **Check a document**
-in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
-as one sentence, then each row, newest first. A move's sentence names the place the
-document went to a reader of that place, and reads "Moved to another namespace" to any
-other. A sentence about a restorable delete ends with the day its 89-day restore window
-closes ("restorable until 2027-03-02"), or "no longer restorable" once it has:
+lets run and an erasure that waited for a hold are found the same way. A retirement page's
+row and a released hold's delete list every document they delete, those a reader's labels
+hide included, so for a caller whose labels may hide a document of the namespace, or could
+not be read, the check leaves them out and answers `documents_withheld: true`, and for any
+other it leaves out a row that names a removal entry the caller does not hold or whose
+list of entries is null. The answer's `document_hmacs` names the keyed hashes the rows
+were matched on, `document_sha256s` the sha256s the rows an earlier build wrote hold, and
+`document_sha256_of` the sha256 of the address each keyed hash names (each null on a read
+without `document`), so a client tells which list of an exclusion row names the document,
+since one call may exclude one document and let another back in, and which removal row a
+purge row follows when a Slack permalink names a thread and its channel day. **Check a
+document** in the dashboard's audit log and the SDK's `loom audit document` print the
+newest of them as one sentence, then each row, newest first. A move's sentence names the
+place the document went to a reader of that place, and reads "Moved to another namespace"
+to any other. A sentence about a restorable delete ends with the day its 89-day restore
+window closes ("restorable until 2027-03-02"), or "no longer restorable" once it has.
+Where the answer left rows out (`documents_withheld`), both say "Some deletion rows for
+this namespace's documents are not shown to you, as they may name a document hidden from
+you." in place of "No deletion recorded", or after the sentence another row answers:
 
 ```text
 $ loom audit document https://drive.google.com/file/d/1AbC/view?usp=sharing --namespace legal
@@ -2858,10 +2865,12 @@ Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c4
 ```
 
 The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
-this document."), and 2 on an empty value or when the server refused the call. A server a
-release behind ignores the field, names it in `ignored_args` and answers every row: the
-Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients say
-"This server can't check documents yet." and print no sentence.
+this document."), and 2 on an empty value, when the server refused the call, or when it
+found none and the server left rows out, except for a Zoom link, which no row names: it
+exits 1 then, and both clients print the meeting-day hint below and the note after it. A
+server a release behind ignores the field, names it in `ignored_args` and answers every
+row: the Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients
+say "This server can't check documents yet." and print no sentence.
 
 A Zoom link cannot be matched. A recording source stores a transcript at its meeting
 instance's API address, which no share or join link holds, and the log keeps no meeting

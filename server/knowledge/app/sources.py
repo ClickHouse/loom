@@ -7878,7 +7878,7 @@ async def handle_knowledge_source_remove(
     # the first, by the label state alone.
     await served_counts.held_back(input.org)
     whole = await served_counts.counts_whole(
-        input.org, input.namespace, op="knowledge.source.remove"
+        input.org, input.namespace, op="knowledge.source.remove", records_entries=True
     )
     if input.delete_documents:
         from server.knowledge.app import source_rules  # it imports this module
