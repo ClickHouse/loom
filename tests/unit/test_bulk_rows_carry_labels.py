@@ -515,10 +515,14 @@ async def test_bulk_cue_only_change_updates_both_rows(monkeypatch) -> None:
     value = "Use strictly increasing versions"
     cue = "add a ClickHouse migration"
     _, plan = await _settled(
-        monkeypatch, _stored(value), {}, {"memory_key": "k", "value": value, "applies_when": [cue]}
+        monkeypatch,
+        _stored(value),
+        {},
+        {"memory_key": "k", "value": value, "applies_when": [cue], "readers": ["ana"]},
     )
     (row,), (doc,) = plan.memory_rows, plan.embedding_rows
     assert row["applies_when"] == doc["applies_when"] == [cue]
+    assert row["readers"] == doc["readers"] == ["ana"]
     assert cue not in doc["content_excerpt"] and "migration" in doc["content_excerpt_lemma"]
 
 

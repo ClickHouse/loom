@@ -1660,6 +1660,7 @@ async def _bulk_embed_rows(
                     entities=e_ents,
                     files=list(getattr(entry, "files", None) or []),
                     applies_when=state.memory_rows[idx].get("applies_when") or [],
+                    readers=list(state.memory_rows[idx].get("readers") or []),
                     concepts=list(getattr(entry, "concepts", None) or []),
                     temporal_anchor=parse_iso_dt(entry.temporal_anchor),
                     temporal_confidence=(

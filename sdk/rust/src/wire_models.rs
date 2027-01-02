@@ -141387,6 +141387,12 @@ pub struct SnapshotMemoryRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub readers: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub concepts: Option<Vec<String>>,
     #[serde(
         default,
@@ -141475,6 +141481,7 @@ impl SnapshotMemoryRow {
             expire_reason: None,
             files: None,
             applies_when: None,
+            readers: None,
             concepts: None,
             input_namespaces: None,
             reach_removed: None,
@@ -141779,6 +141786,10 @@ impl SnapshotMemoryRow {
         applies_when: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.applies_when = Some(applies_when.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn readers(mut self, readers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.readers = Some(readers.into_iter().map(Into::into).collect());
         self
     }
     pub fn concepts(mut self, concepts: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -142198,6 +142209,12 @@ pub struct SnapshotLabelledRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub readers: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub concepts: Option<Vec<String>>,
     #[serde(
         default,
@@ -142292,6 +142309,7 @@ impl SnapshotLabelledRow {
             expire_reason: None,
             files: None,
             applies_when: None,
+            readers: None,
             concepts: None,
             input_namespaces: None,
             reach_removed: None,
@@ -142597,6 +142615,10 @@ impl SnapshotLabelledRow {
         applies_when: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.applies_when = Some(applies_when.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn readers(mut self, readers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.readers = Some(readers.into_iter().map(Into::into).collect());
         self
     }
     pub fn concepts(mut self, concepts: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -143591,6 +143613,8 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub files: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_applies_when")]
     pub applies_when: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_readers")]
+    pub readers: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_concepts")]
     pub concepts: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_input_namespaces")]
@@ -143761,6 +143785,8 @@ pub struct NamespaceSnapshotOutputSnapshotLabelledRow {
     pub files: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_applies_when")]
     pub applies_when: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_readers")]
+    pub readers: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_concepts")]
     pub concepts: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_input_namespaces")]

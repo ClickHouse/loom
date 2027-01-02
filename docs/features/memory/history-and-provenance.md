@@ -1867,6 +1867,9 @@ any other change to the row breaks it.
    and documents. The payload's entries are not read. A file an earlier release took has
    no `version_text`; when a JavaScript client saved it, each version was rounded, and the
    row matches the stored version of its text nearest that number.
+   A row with nonempty `applies_when` skips this rule. The stored hash covers only
+   the answer. The seal must verify the recall phrases or the restore treats the
+   row as the caller's content.
 2. Otherwise, a row whose seal verifies under the deployment's sealing root, or the
    previous one, is stored with its own entries and documents.
 3. Any other row is written as the caller's content. Its namespace entries and removals

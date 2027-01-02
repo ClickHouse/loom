@@ -5443,6 +5443,9 @@ label before its first write (`snapshot_rows.restore_plan`):
    have saved with each version rounded to a double, matches the stored version of its
    text nearest the number it sends, within two units in the last place of that double
    (`snapshot_rows._version_span`). A grant that cannot be read answers 503.
+   A row with nonempty `applies_when` skips this rule. The stored hash covers only
+   the answer. The seal must verify the recall phrases or the restore treats the
+   row as the caller's content.
 2. Otherwise a row whose seal verifies under the current or previous root takes its own
    entries and items, its item set stored before its label set.
 3. Any other row is written as the caller's content, under `labels.one_call`: its

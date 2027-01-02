@@ -7,7 +7,14 @@ import uuid
 from datetime import date, datetime
 from typing import Annotated, Any, Final, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
@@ -52,6 +59,7 @@ from server.memory.domain.decision_categories import (
     CATEGORY_CHARS,
     CATEGORY_PATTERN,
 )
+from server.memory.domain.memory_readers import normalize_readers
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
@@ -1205,6 +1213,7 @@ class _SnapshotMemoryRow(BaseModel):
     expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     applies_when: Annotated[AppliesWhen, CONTENT] = Field(default_factory=list)
+    readers: Annotated[list[str], BeforeValidator(normalize_readers)] = Field(default_factory=list)
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     # The row's label (docs/architecture/labels.md): the entries a reader must hold, and
     # the removal entries of the namespaces its readers lose. A restore stores a row with

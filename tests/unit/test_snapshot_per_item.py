@@ -417,6 +417,8 @@ def test_a_seal_survives_a_client_that_rounds_the_version_and_drops_defaults(
         {"input_namespaces": ["ops#5", "hr#1"]},
         {"items": []},
         {"value": '"w"'},
+        {"applies_when": ["edited"]},
+        {"readers": ["ana"]},
         {"version_text": "1"},
     ):
         assert not _verifies("o", "team", back.model_copy(update=edit)), edit
@@ -591,7 +593,7 @@ async def test_an_unverified_row_takes_the_label_its_callers_reads_give_a_write(
     assert counts.nonzero() == {"written_as_content": 1}
 
 
-@pytest.mark.parametrize("edit", ["not_admin", "other_text"])
+@pytest.mark.parametrize("edit", ["not_admin", "other_text", "other_cues"])
 async def test_a_version_the_caller_may_not_vouch_for_verifies_nothing(
     world: _World, edit: str
 ) -> None:
@@ -599,6 +601,8 @@ async def test_a_version_the_caller_may_not_vouch_for_verifies_nothing(
     world.store_version(row, SHADOW, input_namespaces=("hr#1",), label_set_id=ITEM_SET)
     if edit == "not_admin":
         world.admin = False
+    elif edit == "other_cues":
+        row = row.model_copy(update={"applies_when": ["edited"]})
     else:
         row = row.model_copy(update={"value": '"edited"'})
     ((planned,), counts) = await world.plan(row)
@@ -615,10 +619,14 @@ async def test_an_unread_grant_refuses_the_restore(world: _World) -> None:
         await world.plan(row)
 
 
+@pytest.mark.parametrize("with_cues", [False, True])
 async def test_a_sealed_row_takes_its_own_label_and_items(
-    world: _World, sealing_root: None
+    world: _World, sealing_root: None, with_cues: bool
 ) -> None:
     row = _payload("mine", entries=("ops#5",), items=(DOC,))
+    if with_cues:
+        row = row.model_copy(update={"applies_when": ["replica lag"]})
+        world.store_version(row, SHADOW, input_namespaces=("ops#5",), label_set_id=ITEM_SET)
     snapshot_rows.seal_rows("o", "team", [row])
     ((planned,), counts) = await world.plan(row)
     assert (planned.label.entries, planned.label.items) == (("ops#5",), (DOC,))

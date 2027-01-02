@@ -717,6 +717,7 @@ def test_cues_travel_through_snapshot_restore_and_instance_merge() -> None:
 
     row = _ch_row("plain_string", raw_json_column=False)
     row["applies_when"] = ["alert fires twice"]
+    row["readers"] = ["ana"]
     fields = snapshot_rows.snapshot_fields(row, _SnapshotMemoryRow.model_fields)
     memory = _SnapshotMemoryRow.model_validate(fields)
     (restored,) = snapshot_rows.restore_rows(
@@ -728,3 +729,4 @@ def test_cues_travel_through_snapshot_restore_and_instance_merge() -> None:
         actor="alice",
     )
     assert restored["applies_when"] == _bulk_entry(memory)["applies_when"] == row["applies_when"]
+    assert restored["readers"] == _bulk_entry(memory)["readers"] == row["readers"]

@@ -31620,6 +31620,7 @@ type SnapshotLabelledRow struct {
 	ExpireReason               *string          `json:"expire_reason,omitempty"`
 	Files                      *[]string        `json:"files,omitempty"`
 	AppliesWhen                *[]string        `json:"applies_when,omitempty"`
+	Readers                    *[]string        `json:"readers,omitempty"`
 	Concepts                   *[]string        `json:"concepts,omitempty"`
 	InputNamespaces            *[]string        `json:"input_namespaces,omitempty"`
 	ReachRemoved               *[]string        `json:"reach_removed,omitempty"`
@@ -31694,6 +31695,7 @@ type SnapshotMemoryRow struct {
 	ExpireReason               *string          `json:"expire_reason,omitempty"`
 	Files                      *[]string        `json:"files,omitempty"`
 	AppliesWhen                *[]string        `json:"applies_when,omitempty"`
+	Readers                    *[]string        `json:"readers,omitempty"`
 	Concepts                   *[]string        `json:"concepts,omitempty"`
 	InputNamespaces            *[]string        `json:"input_namespaces,omitempty"`
 	ReachRemoved               *[]string        `json:"reach_removed,omitempty"`

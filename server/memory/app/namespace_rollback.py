@@ -695,6 +695,7 @@ async def apply_rollback(
             files=list(row.files),
             concepts=list(row.concepts),
             applies_when=list(row.applies_when),
+            readers=list(row.readers),
             # The reinstated version's attestation, if it still binds its content.
             verified=int(attests(row.verified_by, row.verified_sha256, row.content_sha256)),
             conflict_checked_at=conflict_checked_at,

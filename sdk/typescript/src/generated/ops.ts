@@ -27372,6 +27372,7 @@ export interface SnapshotMemoryRow {
   files?: string[];
   /** Short trigger phrases for recall. */
   applies_when?: string[];
+  readers?: string[];
   concepts?: string[];
   input_namespaces?: string[];
   reach_removed?: string[];
@@ -27445,6 +27446,7 @@ export interface SnapshotLabelledRow {
   files?: string[];
   /** Short trigger phrases for recall. */
   applies_when?: string[];
+  readers?: string[];
   concepts?: string[];
   input_namespaces?: string[];
   reach_removed?: string[];

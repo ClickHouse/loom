@@ -160,6 +160,7 @@ _LIST_COLUMNS = frozenset(
         "files",
         "concepts",
         "applies_when",
+        "readers",
         "input_namespaces",
         "reach_removed",
     }
@@ -466,9 +467,9 @@ async def restore_plan(
     ch: Any,
 ) -> tuple[list[RestoredRow], RestoreCounts]:
     """Each payload row a restore into `target` writes, in payload order, with the label it
-    is stored with, decided before the first write. A row whose memory id, version and text
-    match a stored version of the org, in a namespace the caller administers, takes that
-    version's entries, removals and items (`_by_version`); else a row whose seal verifies
+    is stored with, decided before the first write. Without recall phrases, a row whose
+    id, version and text match a version in a namespace the caller administers takes its
+    entries, removals and items (`_by_version`); else a row whose seal verifies
     (`seal_text`) takes its own; neither attributes nor refuses anything. Any other row is
     written as the caller's content: its namespace entries and removals, its items dropped,
     joined with what the caller's reads label a write of content into the target with and
@@ -490,7 +491,9 @@ async def restore_plan(
     # The id of each item set the sealed rows carry, read once per set.
     set_ids: dict[tuple[ItemRef, ...], int] = {(): 0}
     for i, m in enumerate(memories):
-        if (hit := by_version.get(i)) is not None:
+        # A stored answer hash cannot verify recall phrases. They need the seal
+        # over the whole row or the same attribution as new caller content.
+        if not m.applies_when and (hit := by_version.get(i)) is not None:
             out.append(RestoredRow(m, hit.label))
         elif m.seal and secrets_at_rest.mac_ok(
             SEAL_PURPOSE, seal_text(payload_org, source_namespace, m), m.seal
@@ -1083,7 +1086,9 @@ async def insert_version_rows(
     recording a failure for repair when it fails or the batch is not confirmed in."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
+    from server.memory.app.memory_readers import gate_readers
 
+    await gate_readers(rows)
     policy = await blacklist_guard.enforce_named(rows)
     step = _batch_rows()
     publish_now = True

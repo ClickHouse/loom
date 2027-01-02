@@ -252,12 +252,15 @@ async def test_rollback_keeps_a_judgment_only_for_the_same_ordered_cues(
     from server.memory.store.conflict_resolver import JUDGED_MARK
 
     live = ("billing", "refund")
-    row = _row("key", 10, status="conflicted", content_sha256="a" * 64, applies_when=cues)
+    row = _row(
+        "key", 10, status="conflicted", content_sha256="a" * 64, applies_when=cues, readers=["ana"]
+    )
     calls["historical"][:] = [row]
     calls["marks"].append(("key", row.content_sha256, live, JUDGED_MARK))
     await _apply(RollbackPlan(reinstate=[_action("key", "reinstate", 10)], remove=[]))
     [stub] = calls["stubs"]
     assert stub["applies_when"] == cues
+    assert stub["readers"] == ["ana"]
     assert stub["conflict_checked_at"] == (JUDGED_MARK if tuple(cues) == live else None)
 
 
