@@ -1,21 +1,57 @@
-"""The packaged Lite smoke exercise requires both a search hit and a ready document,
-and returns the ingestion's id for the restored copy to look up. Its ephemeral pair
-requires each instance to hold its own memory alone and to leave no directory."""
+"""The packaged Lite smoke starts Lite in the org its agent names. Its exercise requires
+both a search hit and a ready document, and returns the ingestion's id for the restored copy
+to look up. Its ephemeral pair requires each instance to hold its own memory alone and to
+leave no directory."""
 
 from __future__ import annotations
 
 import os
+import runpy
 import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
 from scripts.gates import lite_smoke
+
+
+@pytest.mark.parametrize(
+    ("value", "org"),
+    [(None, "dev"), ("", "dev"), ("   ", "dev"), ("acme", "acme"), (" acme", "acme")],
+)
+def test_the_smoke_pins_the_org_its_agent_names_for_lite(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, org: str
+) -> None:
+    """Lite takes LOOM_SELF_SIGNUP_ORG from the environment it inherits over its settings
+    files, so the smoke sets it there to the org its agent names before it starts Lite."""
+    names: list[str] = []
+
+    @contextmanager
+    def ephemeral() -> Iterator[str]:
+        names.append(os.environ["LOOM_SELF_SIGNUP_ORG"])
+        yield f"http://127.0.0.1:{7800 + len(names)}"
+
+    def agent(*, org: str, **kwargs: object) -> None:
+        names.append(org)
+        raise RuntimeError("the agent is made")
+
+    # runpy runs the script in a fresh namespace, whose `from loom import Agent, lite` reads
+    # these.
+    monkeypatch.setattr("loom.lite.ephemeral", ephemeral)
+    monkeypatch.setattr("loom.Agent", agent)
+    monkeypatch.setattr(sys, "argv", ["lite_smoke.py", "--pair"])
+    with patch.dict(os.environ):
+        os.environ.pop("LOOM_SELF_SIGNUP_ORG", None)
+        if value is not None:
+            os.environ["LOOM_SELF_SIGNUP_ORG"] = value
+        with pytest.raises(RuntimeError, match="the agent is made"):
+            runpy.run_path(lite_smoke.__file__, run_name="__main__")
+    assert names == [org, org, org]
 
 
 @pytest.mark.parametrize(

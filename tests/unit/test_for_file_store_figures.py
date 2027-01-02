@@ -448,12 +448,31 @@ def _own_link() -> dict[str, Any]:
     )
 
 
+async def _own_link_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[_LinkCH, _StoreCH, str, dict[str, str]]:
+    """A `memory.for_file` of the file the caller's own memory links to: the link table, the
+    store, `Server-Timing` and the ledger row's work columns."""
+    from server.memory.app import code_link_reads
+
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-x")
+    links = _linked_repository([_own_link()], monkeypatch, heads=[OWN_HEAD])
+    store = _StoreCH()
+    monkeypatch.setattr(mff, "get_client", lambda: store)
+    with _request() as work:
+        out = await mff.handle_memory_for_file(_input(include_taken_up=True))
+        timing = server_timing_header(1, narrowed=False)
+    assert out.total == 0
+    assert sorted(links.asked) == sorted([(NS,), (OTHER,)])
+    # the four reads of `loom.memory` with the row the link reaches in the request's namespace
+    assert len(store.held) == 5, store.held
+    return links, store, timing, request_work_columns(work)
+
+
 @pytest.mark.usefixtures("world")
-@pytest.mark.parametrize("postgres", AUTHORITIES)
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
 async def test_a_file_the_callers_own_rows_link_to_holds_its_figures_where_labels_may_be(
     possible: bool,
-    postgres: bool,
     scope_of: Callable[[Scope], None],
     org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
@@ -465,24 +484,11 @@ async def test_a_file_the_callers_own_rows_link_to_holds_its_figures_where_label
     back, as `_linked` and the reads of `loom.memory` beside it decide by their scope and
     the org; in one that holds none it keeps the figures of both, and of no read of the
     links."""
-    from server.memory.app import code_link_reads
-
-    monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-x")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(_plain)
     org_labels(possible)
-    links = _linked_repository([_own_link()], monkeypatch, heads=[OWN_HEAD])
-    store = _StoreCH()
-    monkeypatch.setattr(mff, "get_client", lambda: store)
-    with _request() as work:
-        out = await mff.handle_memory_for_file(_input(include_taken_up=True))
-        timing = server_timing_header(1, narrowed=False)
-    columns = request_work_columns(work)
-    assert out.total == 0
-    assert sorted(links.asked) == sorted([(NS,), (OTHER,)])
-    # the head of the caller's link, and the four reads of `loom.memory` with the row the
-    # link reaches in the request's namespace
-    assert links.heads_read == 1 and len(store.held) == 5, (links.heads_read, store.held)
+    links, store, timing, columns = await _own_link_answered(monkeypatch)
+    assert links.heads_read == 1
     if possible:
         assert all(store.held), store.held
         assert timing == "app;dur=1"
@@ -491,6 +497,72 @@ async def test_a_file_the_callers_own_rows_link_to_holds_its_figures_where_label
     else:
         assert 'ch;dur=6.0;desc="6 statements, 25 kB"' in timing, timing
         assert columns["out_ch_statements"] == "6" and columns["out_ch_read_rows"] == "6"
+        assert "store_parts_withheld" not in columns
+
+
+def _authority_holds_own_head(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Postgres holds live memory, and of the caller's memory the head `OWN_HEAD` names, as
+    a writer stores it: it answers that head to the read of the heads that hold the link's
+    id, and counts the statement as the pool counts it. The statements sent."""
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.store import pg_memory
+    from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
+
+    row = projection_row(
+        org=ORG,
+        namespace=NS,
+        agent="a",
+        memory_key="k",
+        memory_id=MID,
+        content_sha256="s",
+        files=[PATH],
+    )
+    del row["value_text"]
+    head = {c: row[c] for c in TYPED_HEAD_FIELDS} | {
+        "row": sealed(pg_memory.slim_row(pg_memory.encode_row(row))),
+        "content_key": CONTENT_KEY,
+    }
+    sent: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "c.memory_id = ANY(" in sql, sql
+        sent.append(sql)
+        request_work.note_pg_statement(1.0)
+        return [head]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    return sent
+
+
+@pytest.mark.usefixtures("world")
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_under_postgres_the_head_of_the_callers_link_is_read_from_the_authority(
+    possible: bool,
+    scope_of: Callable[[Scope], None],
+    org_labels: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the head of the memory the caller's link is made from
+    is the authority's: one statement of Postgres, and none of ClickHouse for it. Fails
+    when that head is read from `loom.memory` in ClickHouse, which holds it as it was last
+    published. The request decides its figures as under ClickHouse: held back in an org
+    that may hold a labelled row, and in one that holds none those of the five reads of
+    `loom.memory` and of the authority's statement."""
+    scope_of(_plain)
+    org_labels(possible)
+    sent = _authority_holds_own_head(monkeypatch)
+    links, store, timing, columns = await _own_link_answered(monkeypatch)
+    assert (links.heads_read, len(sent)) == (0, 1)
+    if possible:
+        assert all(store.held), store.held
+        assert timing == "app;dur=1"
+        assert not any(k.startswith(("out_ch_", "out_pg_")) for k in columns), columns
+        assert columns.get("store_parts_withheld") == "true"
+    else:
+        assert 'ch;dur=5.0;desc="5 statements, 20 kB"' in timing and "pg;" in timing, timing
+        assert columns["out_ch_statements"] == "5" and columns["out_ch_read_rows"] == "5"
+        assert columns["out_pg_statements"] == "1"
         assert "store_parts_withheld" not in columns
 
 

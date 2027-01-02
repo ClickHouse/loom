@@ -18,6 +18,8 @@ from typing import Any, cast
 import pydantic
 import pytest
 
+from server.assistant.app.charts import Charting, ChartLimits, declare
+from server.assistant.domain.receipts import bare, query_receipts
 from server.core import scan_slots
 from server.core.errors import (
     AnalysisUnavailableError,
@@ -513,7 +515,7 @@ def test_the_parameter_form_caps_a_set_and_sends_one_parameter_a_set(
     _stub_resolution(monkeypatch, resolved, seen)
     monkeypatch.setattr(settings, "insights_doc_set_max_documents", 50_000)
     specs = {"a": DocSetSpec(), "b": DocSetSpec()}
-    sets = asyncio.run(doc_sets.resolve("acme", "ns", specs, form="parameter"))
+    sets = asyncio.run(doc_sets.resolve("acme", "ns", specs, form="parameter", tested=frozenset()))
     assert seen["cap"] == domain.PARAM_MAX_DOCUMENTS
     assert seen["byte_cap"] == 100_000
     assert seen["encode"] is doc_sets.param_encoded
@@ -535,7 +537,10 @@ def test_the_external_form_sends_one_table_a_set(monkeypatch: pytest.MonkeyPatch
     _stub_resolution(monkeypatch, resolved, seen)
     monkeypatch.setattr(settings, "insights_doc_set_max_documents", 10_000)
     specs = {"a": DocSetSpec(), "b": DocSetSpec()}
-    sets = asyncio.run(doc_sets.resolve("acme", "ns", specs, form="external"))
+    sets = asyncio.run(
+        doc_sets.resolve("acme", "ns", specs, form="external", tested=frozenset({"b"}))
+    )
+    assert [(r.name, r.tested) for r in sets.reports] == [("a", False), ("b", True)]
     assert seen["cap"] == 10_000
     assert seen["byte_cap"] == domain.DOC_SETS_MAX_BYTES // 2
     assert seen["encode"] is doc_sets.external_encoded
@@ -554,7 +559,7 @@ def test_a_cut_set_reports_why() -> None:
     sets = _resolved(
         ("a", [_row()]), ("b", []), ("c", []), b={"more": True}, c={"cut_off": True, "more": True}
     )
-    reports = {n: doc_sets._report(n, out, "external") for n, out in sets.sets.items()}
+    reports = {n: doc_sets._report(n, out, "external", False) for n, out in sets.sets.items()}
     assert reports["a"].truncated is False and reports["a"].cut is None
     assert reports["b"].truncated and reports["b"].cut is not None
     assert reports["b"].cut.reason == "cap"
@@ -870,7 +875,9 @@ def test_a_set_still_resolving_at_the_resolve_timeout_setting_joins_the_statemen
         clock = ManualClock(t=1000.0)
         monkeypatch.setattr(resolver, "time", clock)
         with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
-            return runner.run(doc_sets.resolve("acme", "ns", specs, form="external")), slow
+            return runner.run(
+                doc_sets.resolve("acme", "ns", specs, form="external", tested=frozenset())
+            ), slow
 
     def reported(sets: doc_sets.Sets) -> dict[str, tuple[int, bool, str | None, int]]:
         return {
@@ -999,7 +1006,9 @@ def _long_resolution(monkeypatch: pytest.MonkeyPatch, sets: int, cap: int) -> tu
     monkeypatch.setattr(resolver.pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "insights_doc_set_max_documents", cap)
     specs = {f"s{i}": DocSetSpec(uri_prefix=[f"{_LongPages.PREFIX}{i}/"]) for i in range(sets)}
-    return asyncio.run(doc_sets.resolve("acme", "ns", specs, form="external")), order
+    return asyncio.run(
+        doc_sets.resolve("acme", "ns", specs, form="external", tested=frozenset())
+    ), order
 
 
 def test_the_sets_of_one_call_hold_at_most_the_request_bytes(
@@ -1166,6 +1175,52 @@ def test_a_call_with_sets_reports_them_and_digests_the_statement(
     assert out.coverage is not None and out.coverage.complete
 
 
+_SORTED = (
+    "SELECT multiIf(source_uri IN docs_red, 'red', 'other') AS colour, count() AS n "
+    "FROM docs_all GROUP BY colour"
+)
+
+
+_EXACT = {"chart": {"title": "T", "points": 2, "lower_bound": False}}
+_FLOOR = {"chart": {"title": "T (lower bound)", "points": 2, "lower_bound": True}}
+
+
+@pytest.mark.parametrize(
+    ("cut", "answered"),
+    [
+        ((), _EXACT),
+        (("all",), _FLOOR),
+        (("red",), "counts_misassigned"),
+        (("all", "red"), "counts_misassigned"),
+    ],
+)
+def test_a_cut_set_a_categorisation_tests_leaves_no_count_a_lower_bound(
+    ready: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cut: tuple[str, ...], answered: Any
+) -> None:
+    """A document docs_red lost is counted under 'other', which can then hold more than
+    docs_all does outside docs_red: only a cut set after FROM makes each count a floor."""
+    flags = {name: {"more": True} for name in cut}
+    resolved = _resolved(("all", [_row()]), ("red", []), encode=doc_sets.external_encoded, **flags)
+    _stub_resolution(monkeypatch, resolved, {})
+
+    async def run(sql: str, **kwargs: Any) -> Any:
+        return ["colour", "n"], ["String", "UInt64"], [("red", 4), ("other", 9)]
+
+    monkeypatch.setattr(app.store, "run_statement", run)
+    sets = {"all": {"tags": ["incident"]}, "red": {"tags": ["incident"], "contains": "red"}}
+    out = asyncio.run(app.handle_insights_query(_query(_SORTED, sets)))
+    charting = Charting(ChartLimits(per_answer=1, max_points=10, max_series=5))
+    charting.add(query_receipts("insights.query", {}, out.model_dump(mode="json")))
+    raw = {"receipt": bare(out.sql_digest), "mark": "bar", "x": "colour", "y": "n", "title": "T"}
+    said = declare(raw, charting)
+    assert (said["error"]["reason"] if "error" in said else said) == answered
+    assert [(c.name, c.counts) for c in out.columns] == [("colour", False), ("n", True)]
+    assert [(r.name, r.truncated, r.tested) for r in out.doc_sets] == [
+        ("all", "all" in cut, False),
+        ("red", "red" in cut, True),
+    ]
+
+
 def test_a_call_with_sets_is_refused_before_the_form_is_known(ready: dict[str, Any]) -> None:
     app_query = _query("SELECT count() FROM docs_a", {"a": {}})
     with pytest.MonkeyPatch.context() as mp:
@@ -1255,7 +1310,7 @@ def test_health_warns_when_the_analyst_reads_no_set() -> None:
 
 def test_the_ledger_keeps_each_sets_counts_and_flags() -> None:
     sets = _resolved(("a", [_row()]), ("b", []), b={"more": True})
-    reports = [doc_sets._report(n, out, "parameter") for n, out in sets.sets.items()]
+    reports = [doc_sets._report(n, out, "parameter", False) for n, out in sets.sets.items()]
     output = InsightsQueryOutput(doc_sets=reports, statement="-- doc_set a: {}\nSELECT 1")
     row = project_result(output, op_name="insights.query")
     assert json.loads(row["out_doc_sets"]) == [

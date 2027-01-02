@@ -351,6 +351,16 @@ Any other caller gets each of the three as `warn`, with `data.read` `not_permitt
 caller's own reach is no health problem, and counts an `unread` one, a read that failed,
 as a warning.
 
+`embedding_stubs` and `procedure_plane` count only the rows the caller's labels let it
+read: a memory row or stub under a removal entry the caller does not hold counts for none.
+A named namespace's counts include the rows of its derived shadow under the label sets the
+caller reads; the org's include no derived shadow's rows. A procedure run counts where the
+caller reads a live `active` or `conflicted` procedural row of its key, so a run of a key
+whose rows are all hidden, deleted or superseded counts for none, and `procedures_run`
+counts each namespace's key once. Where the caller's label scope cannot be read, both
+checks answer `warn` with `data.read` `unread` and nothing counted
+([health counts](../architecture/labels.md#health-counts)).
+
 ### Capacity class
 
 A capacity class is the size a deployment is admitted to: `10m` holds up to ten million
@@ -1357,7 +1367,7 @@ with their count over the deployment.
 | `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                                                                                                     | `loom integrity-repair --apply`                                                 |
 | `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                                                                                                                    | none: `loom integrity-repair` lists the rows                                    |
 | `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                                                                                                                               | none: `loom integrity-repair` lists the rows                                    |
-| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                                                                                          | `loom sensitivity-sweep --apply`                                                |
+| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                                                                                          | `loom sensitivity-sweep --apply`; the sweep's worker only where the census runs |
 | `loom.integrity.graph_facts_unlinked`                           | graph facts the last `graph_relink` pass found with no row link at their memory's current value, and linked, plus the row links it found without their memory's sort key, and keyed | none: the next pass reads 0                                                     |
 
 The repair commands are described in [maintenance](./maintenance.md#backfills-and-repairs).

@@ -334,12 +334,13 @@ listing, the write rate and the counts of the last good passes of a source with 
 connection or assigned to a worker subject whose copies every reader of the namespace
 reads. Any other source's counts describe copies only some readers may read: every caller
 gets `scope: admitted` with only the documents they may read, which the catalogue counts
-from its card. Of an assigned source whose copies live in the namespace, each carrying its
-upload's label, a caller whose labels may hide a document of the namespace, or could not be
-read, gets `scope: admitted` with no figure, as its card counts every copy
-(`source_passes.counts_shown_to`, [labels](labels.md#reading-labelled-rows)). A
-source's last good passes go only to a caller shown its `sync` block, read from the passes
-of the last seven days
+from its card. A document of a source with a shared connection can carry a removal entry,
+and a copy of an assigned source whose copies live in the namespace carries its upload's
+label; a pass counts each for every reader, so a caller whose labels may hide a document
+of the namespace, or could not be read, gets `scope: admitted` with no figure, as the card
+counts every document too (`source_passes.counts_shown_to`, [counts over every
+document](labels.md#counts-over-every-document)). A source's last good passes go only to a
+caller shown its `sync` block, read from the passes of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 
 ### What Loom has not read
@@ -3558,16 +3559,23 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   (`decision_lineage.source_decisions`): a mirror's documents are never mined.
 
 The counts, and the outcomes and refusals they decide, go only to a caller served every
-copy of each namespace counted (`served_counts.copies_served`): the survivor's, each
-retiring registration's, and those of the tenant's other registrations kept without a
-reason, whose copies the survivor's readiness counts. A source keeps its copies in their
-home namespace, never in a derived shadow, so a copy carries no label set and is hidden
-only by a removal entry whose rule lapsed. A namespace is judged by its removals alone:
-the caller's label scope read them and holds every lapsed entry of it
-(`LabelScope.leaves_out`), whatever label sets its shadow holds. This is decided before
-any count is read: in the dry run once the registrations are read, in the confirm under
-the lease. A request with no caller is answered every count. Any other caller's dry run
-reads no copy and answers `counts_withheld: true`:
+copy they count: the survivor's, each retiring registration's, and those of the tenant's
+other registrations kept without a reason, whose copies the survivor's readiness counts
+(`consolidate._served`). A copy read per item lives in a mirror, where each item's list
+decides who reads it, so no label state vouches that a caller reads every copy there:
+while one of those registrations is read per item, the counts go only to a request that
+reads every copy, one with no principal and not narrowed to an audience
+(`context.reads_every_copy`), as every count of a mirror's copies does, and another's
+label state is not read for them. A source read collection-wide keeps its copies in their
+home namespace, never in a derived shadow, so such a copy carries no label set and is
+hidden only by a removal entry whose rule lapsed. Each of those namespaces is judged by
+its removals alone (`served_counts.copies_served`): the caller's label scope read them
+and holds every lapsed entry of it (`LabelScope.leaves_out`), whatever label sets its
+shadow holds. This is decided before any count is read: in the dry run once the
+registrations are read, in the confirm under the lease. A request that reads every copy
+is answered every count. Any other caller's dry run reads no copy and answers
+`counts_withheld: true`, with `read_per_item: true` where a registration is read per
+item:
 
 - each retiring registration's `items`, `shared`, `only_here`,
   `only_here_named_truncated`, `labelled_rows` and `labelled_rows_truncated` are null and
@@ -3578,36 +3586,68 @@ reads no copy and answers `counts_withheld: true`:
   readiness's `copies_per_item`), and no `preview_sha256` is answered.
 
 The decisions are counted for every caller, each judged by its own row. Such a caller's
-confirm answers `VALIDATION_FAILED` (422, `reason: labels_leave_rows_out`) before any count
-is read. Where the removals cannot be judged, no caller is served the counts, and
-`copies_served` reads the scope's flags in the order `namespace_labels.short_scope`
-does. Removals that went unread, or a gate check that holds a lapsed entry that could
-not verify (`removals_unverified`), or a scope that could not be read at all, withhold
-the dry run's counts with `knowledge.source.consolidate: label_scope_unread` in
-`degraded`, and refuse the confirm with `BACKEND_UNAVAILABLE` (503,
-`reason: label_state_unavailable`, retryable); the dashboard says to reopen the dialog to
-retry. Removals read but more than `label_removals_max` (`summary_unread`) hide those
-rows from every caller: the dry run notes `label_removals_past_bound`, the dashboard names
-the setting, and the confirm is refused as `short_scope` refuses it, 503
+confirm answers `VALIDATION_FAILED` (422) before any count is read: with `reason:
+read_per_item` while a registration counted is read per item, which no request with a
+principal passes, so the consolidation is finished by hand (below); with `reason:
+labels_leave_rows_out` otherwise. Where the removals cannot be judged, no caller is
+served the counts, and `copies_served` reads the scope's flags in the order
+`namespace_labels.short_scope` does. Removals that went unread, or a gate check that
+holds a lapsed entry that could not verify (`removals_unverified`), or a scope that could
+not be read at all, withhold the dry run's counts with `knowledge.source.consolidate:
+label_scope_unread` in `degraded`, and refuse the confirm with `BACKEND_UNAVAILABLE`
+(503, `reason: label_state_unavailable`, retryable); the dashboard says to reopen the
+dialog to retry. Removals read but more than `label_removals_max` (`summary_unread`) hide
+those rows from every caller: the dry run notes `label_removals_past_bound`, the
+dashboard names the setting, and the confirm is refused as `short_scope` refuses it, 503
 `label_state_unavailable` with a text that names `LOOM_LABEL_REMOVALS_MAX`, until the org
-holds fewer entries or an operator raises it. The
-labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow,
-under labels each item's list decides, which no label state vouches a caller reads:
-`labelled_rows` is counted for a request with no caller and in an org that may hold no
-labelled row (`label_scope.may_hold_labelled_rows`), and is null for a registration read
-per item elsewhere. The dashboard then warns, while the registration holds an item only it
-holds, that rows labelled with one may be served to nobody and listed for deletion. An
-offered grant counts the items of a source it opens only where the caller is served every
-copy of that source's namespace, and answers them null otherwise. Each namespace is
-judged apart (`served_counts.copies_served_apart`): a gate check that could not verify
-nulls that namespace's sources alone, and removals unread or past `label_removals_max`
-null them all, noted only by the counts. A label scope that cannot be read nulls them all
-and notes `knowledge.source.consolidate: opens_label_scope_unread`, so `label_scope_unread`
-and `label_removals_past_bound` come only from the decision on the counts. In an org that may hold
-a labelled row the request's store figures are held back (`served_counts.held_back`). The
-`labels_not_repointable` check below still reads whether any labelled row of the org
-carries a per-item copy a collection-wide survivor holds, for a caller answered the
-counts: it keeps a retirement from serving that row to nobody.
+holds fewer entries or an operator raises it. So the labelled rows a per-item retirement
+leaves served to nobody, which sit in any namespace's shadow under labels each item's
+list decides, are counted only for a request that reads every copy. An offered grant
+counts the items of a source it opens only where the caller is served every copy of that
+source's namespace, and answers them null otherwise. Each namespace is judged apart
+(`served_counts.copies_served_apart`): a gate check that could not verify nulls that
+namespace's sources alone, and removals unread or past `label_removals_max` null them
+all, noted only by the counts. A label scope that cannot be read nulls them all and notes
+`knowledge.source.consolidate: opens_label_scope_unread`, so `label_scope_unread` and
+`label_removals_past_bound` come only from the decision on the counts. In an org that may
+hold a labelled row the request's store figures are held back
+(`served_counts.held_back`). The `labels_not_repointable` check below, which reads
+whether any labelled row of the org carries a per-item copy a collection-wide survivor
+holds, runs only for a request that reads every copy: a retiring registration read per
+item withholds the counts from any other.
+
+A consolidation withheld for `read_per_item` is finished by hand with the writes it makes
+itself, and its dialog gives these steps. First grant the readers who lose reach, through
+the grants the dry run still offers. To keep the duplicate's items, add the entries
+of its item list the survivor's lacks to the survivor (`knowledge.source.update` with
+`add_items`), the update `extend` makes, to a survivor that reads an item list: send only
+the missing entries, since one the survivor names in another form replaces the survivor's.
+After the survivor's next complete listing, remove the duplicate with its documents
+(`knowledge.source.remove` with `delete_documents`), the removal `retire` runs, which
+removes its copies as the consolidation does. Or keep it with `knowledge.source.update`
+and `duplicate_reason`, as `keep` does. The survivor's items and the duplicate's copies
+end as the consolidation leaves them. What differs is the re-point the consolidation runs
+before the removal:
+
+- where both copies are read per item, a row whose label names the duplicate's copy of an
+  item both hold keeps naming it, so it is served to nobody and listed `label_item_gone`,
+  where the consolidation moves it to the survivor's copy;
+- where the duplicate is read collection-wide, the decisions citing its copies gain no
+  edge at the survivor's copy, and the removal's cascade judges them as for any removed
+  source.
+
+By hand, none of the consolidation's checks runs (the survivor's readiness,
+`labels_not_repointable`), no `source_consolidation` evidence is recorded beside the
+update's and the removal's own records, and the readers who lose reach keep it only
+through the grants the dry run still offers.
+
+Where neither the survivor nor a retiring registration is read per item, the counts are
+withheld for another registration of the upstream kept without a reason, one the
+consolidation does not name. Finish that one first: remove it by hand as above, or record
+its `duplicate_reason` if it stays. It then leaves the registrations the consolidation
+counts, and the op runs for an admin whose labels hide no copy, with its checks and
+re-points. The answer does not name the registration that withheld the counts;
+`knowledge.source.list` answers each registration's `access`.
 
 A label entry names a per-item copy by its mirror, whose list the item check reads, and a
 collection-wide copy has no list to name. So a per-item retiring copy whose survivor is
@@ -6537,8 +6577,13 @@ still passes the gate, and removes it when the re-read shows the reaction.
 **Threads no person wrote in.** With the source's bot thread rule on
 (`Controls.bot_threads`, set with `knowledge.source.update` and `bot_threads`), a thread
 the gate admits is not written when every turn of its render has author kind `bot`, unless
-the rule keeps its channel or one of its messages is by an author it keeps, named as
-`exclude_authors` names one (`_bot_only`). The render is the copy's: without the messages
+the rule keeps its channel, by its id or because the channel's name starts with one of the
+rule's prefixes, or one of its messages is by an author it keeps, named as
+`exclude_authors` names one (`_bot_only`). The name is the one the turn's channel lookup
+stored in the channel's entry before any leg reads the channel (`_Turn.channel_name`), so
+the rule follows a rename from the next turn; a channel whose entry holds no name (an
+archive import's channel the source does not read) matches no prefix, never through the
+channel id a title falls back to. The render is the copy's: without the messages
 past the retention cut-off, unless a legal hold covers the thread, and without those of
 the excluded authors. A reply round checks the opt-out reaction first. The turn counts
 each such thread in `skipped` and in `bot_threads_left_out`. A stored copy of one is
@@ -6547,11 +6592,16 @@ round, with cause `excluded_author` and the entry `bot_thread`
 (`slack_domain.BOT_THREAD_MARK`) as its rule id. No pass removes the stored copies when
 the rule changes. A thread left out with no copy is kept in the sync state at its
 revision (`slack_bot_threads_left_out`, a map keyed by document, so under the Postgres
-authority a turn writes only the entries it changed), under a digest of the rule's lists,
-`exclude_authors` and the retention days (`slack_bot_threads_lists`). A later listing at
-that revision, by leg 1 or by the daily walk, leaves it out again unread; a reply moves
-the revision, so the thread is read and written once a person replies, and a listing at
-another revision or of a stored copy drops the entry. So does a listing of a thread a
+authority a turn writes only the entries it changed), under a digest of the rule's
+channel and author lists, `exclude_authors` and the retention days
+(`slack_bot_threads_lists`). The digest leaves the prefixes out: whether one keeps a
+channel turns on the channel's current name, which a rename changes with no change to the
+rule, so every listing checks the rule's channel keep again instead
+(`_left_out_unchanged`), and that check is also what takes a thread back once a prefix is
+added. A later listing at that revision, by leg 1 or by the daily walk, leaves the thread
+out again unread unless the rule keeps its channel by then; a reply moves the revision, so
+the thread is read and written once a person replies, and a listing at another revision or
+of a stored copy drops the entry. So does a listing of a thread a
 legal hold covers that started before the retention cut-off, since the hold keeps the
 messages the cut would remove, unless the rule left the thread out while a hold kept
 those messages in its render: that entry is stored as `{"revision": ..., "uncut": true}`
@@ -6564,7 +6614,12 @@ whose follow listing failed) are kept as they were. The map holds at most
 `knowledge_source_max_documents` entries, the threads that started first dropped first and
 counted in `bot_threads_forgotten`. The turn applies the rule only once every live process
 runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released hold keeps
-(`keep`) the copies it deferred under the rule.
+(`keep`) the copies it deferred under the rule. It applies the prefixes only once every
+live process runs migration 561 (`BOT_THREAD_PREFIXES_MIGRATION`), and a released hold
+judges a deferred copy by the same rule, reading the channel's name from the source's
+own sync state, a mirrored source's under its mirror and id, and keeps the copy (`keep`)
+while that state or its channel map cannot be read; a mirror's copy is judged by the rule
+of the source in the namespace the mirror serves.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,
@@ -6730,7 +6785,8 @@ Each planned document meets, in order:
   rules (`rule`), the authors it excludes (`answer_app_post`, each message, so a
   thread such an author started keeps the replies others wrote) and its bot thread rule
   (`bot_thread`, a thread whose every message left is a bot's, unless the rule keeps its
-  channel or one of its authors);
+  channel, by its id or by the name the source's sync holds for it, or one of its
+  authors);
 - the namespace's keep-out entries (`excluded: person`, by the message);
 - the source's refuse policy on the text the write would store, without the boilerplate
   the source's profile strips (`secret_refused`); a detector failure holds the text, as a
@@ -8108,7 +8164,9 @@ projects only. The turn is `source_sync_linear_teams`.
   streams' stamps and cursors, and `linear_removals` the page each removal reads next.
   `list` and `inspect` answer `teams` (at most 500, in name order) and `teams_total`,
   each team and its item judged as a channel is ([a private container in
-  listings](#a-private-container-in-listings)). A turn logs counts only.
+  listings](#a-private-container-in-listings)). A source with a shared connection
+  answers each team's `documents`, its turn's count over every issue, only to a caller
+  whose labels may hide no document of the namespace. A turn logs counts only.
 - **The probe.** An add or check refuses a team the credential does not see, samples
   one page of issues over the public teams, and answers how many private teams it
   withholds.

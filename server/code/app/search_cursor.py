@@ -354,6 +354,8 @@ def take_page(
         i += 1
         if str(entry.get("id") or "") in exclude:
             continue
+        if not exclude.isdisjoint(entry.get("signature_parts", ())):
+            entry = {**entry, "signature_parts": ()}
         out.append(entry)
     return out, i, i < len(pool)
 
@@ -370,6 +372,12 @@ def rebuild_units(entries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> 
         if row is None:
             continue
         u = unit_from_chunk(row, score=float(e.get("score") or 0.0))
+        if (ids := e.get("signature_parts")) and all(cid in by_id for cid in ids):
+            from server.code.app.search.python_configuration import registration_source
+
+            parts = [unit_from_chunk(by_id[cid]) for cid in ids]
+            if source := registration_source(u, parts):
+                _, u.signature = source
         u.fan_in = int(e.get("fan_in") or 0)
         via = e.get("via")
         if via and "via" in CodeUnit.model_fields:

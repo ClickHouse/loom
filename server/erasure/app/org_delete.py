@@ -14,10 +14,11 @@ keeps its place. A pass takes the steps in order:
    (`org_delete_content.shard_step`), which waits for the masking pass to drop the org's
    rows on pooled shards and drops its dedicated databases, then its directory rows; then
    the org's audit outbox.
-4. ClickHouse: what no `org` column reaches, then one delete a table for every org due (a
-   partition drop an org where `org_scope.delete_orgs` says so), the batch logs by the
-   content id the record keeps. While a `loom authority migrate` pre-copy exists, the org's
-   rows are then deleted from its Postgres too.
+4. ClickHouse: what no `org` column reaches (the control-state keys that name the org among
+   them, under either authority), then one delete a table for every org due (a partition
+   drop an org where `org_scope.delete_orgs` says so), the batch logs by the content id the
+   record keeps. While a `loom authority migrate` pre-copy exists, the org's rows are then
+   deleted from its Postgres too.
 5. Count what is left, in the pre-copy too; rows found, or a failed step, send the org round
    again, ROUNDS times. A count that finds nothing is the deletion's receipt, kept on the
    record: each store it counted, at 0, and when it ran.
@@ -314,9 +315,8 @@ async def _content_shards(work: _Pass) -> int:
     (`org_delete_content.shard_step`), which moves it to its erase step once done. Each org
     has an even share of the pass's time left (`_share`), as at the key step, which bounds
     its cache drops: a warehouse replica that is down holds its own org, not the orgs after
-    it. An org the step waits for (the masking pass, a shard or service that cannot answer
-    now, a backup, a cache, a Cloud configuration not read, its share run out) is left for a
-    later pass with no round counted, and so are the orgs the pass ends before, logged; a
+    it. An org the step waits for (its share run out, or a wait the step names) is left for
+    a later pass with no round counted, and so are the orgs the pass ends before, logged; a
     failure counts a round. Returns the number of orgs left waiting."""
     from server.erasure.app import org_delete_content
 
@@ -478,6 +478,7 @@ async def _erase_one(record: Deletion) -> bool:
         record.final_sums = await store.meter_totals(org)
     await drop_instance_transfers(org, org)
     await delete_check_cursors_by_org(org)
+    await org_scope.delete_control_state(org)
     await org_scope.delete_objects(org)
     names = await store.org_namespaces(org)
     if names:
@@ -812,6 +813,8 @@ async def _count(work: _Pass) -> None:
             if residue is None:
                 continue
             found.update(residue)
+        if keys := await org_scope.control_state_residue(record.org):
+            found["loom.control_state"] = keys
         found.update(await org_scope.object_residue(record.org))
         if parts := await org_scope.part_residue(record.org):
             found[object_store.scip_org_prefix(record.org)] = parts

@@ -182,16 +182,21 @@ def _advice_lines(card: Mapping[str, Any]) -> list[str]:
 
 
 def card_lines(card: Mapping[str, Any], *, lint: bool) -> list[str]:
-    """One card: its name, kind and type, mode, state and documents; the first sentence of
-    its description, or why it is withheld; the spend and the upstream budget when the card
-    carries them (a namespace admin's), the examples' probe when it flags the card, and one
-    line per move of its mode advice; with `lint`, one line per finding."""
+    """One card: its name, kind and type, mode, state and documents (or that their count is
+    withheld); the first sentence of its description, or why it is withheld; the spend and
+    the upstream budget when the card carries them (a namespace admin's), the examples'
+    probe when it flags the card, and one line per move of its mode advice; with `lint`,
+    one line per finding."""
     computed = (card.get("mode") or {}).get("computed")
     documents = card.get("documents")
+    # Withheld where the caller's labels may hide a document of the namespace, or could not be read.
+    if card.get("counts_withheld") is True:
+        counted = "documents withheld"
+    else:
+        counted = f"{'-' if documents is None else documents} documents"
     head = (
         f"{card.get('namespace')}/{card.get('name')}  {card.get('kind')} {card.get('type')}"
-        f"  mode {rung_text(computed) if computed else '-'}  {card.get('state')}"
-        f"  {'-' if documents is None else documents} documents"
+        f"  mode {rung_text(computed) if computed else '-'}  {card.get('state')}  {counted}"
     )
     lines = [_line(head)]
     findings = _findings(card)

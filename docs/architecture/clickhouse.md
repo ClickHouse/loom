@@ -115,22 +115,25 @@ listed in [system overview](system-overview.md#deployment-topology).
   client and the migration runner pin `session_timezone = 'UTC'` and bind aware params
   in UTC: a server whose `<timezone>` is something else reads and writes the same
   instants.
-- **Retries never duplicate.** An insert carries an `insert_deduplication_token` from
-  the batch and a per-batch nonce (`insert_dedup_token`), so a retry after a dropped socket
-  lands the batch once. An async insert is deduplicated by that token only, never by
-  content, so two identical rows in one flush window both land. The token takes the
-  deduplication switch of the mode its statement is sent in (`dedup_settings`): an insert
-  given batched settings under a lease, or into a table whose writes carry unknown
-  columns, is sent synchronously and deduplicated as a synchronous one. A caller that
-  passes its own token names the row's identity instead, so two writers of one row land it
-  once: `conversation.save_message` writes a new transcript row this way. An
+- **Retries never duplicate.** An insert carries an `insert_deduplication_token` of its own,
+  a random one drawn once for it that reads none of its values (`insert_dedup_token`), so
+  every attempt names the insert and a retry after a dropped socket lands it once. An async
+  insert is deduplicated by that token only, never by content, so two identical rows in one
+  flush window both land. A batch the client sends as several inserts, each org's rows after
+  a move's constraint refused it whole or a carried table's rows with stored versions and
+  without, gives each part a token of its own, a caller's token with the part's name
+  appended. The token takes the deduplication switch of the mode its statement is sent in
+  (`dedup_settings`): an insert given batched settings under a lease, or into a table whose
+  writes carry unknown columns, is sent synchronously and deduplicated as a synchronous one.
+  A caller that passes its own token names the row's identity instead, so two writers of one
+  row land it once: `conversation.save_message` writes a new transcript row this way. An
   `INSERT … SELECT` whose retry selects again what is left, such as a page of a source's
   link retraction, is sent with no token (`execute(dedup=False)`): ClickHouse names each
   block of a tokened insert by its index, so a retry after an attempt that committed some
-  blocks would drop as many of its own, whatever they hold. The retraction's retry starts
-  at the page a cut attempt was in, and its link statement writes again the tombstones
-  that attempt committed on the page, so their end rows land even when the view's block
-  was lost ([writing links](links.md#writing-links)).
+  blocks would drop as many of its own, whatever they hold. The retraction's retry starts at
+  the page a cut attempt was in, and its link statement writes again the tombstones that
+  attempt committed on the page, so their end rows land even when the view's block was lost
+  ([writing links](links.md#writing-links)).
 
 ### Batched inserts
 
@@ -5214,19 +5217,27 @@ management, stay on the serving client. A live ClickHouse registration
 `LOOM_CH_PROFILE_LIVE` set, its checklist refuses a user that does not have that profile
 enabled.
 
-**Schema guard.** A server built from a branch can be migrations ahead of the database.
-A statement naming a table a pending migration would
-create is refused in the client with `SchemaPendingError`; the ledger row says which table
-the request went without. The pending set is re-read at most once a minute. That read is
-the service's own, whatever the statement that needed it: it goes out outside a caller's
-coordination session and outside the analyst login an `insights.query` statement carries,
-whose grants stop at the memory plane and would refuse `loom._migrations`. It carries
-`log_comment = 'ch.schema_guard'` and no request `query_id`, so `system.query_log` lists it
-under no operation, worker or command.
+**Schema guard.** A server built from a branch can be migrations ahead of the database. A
+statement naming a table a pending migration would create is refused in the client with
+`SchemaPendingError`; the ledger row says which table the request went without. The pending
+set is re-read from the ledger at most once a minute, and compared with the build's
+migration files, which are read once a process, as a build's files do not change under it.
+The ledger read is the service's own, whatever the statement that needed it: it goes out
+outside a caller's coordination session and outside the analyst login an `insights.query`
+statement carries, whose grants stop at the memory plane and would refuse
+`loom._migrations`. It carries `log_comment = 'ch.schema_guard'` and no request `query_id`,
+so `system.query_log` lists it under no operation, worker or command.
 
 **Scan cache.** On the driver release Loom locks (`_SQL_SCAN_DRIVERS` in
 `server/core/ch.py`), the client caches the answers of three Python scans the driver runs
 over each statement's text, keyed by that text; `_cacheable` says which texts.
+
+**BFloat16 inserts.** On the driver release Loom locks (`_BFLOAT16_DRIVERS` in
+`server/core/ch.py`), the client writes an insert's `Array(BFloat16)` values with numpy in
+place of the driver's Python loop: the same bytes, each value's Float32 cut to its upper 16
+bits. A column numpy would read or round another way (nullable, not all numbers, long
+doubles, not finite as Float32) goes to the driver's own writer. The HTTP client and the
+driver's chDB client share the writer.
 
 ## Read-your-writes
 
@@ -5630,7 +5641,11 @@ after a Postgres restore ends a transfer by, the byte step of a user's erasure
 own originals and whose counts decide which originals and rows are deleted, and the reads
 of the keys by which four steps of a user's erasure delete the cached answers and
 precedents that list their rows (`scope_reads.user_hit_keys`,
-`steps_memory.user_copy_keys`), which no census counts again
+`steps_memory.user_copy_keys`), which no census counts again, and the plan read of a
+namespace rollback (`namespace_rollback.change_rows`), which names the version each key
+goes back to, the one an `anonymize` expiry wrote where a short answer would name a
+version a read of the past withholds, with its read of the labels its audit rows are kept
+under (`namespace_rollback.note_seen`)
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the

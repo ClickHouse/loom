@@ -1,8 +1,8 @@
 """The row a usage credit or a served row lands on, read from the Postgres authority's
 heads (`pg_memory.newest_live_ids`): the newest live head of each asked pair inside the
-reader's scope, and inside the reader's label condition when the pick is given one. A pick
-reads the asked key's copies through `memory_current_by_key`, never a scan of the
-namespace."""
+reader's scope, inside the agent, user, session, session set and run a read was bounded
+to, and inside the reader's label condition when the pick is given one. A pick reads the
+asked key's copies through `memory_current_by_key`, never a scan of the namespace."""
 
 from __future__ import annotations
 
@@ -23,6 +23,14 @@ pytestmark = pytest.mark.asyncio
 
 OWN_USER = ReadFilters(scope="own_user", user_id="u1", session_id=None)
 OWN_SESSION = ReadFilters(scope="own_session", user_id="u1", session_id="s4")
+# The bounds of a pick that reads every agent, user, session and run.
+EVERY_ROW: dict[str, Any] = {
+    "agent": None,
+    "user_id": None,
+    "session_id": None,
+    "session_ids": [],
+    "run_id": None,
+}
 
 
 @pytest.fixture
@@ -83,20 +91,56 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
         conn, "n", ("a", "u1", "s1"), "d", "2026-01-01T10:00:00", tombstoned_at="2026-01-01"
     )
     pairs = [("n", "k"), ("m", "j"), ("n", "t"), ("n", "e"), ("n", "d")]
-    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE)) == {
+    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE, **EVERY_ROW)) == {
         ("n", "k"): newest,
         ("m", "j"): other,
         ("n", "t"): later,
         ("n", "e"): expired,
     }
-    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=OWN_USER)) == {
+    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=OWN_USER, **EVERY_ROW)) == {
         ("n", "k"): own,
         ("m", "j"): other,
         ("n", "t"): later,
     }
-    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=OWN_SESSION)) == {
+    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=OWN_SESSION, **EVERY_ROW)) == {
         ("n", "t"): session,
     }
+
+
+@pytest.mark.parametrize(
+    "label",
+    [None, LabelScope(targets=("n",), shadows={"n~derived": (7,)})],
+    ids=["unlabelled", "labelled"],
+)
+async def test_the_pick_stays_inside_the_bounds_of_the_read(
+    conn: Any, label: LabelScope | None
+) -> None:
+    """Fails when a pick bounded to an agent, a user, a session, a set of sessions or a run
+    lands on a newer head of the key outside the bound, with a reader's label condition
+    and with none. A head that stores no run is read as written for none (`-`)."""
+    own = await _head(conn, "n", ("a", "u1", "s1"), "k", "2026-01-01T10:00:00", run_id="r1")
+    other_session = await _head(
+        conn, "n", ("a", "u1", "s2"), "k", "2026-01-01T11:00:00", run_id="r2"
+    )
+    other_user = await _head(conn, "n", ("a", "u2", "s1"), "k", "2026-01-01T12:00:00", run_id="r1")
+    other_agent = await _head(conn, "n", ("b", "u1", "s1"), "k", "2026-01-01T13:00:00")
+
+    async def picked(**bound: Any) -> str | None:
+        rows = await pg_memory.newest_live_ids(
+            "o", [("n", "k")], scope=WHOLE_NAMESPACE, label=label, **{**EVERY_ROW, **bound}
+        )
+        return ids(rows).get(("n", "k"))
+
+    assert await picked() == other_agent
+    assert await picked(agent="a") == other_user
+    assert await picked(agent="a", user_id="u1") == other_session
+    assert await picked(agent="a", user_id="u1", session_id="s1") == own
+    assert await picked(agent="a", user_id="u1", session_ids=["s1", "s9"]) == own
+    assert await picked(agent="a", run_id="r1") == other_user
+    assert await picked(agent="a", user_id="u1", run_id="r1") == own
+    assert await picked(run_id="-") == other_agent
+    assert await picked(agent="a", user_id="u3") is None
+    assert await picked(agent="a", run_id="r3") is None
 
 
 async def test_a_pick_under_a_label_condition_skips_a_newer_head_it_does_not_admit(
@@ -113,11 +157,10 @@ async def test_a_pick_under_a_label_condition_skips_a_newer_head_it_does_not_adm
     hidden = await _head(conn, shadow, ("b", "-", "-"), "k", "2026-01-01T11:00:00", label_set_id=8)
     label = LabelScope(targets=("n",), shadows={shadow: (7,)})
     pairs = [(shadow, "k")]
-    picked = await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE, label=label)
+    whole: dict[str, Any] = {"scope": WHOLE_NAMESPACE, **EVERY_ROW}
+    picked = await pg_memory.newest_live_ids("o", pairs, label=label, **whole)
     assert ids(picked) == {(shadow, "k"): admitted}
-    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE)) == {
-        (shadow, "k"): hidden
-    }
+    assert ids(await pg_memory.newest_live_ids("o", pairs, **whole)) == {(shadow, "k"): hidden}
 
 
 async def _scans(conn: Any, statement: Statement, plan: str) -> list[dict[str, Any]]:
@@ -158,10 +201,14 @@ async def test_each_pair_reads_only_its_keys_copies(
     reader's label condition (`pg_memory._newest_admitted_heads`)."""
     sent = await _ten_copies_of_each_key(conn, monkeypatch)
     pairs = [("n", "k1"), ("n", "k2")]
-    rows = await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE, label=label)
+    rows = await pg_memory.newest_live_ids(
+        "o", pairs, scope=WHOLE_NAMESPACE, label=label, **EVERY_ROW
+    )
     assert {r["memory_key"] for r in rows} == {"k1", "k2"}
     oldest = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
-    rows = await pg_memory.newest_live_ids("o", [("n", "k1")], scope=oldest, label=label)
+    rows = await pg_memory.newest_live_ids(
+        "o", [("n", "k1")], scope=oldest, label=label, **EVERY_ROW
+    )
     assert [r["memory_key"] for r in rows] == ["k1"]
     for statement, copies in zip(sent, (20, 10), strict=True):
         scans = await _scans(conn, statement, plan)

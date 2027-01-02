@@ -1,6 +1,6 @@
-"""What an insert does to its rows before a byte is sent, with no server: the
-deduplication token `CHClient.insert` draws, then the driver's own writer over the
-table's column types."""
+"""What an insert does to its rows before a byte is sent, with no server: the driver's
+own writer over the table's column types. The deduplication token `CHClient.insert`
+draws reads no value (`insert_dedup_token`)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from clickhouse_connect.datatypes.registry import get_from_name
 from clickhouse_connect.driver.insert import InsertContext
 from clickhouse_connect.driver.transform import NativeTransform
 
-from server.core.ch_writes import insert_dedup_token
 from tests.unit.schema_ddl import columns
 
 # A column's type ends where its first modifier starts.
@@ -31,7 +30,6 @@ def _write(table: str, names: list[str], declared: dict[str, str], data: list[li
 def encode_insert(table: str, rows: list[dict[str, Any]]) -> None:
     """Raise what `CHClient.insert` raises on `rows` of `table` before it sends them."""
     names = list(rows[0])
-    insert_dedup_token(table, names, rows, "nonce")
     declared = columns(table.removeprefix("loom."))
     _write(table, names, declared, [[row.get(name) for name in names] for row in rows])
 

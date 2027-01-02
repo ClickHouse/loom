@@ -11059,7 +11059,7 @@ class AdminUsersOutput(TypedDict, total=False):
     next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
     total_pending_elevations: NotRequired[int]
-    total_active_last_7d: NotRequired[int]
+    total_active_last_7d: NotRequired[Optional[int]]
     platform_admins_configured: Required[list[str]]
     org_admin_count: NotRequired[Optional[int]]
 
@@ -11509,6 +11509,8 @@ class ChartDropped(TypedDict, total=False):
             "too_many_series",
             "too_many_charts",
             "rows_cut",
+            "counts_misassigned",
+            "partial_values",
             "screened",
         ]
     ]
@@ -11738,6 +11740,7 @@ class AuditListOutput(TypedDict, total=False):
     document_hmacs: NotRequired[Optional[list[str]]]
     document_sha256s: NotRequired[Optional[list[str]]]
     document_sha256_of: NotRequired[Optional[dict[str, str]]]
+    documents_withheld: NotRequired[Optional[bool]]
 
 
 class AuditListRow(TypedDict, total=False):
@@ -24157,6 +24160,7 @@ class InsightsQueryOutput(TypedDict, total=False):
 class AnalysisColumn(TypedDict, total=False):
     name: Required[str]
     type: Required[str]
+    counts: NotRequired[bool]
 
 
 class DocSetReport(TypedDict, total=False):
@@ -24168,6 +24172,7 @@ class DocSetReport(TypedDict, total=False):
     form: NotRequired[Literal["external", "parameter"]]
     truncated: NotRequired[bool]
     cut: NotRequired[Optional["DocSetCut"]]
+    tested: NotRequired[bool]
     resolve_ms: NotRequired[int]
 
 
@@ -24882,6 +24887,7 @@ class CatalogCard(TypedDict, total=False):
     tags: NotRequired[list[str]]
     date_kind: NotRequired[str]
     documents: NotRequired[Optional[int]]
+    counts_withheld: NotRequired[bool]
     facet_prefixes: NotRequired[list[str]]
     mode: NotRequired[Optional["ModeView"]]
     quality_tier: NotRequired[
@@ -30830,6 +30836,7 @@ class KnowledgeSourceConsolidateOutput(TypedDict, total=False):
     offers: NotRequired[list["ConsolidateGrantOffer"]]
     preview_sha256: NotRequired[str]
     counts_withheld: NotRequired[bool]
+    read_per_item: NotRequired[bool]
 
 
 class ConsolidateRetiring(TypedDict, total=False):
@@ -31745,6 +31752,7 @@ class KnowledgeSourceBotThreads(TypedDict, total=False):
     exclude: NotRequired[bool]
     keep_channels: NotRequired[list[str]]
     keep_authors: NotRequired[list[str]]
+    keep_channel_prefixes: NotRequired[list[str]]
 
 
 class RuleOut(TypedDict, total=False):
@@ -38152,6 +38160,7 @@ class MemoryChangeRequestsOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     cards: NotRequired[list["ChangeRequestCard"]]
     total: NotRequired[int]
+    truncated: NotRequired[bool]
     next_cursor: NotRequired[str]
 
 
