@@ -41097,7 +41097,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1504. **The poster picker names only the namespaces its caller reads, and
+1505. **The poster picker names only the namespaces its caller reads, and
       `inbox.list` with `mine_everywhere` chooses its inboxes before its `limit`**
       (no migration, no setting, no stored form, no wire field;
       `inboxes._readable_named`, `inboxes._principal_book`,
