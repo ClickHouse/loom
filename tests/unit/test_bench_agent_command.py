@@ -25,10 +25,12 @@ import pytest
 from bench.agent_command import (
     MAX_OUTPUT_BYTES,
     UNREACHABLE_BASE_URL,
+    USAGE_EXCERPT_CHARS,
     ReplyError,
     build_request,
     child_environment,
     parse_reply,
+    read_usage,
     run_command,
 )
 from bench.knowledge_outcomes_agent import run_agent
@@ -99,13 +101,16 @@ def _kill(pids: list[int]) -> None:
 
 def test_the_sample_request_and_reply_are_what_the_module_builds_and_parses() -> None:
     request = json.loads((SAMPLES / "request.json").read_text())
-    assert build_request(request["task"], request["endpoint"], request["budget"]) == request
+    built = build_request(
+        request["task"], request["endpoint"], request["budget"], request["usage_file"]
+    )
+    assert built == request
     reply_text = (SAMPLES / "reply.json").read_text()
     reply = json.loads(reply_text)
     assert parse_reply(reply_text) == reply
 
     # The samples show every field of the contract, and the reply answers the request.
-    assert set(request) == {"contract", "task", "endpoint", "budget"}
+    assert set(request) == {"contract", "task", "endpoint", "budget", "usage_file"}
     assert set(request["endpoint"]) == {
         "base_url",
         "org",
@@ -147,6 +152,88 @@ def test_a_request_without_a_required_key_or_with_a_budget_out_of_range_is_refus
     ):
         with pytest.raises(ValueError, match="budget"):
             build_request({}, None, budget)
+
+
+def test_a_request_names_a_usage_file_when_the_harness_gives_one() -> None:
+    plain = build_request({"case_id": "c1"}, None, BUDGET)
+    assert "usage_file" not in plain
+    named = build_request({"case_id": "c1"}, None, BUDGET, usage_file="/run/usage.json")
+    assert named == {**plain, "usage_file": "/run/usage.json"}
+
+
+def test_a_usage_file_is_read_in_the_replys_shape_and_none_when_absent(tmp_path: Path) -> None:
+    written = tmp_path / "usage.json"
+    assert read_usage(str(written)) is None
+    usage = {"calls": 2, "input_tokens": 30, "output_tokens": 4}
+    by_model = {**usage, "by_model": {"example-model-1": {"input_tokens": 30, "output_tokens": 4}}}
+    for kept in (usage, by_model):
+        written.write_text(json.dumps({"models": ["example-model-1"], "usage": kept}))
+        assert read_usage(str(written)) == {"models": ["example-model-1"], "usage": kept}
+
+
+NOT_A_USAGE_FILE = {
+    "a list": "[]",
+    "half a document": '{"models": [',
+    "no usage": json.dumps({"models": ["m"]}),
+    "models not a list": json.dumps({"models": "m", "usage": USAGE}),
+    "no calls": json.dumps({"models": ["m"], "usage": {"input_tokens": 1, "output_tokens": 1}}),
+    "a short by_model": json.dumps(
+        {"models": ["m"], "usage": {**USAGE, "by_model": {"m": {"input_tokens": 1}}}}
+    ),
+    "a by_model list": json.dumps({"models": ["m"], "usage": {**USAGE, "by_model": ["m"]}}),
+    # Read no further than a command's standard output.
+    "past the output cap": json.dumps({"models": ["m"], "usage": USAGE}) + " " * MAX_OUTPUT_BYTES,
+}
+
+
+@pytest.mark.parametrize("text", NOT_A_USAGE_FILE.values(), ids=NOT_A_USAGE_FILE.keys())
+def test_a_usage_file_outside_the_replys_shape_is_refused_naming_it(
+    text: str, tmp_path: Path
+) -> None:
+    written = tmp_path / "usage.json"
+    written.write_text(text)
+    with pytest.raises(ReplyError, match=f"^usage file {written}: ") as e:
+        read_usage(str(written))
+    if len(text) <= MAX_OUTPUT_BYTES:
+        assert str(e.value).endswith(f": it holds {text[:USAGE_EXCERPT_CHARS]!r}")
+
+
+def test_a_refused_usage_file_is_quoted_up_to_the_excerpt_with_each_token_replaced(
+    tmp_path: Path,
+) -> None:
+    written = tmp_path / "usage.json"
+    # Not a document, and AGENT straddles the excerpt's end.
+    text = f"{ADMIN} " + "x" * (USAGE_EXCERPT_CHARS - 20) + AGENT + "y" * 500
+    written.write_text(text)
+    with pytest.raises(ReplyError) as e:
+        read_usage(str(written), ["", ADMIN, AGENT])
+
+    quoted = ("*** " + "x" * (USAGE_EXCERPT_CHARS - 20) + "***" + "y" * 500)[:USAGE_EXCERPT_CHARS]
+    assert str(e.value) == f"usage file {written}: not one JSON document: it holds {quoted!r}"
+
+
+async def test_a_command_killed_at_its_budget_leaves_the_usage_it_wrote(tmp_path: Path) -> None:
+    # The command keeps its usage as the contract asks, the file whole at each write, and
+    # is still in its second model call when its budget ends.
+    script = (
+        "import json, os, sys, time\n"
+        "path = json.load(sys.stdin)['usage_file']\n"
+        "def used(calls):\n"
+        "    usage = {'calls': calls, 'input_tokens': 100 * calls, 'output_tokens': 10 * calls}\n"
+        "    with open(path + '.part', 'w') as f:\n"
+        "        json.dump({'models': ['example-model-1'], 'usage': usage}, f)\n"
+        "    os.replace(path + '.part', path)\n"
+        "used(0)\n"
+        "used(1)\n"
+        "time.sleep(600)\n"
+    )
+    usage_file = str(tmp_path / "usage.json")
+    request = build_request({"case_id": "c1"}, None, BUDGET, usage_file=usage_file)
+    result = await run_command(_py(script), request, dict(os.environ), 1.0, grace_seconds=0.5)
+
+    assert result.outcome == "over_budget" and result.reply is None
+    usage = {"calls": 1, "input_tokens": 100, "output_tokens": 10}
+    assert read_usage(usage_file) == {"models": ["example-model-1"], "usage": usage}
 
 
 def test_a_reply_gets_its_two_optional_fields_and_keeps_no_other() -> None:
@@ -536,6 +623,28 @@ async def test_the_shipped_agent_gives_the_same_answer_in_process_and_as_a_comma
     }
     assert scripted_server.calls == served.calls
     assert len(served.calls) == 2 and {call["token"] for call in served.calls} == {AGENT}
+
+
+async def test_the_shipped_agent_writes_its_usage_file_before_anything_else(
+    tmp_path: Path,
+) -> None:
+    usage_file = tmp_path / "usage.json"
+    unreachable = _endpoint(base_url=UNREACHABLE_BASE_URL)
+    request = build_request(_task("norvale window"), unreachable, BUDGET, str(usage_file))
+    env = child_environment(os.environ, [], AGENT, UNREACHABLE_BASE_URL, ORG)
+    env["PYTHONPATH"] = str(ROOT)
+    command = shlex.join([sys.executable, "-m", "bench.knowledge_outcomes_agent"])
+    result = await run_command(command, request, env, 60, secrets=[AGENT])
+
+    # Its first search is refused, so it ends with no reply, and its file says it spent
+    # nothing.
+    assert result.outcome == "agent_error" and "ConnectError" in result.detail
+    assert read_usage(str(usage_file)) == {"models": [], "usage": USAGE}
+
+    # In process too.
+    usage_file.unlink()
+    await run_agent(request, Served().post, AGENT)
+    assert read_usage(str(usage_file)) == {"models": [], "usage": USAGE}
 
 
 async def test_the_shipped_agent_takes_the_first_served_value_and_abstains_without_one() -> None:

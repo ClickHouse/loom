@@ -284,6 +284,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "copy_texts",
             "encode_row",
             "failed",
+            "first_heads",  # inserts first heads at ClickHouse's rows: a write
             "follow_clickhouse",
             "heads_answer",  # probes availability without returning a document
             "hold_for_republish",
