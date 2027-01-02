@@ -18,7 +18,7 @@ from server.code.app.search.java_context import (
     _receiver,
 )
 from server.code.app.search.java_members import _INERT, _LITERAL, _outcome, _owners, _request
-from server.code.app.search.java_wrapper import _ACTION, _assignment_types
+from server.code.app.search.java_wrapper import _ACTION, _assignment_types, _complete_outline
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
@@ -30,7 +30,9 @@ from server.code.domain.units import CodeUnit, budget_units
 
 _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
+_CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w*\s*\([^()]*\)){2,})")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
+_Methods = dict[str, tuple[str, str] | None]
 _TYPE_ARGS = r"(?: *<[A-Z]\w*(?: *, *[A-Z]\w*)*>)?"
 
 
@@ -415,6 +417,220 @@ def _linked_peer(
     return (pool.index(owners[peer]),)
 
 
+def _example_start(body: str) -> int | None:
+    # Keep the entire paragraph or list item that introduces the example.
+    if "*/" in body or not body.endswith("\n") or body.count("<pre>") != 1:
+        return None
+    before, _, code = body.partition("<pre>")
+    blocks = list(re.finditer(r"(?m)^[ \t]*\*[ \t]*<(li|p)>", before))
+    if not blocks:
+        return None
+    block = blocks[-1]
+    close = f"</{block[1]}>"
+    if close in before[block.end() :] or close not in code.partition("</pre>")[2]:
+        return None
+    return block.start()
+
+
+def _base_clear(pool: list[CodeUnit], method: str) -> bool:
+    """An inherited fixed-arity method can win over the visible varargs method."""
+    root = pool[0]
+    if len(root.body) > MAX_BODY_CHARS:
+        return False
+    header = _INERT.sub(" ", root.body).partition("{")[0]
+    owner = re.escape(root.symbol.rpartition("::")[2])
+    found = re.search(rf"\bclass\s+{owner}(?:\s+implements\s+([A-Z]\w*))?\s*$", header)
+    if not found:
+        return False
+    if not (name := found[1]):
+        return True
+    outlines = [
+        u for u in pool if u.kind == "class_skeleton" and unnumbered(u.symbol).endswith("::" + name)
+    ]
+    if len(outlines) != 1:
+        return False
+    base = outlines[0]
+    if (
+        base.path.rpartition("/")[:2] != root.path.rpartition("/")[:2]
+        or base.elided
+        or len(base.body) > MAX_BODY_CHARS
+        or not _complete_outline(base.body)
+    ):
+        return False
+    code = _INERT.sub(" ", base.body)
+    return bool(
+        re.search(rf"\binterface\s+{name}\s*{{", code) and not re.search(rf"\b{method}\s*\(", code)
+    )
+
+
+def _only_varargs(pool: list[CodeUnit], method: str, kind: str) -> bool:
+    # A fixed-arity overload can win even when a varargs call would be legal.
+    root = pool[0]
+    declaration = (
+        rf"\bpublic\s+(?:(?:static|final)\s+)*[\w.]+\s+{method}\s*\(\s*"
+        rf"(?:final\s+)?(?:java\.lang\.)?{kind}\s*\.\.\.\s+\w+\s*\)\s*"
+    )
+    opening = re.compile(rf"\b{method}\s*\(")
+    for u in pool:
+        if u.path != root.path:
+            continue
+        symbol = unnumbered(u.symbol)
+        if u.kind == "function" and symbol == f"{root.symbol}.{method}":
+            if not (m := _method(-1, u)) or not re.fullmatch(declaration, m.declaration):
+                return False
+        elif u.kind == "class_skeleton" and symbol == root.symbol:
+            if u.elided or len(u.body) > MAX_BODY_CHARS or r"\u" in u.body or '"""' in u.body:
+                return False
+            outline = _INERT.sub(" ", u.body)
+            if len(opening.findall(outline)) != int(u is root):
+                return False
+            if u is root and not re.search(declaration + r"\{", outline):
+                return False
+    return _base_clear(pool, method)
+
+
+def _literal_type(value: str) -> str:
+    if value == '""':
+        return "String"
+    if value in {"true", "false"}:
+        return "boolean"
+    if re.fullmatch(r"[+-]?(?:0|[1-9][0-9]{0,8})", value):
+        return "int"
+    return ""
+
+
+def _same_action(
+    pool: list[CodeUnit],
+    method: str,
+    text: str,
+    receiver: str,
+    example: str,
+    name: str,
+    methods: _Methods,
+) -> bool:
+    """Only matching literal types can identify the same overload in an example."""
+    signatures: set[tuple[str, ...]] = set()
+    for source, obj in ((text, receiver), (example, name)):
+        setup = _CHAIN.search(source)
+        calls = list(re.finditer(rf"(?<![\w$.]){obj}\.{method}\s*\(", source))
+        # A bare call or a differently qualified call can name another overload.
+        if (
+            not setup
+            or not 1 <= len(calls) <= _MAX_NAMES
+            or len(calls) != len(re.findall(rf"\b{method}\s*\(", source))
+            or calls[0].start() < setup.end()
+        ):
+            return False
+        for call in calls:
+            args, close, _ = source[call.end() :].partition(")")
+            if not close:
+                return False
+            kinds = []
+            for argument in args.split(",") if args.strip() else []:
+                if not (kind := _literal_type(argument.strip())):
+                    return False
+                kinds.append(kind)
+            signatures.add(tuple(kinds))
+    if len(signatures) == 1:
+        return True
+    # An outline can stop at an annotation and hide the entire signature.
+    # Require one declaration in the name lookup as well as the visible varargs.
+    root = pool[0]
+    if methods.get(method) != (root.path, f"{root.symbol}.{method}"):
+        return False
+    types = {kind for signature in signatures for kind in signature}
+    return len(types) == 1 and _only_varargs(pool, method, types.pop())
+
+
+def complete_chains(text: str) -> list[tuple[str, str]]:
+    """Do not equate a fluent sequence with a longer expression that shares its prefix."""
+    calls = []
+    for match in _CHAIN.finditer(text):
+        # A nested argument, type argument or line break can stop the simple
+        # matcher before the actual last call. A sentence may follow a period.
+        if re.match(r"\s*(?:\[|::|\.(?:[$<\w]|\s+(?:[$\w]+\s*\(|<)))", text[match.end() :]):
+            return []
+        calls.append((match[1], "".join(match[2].split())))
+    return calls
+
+
+def plain_receiver(text: str, receiver: str) -> bool:
+    """Do not infer active calls on one object from comments, qualifiers or assignments."""
+    text = text.replace("`", "")
+    return not (
+        any(token in text for token in ("//", "/*", "*/", "->", "::", "\\u"))
+        or re.search(rf"\.\s*{receiver}\s*\.|\b{receiver}\s*=(?!=)", text)
+    )
+
+
+def _configured_example(
+    pool: list[CodeUnit], head: CodeUnit, text: str, request: str, methods: _Methods
+) -> tuple[int, ...]:
+    """Match a fluent setup and operation in the example and a setting in its continuation."""
+    page = pool[:_FIRST_PAGE]
+    root = page[0]
+    owner = root.symbol.rpartition("::")[2]
+    if _example_start(head.body) is None or any(
+        u.kind == "function" and u.symbol != f"{root.symbol}.{owner}" for u in page
+    ):
+        return ()
+    chains = complete_chains(text)
+    if len(chains) != 1:
+        return ()
+    receiver, setup = chains[0]
+    # The operation must be separate from the configuration. A question
+    # about a different object can still mention the setup in its premise.
+    if not plain_receiver(text, receiver) or "=" in text or _CHAIN.search(request):
+        return ()
+    actions = set(re.findall(r"(?<![\w$.])(\w+)\s*\.\s*([a-z]\w*) *\(", request))
+    if len(actions) != 1:
+        return ()
+    obj, action = actions.pop()
+    # A word before a call, as in "For writer.send()", can look like a type.
+    declarations = re.sub(rf"\b{receiver}(?=\.[a-z]\w* *\()", "", text)
+    if obj != receiver or _variable_type(declarations, receiver) != owner:
+        return ()
+    example = head.body.partition("<pre>")[2].partition("</pre>")[0]
+    example = re.sub(r"(?m)^[ \t]*\*[ \t]*", "", example)
+    code = _INERT.sub(lambda m: " " if m[0].startswith("/") else m[0][0] * 2, example)
+    constructed = re.compile(rf"\b{owner}\s+([a-z]\w*)\s*=\s*new\s+{owner}\s*\(")
+    names = constructed.findall(code)
+    if (
+        len(names) != 1
+        or not plain_receiver(constructed.sub("(", code), names[0])
+        or not _same_action(pool, action, text, receiver, code, names[0], methods)
+        or complete_chains(code) != [(names[0], setup)]
+    ):
+        return ()
+    settings = re.findall(
+        rf'(?<![\w$.]){receiver}\.([a-z]\w*) *\( *(true|false|""|[+-]?\d+) *\)', text
+    )
+    # _class_doc checked the prefix and class name. The declaration must
+    # also start on the line that the leading outline identifies.
+    for index, u in enumerate(page):
+        if (
+            u.path == head.path
+            and u.kind == "other"
+            and u.via == "both"
+            and u.start_line == head.end_line + 1
+        ):
+            source = u.body.partition("\n")[2]
+            tail, _, after = source.partition("*/")
+            declaration = len(source) - len(after.lstrip())
+            if u.start_line + source.count("\n", 0, declaration) != root.start_line:
+                continue
+            if any(
+                method != action
+                and method != setup[1:].partition("(")[0].strip()
+                and (signature := _link_signature(tail, "", method))
+                and len(signature) == 1
+                and signature[0] == _literal_type(arg)
+                for method, arg in settings
+            ):
+                return (index,)
+    return ()
+
+
 def _group(
     ranked: list[CodeUnit],
     duplicates: list[CodeUnit],
@@ -422,6 +638,7 @@ def _group(
     text: str,
     request: str,
     calls: set[str],
+    methods: _Methods,
 ) -> tuple[int, ...]:
     page = ranked[:_FIRST_PAGE]
     root = page[0]
@@ -462,6 +679,8 @@ def _group(
         if not (doc := _class_doc(u, ranked)):
             continue
         if u.path == root.path:
+            if pair := _configured_example(pool, u, text, request, methods):
+                return (*pair, i)
             if peer := _linked_peer(pool, owners, text, request, calls, doc):
                 return (*peer, i)
             if (
@@ -671,7 +890,11 @@ def _result_outline(pool: list[CodeUnit], text: str, request: str) -> tuple[int,
 
 
 def select_documentation(
-    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], reserved: tuple[int, ...]
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    reserved: tuple[int, ...],
+    methods: _Methods,
 ) -> tuple[tuple[int, ...], str]:
     """Use physical evidence from the same bounded ranking, before file decay."""
     from server.code.app.answer_excerpts import called_names
@@ -713,7 +936,7 @@ def select_documentation(
     selected = (
         _receiver_pair(ranked, duplicates, text, request, calls)
         if page[0].kind == "function"
-        else _group(ranked, duplicates, reserved, text, request, calls)
+        else _group(ranked, duplicates, reserved, text, request, calls, methods)
     )
     if not selected and result:
         selected = _result_outline(ranked + duplicates, text, request)
@@ -795,7 +1018,21 @@ def fit_documentation(
     elif len(docs) == 1:
         index = docs[0]
         rest = [i for i in group if i != index]
-        if len(rest) == 1:
+        if len(rest) == 1 and page[rest[0]].kind == "other":
+            unit = page[index]
+            start = _example_start(unit.body)
+            if start is None:
+                return None
+            replacement = unit.model_copy(
+                update={
+                    "body": unit.body[start:],
+                    "start_line": unit.start_line + unit.body.count("\n", 0, start),
+                    "signature": "",
+                    "description": "",
+                    "granularity": "window",
+                }
+            )
+        elif len(rest) == 1:
             index = rest[0]
             replacement = _short_outline(page[index])
         else:

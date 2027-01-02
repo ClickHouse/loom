@@ -466,7 +466,9 @@ async def _history(org: str, namespace: str, memory_id: str, fingerprint: str) -
 async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
     """File an agent's request for a person. The memory is not changed. Its statements
     read asks the caller may not be served (`_history`, `open_total`), so the answer
-    leaves out what they cost (`request_work.withhold_store_parts`)."""
+    leaves out what they cost (`request_work.withhold_store_parts`). The head is read again
+    once the ask's write holds its place (`_head_stands`), so an ask whose memory a
+    decision move purged from the namespace meanwhile answers 404 and stores nothing."""
     request_work.withhold_store_parts()
     await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
     if input.memory_id:
@@ -522,11 +524,25 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
                 now=naive_utc_now(),
                 label=label,
             )
-        ]
+        ],
+        # Once the write holds its place, before `put` versions the row.
+        admit=lambda: _head_stands(input.org, input.namespace, str(head.memory_id)),
     )
     _note(input.org, input.namespace, str(head.memory_id), [store.label_columns(label)])
     askers = {**past.askers, asker: agent}
     return SuggestChangeOutput(recorded=True, asked=len(askers), agents=len(set(askers.values())))
+
+
+async def _head_stands(org: str, namespace: str, memory_id: str) -> None:
+    """404 once the namespace holds no head of `memory_id` under either name of its key,
+    read with sequential consistency, as `_head` reads it. Run once the write of an ask or
+    a person's decision holds its place: a decision move's purge deletes the head inside
+    the fence whose stripe the write takes under ClickHouse alone, and under Postgres
+    before it waits for the content sends whose row committed, so a write admitted after
+    either finds no head and lands in no store the decision left, where nobody would see
+    it."""
+    if not await reads.settling_heads_by_ids(org, namespace, [memory_id], strong=True):
+        raise NotFoundError("no live memory has that id or key in the namespace")
 
 
 async def _asker_label(org: str, head: MemoryRow, actor: str) -> LabelSet:
@@ -812,6 +828,9 @@ async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, 
 
 
 async def _record(input: ChangeRequestDecideInput, group: Group, state: State) -> None:
+    """Write the person's decision on `group`, read again and versioned as an ask is once
+    its write holds its place (`suggest`): a memory gone from the namespace meanwhile
+    answers 404 and stores nothing."""
     now = naive_utc_now()
     await store.put(
         [
@@ -824,7 +843,8 @@ async def _record(input: ChangeRequestDecideInput, group: Group, state: State) -
                 # An ask of this very millisecond was read, and is decided with the rest.
                 decided_at=max(now, group.last_asked),
             )
-        ]
+        ],
+        admit=lambda: _head_stands(input.org, input.namespace, group.memory_id),
     )
 
 
