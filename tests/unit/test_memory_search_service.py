@@ -764,9 +764,11 @@ async def test_rrf_by_lex_differs_from_by_sem_under_token_overlap() -> None:
     """With the lexical leg live, the RRF by_lex arm ranks by genuine token overlap,
     fusing to a different order than semantic-only doubling."""
     rows = [
-        {**_hit(), "memory_key": "a_sem", "distance": 0.2, "rank_score": 0.0},
-        {**_hit(), "memory_key": "b_lex", "distance": 0.3, "rank_score": 1.0},
-        {**_hit(), "memory_key": "c_mid", "distance": 0.4, "rank_score": 0.5},
+        # rank_score carries a prior on top of the overlap. The lexical arm
+        # reads lexical_sql, so the prior does not make a miss into a match.
+        {**_hit(), "memory_key": "a_sem", "distance": 0.2, "rank_score": 0.1, "lexical_sql": 0.0},
+        {**_hit(), "memory_key": "b_lex", "distance": 0.3, "rank_score": 1.1, "lexical_sql": 1.0},
+        {**_hit(), "memory_key": "c_mid", "distance": 0.4, "rank_score": 0.6, "lexical_sql": 0.5},
     ]
     ch = StubCH()
     ch.query_all_returns.append(list(rows))
@@ -778,13 +780,13 @@ async def test_rrf_by_lex_differs_from_by_sem_under_token_overlap() -> None:
         ),
         ch=ch,
     )
-    # by_sem=[a,b,c]; by_lex=[b,c,a]; RRF fuses to [b,a,c].
-    assert [h.memory_key for h in out] == ["b_lex", "a_sem", "c_mid"]
+    # by_sem=[a,b,c]; by_lex=[b,c], a unmatched. Fused order is [b,c,a].
+    assert [h.memory_key for h in out] == ["b_lex", "c_mid", "a_sem"]
     assert all("rrf" in h.score_components for h in out)
 
-    # Control: dead lexical arm (equal rank_score) degenerates to semantic order.
+    # Control: no token overlap degenerates to semantic order.
     ch2 = StubCH()
-    ch2.query_all_returns.append([{**r, "rank_score": 0.0} for r in rows])
+    ch2.query_all_returns.append([{**r, "rank_score": 0.1, "lexical_sql": 0.0} for r in rows])
     out2 = await vector_search(
         _q(
             query_text="deploy window",

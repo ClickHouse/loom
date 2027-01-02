@@ -1013,6 +1013,7 @@ def _chunk_primary_hit(
         repeats_unattested_external=bool(r.get("parent_unattested_external")),
         score_components={
             "semantic": max(0.0, 1.0 - distance),
+            "lexical": float(_lex),
             "chunk_parent_boost": float(boost),
             "token_density": float(density_bonus),
             "rank_score": float(rank_score),
@@ -1073,10 +1074,17 @@ def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -
     """A neighbour chunk as a hit: cosine + density only (no entity boost), so
     neighbours rank below the anchors they were pulled in by. The excerpt
     stays whole when it fits the context budget."""
-    overlap = len(q_tokens & _chunk_query_tokens(r.get("content_full") or ""))
+    content = r.get("content_full") or ""
+    overlap = len(q_tokens & _chunk_query_tokens(content))
     density_bonus = min(0.10, 0.02 * overlap)
     distance = float(r["distance"])
     rank_score = (1.0 - distance) + density_bonus
+    q_tokens_all = q_tokens | set(re.findall(r"\d{4,}", q.query_text or ""))
+    lexical = (
+        sum(1 for token in q_tokens_all if token in content.lower()) / float(len(q_tokens_all))
+        if q_tokens_all
+        else 0.0
+    )
     return SearchHit(
         memory_key=r["memory_key"],
         memory_type=str(r["memory_type"]),
@@ -1097,6 +1105,7 @@ def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -
         repeats_unattested_external=bool(r.get("parent_unattested_external")),
         score_components={
             "semantic": max(0.0, 1.0 - distance),
+            "lexical": float(lexical),
             "token_density": float(density_bonus),
             "rank_score": float(rank_score),
         },
