@@ -190,8 +190,9 @@ def _head(n: int, **fields: Any) -> dict[str, Any]:
 
 
 class Refs:
-    """The namespace's cued refs and their heads, as the ref store and the head read
-    answer, each namespace read kept to the repositories it binds; each head page read is
+    """The namespaces' cued refs and their heads, as the ref store and the head read
+    answer, each namespace read kept to the repositories it binds, and the code namespaces
+    namespace `personal` names besides (`named`); each names read and head page read is
     recorded."""
 
     def __init__(
@@ -203,16 +204,21 @@ class Refs:
     ) -> None:
         self.refs, self.heads, self.named = refs, heads, list(named)
         self.pages: list[int] = []
+        self.named_reads: list[str] = []
         monkeypatch.setattr(store, "cued_in_namespace", self.cued_in_namespace)
         monkeypatch.setattr(store, "cued_for_memories", self.cued_for_memories)
         monkeypatch.setattr(store, "refs_for_memories", self.refs_for_memories)
-        monkeypatch.setattr(store, "code_namespaces_of", self.code_namespaces_of)
+        monkeypatch.setattr(store, "repositories_named", self.repositories_named)
         monkeypatch.setattr(link_store, "heads_by_identity", self.heads_by_identity)
 
     async def cued_in_namespace(
         self, org: str, ns: str, *, readable: Sequence[str], **kw: Any
     ) -> list[dict[str, Any]]:
-        rows = [r for r in self.refs if r["cue"] and r["code_namespace"] in readable]
+        rows = [
+            r
+            for r in self.refs
+            if r["namespace"] == ns and r["cue"] and r["code_namespace"] in readable
+        ]
         if kw.get("keys"):
             rows = [r for r in rows if r["memory_key"] in kw["keys"]]
         return rows[: kw["limit"]]
@@ -228,24 +234,22 @@ class Refs:
         rows = [r for r in self.refs if (r["namespace"], r["memory_id"]) in keys]
         return [r for r in rows if r["cue"] and not r["code_namespace"].startswith("repo:")]
 
-    async def code_namespaces_of(
+    async def repositories_named(
         self,
         org: str,
         ns: str,
         *,
         scope: Any,
-        readable: Sequence[str],
-        folded: dict[str, str],
-        unread_tags: Sequence[str],
-        limit: int,
+        trunks: Sequence[str],
+        tags: Sequence[str],
+        others: int,
     ) -> list[str]:
-        def repository(cns: str) -> str | None:
-            if cns.startswith("repo:"):
-                return None if cns in unread_tags else folded.get(cns, cns)
-            return cns if cns in readable else None
-
-        named = {name for cns in self.named if (name := repository(cns)) is not None}
-        return sorted(named)[:limit]
+        self.named_reads.append(ns)
+        names = {str(r["code_namespace"]) for r in self.refs if r["namespace"] == ns}
+        names |= set(self.named) if ns == "personal" else set()
+        indexed = sorted(n for n in names if n in trunks or n in tags)
+        unindexed = sorted(n for n in names if n.startswith("repo:") and n not in tags)
+        return indexed + unindexed[:others]
 
     async def heads_by_identity(
         self, org: str, memories: list[tuple], *, scope: Any
@@ -256,18 +260,21 @@ class Refs:
 
 async def _marked(**kw: Any) -> tuple[list[reads.Marked], bool]:
     """`marked_memories` of namespace `personal`, over the trunks the caller may read."""
-    reach = await reads.trunk_reach("o")
+    reach = await reads.trunk_reach("o", ["personal"])
     return await reads.marked_memories("o", "personal", readable=reach.readable, **kw)
 
 
-async def _coverage(**kw: Any) -> list[tuple[str, Any]]:
+async def _coverage(repo_tag: str = "") -> list[tuple[str, Any]]:
     """The coverage list of namespace `personal`, over the caller's reach."""
-    return await reads._coverage_tags("o", "personal", await reads.trunk_reach("o"), **kw)
+    reach = await reads.trunk_reach("o", ["personal"], repo_tag=repo_tag)
+    return reads._coverage_tags("personal", reach, repo_tag=repo_tag)
 
 
 async def _skip_cause() -> str:
     """Validate's skip cause for namespace `personal`, over the caller's reach."""
-    return await reads.event_stale_skip_cause("o", "personal", await reads.trunk_reach("o"))
+    return await reads.event_stale_skip_cause(
+        "o", "personal", await reads.trunk_reach("o", ["personal"])
+    )
 
 
 # --- marked_memories ---------------------------------------------------------------------
@@ -911,6 +918,143 @@ async def test_each_repository_with_no_id_has_its_refs_read_and_its_coverage_lis
     assert sorted(mirror.reads) == [("code-a", [1]), ("code-b", [2])]
     coverage, _ = await _health_coverage()
     assert [(c["repo"], c["repo_tag"]) for c in coverage] == [("widgets", ""), ("gears", "")]
+
+
+# --- where reach is checked ----------------------------------------------------------------
+
+
+def _counted(
+    monkeypatch: pytest.MonkeyPatch, reach: dict[str, bool | None] | None = None
+) -> tuple[list[str], list[list[str]]]:
+    """The code namespaces each reach check asks about, in order, answered from `reach`
+    (True for any other), and the namespaces of each `trunk_reach`."""
+    asked: list[str] = []
+    reaches: list[list[str]] = []
+    real = reads.trunk_reach
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
+        if namespace.startswith("code-"):
+            asked.append(namespace)
+        return (reach or {}).get(namespace, True)
+
+    async def trunk_reach(org: str, namespaces: Sequence[str], **kw: Any) -> reads.TrunkReach:
+        reaches.append(list(namespaces))
+        return await real(org, namespaces, **kw)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(reads, "trunk_reach", trunk_reach)
+    return asked, reaches
+
+
+@pytest.mark.asyncio
+async def test_memory_health_checks_each_repository_its_refs_name_once_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.health checks reach on a repository no ref of the namespace names
+    (a check can read the caller's grants, a platform grant's admission leaves an audit
+    row, and a grant that could not be read is noted, so each would grow with the org's
+    repositories), or checks one twice for its two reads, the refs and the coverage list.
+    The refs name widgets by its trunk and gears by its tag. The restricted repository,
+    whose grant cannot be read, is asked and noted only once a ref names it."""
+    head = _head(1)
+    refs = Refs(monkeypatch, [_ref(head, "1")], [head], named=[GEARS_TAG])
+    mirror = Mirror(monkeypatch)
+    asked, reaches = _counted(monkeypatch, {"code-secret": None})
+    degradations.begin()
+
+    coverage, _ = await _health_coverage()
+
+    assert (reaches, refs.named_reads) == ([["personal"]], ["personal"])
+    assert asked == ["code-gears", "code-widgets"]
+    assert mirror.reads == [("code-widgets", [1])]
+    assert [c["repo_tag"] for c in coverage] == [GEARS_TAG, WIDGETS_TAG]
+    assert "identity: code_links_unverified" not in degradations.current()
+
+    refs.named.append("code-secret")
+    asked.clear()
+    coverage, body = await _health_coverage()
+    assert asked == ["code-gears", "code-secret", "code-widgets"]
+    assert [c["repo_tag"] for c in coverage] == [GEARS_TAG, WIDGETS_TAG]
+    assert "git.example.internal" not in body
+    assert "identity: code_links_unverified" in degradations.current()
+
+
+@pytest.mark.asyncio
+async def test_an_instruction_plan_checks_each_repository_once_over_its_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the plan's out-of-date check reads reach once for each namespace it
+    checks, checks a repository twice because the refs of two namespaces name it, or
+    checks one no ref names. Both namespaces name widgets, one gears too."""
+    from server.memory.app import instructions_plan as plan
+
+    one, two = _head(1), _head(2, namespace="team")
+    refs = [_ref(one, "1"), _ref(two, "2"), _ref(two, "3", cns="code-gears")]
+    named = Refs(monkeypatch, refs, [one, two])
+    mirror = Mirror(monkeypatch)
+    asked, reaches = _counted(monkeypatch)
+    monkeypatch.setattr(plan, "trunk_reach", reads.trunk_reach)
+    groups = {
+        h["namespace"]: [
+            plan._Memory(
+                namespace=h["namespace"],
+                memory_id=h["mid"],
+                identity=("o", h["namespace"], h["agent"], "-", "-", h["memory_key"]),
+            )
+        ]
+        for h in (one, two)
+    }
+
+    results = await plan._out_of_date_all("o", groups)
+
+    assert [(ns, flags) for ns, flags, _ in results] == [("personal", {}), ("team", {})]
+    assert (reaches, sorted(named.named_reads)) == ([["personal", "team"]], ["personal", "team"])
+    assert asked == ["code-gears", "code-widgets"]
+    assert sorted(mirror.reads) == [
+        ("code-gears", [3]),
+        ("code-widgets", [1]),
+        ("code-widgets", [2]),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_signed_in_callers_reach_is_asked_of_one_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a caller signed in, the checks go through one gate (`authz.CachedGate`), which
+    reads the caller's grants once for them all. Fails when a repository no ref names is
+    asked, a named one is asked twice, or the checks go through more than one gate. A
+    grant that could not be read on a named repository leaves it out and is noted."""
+    head = _head(1)
+    Refs(monkeypatch, [_ref(head, "1")], [head], named=[GEARS_TAG, "code-secret"])
+    asked: list[tuple[int, str]] = []
+
+    async def verdict(gate: Any, namespace: str, role: Any, **kw: Any) -> bool | None:
+        asked.append((id(gate), namespace))
+        return None if namespace == "code-secret" else True
+
+    monkeypatch.setattr(authz.CachedGate, "verdict", verdict)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
+    set_current_auth(
+        AuthInfo(
+            subject="bob",
+            org="o",
+            namespaces=("personal",),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+    )
+    degradations.begin()
+    try:
+        reach = await reads.trunk_reach("o", ["personal"])
+    finally:
+        set_current_auth(None)
+
+    assert [ns for _, ns in asked] == ["code-gears", "code-secret", "code-widgets"]
+    assert len({gate for gate, _ in asked}) == 1
+    assert reach.readable == {"code-gears", "code-widgets"}
+    assert "identity: code_links_unverified" in degradations.current()
 
 
 # --- memory.get --------------------------------------------------------------------------

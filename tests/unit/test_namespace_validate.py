@@ -84,8 +84,8 @@ def _no_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_event_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     """`event_stale` runs and finds nothing, whatever repositories are configured."""
 
-    async def trunk_reach(org: str) -> event_ref_reads.TrunkReach:
-        return event_ref_reads.TrunkReach({}, {}, frozenset())
+    async def trunk_reach(org: str, namespaces: Any) -> event_ref_reads.TrunkReach:
+        return event_ref_reads.TrunkReach({}, {}, {}, frozenset())
 
     async def skip_cause(org: str, ns: str, reach: Any) -> str:
         return ""
@@ -1000,12 +1000,12 @@ def _skip_cause(monkeypatch: pytest.MonkeyPatch) -> None:
     repository."""
     from server.memory.store import event_refs
 
-    async def code_namespaces_of(org: str, ns: str, *, scope: Any, **kw: Any) -> list[str]:
+    async def repositories_named(org: str, ns: str, *, scope: Any, **kw: Any) -> list[str]:
         return []
 
     monkeypatch.setattr(event_ref_reads, "trunk_reach", _TRUNK_REACH)
     monkeypatch.setattr(event_ref_reads, "event_stale_skip_cause", _SKIP_CAUSE)
-    monkeypatch.setattr(event_refs, "code_namespaces_of", code_namespaces_of)
+    monkeypatch.setattr(event_refs, "repositories_named", repositories_named)
     monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
 
 
@@ -1038,6 +1038,69 @@ async def test_event_stale_skipped_repo_not_indexed_without_any_repository(
     # the rule does not apply here: named, and the report is still complete
     assert out.coverage.rules_skipped == [] and out.coverage.complete
     assert "event_stale" not in out.coverage.rules_run
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_skip_cause")
+async def test_event_stale_reads_reach_once_for_its_cause_and_its_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when validate's skip cause and its check each read which repositories the
+    namespace's refs name and check reach on them, or when either checks a repository no
+    ref names: the refs name widgets alone, and gears is never asked."""
+    from server.auth import authz
+    from server.code.domain.index.repos import set_registry_repos
+    from server.memory.store import event_refs
+    from server.settings import settings
+
+    named: list[str] = []
+    asked: list[str] = []
+    reaches: list[list[str]] = []
+    readable: list[set[str]] = []
+    real = event_ref_reads.trunk_reach
+
+    async def repositories_named(org: str, ns: str, **kw: Any) -> list[str]:
+        named.append(ns)
+        return ["code-widgets"]
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
+        if namespace.startswith("code-"):
+            asked.append(namespace)
+        return True
+
+    async def trunk_reach(org: str, namespaces: Any, **kw: Any) -> event_ref_reads.TrunkReach:
+        reaches.append(list(namespaces))
+        return await real(org, namespaces, **kw)
+
+    async def marked_memories(org: str, ns: str, **kw: Any) -> tuple[list[Any], bool]:
+        readable.append(set(kw["readable"]))
+        return [], False
+
+    for name in (
+        "code_self_service_enabled",
+        "code_pr_history_enabled",
+        "code_gh_items_enabled",
+        "memory_code_links_enabled",
+    ):
+        monkeypatch.setattr(settings, name, True)
+    monkeypatch.setattr(event_refs, "repositories_named", repositories_named)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(event_ref_reads, "trunk_reach", trunk_reach)
+    monkeypatch.setattr(event_ref_reads, "marked_memories", marked_memories)
+    set_registry_repos(
+        [
+            repo_entry("https://github.com/acme/widgets.git", "code-widgets", "acme/widgets"),
+            repo_entry("https://github.com/acme/gears.git", "code-gears", "acme/gears"),
+        ],
+        frozenset(),
+    )
+    try:
+        out = await nv.handle_namespace_validate(_inp())
+    finally:
+        set_registry_repos([], frozenset())
+    assert "event_stale" in out.coverage.rules_run
+    assert (reaches, named, asked) == ([["ns"]], ["ns"], ["code-widgets"])
+    assert readable == [{"code-widgets"}]
 
 
 @pytest.mark.asyncio

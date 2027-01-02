@@ -1579,7 +1579,7 @@ namespace and its history hold them back by the request's scope: `curator.rows_t
 `citing_rows`), the proposal counts `proposal_queue` and `proposals_filed` and the
 proposals a model may be asked about (`opinion_rows`). The
 reads of a namespace's event refs decide the same way
-(`event_refs.cued_in_namespace`, `code_namespaces_of`, `has_cued_refs`, through
+(`event_refs.cued_in_namespace`, `repositories_named`, `has_cued_refs`, through
 `event_refs._shown`): a ref holds no label column, so where the scope leaves out rows of the
 namespace each leaves out, before its limit, the refs of a memory whose head the condition
 leaves out, read by the refs' identities

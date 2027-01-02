@@ -76,40 +76,38 @@ def namespace_for_tags(org: str, tags: list[str]) -> str:
     return ""
 
 
-def _trunks_by_repo(org: str, entries: list[RepoConfig]) -> dict[str, RepoConfig]:
-    """`repo` as written -> the trunk entry of that repository, among `entries` (the
-    org's, of one registry snapshot)."""
+@dataclass(frozen=True, slots=True)
+class OrgRepositories:
+    """An org's repositories, read in one pass over one registry snapshot
+    (`org_repositories`)."""
+
+    # Trunk namespace -> trunk entry, one per repository: its entries grouped by `repo` as
+    # written, as `trunk_namespace` groups them, so one whose remote gives no id, and each
+    # of two that spell one remote differently, has its own.
+    trunks: dict[str, RepoConfig]
+    # `repo:` tag -> the trunk entry of the repository it names, for the tag of every entry
+    # (a fork's too); where two repositories share an id, the first configured entry's
+    # decides. Entries whose remotes give no id share the tag ''.
+    tags: dict[str, RepoConfig]
+
+
+def org_repositories(org: str) -> OrgRepositories:
+    """The org's repositories by trunk and by tag, from one filtered list of its entries."""
+    entries = [cfg for cfg in configured_repos() if cfg.org == org]
     members: dict[str, list[RepoConfig]] = {}
     for cfg in entries:
         members.setdefault(cfg.repo, []).append(cfg)
-    return {repo: repo_members(org, repo, group)[0] for repo, group in members.items()}
-
-
-def trunk_entries(org: str) -> dict[str, RepoConfig]:
-    """`repo:` tag -> the trunk entry of the org's repository it names, for the tag of
-    every entry (a fork's too), in one pass over one registry snapshot. Where two
-    repositories share an id, the first configured entry's decides."""
-    entries = [cfg for cfg in configured_repos() if cfg.org == org]
-    trunks = _trunks_by_repo(org, entries)
+    trunk_of = {repo: repo_members(org, repo, group)[0] for repo, group in members.items()}
     by_tag: dict[str, RepoConfig] = {}
     for cfg in entries:
-        by_tag.setdefault(entry_tag(cfg.git_remote, cfg.repo), trunks[cfg.repo])
-    return by_tag
-
-
-def org_trunks(org: str) -> dict[str, RepoConfig]:
-    """Trunk namespace -> trunk entry of every repository of the org, its entries grouped
-    by `repo` as written (as `trunk_namespace` groups them), in one pass over one
-    registry snapshot: one with no id, and each of two that spell one remote differently,
-    included, which `trunk_entries` folds into one tag."""
-    entries = [cfg for cfg in configured_repos() if cfg.org == org]
-    return {cfg.namespace: cfg for cfg in _trunks_by_repo(org, entries).values()}
+        by_tag.setdefault(entry_tag(cfg.git_remote, cfg.repo), trunk_of[cfg.repo])
+    return OrgRepositories({cfg.namespace: cfg for cfg in trunk_of.values()}, by_tag)
 
 
 def entry_for_tag(org: str, tag: str) -> RepoConfig | None:
     """The trunk entry of the repository a `repo:` tag names; None when none is
     configured."""
-    return trunk_entries(org).get(tag)
+    return org_repositories(org).tags.get(tag)
 
 
 def code_namespaces() -> list[str]:

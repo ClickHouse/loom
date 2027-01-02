@@ -511,6 +511,44 @@ async def test_the_code_checks_read_the_callers_own_labelled_memories(world: Non
     _counted_both(entry)
 
 
+class _Kept:
+    """A client that keeps each statement's parameters and answers from `ch`."""
+
+    def __init__(self, ch: LocalCH) -> None:
+        self.ch, self.params = ch, []
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        self.params.append(dict(params or {}))
+        return await self.ch.query_all(sql, params, **kw)
+
+
+@needs_clickhouse
+async def test_the_stale_links_read_binds_lists_longer_than_one_form_field(world: None) -> None:
+    """Fails when the stale links read sends the readable code namespaces, or the (repo
+    tag, code namespace) pairs a memory with no trunk is placed by, as one parameter: past
+    one form field ClickHouse refuses the statement. Each list rides as many parameters as
+    it takes and the pairs stay aligned: the memories, tagged `repo:code`, are placed by
+    the last pair and read as under their trunk."""
+    many = [f"code-x{n:05d}" for n in range(6000)]
+    pairs = [(f"repo:{n:010x}", cns) for n, cns in enumerate(many)] + [(f"repo:{CODE}", CODE)]
+    ask = {"limit": 10}
+    narrow, _ = await _served(
+        lambda: code_links.stale_of_served(
+            ORG, NS, ["changed"], trunk=CODE, tag_namespaces=[], readable=[CODE], ch=_rows(), **ask
+        )
+    )
+    kept = _Kept(_rows())
+    wide, _ = await _served(
+        lambda: code_links.stale_of_served(
+            ORG, NS, ["changed"], trunk="", tag_namespaces=pairs, readable=[*many, CODE],
+            ch=kept, **ask,
+        )
+    )  # fmt: skip
+    assert sorted(s["memory_key"] for s in wide) == sorted(s["memory_key"] for s in narrow)
+    assert sorted(s["memory_key"] for s in narrow) == ["mine", "plain"]
+    assert {"readable_1", "repo_tags_1", "tag_cns_1"} <= kept.params[0].keys()
+
+
 @needs_clickhouse
 async def test_the_callers_own_linked_memory_is_not_reported_unlinked(
     world: None, monkeypatch: pytest.MonkeyPatch

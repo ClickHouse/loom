@@ -2203,6 +2203,9 @@ def _pr_812_merged(
         "merged_at": datetime(2026, 12, 9, 10, 0),
     }
 
+    async def named(org: str, ns: str, **kw: Any) -> list[str]:
+        return ["code-widgets"] if ns == "P" else []
+
     async def cued(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
         kept = ns == "P" and "rules/k1" in kw["keys"] and "code-widgets" in kw["readable"]
         return [dict(ref)] if kept else []
@@ -2223,6 +2226,7 @@ def _pr_812_merged(
         monkeypatch.setattr(repos, name, getattr(repos, name))  # restored after the test
     entry = replace(repo_entry(WIDGETS, "code-widgets", "acme/widgets"), org=ORG)
     repos.set_registry_repos([entry], frozenset())
+    monkeypatch.setattr(ref_store, "repositories_named", named)
     monkeypatch.setattr(ref_store, "cued_in_namespace", cued)
     monkeypatch.setattr(link_store, "heads_by_identity", heads)
     monkeypatch.setattr(memory_links, "item_states", items)

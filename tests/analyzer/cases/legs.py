@@ -2071,16 +2071,8 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         ch=ch,
     )
-    unread, folded = ["repo:0123456789"], {"repo:abcdef0123": "code-a"}
-    await event_refs.code_namespaces_of(
-        ORG,
-        NS,
-        scope=WHOLE_NAMESPACE,
-        readable=["code-a"],
-        folded=folded,
-        unread_tags=unread,
-        ch=ch,
-    )
+    names = {"trunks": ["code-a"], "tags": ["repo:abcdef0123"]}
+    await event_refs.repositories_named(ORG, NS, scope=WHOLE_NAMESPACE, **names, ch=ch)
     repos = ["code-a", "repo:0123456789"]
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
     memory = code_links.StoredAt(NS, AGENT, "u1", "s1", "k", _REF_MID)
@@ -2097,9 +2089,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
         await event_refs.cued_in_namespace(ORG, NS, scope=own, readable=["code-a"], limit=5, ch=ch)
         await event_refs.has_cued_refs(ORG, NS, repos, scope=own, ch=ch)
-        await event_refs.code_namespaces_of(
-            ORG, NS, scope=own, readable=["code-a"], folded=folded, unread_tags=unread, ch=ch
-        )
+        await event_refs.repositories_named(ORG, NS, scope=own, **names, ch=ch)
         await code_links.heads_by_identity(ORG, [memory], scope=own, ch=ch)
         await code_links.served_heads(ORG, [memory[:5]], scope=own, ch=ch)
     await event_refs.ref_repos(ch=ch)

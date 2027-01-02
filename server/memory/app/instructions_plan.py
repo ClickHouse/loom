@@ -1434,10 +1434,10 @@ _OutOfDate = tuple[str, dict[str, EventFlag] | None, str]
 
 async def _out_of_date_all(org: str, groups: Mapping[str, Sequence[_Memory]]) -> list[_OutOfDate]:
     """`_out_of_date` of each namespace of `groups`, side by side, over one check of the
-    caller's reach on the org's repositories (`trunk_reach`); when that check fails, each
-    namespace with its cause."""
+    caller's reach on the repositories their refs name (`trunk_reach`); when that read or
+    check fails, each namespace with its cause."""
     try:
-        reach = await trunk_reach(org)
+        reach = await trunk_reach(org, list(groups))
     except Exception as e:  # noqa: BLE001 — the out-of-date check must not fail the plan
         cause = _ood_unread(e)
         return [(ns, None, cause) for ns in groups]

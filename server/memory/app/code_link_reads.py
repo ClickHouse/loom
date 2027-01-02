@@ -162,6 +162,28 @@ async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
         return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
+async def readable_trunks(org: str, trunks: set[str]) -> set[str]:
+    """The trunks among `trunks` the caller may read, asked through one gate
+    (`authz.CachedGate`), which reads the caller's grants once for all of them, and, for
+    an org admin's checks no claim or grant covers, the org's repository registry once
+    (`repositories_read_once`). One whose grant could not be read is left out and noted
+    (`identity: code_links_unverified`), naming no namespace. With no caller bound (sign-in
+    off), each is asked as `readable_namespaces` asks it."""
+    from server.auth.authz import CachedGate
+    from server.auth.context import current_auth
+    from server.auth.directory import repositories_read_once
+    from server.auth.fail_closed import keeping_unverified
+    from server.operations.base import Role
+
+    auth = current_auth()
+    if auth is None:
+        return await readable_namespaces(org, trunks)
+    names = sorted(trunks)
+    gate = CachedGate(auth, org, unverified="code_links_unverified")
+    with keeping_unverified(), repositories_read_once(names):
+        return {ns for ns in names if await gate.admits(ns, Role.VIEWER)}
+
+
 def guidance_link_state(
     links: Sequence[Mapping[str, Any]],
     readable: set[str],

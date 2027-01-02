@@ -928,9 +928,10 @@ async def _validate(
     # found would read as nothing out of date. The rule does not apply there, so the report
     # stays complete; a failed read of the cause (RegistryUnread while the code registry
     # is unread) makes it incomplete. The cause reads the code registry outside `run`, and
-    # the caller's reach on the org's repositories once for the cause and the check.
+    # the repositories the namespace's refs name and the caller's reach on them, once for
+    # the cause and the check.
     try:
-        reach = await event_ref_reads.trunk_reach(input.org)
+        reach = await event_ref_reads.trunk_reach(input.org, [input.namespace])
         cause = await event_ref_reads.event_stale_skip_cause(input.org, input.namespace, reach)
     except Exception as exc:  # noqa: BLE001 — advisory report; one failed check must not sink the rest
         log.warning("namespace.validate event_stale skipped: %s", exc)

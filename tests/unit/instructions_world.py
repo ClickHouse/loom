@@ -256,10 +256,10 @@ class World:
             self.refs_over & frozenset(names),
         )
 
-    async def trunk_reach(self, org: str) -> TrunkReach:
-        """The org's repositories as `event_ref_reads.trunk_reach` reads them: none here, as
+    async def trunk_reach(self, org: str, namespaces: Sequence[str]) -> TrunkReach:
+        """The repositories as `event_ref_reads.trunk_reach` reads them: none here, as
         `marked_memories` below decides the flags."""
-        return TrunkReach({}, {}, frozenset())
+        return TrunkReach({}, {}, {}, frozenset())
 
     async def marked_memories(
         self,

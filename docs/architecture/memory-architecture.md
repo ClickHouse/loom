@@ -2857,18 +2857,22 @@ can mark (no repository indexed, PR history or the link worker off), validate na
 check in `skipped` with the coverage cause and keeps the report complete, since the
 check does not apply there; a failed read of the cause is a skipped rule and makes the
 report incomplete. Each read keeps only the refs of repositories the caller may read,
-before any item is read. A request checks the caller's reach on the org's repositories
-once for all of its reads of a namespace's refs (`event_ref_reads.trunk_reach`): one check
-per repository, its entries grouped by `repo` as written, one whose remote gives no id
-included, at most 16 at once. A read of a namespace's refs binds those repositories in
-its statement, before its bound: the trunks the caller may read (the slot's trunk
-alone), and, for the repositories the coverage lists, also each `repo:` tag but those of
-repositories indexed here whose trunk the caller may not read, the tag of one the caller
-reads read as its trunk. So a ref into a repository the caller cannot read neither counts
-toward the 10,000-ref bound, which would make `memory.health`'s count a lower bound and
-drop an instruction plan's whole out-of-date check, nor takes one of the coverage list's
-20 places, which go one to a repository, first by the name of its trunk or tag. A
-repository whose remote gives no id is listed with the tag ''.
+before any item is read. A request first reads which repositories each namespace's refs
+name (`event_ref_reads.trunk_reach`, `event_refs.repositories_named`): one statement a
+namespace, inside the read scope and the label condition, that binds every trunk and
+indexed `repo:` tag of the org, a repository grouped by `repo` as written so one whose
+remote gives no id has its own trunk, and adds the first 20 other tags by name. It then
+checks the caller's reach once on each trunk those refs name, directly or through an
+indexed tag, and on the `X-Loom-Repo` header's, through one gate (`authz.CachedGate`,
+the caller's grants read once); a repository no ref names is never checked, so it is
+neither noted unverified nor audited as reached. The refs read binds the trunks the
+caller may read (the slot's trunk alone) in its statement, before its bound. So a ref
+into a repository the caller cannot read neither counts toward the 10,000-ref bound,
+which would make `memory.health`'s count a lower bound and drop an instruction plan's
+whole out-of-date check, nor takes one of the coverage list's 20 places, which go one to
+a repository, first by the name of its trunk, or of its tag for one not indexed here; a
+tag of a repository the caller reads counts as its trunk. A repository whose remote gives
+no id is listed with the tag ''.
 
 A read of a namespace's refs counts only the refs of memories the caller reads: those
 inside the request's read scope whose head the request's label condition admits

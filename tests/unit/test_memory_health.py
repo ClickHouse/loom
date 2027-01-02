@@ -270,8 +270,8 @@ def _widgets(monkeypatch):
     async def marked_memories(org, ns, **kw):
         return [marked(n) for n in (1, 2, 3)], True
 
-    async def code_namespaces_of(org, ns, *, scope, readable, **kw):
-        return [cns for cns in ["code-widgets"] if cns in readable]
+    async def repositories_named(org, ns, *, scope, **kw):
+        return ["code-widgets"]
 
     async def row_reach(org, namespace, role=None):
         return True
@@ -279,7 +279,7 @@ def _widgets(monkeypatch):
     for name in ("code_pr_history_enabled", "code_gh_items_enabled", "memory_code_links_enabled"):
         monkeypatch.setattr(settings, name, True)
     monkeypatch.setattr(event_ref_reads, "marked_memories", marked_memories)
-    monkeypatch.setattr(event_refs, "code_namespaces_of", code_namespaces_of)
+    monkeypatch.setattr(event_refs, "repositories_named", repositories_named)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     set_registry_repos([repo_entry(WIDGETS, "code-widgets", "acme/widgets")], frozenset())
     yield

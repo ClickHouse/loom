@@ -28,9 +28,10 @@ pytestmark = [
 
 ID = {name: f"00000000-0000-0000-0000-00000000000{n}" for n, name in enumerate("abcdef", 1)}
 TAG = "repo:2b362b4d78"
-# The trunks the caller reads, which a namespace read binds; no tag is unread or folded.
+# The org's trunks, which the repository read binds, and which a refs read binds as those
+# the caller reads; the org indexes no repository by tag.
 TRUNKS = ["code-g", "code-w"]
-READS = {"readable": TRUNKS, "folded": {}, "unread_tags": []}
+NAMES = {"trunks": TRUNKS, "tags": []}
 STOP = "SYSTEM STOP MERGES loom.memory_event_refs"
 
 
@@ -166,7 +167,7 @@ async def test_the_namespace_reads_stay_inside_the_read_scope() -> None:
     assert await has(WHOLE_NAMESPACE) is True
 
     async def repos(scope: ReadFilters) -> list[str]:
-        return sorted(await store.code_namespaces_of("o", "n", scope=scope, **READS, ch=ch))
+        return sorted(await store.repositories_named("o", "n", scope=scope, **NAMES, ch=ch))
 
     assert await repos(NO_REFS) == []
     assert await repos(OWN_USER) == ["code-w"]
@@ -238,7 +239,7 @@ async def test_the_namespace_reads_leave_out_the_refs_of_a_head_the_labels_hide(
         every = await store.cued_in_namespace(
             "o", "n", scope=WHOLE_NAMESPACE, readable=TRUNKS, ch=ch
         )
-        named = await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, **READS, ch=ch)
+        named = await store.repositories_named("o", "n", scope=WHOLE_NAMESPACE, **NAMES, ch=ch)
         has = await store.has_cued_refs("o", "n", ["code-g"], scope=WHOLE_NAMESPACE, ch=ch)
         either = await store.has_cued_refs(
             "o", "n", ["code-g", "code-w"], scope=WHOLE_NAMESPACE, ch=ch
@@ -275,7 +276,7 @@ async def test_a_memory_is_judged_by_its_newest_version(newest_hidden: bool) -> 
     )
     _labels(HIDING["unheld"])
     every = await store.cued_in_namespace("o", "n", scope=WHOLE_NAMESPACE, readable=TRUNKS, ch=ch)
-    named = await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, **READS, ch=ch)
+    named = await store.repositories_named("o", "n", scope=WHOLE_NAMESPACE, **NAMES, ch=ch)
     has = await store.has_cued_refs("o", "n", ["code-w"], scope=WHOLE_NAMESPACE, ch=ch)
     read = ([r["memory_key"] for r in every], named, has)
     assert read == (([], [], False) if newest_hidden else (["k-a"], ["code-w"], True))
@@ -305,7 +306,7 @@ async def test_the_heads_are_read_only_where_the_labels_leave_a_row_out() -> Non
             await store.cued_in_namespace(
                 "o", "n", scope=OWN_SESSION, readable=TRUNKS, keys=["k-a"], ch=ch
             )
-            await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, **READS, ch=ch)
+            await store.repositories_named("o", "n", scope=WHOLE_NAMESPACE, **NAMES, ch=ch)
             await store.has_cued_refs("o", "n", ["code-w"], scope=WHOLE_NAMESPACE, ch=ch)
         sent[name], withheld[name] = ch, work.store_parts_withheld
     assert withheld == {"plain": False, "plain in a labelled org": True, "hiding": True}
@@ -333,82 +334,67 @@ async def test_the_heads_are_read_only_where_the_labels_leave_a_row_out() -> Non
 
 async def test_the_repository_reads_name_where_refs_live() -> None:
     ch = _refs_ch(*ROWS)
-    assert await store.code_namespaces_of("o", "n", scope=WHOLE_NAMESPACE, **READS, ch=ch) == [
+    assert await store.repositories_named("o", "n", scope=WHOLE_NAMESPACE, **NAMES, ch=ch) == [
         "code-w",
         TAG,
     ]
     assert sorted(await store.ref_repos(ch=ch)) == [("o", "code-w")]
 
 
-async def test_the_repository_read_takes_its_places_by_name_from_what_the_caller_reads() -> None:
-    """Fails when the namespace's repository read fills its limit in the order it meets
-    the refs, or before it leaves out a repository the caller may not read: a trunk not
-    among `readable`, and the `repo:` tag of a repository indexed here whose trunk the
-    caller may not read (`unread_tags`). It names the rest first by name, a `repo:` tag of
-    a repository not indexed here among them."""
-    unread = "repo:0000000000"
+async def test_the_repository_read_names_every_repository_of_the_org_then_others_by_name() -> None:
+    """Fails when the namespace's repository read lets its limit cut off one of the org's
+    trunks or indexed tags, whose reach would then go unchecked and whose refs unread,
+    names a trunk no entry indexes any more (`code-s`), or does not take the other `repo:`
+    tags (repositories not indexed here) first by name. The indexed tag sorts after both
+    other tags, so a read ordered by name alone would leave it past the limit."""
+    indexed, first = "repo:ffffffffff", "repo:0000000000"
     ch = _refs_ch(
-        *ROWS,
+        *ROWS,  # code-w, and the tag TAG
         _ref("e", "20", 1, cns="code-s"),
-        _ref("e", "21", 1, cns=unread),
+        _ref("e", "21", 1, cns=first),
         _ref("f", "22", 1, cns="code-g"),
+        _ref("f", "23", 1, cns=indexed),
     )
 
-    async def named(readable: list[str], unread_tags: list[str], limit: int = 20) -> list[str]:
-        return await store.code_namespaces_of(
-            "o",
-            "n",
-            scope=WHOLE_NAMESPACE,
-            readable=readable,
-            folded={},
-            unread_tags=unread_tags,
-            limit=limit,
-            ch=ch,
+    async def named(trunks: list[str], tags: list[str], others: int) -> list[str]:
+        return await store.repositories_named(
+            "o", "n", scope=WHOLE_NAMESPACE, trunks=trunks, tags=tags, others=others, ch=ch
         )
 
-    every = ["code-g", "code-s", "code-w"]
-    assert await named(every, []) == [*every, unread, TAG]
-    assert await named(every, [], limit=1) == ["code-g"]
-    assert await named(["code-w"], [unread], limit=2) == ["code-w", TAG]
-    assert await named([], [unread]) == [TAG]
-    assert await named([], [unread, TAG]) == []
+    assert await named(TRUNKS, [indexed], 20) == ["code-g", "code-w", indexed, first, TAG]
+    assert await named(TRUNKS, [indexed], 1) == ["code-g", "code-w", indexed, first]
+    assert await named(TRUNKS, [indexed], 0) == ["code-g", "code-w", indexed]
+    assert await named(["code-w"], [], 2) == ["code-w", first, TAG]
+    # repositories of the org no ref names leave room under the limit: still one other tag
+    unnamed = "repo:eeeeeeeeee"
+    assert await named([*TRUNKS, "code-z"], [indexed, unnamed], 1) == [*TRUNKS, indexed, first]
 
 
-async def test_a_repository_takes_one_place_under_its_trunk_and_its_tag() -> None:
-    """Fails when a repository whose refs are stored under its trunk and under its
-    `repo:` tag takes two places of the repository read: a tag in `folded` names its
-    trunk, so of two places the second goes to the next repository by name. It answers
-    alike, and the namespace's refs read too, with lists longer than one form field,
-    each bound in as many parameters as it takes."""
-    last = "repo:ffffffffff"  # a repository not indexed here, its tag sorting last
+async def test_the_namespace_reads_bind_lists_longer_than_one_form_field() -> None:
+    """Fails when the repository read or the refs read sends the org's trunks, its
+    indexed tags or the trunks the caller reads as one parameter: past one form field
+    ClickHouse refuses the statement. Each list rides as many parameters as it takes,
+    and both reads answer as with the short lists."""
+    last = "repo:ffffffffff"  # a repository not indexed here
     ch = _refs_ch(*ROWS, _ref("e", "20", 1, cns=last))
+    many = [f"code-x{n:05d}" for n in range(6000)]
+    wide = {"trunks": [*many, *TRUNKS], "tags": [*(f"repo:f{n:09x}" for n in range(6000)), TAG]}
 
-    async def named(client: Any = ch, **reads: Any) -> list[str]:
-        return await store.code_namespaces_of(
-            "o", "n", scope=WHOLE_NAMESPACE, **(READS | reads), limit=2, ch=client
+    async def named(client: Any = ch) -> list[str]:
+        return await store.repositories_named("o", "n", scope=WHOLE_NAMESPACE, **wide, ch=client)
+
+    async def cued(client: Any = ch) -> list[dict[str, Any]]:
+        return await store.cued_in_namespace(
+            "o", "n", scope=WHOLE_NAMESPACE, readable=wide["trunks"], ch=client
         )
 
-    assert await named() == ["code-w", TAG]
-    assert await named(folded={TAG: "code-w"}) == ["code-w", last]
-    many = [f"code-x{n:05d}" for n in range(6000)]
-    wide = {
-        "readable": [*many, *TRUNKS],
-        "folded": {f"repo:f{n:09x}": cns for n, cns in enumerate(many)} | {TAG: "code-w"},
-        "unread_tags": [f"repo:0{n:09x}" for n in range(6000)],
-    }
-    assert await named(**wide) == ["code-w", last]
-    refs = await store.cued_in_namespace(
-        "o", "n", scope=WHOLE_NAMESPACE, readable=wide["readable"], ch=ch
-    )
-    assert _got(refs) == [("k-a", "code-w", "12", 2), ("k-c", "code-w", "12", 1)]
+    assert await named() == ["code-w", TAG, last]
+    assert _got(await cued()) == [("k-a", "code-w", "12", 2), ("k-c", "code-w", "12", 1)]
     recording = _Recording()
-    await named(recording, **wide)
-    await store.cued_in_namespace(
-        "o", "n", scope=WHOLE_NAMESPACE, readable=wide["readable"], ch=recording
-    )
-    (_, repos), (_, cued) = recording.reads
-    assert {"readable_1", "unread_1", "fold_tag_1", "fold_trunk_1"} <= repos.keys()
-    assert "readable_1" in cued
+    await named(recording)
+    await cued(recording)
+    (_, repos), (_, refs) = recording.reads
+    assert {"trunks_1", "tags_1"} <= repos.keys() and "readable_1" in refs
 
 
 async def test_the_cued_ref_check_honours_only_kept_wording() -> None:

@@ -18,13 +18,14 @@ a read joins them here to the PR-history mirror's current rows of their items
 (`item_states_of`), so nothing about an item is stored with the memory. Every read keeps
 only the refs of repositories the caller may read, before any item is read; a read of a
 namespace's refs binds those repositories in its statement, so a ref into another one
-takes no place under its bound. A request checks the caller's reach on the org's
-repositories once for all of those reads (`trunk_reach`).
+takes no place under its bound. A request reads which repositories the refs of its
+namespaces name, then checks the caller's reach on those once for all of its reads
+(`trunk_reach`).
 
 `configured_repos()` raises `RegistryUnread` until the self-service registry has been read
 since the process started. `guidance_event_flags` reads it through `guidance_candidates`,
 which leaves such a row out, and `events_of` and `out_of_date_slot` inside their own catch;
-`trunk_reach` (before any check), `marked_memories` and `event_staleness` raise it, and
+`trunk_reach` (before any read), `marked_memories` and `event_staleness` raise it, and
 their callers catch.
 """
 
@@ -58,6 +59,7 @@ from server.memory.app.code_link_reads import (
     inputs_now,
     memory_inputs,
     readable_namespaces,
+    readable_trunks,
 )
 from server.memory.app.provenance import others_writer, writer_actor
 from server.memory.domain import memory_stage, record_kinds
@@ -217,26 +219,59 @@ async def _event_flags(org: str, rows: Sequence[Mapping[str, Any]]) -> dict[int,
 
 
 class TrunkReach(NamedTuple):
-    """The org's repositories as a request's namespace reads of event refs gate them, read
-    once for all of them (`trunk_reach`)."""
+    """The repositories a request's reads of namespaces' event refs may touch, and those
+    the caller may read among them, checked once for all of the reads (`trunk_reach`)."""
 
-    # Trunk namespace -> trunk entry of every repository of the org (`org_trunks`): every
-    # code namespace a ref that can mark is stored in.
+    # Trunk namespace -> trunk entry of every repository of the org
+    # (`memory_links.org_repositories`): every code namespace a ref that can mark is in.
     trunks: dict[str, RepoConfig]
-    # `repo:` tag -> trunk entry, for the tag of every entry (`trunk_entries`).
+    # `repo:` tag -> trunk entry, for the tag of every entry.
     tags: dict[str, RepoConfig]
-    # The trunks the caller may read.
+    # Namespace -> the code namespaces its refs name (`event_refs.repositories_named`).
+    named: dict[str, list[str]]
+    # The trunks the caller may read, of those the refs name and the header's.
     readable: frozenset[str]
 
 
-async def trunk_reach(org: str) -> TrunkReach:
-    """The org's repositories and the trunks among them the caller may read: one reach
-    check per trunk (`readable_namespaces`, at most 16 at once). A grant that could not be
-    read leaves its trunk out and notes `identity: code_links_unverified`. Raises
-    `RegistryUnread` while the registry is unread, before any check."""
-    with derived_once():  # both maps read one derivation of the operator's entries
-        trunks, tags = code.org_trunks(org), code.trunk_entries(org)
-    return TrunkReach(trunks, tags, frozenset(await readable_namespaces(org, set(trunks))))
+def _trunk_of(trunks: Mapping[str, RepoConfig], tags: Mapping[str, RepoConfig], name: str) -> str:
+    """The trunk a ref's code namespace `name` is of: itself, or that of the repository
+    its indexed `repo:` tag names; '' for the tag of a repository not indexed here."""
+    if name in trunks:
+        return name
+    cfg = tags.get(name)
+    return cfg.namespace if cfg is not None else ""
+
+
+async def trunk_reach(org: str, namespaces: Sequence[str], *, repo_tag: str = "") -> TrunkReach:
+    """The org's repositories, the code namespaces the refs of each of `namespaces` name
+    inside the request's read scope where its labels do not hide the memory (one read a
+    namespace), and the trunks the caller may read among those the refs name, directly or
+    through an indexed `repo:` tag, and that of the entry `repo_tag` (the request's
+    X-Loom-Repo) names: each checked once, through one gate (`readable_trunks`). A trunk
+    no ref names is not checked, so it is neither noted unverified nor recorded as
+    reached. An org with no repository reads nothing. Raises `RegistryUnread` while the
+    registry is unread, before any read."""
+    repos = code.org_repositories(org)
+    if not repos.trunks:
+        return TrunkReach({}, {}, {}, frozenset())
+    scope = request_scope()
+    indexed = sorted(tag for tag in repos.tags if tag)
+    trunks = list(repos.trunks)
+    names = await asyncio.gather(
+        *(
+            store.repositories_named(
+                org, ns, scope=scope, trunks=trunks, tags=indexed, others=_COVERAGE_REPOS
+            )
+            for ns in namespaces
+        )
+    )
+    wanted = {_trunk_of(repos.trunks, repos.tags, n) for found in names for n in found}
+    if repo_tag and (header := repos.tags.get(repo_tag)) is not None:
+        wanted.add(header.namespace)
+    wanted.discard("")
+    readable = await readable_trunks(org, wanted) if wanted else set()
+    named = dict(zip(namespaces, names, strict=True))
+    return TrunkReach(repos.trunks, repos.tags, named, frozenset(readable))
 
 
 def _named(ref: Mapping[str, Any]) -> tuple[str, str]:
@@ -387,44 +422,39 @@ def _org_indexes_any(org: str) -> bool:
         return True
 
 
-async def _coverage_tags(
-    org: str, ns: str, reach: TrunkReach, *, repo_tag: str = ""
+def _coverage_tags(
+    ns: str, reach: TrunkReach, *, repo_tag: str = ""
 ) -> list[tuple[str, RepoConfig | None]]:
     """The repositories whose coverage the caller may see for this namespace, as (`repo:`
     tag, trunk entry or None), at most 20: `repo_tag` (the request's X-Loom-Repo) first,
-    then those named by the refs of the namespace's memories inside the request's read
-    scope that its labels do not hide, one place each, by the name of their trunk or tag.
-    An entry whose trunk the caller may not read is left out, since its coverage names the
-    repository and its forge host, and so is a trunk no entry indexes any more; the refs
-    read leaves those out before its bound, so they take no place. A repository not
-    indexed here is kept, its tag being all that is shown, and one with no id is kept with
-    the tag ''. `repo_tag` is always kept: the header is the client's, so an entry the
-    caller may not read answers as a repository no entry names (None), which shows only
-    the tag."""
+    then those the refs of the namespace's memories name (`reach.named`), one place each,
+    by the name of their trunk, or of their tag for one not indexed here. An entry whose
+    trunk the caller may not read is left out, since its coverage names the repository
+    and its forge host, and so is a trunk no entry indexes any more; neither takes a
+    place. A repository not indexed here is kept, its tag being all that is shown, and
+    one whose remote gives no id is kept with the tag ''. `repo_tag` is always kept: the
+    header is the client's, so an entry the caller may not read answers as a repository
+    no entry names (None), which shows only the tag."""
     readable = reach.readable
-    named = await store.code_namespaces_of(
-        org,
-        ns,
-        scope=request_scope(),
-        readable=list(readable),
-        folded={tag: cfg.namespace for tag, cfg in reach.tags.items() if cfg.namespace in readable},
-        unread_tags=[tag for tag, cfg in reach.tags.items() if cfg.namespace not in readable],
-        limit=_COVERAGE_REPOS,
-    )
     header = reach.tags.get(repo_tag) if repo_tag else None
     if header is not None and header.namespace not in readable:
         header = None  # the header names an entry the caller may not read
-    pairs: list[tuple[str, RepoConfig | None]] = [(repo_tag, header)] if repo_tag else []
+    repositories: set[str] = set()
+    for name in reach.named.get(ns, ()):
+        trunk = _trunk_of(reach.trunks, reach.tags, name)
+        if not trunk:
+            repositories.add(name)  # a repository not indexed here, named by its tag
+        elif trunk in readable:
+            repositories.add(trunk)
     # the header's repository, listed first: as its trunk names it, else as its tag does
-    first = header.namespace if header is not None else repo_tag
-    for name in named:
-        if repo_tag and name == first:
-            continue
-        if name.startswith("repo:"):
-            pairs.append((name, None))
-        else:
+    repositories.discard(header.namespace if header is not None else repo_tag)
+    pairs: list[tuple[str, RepoConfig | None]] = [(repo_tag, header)] if repo_tag else []
+    for name in sorted(repositories):
+        if name in reach.trunks:
             cfg = reach.trunks[name]
             pairs.append((remote.entry_tag(cfg.git_remote, cfg.repo), cfg))
+        else:
+            pairs.append((name, None))
     return pairs[:_COVERAGE_REPOS]
 
 
@@ -442,7 +472,8 @@ async def event_staleness(org: str, ns: str, *, repo_tag: str = "") -> EventStal
     name, for `memory.health`; `repo_tag` (the request's X-Loom-Repo) is listed first. In
     an org that indexes no repository nothing is read: no ref can mark there. A failed
     read raises, `RegistryUnread` included."""
-    if not _org_indexes_any(org):
+    reach = await trunk_reach(org, [ns], repo_tag=repo_tag)
+    if not reach.trunks:
         # no entry of the org exists to gate: the header's repository is one not indexed
         if repo_tag:
             cov = await event_coverage(org, repo_tag, cfg=None)
@@ -454,11 +485,8 @@ async def event_staleness(org: str, ns: str, *, repo_tag: str = "") -> EventStal
             event_flagged_rows=[],
             event_coverage=[cov],
         )
-    reach = await trunk_reach(org)
-    (marked, more), tags = await asyncio.gather(
-        marked_memories(org, ns, readable=reach.readable, limit=_HEALTH_MARKED),
-        _coverage_tags(org, ns, reach, repo_tag=repo_tag),
-    )
+    marked, more = await marked_memories(org, ns, readable=reach.readable, limit=_HEALTH_MARKED)
+    tags = _coverage_tags(ns, reach, repo_tag=repo_tag)
     coverage = await asyncio.gather(*(event_coverage(org, tag, cfg=cfg) for tag, cfg in tags))
     return EventStaleness(
         event_flagged=len(marked),
@@ -598,7 +626,7 @@ async def event_stale_skip_cause(org: str, ns: str, reach: TrunkReach) -> str:
     without them no ref can mark or none is written. A failed read raises."""
     if not reach.trunks:
         return "repo_not_indexed"
-    tags = await _coverage_tags(org, ns, reach)
+    tags = _coverage_tags(ns, reach)
     coverage = await asyncio.gather(*(event_coverage(org, tag, cfg=cfg) for tag, cfg in tags))
     if coverage:
         return coverage[0].cause if all(c.state == "off" for c in coverage) else ""

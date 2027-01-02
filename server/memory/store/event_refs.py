@@ -4,11 +4,12 @@ mirror. Every read selects `memory_id` as stored and turns it into text here: an
 that name would be what WHERE reads, a String against the UUID the key holds.
 
 A ref holds no label column. A read of a namespace's refs (`cued_in_namespace`,
-`code_namespaces_of`, `has_cued_refs`) leaves out, inside its WHERE and so before its
+`repositories_named`, `has_cued_refs`) leaves out, inside its WHERE and so before its
 LIMIT, the refs of each memory whose head the request's label condition leaves out
-(`_shown`), and the refs into repositories the caller may not read, which its caller
-binds: no answer, and no bound, depends on a memory or a repository hidden from the
-caller."""
+(`_shown`). The refs read and the cued-ref check also leave out the refs into
+repositories the caller may not read, which their caller binds, and the repository read
+binds every repository of the org, so its limit cuts none: no answer, and no bound,
+depends on a memory or a repository hidden from the caller."""
 
 from __future__ import annotations
 
@@ -198,47 +199,45 @@ async def cued_in_namespace(
     return _refs(rows[: int(limit)])
 
 
-async def code_namespaces_of(
+async def repositories_named(
     org: str,
     ns: str,
     *,
     scope: ReadFilters,
-    readable: Sequence[str],
-    folded: Mapping[str, str],
-    unread_tags: Sequence[str],
-    limit: int = 20,
+    trunks: Sequence[str],
+    tags: Sequence[str],
+    others: int = 20,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The repositories the refs of the namespace's memories inside the read scope
-    `scope`, whose head the request's labels do not hide (`_shown`), name, one per
-    repository and first `limit` by name: each trunk among `readable` (those the caller
-    may read), and each `repo:` tag (a repository not indexed when the ref was written)
-    but those in `unread_tags` (the tags of repositories indexed here whose trunk the
-    caller may not read). A tag in `folded` (tag -> trunk, for the repositories the
-    caller may read) names its trunk, so a repository takes one place whether its refs
-    are stored under its trunk, its tag or both. All of it is bound before the limit, each
-    list in as many parameters as it takes. Read without FINAL: a repository whose refs
-    were all tombstoned since may be among them."""
-    tags = sorted(folded)
-    in_readable, bound = ch_params.one_of("code_namespace", sorted(set(readable)), "readable")
-    not_unread, unread = ch_params.none_of("code_namespace", sorted(set(unread_tags)), "unread")
-    fold_from, from_params = ch_params.array_unfolded(tags, "fold_tag")
-    fold_to, to_params = ch_params.array_unfolded([folded[t] for t in tags], "fold_trunk")
-    params: dict[str, Any] = bound | unread | from_params | to_params
-    params |= {"org": org, "ns": ns, "lim": int(limit)}
+    """The code namespaces the refs of the namespace's memories inside the read scope
+    `scope`, whose head the request's labels do not hide (`_shown`), name: each of the
+    org's trunks `trunks` and of its indexed `repo:` tags `tags` among them, whoever may
+    read it, then the first `others` by name of the other `repo:` tags (repositories not
+    indexed here). A ref into a trunk no entry indexes any more names none. The two lists
+    are bound whole, each in as many parameters as it takes, so the read's limit leaves
+    none of the org's repositories out. Read without FINAL: a repository whose refs were
+    all tombstoned since may be among them."""
+    in_trunks, bound = ch_params.one_of("code_namespace", sorted(set(trunks)), "trunks")
+    in_tags, tag_params = ch_params.one_of("code_namespace", sorted(set(tags)), "tags")
+    indexed = f"({in_trunks} OR {in_tags})"
+    params: dict[str, Any] = bound | tag_params
+    params |= {"org": org, "ns": ns, "lim": len(set(trunks)) + len(set(tags)) + int(others)}
     where = (
         "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL "
-        f"AND ({in_readable} OR (startsWith(code_namespace, 'repo:') AND {not_unread}))"
+        f"AND ({indexed} OR startsWith(code_namespace, 'repo:'))"
     )
     where += scope_and(scope, params)
     shown, settings = await _shown(org, ns, where, params)
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT transform(code_namespace, {fold_from}, {fold_to}, code_namespace) "
-        f"AS repository FROM {TABLE} WHERE {where}{shown} "
-        f"ORDER BY repository LIMIT {{lim:UInt32}}{settings}",
+        f"SELECT DISTINCT code_namespace, {indexed} AS indexed FROM {TABLE} "
+        f"WHERE {where}{shown} ORDER BY indexed DESC, code_namespace "
+        f"LIMIT {{lim:UInt32}}{settings}",
         params=params,
     )
-    return [str(r["repository"]) for r in rows]
+    # every indexed name comes first; the limit can leave more other tags than `others`
+    indexed_names = [str(r["code_namespace"]) for r in rows if r["indexed"]]
+    other_names = [str(r["code_namespace"]) for r in rows if not r["indexed"]]
+    return indexed_names + other_names[: int(others)]
 
 
 async def has_cued_refs(
@@ -255,7 +254,7 @@ async def has_cued_refs(
     read honours: one read on the sort key's (org, namespace) prefix. Where the labels leave
     out no row of the namespace it stops at the first row; where they do, it first reads
     the identities of those refs and the heads they name. Read without FINAL, as
-    `code_namespaces_of`: a ref tombstoned since may still answer, which at worst shows
+    `repositories_named`: a ref tombstoned since may still answer, which at worst shows
     the startup gap line one more week."""
     if not code_namespaces:
         return False
@@ -315,7 +314,7 @@ async def _shown(org: str, ns: str, refs: str, params: dict[str, Any]) -> tuple[
 
 async def ref_repos(limit: int = 10_000, *, ch: _CHClient | None = None) -> list[tuple[str, str]]:
     """Every (org, code namespace) whose memories name a PR or issue, up to `limit`;
-    repositories not indexed here left out. Read without FINAL, as `code_namespaces_of`."""
+    repositories not indexed here left out. Read without FINAL, as `repositories_named`."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT org, code_namespace FROM {TABLE} WHERE tombstoned_at IS NULL "
         "AND NOT startsWith(code_namespace, 'repo:') LIMIT {lim:UInt32}",

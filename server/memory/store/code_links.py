@@ -12,7 +12,15 @@ from datetime import datetime
 from typing import Any, NamedTuple, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import governance_journal, label_scope, naming, pg, pg_registry, request_work
+from server.core import (
+    ch_params,
+    governance_journal,
+    label_scope,
+    naming,
+    pg,
+    pg_registry,
+    request_work,
+)
 from server.core.ch import decision_reads
 from server.core.ch_params import chunks, chunks_multi, fitting, rendered_width
 from server.core.datetimes import naive_utc_now
@@ -1348,15 +1356,18 @@ async def stale_of_served(
     count of them, it raises `ListedRowsLeft` instead, so the only count of none is
     ClickHouse's own."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
-    params: dict[str, Any] = {
+    # The lists that grow with the org's repositories, each in as many parameters as it
+    # takes; the tags and their code namespaces stay aligned across them.
+    in_readable, bound = ch_params.one_of("code_namespace", sorted(set(readable)), "readable")
+    repo_tags, tag_params = ch_params.array_unfolded([t for t, _ in tag_namespaces], "repo_tags")
+    tag_cns, cns_params = ch_params.array_unfolded([c for _, c in tag_namespaces], "tag_cns")
+    params: dict[str, Any] = bound | tag_params | cns_params
+    params |= {
         "org": org,
         "states": list(states),
         "stale": list(code_change.STALE),
         "mks": list(memory_keys or []),
         "trunk": trunk,
-        "repo_tags": [t for t, _ in tag_namespaces],
-        "tag_cns": [c for _, c in tag_namespaces],
-        "readable": sorted(readable),
         "lim": max(int(limit), 1),
     }
     # The links hold no label column: they are read by the namespace's names, and each
@@ -1366,8 +1377,8 @@ async def stale_of_served(
     )
     narrow = f"org = {{org:String}} AND {key} AND state IN {{states:Array(String)}} {keys}"
     cns_now = (
-        "if({trunk:String} != '', {trunk:String}, arrayElement({tag_cns:Array(String)}, "
-        "arrayFirstIndex(t -> has(tags, t), {repo_tags:Array(String)})))"
+        f"if({{trunk:String}} != '', {{trunk:String}}, arrayElement({tag_cns}, "
+        f"arrayFirstIndex(t -> has(tags, t), {repo_tags})))"
     )
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -1382,7 +1393,7 @@ async def stale_of_served(
             SELECT memory_id, memory_key, namespace, agent, user_id, session_id,
                    code_namespace, path, qualified_name, state,
                    changed_since, checked_at, changed_at, inputs_hash
-            {_LIVE} AND {narrow} AND code_namespace IN {{readable:Array(String)}}
+            {_LIVE} AND {narrow} AND {in_readable}
         ) AS l
         INNER JOIN (
             SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
