@@ -62,10 +62,20 @@ def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
     )
 
 
-def _checks_fields(unit: CodeUnit, names: set[str], *, min_reads: int) -> bool:
+def _checks_again(lead: CodeUnit, unit: CodeUnit, names: set[str]) -> bool:
+    """A later condition can concern a different object with the same property."""
+    prefix = _code(lead)
+    if any(
+        key in names for test in _CONDITION.findall(prefix) for key in _MEMBER_READ.findall(test)
+    ):
+        return False
+    fields = set(_RECEIVER_FIELD.findall(prefix))
     code = _code(unit)
-    return sum(key in names for key in _MEMBER_READ.findall(code)) >= min_reads and any(
-        key in names for test in _CONDITION.findall(code) for key in _MEMBER_READ.findall(test)
+    reads = Counter(_RECEIVER_FIELD.findall(code))
+    return any(
+        pair in fields and pair[1] in names and reads[pair] >= 2
+        for test in _CONDITION.findall(code)
+        for pair in _RECEIVER_FIELD.findall(test)
     )
 
 
@@ -135,10 +145,7 @@ def prefer_option_checks(
         if lead.kind == "class_skeleton":
             checked = _checks_table(unit, shared)
         else:
-            # A single early return can settle the call before the continuation runs.
-            checked = _checks_fields(unit, shared, min_reads=2) and not _checks_fields(
-                lead, shared, min_reads=1
-            )
+            checked = _checks_again(lead, unit, shared)
         if checked:
             choices.setdefault(unit.path, []).append(i)
     for path, candidates in choices.items():

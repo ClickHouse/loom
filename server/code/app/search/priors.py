@@ -544,7 +544,7 @@ def _apply_fusion_signals(
         query
         if implementation
         and q_tokens.isdisjoint(_BUNDLE_INTENT)
-        and not re.search(r"\.[mc]?[jt]sx?\b", query, re.I)
+        and not re.search(r"[\w-]\.[mc]?[jt]sx?\b", query, re.I)
         else ""
     )
     minified = _minified_ranges(ranked) if script_query else set()
@@ -563,10 +563,11 @@ def _apply_fusion_signals(
         noisy = _noise_path(u.path, prose=penalize_test_files, preview_match=u.path in supported)
         if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
             s *= _ORIENT_AUX if orient else _NOISE_PENALTY
-        if not u.symbol and not noisy and (u.path, u.start_line, u.end_line) in minified:
-            s *= _AUX_PENALTY
-        elif implementation and not noisy:
-            s *= _implementation_factor(u, symbol_keywords, entry_paths, orient=orient)
+        if implementation and not noisy:
+            factor = _implementation_factor(u, symbol_keywords, entry_paths, orient=orient)
+            if not u.symbol and (u.path, u.start_line, u.end_line) in minified:
+                factor = min(factor, _AUX_PENALTY)
+            s *= factor
         if catalogue_penalty != 1.0 and _CATALOGUE_FILE_RE.search(u.path):
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):

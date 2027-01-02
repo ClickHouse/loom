@@ -627,6 +627,9 @@ def test_a_continuation_does_not_hide_an_early_result(check: str) -> None:
         {"line": 'const msg = "if (t.limit > 0) return t.limit;";'},
         {"line": "if (t.limits > 0) return t.limits;"},
         {"line": "if (enabled) log(t.limit, t.limit);"},
+        {"line": "if (screen.limit) recordMetric(screen.limit);"},
+        {"line": "if (t.limit) recordMetric(screen.limit);"},
+        {"line": "if (screen.limit) recordMetric(t.limit);"},
         {"body": "function cap(t) { if (t.limit) return t.limit;\n}"},
         {"symbol": "core.request::another"},
         {"via": "vector"},
@@ -658,6 +661,28 @@ def test_an_explicit_script_request_keeps_its_score(query: str, prose: bool) -> 
     packed = _packed_script()
     ranked = _apply_fusion_signals([packed, _source_script()], query, prose=prose)
     assert ranked[0].score >= packed.score
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        'What does api.read({extension: ".js", limit: 1}) return?',
+        "How does the loader handle .ts files?",
+    ],
+)
+def test_a_script_extension_alone_does_not_identify_a_file(query: str) -> None:
+    packed, source = _packed_script(), _source_script()
+    ranked = _apply_fusion_signals([packed, source], query)
+    assert [u.path for u in ranked] == [source.path, packed.path]
+
+
+def test_packed_documentation_keeps_the_lower_score_for_an_orientation_query() -> None:
+    packed = "if(x.ready){x.render();}" * 32
+    (documentation,) = _script_chunks(packed, "docs/main.js")
+    (source,) = _script_chunks("function start() { return run(); }", "scripts/start.js")
+    source.score, documentation.score = 0.033, 0.032
+    query = "Where does this project start?"
+    assert _first_script_hit([source, documentation], query).path == source.path
 
 
 def test_a_named_function_or_a_long_data_line_keeps_its_score() -> None:
