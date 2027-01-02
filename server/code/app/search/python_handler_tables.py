@@ -201,6 +201,9 @@ def _base_initializers(
                 return None
             case [ast.Name(id=name)]:
                 pass
+            case [ast.Attribute(value=obj, attr=name)] if imports:
+                binding = imports.get(_module_alias(obj))
+                return _constructors(units, name, binding[0]) if binding and not binding[1] else []
             case _:
                 return []
     if imports is None:
@@ -414,20 +417,26 @@ def _factory_nodes(
         if isinstance(stmt, ast.Assign):
             match stmt.targets:
                 case [ast.Name(id=target)] if counts[target] == 1:
-                    if stmt in fields:
-                        field = target
-                        if _mutated(nodes, field):
-                            return None
+                    field = target if stmt in fields else ""
                 case _:
                     return None
         constructor = None
         job = ""
         if owner := fields.get(stmt):
             match factory.body[-1]:
-                case ast.Return(value=ast.Name(id=name)) if name == owner.name and _copy(call):
+                case ast.Return(value=ast.Name(id=name)) if (
+                    name == owner.name and _copy(call) and not _mutated(nodes, field)
+                ):
                     initializers = [m for m in methods if m.name == "__init__" and m in owner.body]
                     constructor = initializers[0] if len(initializers) == 1 else None
                     forwarded = set() if initializers else _generated_fields(owner)
+                    # The initializer and the ranked entry can come from different bases.
+                    if (
+                        not initializers
+                        and not forwarded
+                        and (inherited := _base_initializers(units, owner, imports))
+                    ):
+                        job = inherited[0].symbol.rpartition("::")[0]
                 case _:
                     return None
         else:

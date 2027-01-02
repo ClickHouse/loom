@@ -398,6 +398,8 @@ async def test_a_write_before_the_callback_keeps_only_the_registered_handlers(
 ) -> None:
     state, rows = _case(callback=True)
     unit = next(row for row in rows if row.unit_id == target)
+    if target == "Job::apply_rules":
+        unit.body = "    def apply_rules(self, data): return self.handlers['bundle'](self, data)\n"
     unit.body = unit.body.replace(": ", f": {write}; ")
     order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
@@ -430,6 +432,14 @@ async def test_the_wrapped_method_must_preserve_the_supplied_callback(changes: b
     rows[0].via = "both"
     field = "meter" if changes else "unrelated"
     rows[2].body = f"    def apply_rules(self, data): self.{field} = other; return self.run(data)\n"
+    rows.append(
+        _unit(
+            "api",
+            "Job::run",
+            "    def run(self, data): return self.handlers['round'](self, data)",
+            14,
+        )
+    )
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}").replace(
         "job.apply_rules([])", "cart.summary.finish_order(job.apply_rules([]))"
     )
@@ -479,6 +489,14 @@ async def test_visible_writes_count_even_when_the_helper_is_not_promoted(
     if method:
         rows[0].body = "    def apply_rules(self, data): self.prepare(); return self.run(data)\n"
         helper = _unit("api", "Job::prepare", f"    def prepare(self): self.{field} = other", 14)
+        rows.append(
+            _unit(
+                "api",
+                "Job::run",
+                "    def run(self, data): return self.handlers['bundle'](self, data)",
+                16,
+            )
+        )
     else:
         rows[
             5
@@ -2287,6 +2305,50 @@ def _job_case(setup: str) -> tuple[_SearchState, list[CodeUnit]]:
     return state, rows
 
 
+@pytest.mark.parametrize(
+    "delegate", ["fixed_round(self, value)", "self.compute(value)", "self.run(value)", "0"]
+)
+async def test_an_entry_can_bypass_the_registered_handler(delegate: str) -> None:
+    state, rows = _job_case("pass")
+    rows[
+        0
+    ].body = f"    def apply_rules(self, data): value = self.data['round']; return {delegate}\n"
+    rows.append(
+        _unit(
+            "api",
+            "Job::compute",
+            "    def compute(self, value): return fixed_round(self, value)",
+            14,
+        )
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("source", ["pairs", "self.others"])
+async def test_an_entry_can_collect_the_registered_handlers_before_invoking_them(
+    source: str,
+) -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _unit(
+        "api",
+        "Job::apply_rules",
+        "    def apply_rules(self, data):\n"
+        "        pairs = [(self.handlers[k], v) for k, v in self.data.items()]\n"
+        f"        for transform, value in {source}:\n"
+        "            yield transform(self, value)",
+        10,
+    )
+    rows[0].via = "both"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if source == "pairs":
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+
+
 @pytest.mark.parametrize("receiver", ["self", "self.child"])
 @pytest.mark.parametrize("local", [True, False])
 @pytest.mark.parametrize(
@@ -2686,3 +2748,59 @@ async def test_a_factory_can_rebind_the_imported_constructor(
     order = await _order(state, rows, query)
     assert order[:5] == rows[:5]
     assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("binding", "parent"),
+    [
+        ("from cart.api import OtherJob as Parent", "Parent"),
+        ("from cart import api", "api.OtherJob"),
+    ],
+)
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize(
+    "change",
+    ["self.RULES = {'round': fixed_round}", "self.RULES.update(round=fixed_round)", ""],
+)
+async def test_a_factory_class_can_inherit_its_initializer_and_entry_from_different_bases(
+    change: str, hidden: bool, binding: str, parent: str
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = "    def apply_rules(self, data): return self.RULES['round'](self, data)\n"
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        f"    class Runner({parent}):\n"
+        "        RULES = dict(handlers)\n"
+        "    return Runner",
+        5,
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, value): return 0", 3)
+    rows.append(_unit("plans", "", binding, 2, "other"))
+    rows.append(
+        _unit(
+            "api",
+            "OtherJob",
+            "class OtherJob(Job):\n    def __init__(self, data, meter):\n    # … body elided …",
+            12,
+            "class_skeleton",
+        )
+    )
+    init = _unit(
+        "api",
+        "OtherJob::__init__",
+        "    def __init__(self, data, meter):\n"
+        "        self.meter = meter\n"
+        f"        {change or 'self.data = data'}",
+        13,
+    )
+    if not hidden:
+        rows[2] = init
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await place_factory_handlers(state, rows, query, [init] if hidden else [])
+    if change:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+    else:
+        assert order[2].unit_id == "round_off"

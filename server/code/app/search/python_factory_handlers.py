@@ -451,6 +451,86 @@ def _neighbors(
     return sources
 
 
+def _dispatch_methods(
+    sources: _DispatchSources, current: _Dispatch
+) -> list[ast.FunctionDef] | None:
+    key = (current.scope, current.name)
+    if pieces := sources.delegates.pop(key, []):
+        sources.remaining -= sum(len(p.body) for p in pieces)
+        if (
+            sources.remaining < 0
+            or len({(p.path, p.symbol) for p in pieces}) != 1
+            or not (helper := plain_function(pieces[0], pieces[1:]))
+        ):
+            return None
+        sources.definitions[key] = [helper]
+        sources.origins[helper] = pieces[0].symbol.partition("::")[0]
+        sources.nodes.extend(ast.walk(helper))
+    methods = []
+    for method in sources.definitions.get(key, []):
+        if not isinstance(method, ast.FunctionDef) or method.decorator_list:
+            return None
+        methods.append(method)
+    return None if current.scope and len(methods) > 1 else methods
+
+
+def _concrete(fn: ast.FunctionDef) -> bool:
+    # A protocol may declare a method with only a docstring, pass or ellipsis.
+    return any(
+        not (
+            isinstance(stmt, ast.Pass)
+            or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        )
+        for stmt in fn.body
+    )
+
+
+def _iterates_handlers(fn: ast.FunctionDef, nodes: list[ast.AST], field: str) -> bool:
+    """A factory can collect indexed handlers and pass the job to each one in a loop."""
+    receiver = (fn.args.posonlyargs + fn.args.args)[0].arg
+    collected: dict[str, set[int]] = {}
+    for node in nodes:
+        if not isinstance(node, ast.Assign):
+            continue
+        value = node.value
+        if (
+            isinstance(value, ast.IfExp)
+            and isinstance(value.body, ast.List)
+            and not value.body.elts
+        ):
+            value = value.orelse
+        if not isinstance(value, ast.ListComp) or not isinstance(value.elt, ast.Tuple):
+            continue
+        for i, part in enumerate(value.elt.elts):
+            match part:
+                case ast.Subscript(
+                    value=ast.Attribute(value=ast.Name(id=owner), attr=name), slice=ast.Name()
+                ) if owner == receiver and name == field:
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            collected.setdefault(target.id, set()).add(i)
+    for loop in nodes:
+        if not (
+            isinstance(loop, ast.For)
+            and isinstance(loop.iter, ast.Name)
+            and isinstance(loop.target, ast.Tuple)
+            and (slots := collected.get(loop.iter.id))
+        ):
+            continue
+        handlers = {
+            item.id
+            for i, item in enumerate(loop.target.elts)
+            if i in slots and isinstance(item, ast.Name)
+        }
+        for child in ast.walk(loop):
+            match child:
+                case ast.Call(func=ast.Name(id=callee), args=[ast.Name(id=arg), *_]) if (
+                    callee in handlers and arg == receiver
+                ):
+                    return True
+    return False
+
+
 def _callback_sources(
     units: list[CodeUnit],
     hidden: list[CodeUnit],
@@ -483,34 +563,30 @@ def _callback_sources(
     handlers = {target.name for target in targets.values()}
     if not _record_child_types(sources.children, factory.nodes, factory_module, imports):
         return None, False
-    pending = {_Dispatch(module, name, None) for name in handlers}
-    pending.add(_Dispatch("", bare_name(entry.symbol)))
+    registered = {_Dispatch(module, name, None) for name in handlers}
+    root = _Dispatch("", bare_name(entry.symbol))
+    pending = {root}
+    concrete = reached = False
     seen: set[_Dispatch] = set()
-    while pending:
+    while pending or registered:
+        # Check the entry path before inspecting registrations for writes.
+        # A visible implementation can completely bypass a registered handler.
+        if not pending:
+            if concrete and not reached:
+                return None, False
+            pending, registered = registered, set()
         current = pending.pop()
         if current in seen:
             continue
         seen.add(current)
-        if current.scope == module and current.name in handlers and current.owns_job is False:
-            complete = False
-        key = (current.scope, current.name)
-        if pieces := sources.delegates.pop(key, []):
-            sources.remaining -= sum(len(p.body) for p in pieces)
-            if (
-                sources.remaining < 0
-                or len({(p.path, p.symbol) for p in pieces}) != 1
-                or not (helper := plain_function(pieces[0], pieces[1:]))
-            ):
-                return None, False
-            definitions[key] = [helper]
-            sources.origins[helper] = pieces[0].symbol.partition("::")[0]
-            sources.nodes.extend(ast.walk(helper))
-        matches = definitions.get(key, [])
-        if current.scope and len(matches) > 1:
+        if current.scope == module and current.name in handlers:
+            reached = True
+            if current.owns_job is False:
+                complete = False
+        matches = _dispatch_methods(sources, current)
+        if matches is None:
             return None, False
         for method in matches:
-            if not isinstance(method, ast.FunctionDef) or method.decorator_list:
-                return None, False
             origin = sources.origins.get(method, current.scope or entry_module)
             checked = _entry_nodes(
                 method, factory.field, targets, sources.children, origin, imports, current, pending
@@ -518,6 +594,14 @@ def _callback_sources(
             if not checked:
                 return None, False
             body, same_job = checked
+            if current == root and _concrete(method):
+                if concrete:
+                    return None, False
+                concrete = True
+            if not same_job or (
+                current.owns_job and _iterates_handlers(method, body, factory.field)
+            ):
+                reached = True
             complete = complete and same_job
             if method is first:
                 sources.nodes.extend(body)
