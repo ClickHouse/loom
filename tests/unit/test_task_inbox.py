@@ -2247,30 +2247,52 @@ async def test_the_postable_listing_binds_its_owners_and_poster_on_clickhouse() 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
 @pytest.mark.asyncio
-async def test_the_ledger_dates_only_calls_in_the_namespaces_named_on_clickhouse() -> None:
-    columns = "ts, org, namespace, agent, subject, kind"
+async def test_the_ledger_dates_only_calls_in_the_namespaces_named_on_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only calls in the namespaces named, in the window, of the org, by a subject, and
+    not a worker's replay, count; a call whose row carries labels counts only when the
+    request is served them."""
+    from server.core import audit_label, request_work
+    from server.core.sql_literal import sql_string
+
+    served = json.dumps({"row_labels": [{"namespace": "public~derived", "label_set_id": 7}]})
+    other = json.dumps({"row_labels": [{"namespace": "public~derived", "label_set_id": 8}]})
+    columns = "ts, org, namespace, agent, subject, kind, row_labels"
     setup = [
         clickhouse_local.ddl("agent_events"),
         clickhouse_local.ddl("agent_events_private"),
         f"INSERT INTO loom.agent_events ({columns}) VALUES"
-        " (now() - toIntervalDay(2), 'o', 'public', 'a', 'bob', 'op'),"
-        " (now() - toIntervalDay(1), 'o', 'hidden', 'a', 'bob', 'op'),"
-        " (now() - toIntervalHour(1), 'o', 'public', 'a', 'bob', 'worker'),"
-        " (now() - toIntervalDay(40), 'o', 'public', 'a', 'old', 'op'),"
-        " (now() - toIntervalDay(3), 'o', 'public', 'a', '', 'op'),"
-        " (now() - toIntervalDay(3), 'p', 'public', 'a', 'other-org', 'op')",
+        " (now() - toIntervalDay(2), 'o', 'public', 'a', 'bob', 'op', ''),"
+        " (now() - toIntervalDay(1), 'o', 'hidden', 'a', 'bob', 'op', ''),"
+        " (now() - toIntervalHour(1), 'o', 'public', 'a', 'bob', 'worker', ''),"
+        f" (now() - toIntervalHour(2), 'o', 'public', 'a', 'bob', 'op', {sql_string(other)}),"
+        f" (now() - toIntervalDay(1), 'o', 'public', 'a', 'carol', 'op', {sql_string(served)}),"
+        f" (now() - toIntervalDay(1), 'o', 'public', 'a', 'dave', 'op', {sql_string(other)}),"
+        " (now() - toIntervalDay(40), 'o', 'public', 'a', 'old', 'op', ''),"
+        " (now() - toIntervalDay(3), 'o', 'public', 'a', '', 'op', ''),"
+        " (now() - toIntervalDay(3), 'p', 'public', 'a', 'other-org', 'op', '')",
         f"INSERT INTO loom.agent_events_private ({columns}) VALUES"
-        " (now() - toIntervalDay(4), 'o', 'public', 'a', 'grace', 'op')",
+        " (now() - toIntervalDay(4), 'o', 'public', 'a', 'grace', 'op', '')",
     ]
 
     class _Local:
         async def query_all(self, sql: str, params: Any = None) -> Any:
             return clickhouse_local.run(setup, sql, params)
 
-    seen = await repo.subjects_seen("o", ["public"], lookback_days=30, ch=_Local())
-    assert set(seen) == {"bob", "grace"}
+    async def judge(org: str, labels: list[str]) -> list[bool]:
+        return [label == served for label in labels]
+
+    monkeypatch.setattr(audit_label, "served", judge)
+    with request_work.bind(request_work.RequestWork()):
+        seen = await repo.subjects_seen("o", ["public"], lookback_days=30, ch=_Local())
+    assert set(seen) == {"bob", "carol", "grace"}
     now = datetime.now(UTC).replace(tzinfo=None)
-    # bob's newest call in `public`: not the one in `hidden`, nor a worker's replay
+    # bob's newest call in `public`: not the one in `hidden`, a worker's replay or a call
+    # whose labels the request is not served
     age = now - datetime.fromisoformat(str(seen["bob"]))  # clickhouse-local answers text
     assert timedelta(days=1, hours=23) < age < timedelta(days=2, hours=1)
+    # Outside a request no label is served.
+    seen = await repo.subjects_seen("o", ["public"], lookback_days=30, ch=_Local())
+    assert set(seen) == {"bob", "grace"}
     assert await repo.subjects_seen("o", [], lookback_days=30, ch=_Local()) == {}

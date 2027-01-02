@@ -40950,7 +40950,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       namespaces the caller may read, lists a `*` service account only where a grant on
       one shows its creator, and lists a subject the ledger saw calling in one in the last
       30 days; `last_seen` is that subject's newest call there, null past 30 days, read
-      from `agent_events` and `agent_events_private`. It counts `truncated` over the
+      from `agent_events` and `agent_events_private`, a call whose row carries labels
+      only for a caller served them. It counts `truncated` over the
       principals it shows, and a namespace whose reach cannot be read is left out and
       named in `degraded` as `identity: principals_unverified`. N-1 lists every live grant
       and service account of the org and every subject of `subject_last_seen`, with every

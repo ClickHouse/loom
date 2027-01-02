@@ -286,8 +286,9 @@ namespaces its caller reads: it lists the holders of a grant on one, the service
 (a person who reaches it through a group among them), and the inbox's listed posters, each with the namespaces and
 roles it holds among those. A principal known only through a namespace the caller cannot read is not listed, and
 `truncated` counts only the principals shown. `last_seen` is a principal's newest call in the last 30 days in a
-namespace the caller reads, null when there is none. A namespace whose reach cannot be read is left out and `degraded`
-names `identity: principals_unverified`.
+namespace the caller reads, null when there is none; a call the ledger files with the labels of the row it reached
+counts only for a caller served those labels. A namespace whose reach cannot be read is left out and `degraded` names
+`identity: principals_unverified`.
 The page answers and dismisses questions too
 ([answering on the Tasks page](#answering-on-the-tasks-page)), and a task's `origin` that is an `http(s)` address is
 a link.

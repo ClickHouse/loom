@@ -41,7 +41,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.domain.read_scope import ReadFilters, scope_where
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 from server.settings import settings
 from server.tasks.domain.cursors import BACKFILLED
 from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
@@ -346,16 +346,21 @@ async def subjects_seen(
     """Each subject's newest call of the last `lookback_days` days in one of `namespaces`
     (the ledger, which is ordered by namespace), a worker's replay of a call left out: who
     was seen calling there, and when. Bounded by days as the agents plane's reads are, since
-    unbounded it would read the org's whole history."""
+    unbounded it would read the org's whole history. A call whose row carries labels counts
+    only when the request is served them (`event_reads.served_labels`, one read before)."""
     if not namespaces:
         return {}
     ch = ch or _default_client()
-    scoped, params = ch_params.one_of("namespace", namespaces, "ns")
+    scoped, bound = ch_params.one_of("namespace", namespaces, "ns")
+    where = (
+        f"org = {{org:String}} AND {scoped} AND subject NOT IN ('', '*') "
+        "AND kind != 'worker' AND ts > now() - toIntervalDay({lb:UInt16})"
+    )
+    params: dict[str, Any] = {**bound, "org": org, "lb": int(lookback_days)}
+    params.update(await served_labels(org, where, params, ch=ch))
     rows = await ch.query_all(
-        f"SELECT subject, max(ts) AS last_seen FROM {MASKED_EVENTS} "
-        f"WHERE org = {{org:String}} AND {scoped} AND subject NOT IN ('', '*') "
-        "AND kind != 'worker' AND ts > now() - toIntervalDay({lb:UInt16}) GROUP BY subject",
-        params={**params, "org": org, "lb": int(lookback_days)},
+        f"SELECT subject, max(ts) AS last_seen FROM {MASKED_EVENTS} WHERE {where} GROUP BY subject",
+        params=params,
     )
     return {str(r["subject"]): r["last_seen"] for r in rows}
 
