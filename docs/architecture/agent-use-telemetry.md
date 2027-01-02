@@ -256,9 +256,14 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   goes on from the last run read, and the code rows past it wait for the next page:
   otherwise a later page could find a session that belongs before them. That page notes
   `code_index/memory_sessions_capped`, as does a scope whose runs lie in more than 512
-  namespaces, of which those the caller ran in are kept first. The memory half as a whole
-  gets what is left of the op's budget. Past it, or when it fails, the answer notes
-  `code_index/memory_sessions_unread` and is the code half with every count at 0.
+  namespaces the caller reads, of which those it ran in are kept first, where one past
+  them would list a session: one the caller ran a session in, or one it administers. The
+  namespaces are read page by page past those it does not read (`session_walk`), which
+  count toward no bound, within half of what is left of the op's budget, so that the reads
+  of the sessions keep the rest; a page past the first that cannot be read in that time
+  notes the same. The memory half as a whole gets what is left of the op's budget. Past
+  it, or when it fails, the answer notes `code_index/memory_sessions_unread` and is the
+  code half with every count at 0.
 - Its cursor holds a position, the end of page 1's window and a SHA-256 of the filters,
   never a scope (`server/code/domain/agent_use_cursor.py`, in the envelope
   `server/core/cursor_envelope.py` that `knowledge.search` also uses): visibility is

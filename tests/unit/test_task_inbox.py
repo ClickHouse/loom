@@ -1578,6 +1578,119 @@ async def test_a_question_inbox_name_registers_only_as_its_namespaces_own(
     assert (await _register(fake, inbox="question-board", owner_ns="elsewhere")).created
 
 
+async def test_another_namespaces_question_inbox_name_is_refused_alike_registered_or_not(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `questions-` name spells the namespace whose question inbox it is. Registering one
+    of another namespace answers the same 422 whether or not that namespace registered it,
+    and whether or not the caller reads it, so the answer tells an admin of one namespace
+    nothing of which others exist or ask questions."""
+    from server.auth import authz
+
+    await _register(fake, inbox="questions-team", owner_ns="team")
+    readable = {"elsewhere"}
+
+    async def _scope(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+        return ns in readable
+
+    monkeypatch.setattr(authz, "row_in_scope", _scope)
+    answers: set[str] = set()
+    for reads_owner in (False, True):
+        if reads_owner:
+            readable.add("team")
+        for name in ("questions-team", "questions-idle"):
+            with pytest.raises(HTTPException) as e:
+                await _register(fake, inbox=name, owner_ns="elsewhere")
+            assert e.value.status_code == 422, (reads_owner, name, e.value.detail)
+            answers.add(json.dumps(e.value.detail).replace(name, "<name>"))
+    assert len(answers) == 1, answers
+    assert set(fake.inboxes) == {(ORG, "questions-team")}
+    assert fake.inboxes[(ORG, "questions-team")]["owner_namespace"] == "team"
+
+
+async def test_a_namespace_edits_a_question_inbox_it_holds_under_another_name(
+    fake: FakeRepo,
+) -> None:
+    """A `questions-` inbox a namespace holds under a name other than its own default (a
+    row an earlier build wrote) stays its owner's to edit: the edit writes the call's
+    settings and keeps the row's creator and creation time."""
+    created_at = datetime(2000, 1, 1)
+    fake.inboxes[(ORG, "questions-old")] = {
+        "org": ORG,
+        "inbox": "questions-old",
+        "owner_agent": "old-bot",
+        "owner_namespace": "elsewhere",
+        "description": "an earlier build's row",
+        "posters": [],
+        "accept_disclosure": ["public_ok"],
+        "default_lease_seconds": 1800,
+        "max_attempts": 3,
+        "max_defers": 5,
+        "triage_escalate_after_seconds": 14_400,
+        "webhook_url": "",
+        "webhook_secret_ref": "",
+        "created_by": "process:old-admin",
+        "created_at": created_at,
+        "updated_at": created_at,
+        "version": 1,
+        "is_deleted": 0,
+    }
+    edited = await _register(fake, inbox="questions-old", owner_ns="elsewhere")
+    assert not edited.created and edited.inbox.owner_namespace == "elsewhere"
+    stored = fake.inboxes[(ORG, "questions-old")]
+    updated_at, version = stored.pop("updated_at"), stored.pop("version")
+    assert stored == {
+        "org": ORG,
+        "inbox": "questions-old",
+        "owner_agent": "private-bot",
+        "owner_namespace": "elsewhere",
+        "description": "",
+        "posters": ["sa:public-bot"],
+        "accept_disclosure": ["confidential", "internal"],
+        "default_lease_seconds": 60,
+        "max_attempts": 2,
+        "max_defers": 2,
+        "triage_escalate_after_seconds": 14_400,
+        "webhook_url": "",
+        "webhook_secret_ref": "",
+        "created_by": "process:old-admin",
+        "created_at": created_at,
+        "is_deleted": 0,
+    }
+    assert updated_at > created_at and version > 1
+
+
+async def test_a_namespaces_own_question_inbox_name_held_elsewhere_is_a_conflict(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two namespaces whose names map to one question inbox: the one that registered it
+    holds it, and the other's registration of its own default name is the conflict any
+    name another namespace holds gets, naming no owner it cannot read. Nothing is
+    written."""
+    from server.auth import authz
+    from server.tasks.domain.questions import QUESTION_INBOX_PREFIX, default_inbox
+
+    hashed = "a" * 130
+    name = default_inbox(hashed)
+    twin = name.removeprefix(QUESTION_INBOX_PREFIX)
+    assert default_inbox(twin) == name != QUESTION_INBOX_PREFIX + hashed
+    assert (await _register(fake, inbox=name, owner_ns=hashed)).created
+    held = dict(fake.inboxes[(ORG, name)])
+
+    async def _scope(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+        return ns == twin
+
+    monkeypatch.setattr(authz, "row_in_scope", _scope)
+    with pytest.raises(HTTPException) as e:
+        await _register(fake, inbox=name, owner_ns=twin)
+    assert e.value.status_code == 409
+    assert e.value.detail == {
+        "code": "INBOX_OWNED_ELSEWHERE",
+        "message": f"inbox {name!r} is owned by another namespace",
+    }
+    assert fake.inboxes == {(ORG, name): held}
+
+
 async def test_an_inbox_owned_elsewhere_names_its_owner_only_to_its_readers(
     fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

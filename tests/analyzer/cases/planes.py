@@ -2074,9 +2074,13 @@ async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
-    run alone; the memories served, and the cut of the namespaces served, to a caller every
-    row is served and to one whose labels may hide a row of a namespace; and the checks of
-    the derived shadows' label sets that tell those apart."""
+    run alone; the pages of where the rows lie, the first and one past it, among every
+    namespace and among those a token lists, and the runs of the namespaces kept; whether
+    namespaces past the bound of those the calls were made in, or of the runs, hold a
+    request of the caller's own; the memories served, and whether namespaces past the
+    bound of those served from hold one, to a caller every row is served and to one whose
+    labels may hide a row of a namespace; and the checks of the derived shadows' label
+    sets that tell those apart."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -2086,10 +2090,16 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     rows = SessionRows(ORG, "s1", ("r1",), (NS, "n2"), (NS,), ("ana@x",), _DT, _DT)
     connections = ["c1"] if c["connections"] else []
     window: dict[str, Any] = {"since": _DT, "until": _DT}
-    await runs.session_runs(ch, ORG, "s1")
+    await runs.session_run_namespaces(ch, ORG, "s1")
+    await runs.session_run_namespaces(ch, ORG, "s1", after=NS, among=[NS])
+    await runs.session_runs(ch, ORG, "s1", [NS])
     await runs.still_in_session(ch, ORG, "s1", [(NS, "r1")])
     await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
+    await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, after=NS, among=[NS], ch=ch)
     await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
+    await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, after=NS, among=[NS], ch=ch)
+    await session_cost.holds_own_call(rows, ch=ch)
+    await session_cost.holds_own_call(rows, every_run=True, ch=ch)
     served = {"ledger_labels": [1]}
     await session_cost.shared_connections(rows, ["c1"], served, ch=ch)
     await session_cost.ledger_cost(rows, connections, [], served, ch=ch)
@@ -2098,8 +2108,8 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     hiding = LabelScope(targets=(NS, "n2"), unheld={NS: (LAPSED,)})
     await receipt_reads.session_servings(rows, ch=ch)
     await receipt_reads.session_servings(rows, Judged(hiding, [NS]), ch=ch)
-    await receipt_reads.served_past_cap(rows, ch=ch)
-    await receipt_reads.served_past_cap(rows, Judged(hiding, [NS]), ch=ch)
+    await receipt_reads.serves_any(rows, ch=ch)
+    await receipt_reads.serves_any(rows, Judged(hiding, [NS]), ch=ch)
     await reads.memory_shadows_holding_other_sets(
         ORG, {f"{NS}~derived": frozenset({7}), "n2~derived": frozenset()}, ch=ch
     )
@@ -2107,6 +2117,7 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
     await run_state.repo_namespaces(ch, ORG, ["r1"], ["human:ana@x"])
+    await run_state.repo_namespaces(ch, ORG, ["r1"], ["human:ana@x"], after=(0, NS), among=[NS])
     await run_state.recent_sessions(
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )

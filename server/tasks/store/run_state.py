@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.core import session_sql
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import UNIX_EPOCH
 from server.core.repo_base import query_all_sliced
@@ -243,22 +244,48 @@ async def own_namespaces(ch: Any, org: str, actors: Sequence[str]) -> list[str]:
 
 
 async def repo_namespaces(
-    ch: Any, org: str, repo_ids: Sequence[str], own_actors: Sequence[str]
-) -> list[str]:
+    ch: Any,
+    org: str,
+    repo_ids: Sequence[str],
+    own_actors: Sequence[str],
+    *,
+    after: tuple[int, str] | None = None,
+    among: Sequence[str] | None = None,
+) -> list[tuple[int, str]]:
     """The namespaces of the runs in `repo_ids` the table still holds, those where one of
-    `own_actors` began one first, at most REPO_NAMESPACES + 1. In every namespace of the org,
-    since where the repositories are worked on is the question: the caller checks each."""
+    `own_actors` began one first, then by name: each with 1 where one did, those that sort
+    after `after` in that order, at most REPO_NAMESPACES + 1, one past the bound saying the
+    next page starts after the last. In every namespace of the org, or of `among` where it
+    is given, since where the repositories are worked on is the question: the caller checks
+    each."""
+    # `own` is 0 or 1, so a page with no `after` starts past 2: before every pair.
+    after_own, after_ns = after or (2, "")
+    bound, bound_params = session_sql.among_bound(among)
+    # Past the own namespaces a page's names sort after the cursor's, so the key skips the
+    # rows up to it before they are grouped.
+    past = " AND namespace > {after_ns:String}" if after_own == 0 else ""
     rows = await ch.query_all(
         f"""
-        SELECT namespace FROM loom.run_state
+        SELECT namespace, max(actor IN {{own_actors:Array(String)}}) AS own
+        FROM loom.run_state
         WHERE org = {{org:String}} AND repo_id IN {{repo_ids:Array(String)}}
+          {bound}{past}
         GROUP BY namespace
-        ORDER BY max(actor IN {{own_actors:Array(String)}}) DESC, namespace
+        HAVING own < {{after_own:UInt8}}
+            OR (own = {{after_own:UInt8}} AND namespace > {{after_ns:String}})
+        ORDER BY own DESC, namespace
         LIMIT {REPO_NAMESPACES + 1}
         """,
-        params={"org": org, "repo_ids": list(repo_ids), "own_actors": list(own_actors)},
+        params={
+            "org": org,
+            "repo_ids": list(repo_ids),
+            "own_actors": list(own_actors),
+            "after_own": after_own,
+            "after_ns": after_ns,
+            **bound_params,
+        },
     )
-    return [str(r["namespace"]) for r in rows]
+    return [(int(r["own"]), str(r["namespace"])) for r in rows]
 
 
 async def recent_sessions(
