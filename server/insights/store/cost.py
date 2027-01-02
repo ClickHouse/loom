@@ -277,6 +277,7 @@ def summary_where(
 
 # The most sources `sources_booked` names; past it a summary leaves out every row of the
 # operation (`mining_cut`).
+# not a setting: a bound on the source ids one summary reads and then binds, not a policy
 BOOKED_SOURCES_MAX: Final = 10_000
 
 

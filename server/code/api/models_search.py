@@ -43,6 +43,7 @@ from server.operations.reply_shape import ReplyChars
 
 # Longest code.search query kept; longer text is clipped, not refused.
 QUERY_MAX_CHARS = 20000
+# not a setting: the wire maximum of code.search's `top_k`, which the op's schema carries
 SEARCH_MAX_RESULTS = 25
 
 
