@@ -55,7 +55,8 @@ def guard(life: int, caller: int) -> None:
 
 
 def main(args: list[str]) -> None:
-    life, caller, ctype, _, *argv = args
+    life_arg, caller_arg, ctype, _, *argv = args
+    life, caller = int(life_arg), int(caller_arg)
     env = dict(os.environ)
     env.pop("LC_CTYPE", None)
     if ctype != "-":
@@ -65,24 +66,22 @@ def main(args: list[str]) -> None:
     # is the grandchild, so the command has no child it did not start.
     child = os.fork()
     if child == 0:
-        started = 1
         try:
             null = os.open(os.devnull, os.O_RDWR)
             for fd in (0, 1, 2):
                 os.dup2(null, fd)
             if os.fork() == 0:
-                guard(int(life), int(caller))
-            started = 0
-        finally:
-            os._exit(started)
+                guard(life, caller)
+        except BaseException:  # noqa: BLE001 — a forked child ends by _exit, never unwinds
+            os._exit(1)
+        os._exit(0)
     if os.waitpid(child, 0)[1] != 0:
         sys.exit("the guard did not start")  # no command runs unguarded
 
-    os.close(int(life))
+    os.close(life)
     # This interpreter ignores these at start; a start by subprocess leaves them default.
-    for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), signal.SIG_DFL)
+    for sig in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(sig, signal.SIG_DFL)
     try:
         os.execvpe(argv[0], argv, env)
     except OSError as e:

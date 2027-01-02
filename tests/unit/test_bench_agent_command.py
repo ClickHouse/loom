@@ -1,8 +1,10 @@
-"""bench/agent_command.py and bench/knowledge_outcomes_agent.py: the contract a benchmark
-runs an outside agent through, and the scripted agent that implements it.
+"""bench/agent_command.py, bench/agent_watch.py and bench/knowledge_outcomes_agent.py: the
+contract a benchmark runs an outside agent through, the guard that ends a command with its
+caller, and the scripted agent that implements the contract.
 
-Every command is a `sys.executable -c` script, and the server the shipped agent reads is
-a scripted one on a loopback port: no test calls a model or a Loom server.
+The commands are short `sys.executable -c` or `sh -c` scripts and the shipped agent, and the
+server the shipped agent reads is a scripted one on a loopback port: no test calls a model
+or a Loom server.
 """
 
 from __future__ import annotations
@@ -481,7 +483,7 @@ async def test_a_command_past_its_time_budget_is_a_failed_task_and_its_processes
     result = await run_command(
         _py(STARTS_A_CHILD, str(named), "sleeps"), REQUEST, dict(os.environ), 1.0, grace_seconds=0.5
     )
-    pids = [int(pid) for pid in named.read_text().split()]
+    pids = _named(named)
     try:
         assert result.outcome == "over_budget" and result.reply is None
         assert result.detail.startswith("no reply within 1 s")
@@ -547,7 +549,7 @@ async def test_a_command_that_exits_leaving_a_child_on_its_output_is_over_budget
     result = await run_command(
         _py(STARTS_A_CHILD, str(named), "exits"), REQUEST, dict(os.environ), 1.0, grace_seconds=0.5
     )
-    pids = [int(pid) for pid in named.read_text().split()]
+    pids = _named(named)
     try:
         assert result.outcome == "over_budget" and result.reply is None
         assert len(pids) == 2 and await _all_ended(pids)

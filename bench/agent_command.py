@@ -358,14 +358,14 @@ async def run_command(
     started = time.monotonic()
     # The guard reads the end of this pipe, whose write end only this process holds, as this
     # process's death.
-    life, alive = os.pipe()
+    life_r, life_w = os.pipe()
     try:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
             "-S",
             WATCH,
-            str(life),
+            str(life_r),
             str(os.getpid()),
             ctype,
             "--",
@@ -375,17 +375,19 @@ async def run_command(
             stderr=asyncio.subprocess.PIPE,
             env=dict(env),
             start_new_session=True,
-            pass_fds=(life,),
+            pass_fds=(life_r,),
         )
     except OSError as e:
-        os.close(alive)
+        os.close(life_w)
         detail = f"the command did not start: {type(e).__name__}"
         return CommandResult("agent_error", program, time.monotonic() - started, detail=detail)
-    except BaseException:  # cancelled while it started: the guard kills what did
-        os.close(alive)
+    except BaseException:
+        # Anything else, an argument refused before any fork or a cancel included: closing
+        # the write end lets a guard that started end what did.
+        os.close(life_w)
         raise
     finally:
-        os.close(life)
+        os.close(life_r)
     assert process.stdin and process.stdout and process.stderr
 
     output, errors = bytearray(), bytearray()
@@ -422,7 +424,7 @@ async def run_command(
         # guard with it. The pipes end once every process that holds them has: what is left
         # of standard output is read and dropped, and the wait is bounded.
         _signal_group(process.pid, signal.SIGKILL)
-        os.close(alive)
+        os.close(life_w)
         tasks.append(asyncio.ensure_future(_discard_rest(reading, process.stdout)))
         await asyncio.wait(tasks, timeout=PIPE_DRAIN_S)
         for task in tasks:

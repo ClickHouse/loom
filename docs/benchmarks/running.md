@@ -3148,9 +3148,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   which misses the model call it was in: the results' spend misses one call for each such
   run, and those killed at `--agent-seconds` before the stop widen the margin by that call.
   The agents end with the answers' process, so answers killed or out of memory leave no
-  agent spending where no meter reads it; the runs in flight when they died are missing
-  from the spend and widen the margin by at most `--agent-concurrency` runs at
-  `--agent-run-usd` each.
+  agent spending where no meter reads it. Each time the answers die, the runs in flight are
+  missing from the spend and widen the margin by at most `--agent-concurrency` times
+  `--agent-run-usd`.
 
 #### Rung H2
 
