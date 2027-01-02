@@ -11,6 +11,7 @@ the handler again. With the restricted set unread the answer lists no user and
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ import server.auth.bearer as bearer_mod
 from server.auth import authz, context, fail_closed
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
-from server.core import org_admins, request_work
+from server.core import org_admins, pg, request_work
 from server.identity.api.models_admin_users import (
     AdminUsersInput,
     AdminUsersOutput,
@@ -597,8 +598,8 @@ async def test_on_postgres_the_listing_of_people_leaves_out_an_operator_in_any_c
 async def test_on_postgres_the_listing_of_a_caller_it_scopes_takes_its_org_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the Postgres listing of a caller the listing scopes (`_listing_filter`)
-    binds no term of its org scope in the page, the count and the page's rows, each in both
+    """Fails when the Postgres listing of a caller the listing scopes (any but the access
+    administrator, `_administers_listing`) binds no term of its org scope in the page, the count and the page's rows, each in both
     halves, or binds one for the access administrator's listing, which takes none: a scope
     of the whole org's collections, reserved names and hidden names, and a member's
     namespaces."""
@@ -694,12 +695,14 @@ async def _answer(
     rows: tuple[str, ...],
     caller: AuthInfo | None,
     revoked: tuple[str, ...] = (),
+    client: LocalCH | None = None,
 ) -> AdminUsersOutput:
     """admin.users over `rows` as `caller`, whose subject holds no live grant: a row of a
-    grant it no longer holds on each of `revoked`, and no other grant row."""
+    grant it no longer holds on each of `revoked`, and no other grant row. The handler
+    reads through `client` where one is given."""
     from server.core import grant_cache
 
-    monkeypatch.setattr(admin_users, "get_client", lambda: LocalCH(*rows))
+    monkeypatch.setattr(admin_users, "get_client", lambda: client or LocalCH(*rows))
     monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*rows))
     install_grant_map(monkeypatch, {})
     if revoked:
@@ -1041,6 +1044,68 @@ async def test_under_a_narrowed_audience_the_listing_keeps_to_what_the_audience_
             out = await _answer(monkeypatch, _contact_rows("cellar", "standard"), caller)
         assert _memberships(out) == {"eve": [("eve", "admin", True, None)]}
         assert out.total == 1
+
+
+class _PgHead:
+    """`server.core.pg` as the handler reads it on the Postgres head, each statement kept
+    and none answered; the classification and the scope are read as on ClickHouse."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def enabled(self) -> bool:
+        return True
+
+    async def fetch_rows(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append(sql)
+        return []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(pg, name)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("caller", ["claim_revoked", "audience_reads_none"])
+async def test_a_caller_whose_scope_admits_no_namespace_is_listed_no_one(
+    monkeypatch: pytest.MonkeyPatch, authority: str, caller: str
+) -> None:
+    """Fails when a caller the listing scopes, whose org scope admits no namespace though
+    no read failed, is listed a membership, counted in `total`, or sends a statement of
+    the listing: a session whose claim names `cellar` alone, where its grant was revoked,
+    and an org admin's own token under an audience that reads no namespace of the org.
+    Such a scope holds no term, so on ClickHouse the listing would keep to nothing but the
+    names every listing leaves out, and on the Postgres head its terms cannot be
+    rendered."""
+    from server.auth import reach
+
+    async def audience_namespaces(org: str, of: reach.Audience) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
+    monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[]))
+    head = _PgHead()
+    if authority == "postgres":
+        monkeypatch.setattr(admin_users, "pg", head)
+    rows = _contact_rows("cellar", "standard")
+    client = _Recording(*rows)
+    revoked: tuple[str, ...] = ()
+    bound: reach.Reach | None = None
+    if caller == "claim_revoked":
+        token, revoked = _session("cellar"), ("cellar",)
+    else:
+        group = reach.Audience("group", name="g", sent="group:g")
+        token, bound = _caller("boss", "*"), reach.Reach(org="o", audience=group)
+    with reach.bound(bound) if bound else contextlib.nullcontext():
+        out = await _answer(monkeypatch, rows, token, revoked, client)
+        context.set_current_auth(token)
+        try:
+            scope = await admin_users._account_scope("o")
+        finally:
+            context.set_current_auth(None)
+    assert not scope.accessible
+    assert (out.users, out.total) == ([], 0)
+    assert client.sent == [] and head.sent == []
 
 
 @needs_clickhouse

@@ -73,9 +73,9 @@ def _memberships(where: str, where_owner: str) -> str:
     grants table does not always carry the owner (owners get implicit admin via the
     namespace row). `where` narrows the grants, `where_owner` the owners; both carry
     `_narrow_and_note`'s fragment, so neither half holds a row of a restricted
-    namespace the caller may not read, and for a caller the listing scopes
-    (`_listing_filter`) the terms of its org scope, so neither holds a row of a namespace
-    an org-wide `audit.list` by it does not read."""
+    namespace the caller may not read, and for a caller the listing scopes (every caller
+    but the access administrator, `_administers_listing`) the terms of its org scope, so
+    neither holds a row of a namespace an org-wide `audit.list` by it does not read."""
     return f"""
         SELECT subject, namespace, toString(role) AS role, granted_at, pending_role,
                0 AS is_owner
@@ -112,7 +112,7 @@ async def _narrow_and_note(
         return None
     # Always bound, empty included, so every caller whose list fits one parameter sends
     # one statement text. Named apart from the org scope's `ns_hidden`, which the listing
-    # of a caller it scopes binds beside it (`_listing_filter`).
+    # of a caller it scopes binds beside it (`_clickhouse_page`).
     not_hidden, bound = none_of("namespace", hidden, "ns_unlisted")
     where = f" AND {not_hidden}"
     params: dict[str, Any] = dict(bound)
@@ -157,8 +157,8 @@ async def _pg_page(
 ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
     """The page's subjects (one more than the limit), the total, and the page's rows, with
     the `hidden` namespaces left out as `_narrow_and_note`'s fragment leaves them out and,
-    where the listing takes the caller's org `scope` (`_listing_filter`), its terms
-    (`OrgScopeFilter.pg_terms`)."""
+    where the listing takes the caller's org `scope` (every caller but the access
+    administrator, `_administers_listing`), its terms (`OrgScopeFilter.pg_terms`)."""
     args = pg.Args(input.org, hidden, input.namespace or "")
     where = " AND namespace <> ALL($2::text[]) AND ($3 = '' OR namespace = $3)"
     if scope is not None:
@@ -187,9 +187,17 @@ async def _pg_page(
 
 
 async def _clickhouse_page(
-    ch: CHClient, input: AdminUsersInput, after: str, ns_filter: str, ns_params: dict[str, Any]
+    ch: CHClient,
+    input: AdminUsersInput,
+    after: str,
+    ns_filter: str,
+    ns_params: dict[str, Any],
+    scope: OrgScopeFilter | None,
 ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
-    """`_pg_page` on ClickHouse, narrowed by `_narrow_and_note`'s fragment."""
+    """`_pg_page` on ClickHouse: narrowed by `_narrow_and_note`'s fragment and, where the
+    listing takes the caller's org `scope`, by its terms (`OrgScopeFilter.where`)."""
+    if scope is not None:
+        ns_filter, ns_params = ns_filter + scope.where, {**ns_params, **scope.params}
     params: dict[str, Any] = {
         "org": input.org,
         "after": after,
@@ -232,17 +240,9 @@ def _administers_listing(org: str) -> bool:
     has access on every namespace of its org but a personal collection (`grants.list`),
     the collections and repositories it does not read included. Any other token, an org
     admin's third-party session or child token whose claim is `*` included, and every
-    caller under a narrowed audience, is listed only what its org scope admits
-    (`_listing_filter`)."""
+    caller under a narrowed audience, is listed only what its org scope admits."""
     auth = current_auth()
     return auth is None or (org_reach(auth, org) and not reach.narrowed())
-
-
-def _listing_filter(org: str, scope: OrgScopeFilter | None) -> OrgScopeFilter | None:
-    """The org scope the listing takes beside `_narrow_and_note`'s fragment: None for the
-    access administrator's listing (`_administers_listing`), else `scope`, the caller's
-    (`_account_scope`), which both halves of `_memberships` and `total` then keep to."""
-    return None if _administers_listing(org) else scope
 
 
 async def _listing_scope(
@@ -500,7 +500,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     and `degraded` names `identity: restricted_unread`. Any caller but the org's access
     administrator, an org admin's own token under no narrowed audience, is listed and
     counted only the memberships of the namespaces an org-wide `audit.list` by it reads
-    (`_listing_filter`).
+    (`_administers_listing`), and none where those are none.
 
     A user's contact email, password flag and the evidence of a person come only from the
     rows of the namespaces an org-wide `audit.list` by the caller reads (`_account_scope`):
@@ -533,15 +533,17 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     # One scope gives the listing of a caller it scopes, the contacts and the last activity,
     # so each answers from the same namespaces.
     account_scope, unread = await _listing_scope(input.org)
-    listing = _listing_filter(input.org, account_scope)
+    # Every listing but the access administrator's keeps to the caller's scope, both halves
+    # and `total`; a scope that admits no namespace holds no term, so that listing is empty.
+    listing = None if _administers_listing(input.org) else account_scope
     if listing is not None and not listing.accessible:
         return AdminUsersOutput(users=[], total=0, platform_admins_configured=platform_admins)
-    if listing is not None:
-        ns_filter, ns_params = ns_filter + listing.where, {**ns_params, **listing.params}
     if pg.enabled():
         picked, total, rows = await _pg_page(input, after, hidden, listing)
     else:
-        picked, total, rows = await _clickhouse_page(ch, input, after, ns_filter, ns_params)
+        picked, total, rows = await _clickhouse_page(
+            ch, input, after, ns_filter, ns_params, listing
+        )
     page = [str(r["subject"]) for r in picked[: input.limit]]
     by_subject = _by_subject(rows)
     subjects = list(by_subject.keys())

@@ -40719,7 +40719,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       person only from the namespaces its caller reads, and the admin audit aggregates
       leave out the repositories the gate does not show their caller** (no migration, no
       setting, no stored form; `admin_users._account_scope`, `admin_users._contacts`,
-      `admin_users._activity`, `admin_users._listing_filter`,
+      `admin_users._activity`, `admin_users._administers_listing`,
       `admin_routes._summary_hidden`, `context.repositories_admitted`,
       `admin_repo.audit_label_lists`, `admin_repo.audit_summary`). N reads an account's
       contact email, its password flag, the verified email that decides its
