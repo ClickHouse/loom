@@ -4073,7 +4073,7 @@ async def _viewer_mined_sources(client: _SettingsRecorder) -> None:
     where, params = cost_store.summary_where(
         "acme", day, day, scope_where=scope_where, scope_params=scope_params, filters={}
     )
-    await cost_app._mining_withheld(inp, where, params, client)  # type: ignore[arg-type]
+    await cost_app._mining_cut(inp, where, params, client, include_marked=False)  # type: ignore[arg-type]
     ((sql, _),) = client.sent
     assert "AS source" in sql
 

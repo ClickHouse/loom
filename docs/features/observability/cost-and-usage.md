@@ -164,23 +164,27 @@ bench by label.
   (or `worker.knowledge_source_requests.turn` for a requested turn) in the source's
   namespace, with what the turn spent, whether or not it spent anything. A turn that
   failed, was blocked or was rate limited counts in `errors`, with its sync status as
-  the row's `error_code`; one that raised, with the exception's name. Mining books
-  to the source too: one `worker.knowledge_source_sync` row for each document whose
-  mining spent. A call by a source worker that proves a source's turn, and a push setup
-  call, book to that source, as does a `loom rechunk --source` run: one `cli.rechunk`
-  row for each document whose rewrite spent. `source_name` is the registry's name for
+  the row's `error_code`; one that raised, with the exception's name. A call by a source
+  worker that proves a source's turn, and a push setup call, book to that source, as
+  does a `loom rechunk --source` run: one `cli.rechunk` row for each document whose
+  rewrite spent. `source_name` is the registry's name for
   the source, a removed source's included, or `''` when the registry no longer holds the
   id (its namespace was erased, or a newer source took its name), never held it, or the
   source lives in a namespace the summary does not read. A row of no source reads
   `source` `''`. Rows written before a build that records the source read `''`.
-  The decision mining worker books each document's run in the source's namespace
-  (`worker.decision_mining`). For a per-item source, mirrored or observed, whose copies
-  each item's list lets only some readers read, and for an id the registry does not hold
-  as that namespace's source, those rows go where a marked request's spend goes: to an
-  org admin of the org on a token it uses itself, and into complete namespace-day totals.
-  Any other summary leaves them out of its rows and its totals; to do so it scans
-  `agent_events` instead of the roll-up and keeps its store figures out of
-  `Server-Timing`.
+  The decision mining worker books each document's run to the source it mined, in the
+  source's namespace (`worker.decision_mining`). For a per-item source, mirrored or
+  observed, whose copies each item's list lets only some readers read, and for a row of
+  an id the registry does not hold as that namespace's source, or of no source, those
+  rows go where a marked request's spend goes: to an org admin of the org on a token it
+  uses itself, and into complete namespace-day totals, whose compute leaves them out as it
+  leaves out a marked request's. Any other summary leaves them out of its rows and its
+  totals. It first reads which sources the window's mining rows book to, then reads the
+  operation's rows from `agent_events` in a statement leg of their own, while the roll-up
+  answers the rest, so its rows keep the roll-up's fields. A summary that may leave such
+  rows out, which its request alone decides, holds its store figures out of
+  `Server-Timing` and its ledger row whether or not it does, so neither its answer nor
+  its figures tell whether a per-item source mined.
 - **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
   its ledger row: the calls that state a decision again from its remaining sources after
   a removal took one (`worker.decision_rederive`,
@@ -353,7 +357,8 @@ What the measures leave out:
   org admin too, though the namespace-day totals fold its spend in for other callers: its
   statements' work goes to no other reader. Either is left out by its own row, which
   says so, and no other call's statements carry its tag, so no other call is left out
-  with it.
+  with it. A decision mining run of a per-item source counts only for an org admin as
+  well, left out by the source its row books to (see `source` above).
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide

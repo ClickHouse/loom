@@ -39894,7 +39894,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       source's queued count only where list and inspect would show it** (no migration, no
       setting, no stored form, no wire field; `sources._mining_uncounted`,
       `coverage_sources._recount`, `coverage_sources._queued_shown`,
-      `served_counts.counted_namespaces`, `cost._mining_withheld`,
+      `served_counts.counted_namespaces`, `cost._mining_cut`,
       `source_names.spend_withheld`, `catalog_costs.cost_views`). Of a source whose copies
       are in its namespace's mirror, mirrored or observed, whether it holds a shared
       credential or is assigned to a worker subject, each copy is read by the people its
@@ -39925,12 +39925,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       waiting, no queue and `Spent today (UTC): $0`. The worker books what mining such a
       source spent in the source's namespace (`worker.decision_mining`, under
       `args['source_id']`). N's `cost.summary` gives those rows, and those of an id the
-      registry does not hold as that namespace's source, only to a caller who reads marked
-      spend, an org admin of the org on a token it uses itself, and counts them in
-      complete namespace-day totals; any other summary leaves them out of its rows and
-      totals. To do so it reads the sources the window's mining rows book to, and, when it
-      leaves a row out, scans the events instead of the roll-up and holds its store parts
-      back. N's catalogue card counts none of them in `cost_30d`. N-1 counts them for
+      registry does not hold as that namespace's source or of no source, only to a caller
+      who reads marked spend, an org admin of the org on a token it uses itself, and
+      counts them in complete namespace-day totals but not in their compute; any other
+      summary leaves them out of its rows and totals. To do so it reads the sources the
+      window's mining rows book to and reads that operation's rows from the events in a
+      leg of its own beside the roll-up, and it holds its store parts back whether or not
+      it leaves a row out. N's catalogue card counts none of them in `cost_30d`. N-1 counts them for
       every caller of either. Both builds store the same rows. A rollback needs no step.
       `tests/unit/test_per_item_mining_counts.py`,
       `tests/unit/test_cost_summary_mining_withheld.py`,

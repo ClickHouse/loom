@@ -176,6 +176,7 @@ async def test_run_grade_with_only_sentinels_names_no_target(monkeypatch):
         await h.handle_run_grade(RunGradeInput(**_ID, run_id="-", session_id="-", grade="pass"))
 
 
+@pytest.mark.usefixtures("no_mined_source")
 async def test_cost_summary_reads_the_user_sentinel_as_every_user(monkeypatch):
     from datetime import date
 
@@ -192,12 +193,8 @@ async def test_cost_summary_reads_the_user_sentinel_as_every_user(monkeypatch):
     async def ask_cache_totals(*_a: Any, **_k: Any) -> tuple[int, float]:
         return 0, 0.0
 
-    async def no_mined_source(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
-        return []
-
     monkeypatch.setattr(cost_app, "get_client", lambda: None)
     monkeypatch.setattr(cost_store, "summary_rows", summary_rows)
-    monkeypatch.setattr(cost_store, "sources_booked", no_mined_source)
     monkeypatch.setattr(cost_store, "ask_cache_totals", ask_cache_totals)
     day = date(2026, 1, 1)
     await cost_app.handle_cost_summary(

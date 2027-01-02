@@ -708,19 +708,15 @@ class _CostCH:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_mined_source")
 async def test_cost_summary_groups_and_filters_by_class(monkeypatch) -> None:
     from datetime import date
 
     from server.insights.api.models_cost import CostSummaryInput
     from server.insights.app import cost as cost_h
-    from server.insights.store import cost as cost_store
-
-    async def no_mined_source(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
-        return []
 
     ch = _CostCH()
     monkeypatch.setattr(cost_h, "get_client", lambda: ch)
-    monkeypatch.setattr(cost_store, "sources_booked", no_mined_source)
     out = await cost_h.handle_cost_summary(
         CostSummaryInput(
             org="o",
