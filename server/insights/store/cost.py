@@ -12,7 +12,7 @@ from typing import Any, Final
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import pg, pg_groups, write_deadline
+from server.core import ch_params, pg, pg_groups, write_deadline
 from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import ANONYMOUS_IDS, FINAL_SKIPS_RESERVED
@@ -272,6 +272,45 @@ def summary_where(
             where += f" AND {column} = {{{name}:String}}"
             params[name] = value
     return where, params
+
+
+# The most sources `sources_booked` names; past it a summary leaves out every row of the
+# operation (`withheld_term`).
+BOOKED_SOURCES_MAX: Final = 10_000
+
+
+async def sources_booked(
+    where: str, params: dict[str, Any], *, operation: str, ch: _CHClient | None = None
+) -> list[tuple[str, str]] | None:
+    """(namespace, source id) of each source the window's `operation` rows that `where`
+    admits book to (`args['source_id']`, '' on a row of no source); None past
+    `BOOKED_SOURCES_MAX` of them."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT namespace, args['source_id'] AS source
+        FROM {ALL_EVENTS}
+        WHERE org = {{org:String}}
+          AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+          AND operation = {{booked_op:String}}
+          {where}
+        LIMIT {BOOKED_SOURCES_MAX + 1}
+        """,
+        params={**params, "booked_op": operation},
+    )
+    if len(rows) > BOOKED_SOURCES_MAX:
+        return None
+    return [(str(r["namespace"]), str(r["source"])) for r in rows]
+
+
+def withheld_term(operation: str, withheld: Sequence[str] | None) -> tuple[str, dict[str, Any]]:
+    """The summary term that leaves out the `operation` rows booked to one of `withheld`
+    (`args['source_id']`), or every `operation` row for None, and its parameters. It reads
+    `args`, which only the events hold, so a summary with it scans them."""
+    params: dict[str, Any] = {"withheld_op": operation}
+    if withheld is None:
+        return " AND operation != {withheld_op:String}", params
+    kept, bound = ch_params.none_of("args['source_id']", list(withheld), "withheld_src")
+    return f" AND (operation != {{withheld_op:String}} OR {kept})", {**params, **bound}
 
 
 def _unpriced(include_marked: bool) -> str:

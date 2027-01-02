@@ -173,6 +173,14 @@ bench by label.
   id (its namespace was erased, or a newer source took its name), never held it, or the
   source lives in a namespace the summary does not read. A row of no source reads
   `source` `''`. Rows written before a build that records the source read `''`.
+  The decision mining worker books each document's run in the source's namespace
+  (`worker.decision_mining`). For a per-item source, mirrored or observed, whose copies
+  each item's list lets only some readers read, and for an id the registry does not hold
+  as that namespace's source, those rows go where a marked request's spend goes: to an
+  org admin of the org on a token it uses itself, and into complete namespace-day totals.
+  Any other summary leaves them out of its rows and its totals; to do so it scans
+  `agent_events` instead of the roll-up and keeps its store figures out of
+  `Server-Timing`.
 - **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
   its ledger row: the calls that state a decision again from its remaining sources after
   a removal took one (`worker.decision_rederive`,
@@ -209,7 +217,9 @@ breakdown counts whole when it made no model call), and `extraction_usd` the res
 model calls'. A mirrored source's turns and a rechunk run of its copies write their spend
 to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
 well; no card counts those rows (its `includes_mirrors` is false), since they follow
-items a namespace admin may not be admitted to.
+items a namespace admin may not be admitted to. For the same reason the card of a
+per-item source counts none of its `worker.decision_mining` rows, though they sit in its
+namespace.
 
 ### Storage, index memory and compute
 

@@ -18,6 +18,18 @@ from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
 from server.operations.base import Role
 
+
+@pytest.fixture(autouse=True)
+def _no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No decision mining row books to a source, so no summary here leaves one out
+    (`test_cost_summary_mining_withheld.py`)."""
+
+    async def none(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(cost_store, "sources_booked", none)
+
+
 THIS_MONTH = date(2026, 9, 1)
 LAST_MONTH = date(2026, 8, 1)
 T = datetime(2026, 8, 20, tzinfo=UTC)

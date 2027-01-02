@@ -8286,6 +8286,7 @@ d417ab50c6e9	SELECT src_path, test_path, max(confidence) AS confidence, arraySor
 d41a912a8081	SELECT tag, count() AS rows FROM ( SELECT arrayJoin(if(sensitivity = ?, arrayFilter(t -> NOT (startsWith(lowerUTF8(t), ?) OR startsWith(lowerUTF8(t), ?)), tags), tags)) AS tag FROM loom.memory FINAL W
 d41c718c6b89	SELECT DISTINCT pr_number, toUnixTimestamp(merged_at) AS at FROM loom.code_pr_history WHERE org = {org:String} AND namespace = {ns:String} AND toDate(merged_at, ?) = {day:Date}
 d41cc23143c1	SELECT sumIf(toUInt64OrZero(args[?]), mirror_marked = ?) AS cache_hits, sumIf(toFloat64OrZero(args[?]), mirror_marked = ?) AS cache_saved_usd FROM (SELECT ts, org, namespace, agent, user_id, session_i
+d41d4403b95d	SELECT DISTINCT namespace, args[?] AS source FROM (SELECT ts, org, namespace, agent, user_id, session_id, run_id, operation, request_id, trace_id, memory_key, impersonated_by, kind, build_commit, inst
 d425be34ec31	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 d4271c6de30a	SELECT key, role, path, line, container, receiver, symbol FROM loom.code_registrations FINAL WHERE org = {org:String} AND namespace = {ns:String} AND key IN {keys:Array(String)} AND tombstoned_at IS N
 d42c08b59943	INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, band, source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256,

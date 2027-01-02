@@ -31,6 +31,18 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.nesting_transports import wire
 
+
+@pytest.fixture(autouse=True)
+def _no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No decision mining row books to a source, so no summary here leaves one out
+    (`test_cost_summary_mining_withheld.py`)."""
+
+    async def none(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(cost_store, "sources_booked", none)
+
+
 FROM, TO = date(2026, 3, 1), date(2026, 3, 30)
 
 

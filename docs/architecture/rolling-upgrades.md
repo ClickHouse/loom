@@ -39616,36 +39616,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       source's queued count only where list and inspect would show it** (no migration, no
       setting, no stored form, no wire field; `sources._mining_uncounted`,
       `coverage_sources._recount`, `coverage_sources._queued_shown`,
-      `served_counts.counted_namespaces`). Of a source whose copies are in its namespace's
-      mirror, mirrored or observed, whether it holds a shared credential or is assigned to
-      a worker subject, each copy is read by the people its own list admits, and the
-      mining worker counts its documents once, over every copy. N answers every caller, a
-      namespace admin included, its `sync` block's mining counts as 0 and `''` and its
-      `mining` view's `pending`, `queued`, `spent_today_usd` and `discovering` as 0 and
-      false, and reads none of them, as it shows no caller the source's turn counts; it
-      marks no `counts_withheld`, which says a caller's labels may hide a document. A list
-      or inspect on N reads the mining counts, the day's spend and the discovery state for
-      the other sources of the page alone, so a page whose only mining source is a
-      per-item one sends none of those three statements. A read's coverage on N lists such
-      a source with no `mining_queued`, and N's count of a namespace's queued documents
-      reads only the mining rows of the sources whose counts every reader may see (a
-      shared or namespace-assigned source), and sends no statement for a namespace with
-      none. N lists those counts only to a caller whose label scope keeps every row of the
-      namespace: a search whose namespaces hold such a source reads the caller's label
-      scope once over them, whether or not a count is held, which the request's memo
-      answers where the search read the same scope, and a scope that cannot be read lists
-      none and names `knowledge: label_scope_unread` in `degraded`. N-1 answers a per-item
-      source's figures to every caller shown the sync block, lists its queued count to
-      every request that reads its mirror, and lists every source's queued count to every
-      caller, reading no scope for it. While both builds serve, the same caller can be
-      shown these counts by N-1 and none by N. The dashboard and CLI of N say, for a
-      mirrored or observed source whose switch is on, "Mining counts and today's spend are
-      not shown: each item's list decides who reads its documents." in place of the
-      documents waiting, and leave out the day's spend and the queue, whichever build
-      answered. Those of N-1 read N's zeros as counts: no documents waiting, no queue and
-      `Spent today (UTC): $0`. Both builds store the same rows. A rollback needs no step.
+      `served_counts.counted_namespaces`, `cost._mining_withheld`,
+      `source_names.spend_withheld`, `catalog_costs.cost_views`). Of a source whose copies
+      are in its namespace's mirror, mirrored or observed, whether it holds a shared
+      credential or is assigned to a worker subject, each copy is read by the people its
+      own list admits, and the mining worker counts its documents once, over every copy. N
+      answers every caller, a namespace admin included, its `sync` block's mining counts
+      as 0 and `''` and its `mining` view's `pending`, `queued`, `spent_today_usd` and
+      `discovering` as 0 and false, and reads none of them, as it shows no caller the
+      source's turn counts; it marks no `counts_withheld`, which says a caller's labels
+      may hide a document. A list or inspect on N reads the mining counts, the day's spend
+      and the discovery state for the other sources of the page alone, so a page whose
+      only mining source is a per-item one sends none of those three statements. A read's
+      coverage on N lists such a source with no `mining_queued`, and N's count of a
+      namespace's queued documents reads only the mining rows of the sources whose counts
+      every reader may see (a shared or namespace-assigned source), and sends no statement
+      for a namespace with none. N lists those counts only to a caller whose label scope
+      keeps every row of the namespace: a search whose namespaces hold such a source reads
+      the caller's label scope once over them, whether or not a count is held, which the
+      request's memo answers where the search read the same scope, and a scope that cannot
+      be read lists none and names `knowledge: label_scope_unread` in `degraded`. N-1
+      answers a per-item source's figures to every caller shown the sync block, lists its
+      queued count to every request that reads its mirror, and lists every source's queued
+      count to every caller, reading no scope for it. While both builds serve, the same
+      caller can be shown these counts by N-1 and none by N. The dashboard and CLI of N
+      say, for a mirrored or observed source whose switch is on, "Mining counts and
+      today's spend are not shown: each item's list decides who reads its documents." in
+      place of the documents waiting, and leave out the day's spend and the queue,
+      whichever build answered. Those of N-1 read N's zeros as counts: no documents
+      waiting, no queue and `Spent today (UTC): $0`. The worker books what mining such a
+      source spent in the source's namespace (`worker.decision_mining`, under
+      `args['source_id']`). N's `cost.summary` gives those rows, and those of an id the
+      registry does not hold as that namespace's source, only to a caller who reads marked
+      spend, an org admin of the org on a token it uses itself, and counts them in
+      complete namespace-day totals; any other summary leaves them out of its rows and
+      totals. To do so it reads the sources the window's mining rows book to, and, when it
+      leaves a row out, scans the events instead of the roll-up and holds its store parts
+      back. N's catalogue card counts none of them in `cost_30d`. N-1 counts them for
+      every caller of either. Both builds store the same rows. A rollback needs no step.
       `tests/unit/test_per_item_mining_counts.py`,
-      `tests/unit/test_shared_turn_counts_labels.py`,
+      `tests/unit/test_cost_summary_mining_withheld.py`,
+      `tests/unit/test_catalog_costs.py`, `tests/unit/test_shared_turn_counts_labels.py`,
       `tests/unit/test_coverage_sources.py`, `tests/unit/test_mining_view_lines.py` and
       `tests/unit/test_cli_knowledge_source_inspect.py` check N's side; the mixed-version
       gate does not check this rule.

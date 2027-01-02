@@ -1240,7 +1240,7 @@ async def _mine_source(
             ]
             with (
                 as_source(src, WORKER),
-                source_context.for_source(src.source_id, operation=f"worker.{WORKER}"),
+                source_context.for_source(src.source_id, operation=mining.LEDGER_OPERATION),
             ):
 
                 def may_write() -> bool:
@@ -1719,7 +1719,10 @@ async def _mine_one(
         finally:
             spend.usd, spend.calls = acc.cost_usd, acc.llm_calls
             emit_worker_cost_event_for(
-                org=src.org, namespace=src.namespace, operation=f"worker.{WORKER}", started=started
+                org=src.org,
+                namespace=src.namespace,
+                operation=mining.LEDGER_OPERATION,
+                started=started,
             )
     await speaker_saga.after_mined(src.org, doc_namespace, uri)
     return report
@@ -1736,7 +1739,7 @@ async def _over_cap(src: KnowledgeSource) -> bool:
     return await namespace_over_cap(
         src.org,
         src.namespace,
-        operation=f"worker.{WORKER}",
+        operation=mining.LEDGER_OPERATION,
         share=float(settings.knowledge_source_sync_cap_share),
         fail_open=False,
     )

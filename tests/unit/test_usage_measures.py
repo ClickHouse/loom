@@ -52,6 +52,18 @@ from server.transport.http import server_timing_header
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
+
+@pytest.fixture(autouse=True)
+def _no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No decision mining row books to a source, so no summary here leaves one out
+    (`test_cost_summary_mining_withheld.py`)."""
+
+    async def none(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(cost_store, "sources_booked", none)
+
+
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
 ALICE, BOB, CAROL = "alice@example.com", "bob@example.com", "carol@example.com"

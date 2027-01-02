@@ -121,6 +121,35 @@ def _marked_costs_allowed(input: CostSummaryInput) -> bool:
     )
 
 
+async def _mining_withheld(
+    input: CostSummaryInput, where: str, params: dict[str, Any], ch: CHClient
+) -> tuple[str, dict[str, Any]]:
+    """The term that leaves out the decision mining worker's rows of the sources whose
+    spend goes only where a mirror's spend goes (`source_names.spend_withheld`), and its
+    parameters; ('', {}) when it leaves out none. A per-item source's copies are each read
+    by the people its item's list admits, so what mining them spent goes to an org admin
+    of the org, and into complete namespace-day totals, as marked spend does
+    (`_marked_costs_allowed`); any other summary leaves the rows out of its rows and its
+    totals alike. The rows' sources are read and judged as decision statements, since
+    their answer decides which rows the caller reads; the registry read, which runs only
+    when the ledger names a source, counts in no figure. A summary that leaves rows out
+    scans the events, since the roll-up keeps no source, and holds its store parts back,
+    so its figures do not tell that it did."""
+    from server.knowledge.app.source_names import spend_withheld
+    from server.knowledge.domain.mining import LEDGER_OPERATION as operation
+
+    if input.operation not in (None, operation):
+        return "", {}
+    with decision_reads():
+        booked = await cost_store.sources_booked(where, params, operation=operation, ch=ch)
+        with uncounted_in_request():
+            withheld = None if booked is None else await spend_withheld(input.org, booked)
+    if withheld is not None and not withheld:
+        return "", {}
+    request_work.withhold_store_parts()
+    return cost_store.withheld_term(operation, None if withheld is None else sorted(withheld))
+
+
 def _summary_row(
     r: dict[str, Any], *, scan: bool, names: Mapping[str, str], **fields: Any
 ) -> CostSummaryRow:
@@ -531,10 +560,15 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             "instance_label": input.instance_label,
         },
     )
+    include_marked = _marked_costs_allowed(input)
+    if not include_marked:
+        withheld, withheld_params = await _mining_withheld(input, where, params, ch)
+        if withheld:
+            where, params = where + withheld, {**params, **withheld_params}
+            needs_events_scan = True
     turn_dim = next((d for d in dim_cols if d in TURN_DIMS), None)
     if turn_dim is not None:
         return await _turn_summary(input, turn_dim, where, params, ch)
-    include_marked = _marked_costs_allowed(input)
     if input.measures:
         # In the request's own task, since a sibling read's context ends with it, and before
         # the group read slot's wait, which the shape's budget bounds.

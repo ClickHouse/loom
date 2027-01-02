@@ -12,6 +12,8 @@ from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as cost_h
 from server.insights.store import cost as cost_store
@@ -24,6 +26,18 @@ from server.observability.event_args import (
     project_args,
     project_result,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No decision mining row books to a source, so no summary here leaves one out
+    (`test_cost_summary_mining_withheld.py`)."""
+
+    async def none(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(cost_store, "sources_booked", none)
+
 
 # ---- the ledger row ---------------------------------------------------------
 
