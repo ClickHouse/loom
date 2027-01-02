@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from server.core import pg
+from server.core import pg, request_work
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
 from server.knowledge.app import document_removals, hold_release, removal_audit, sources, writes
@@ -34,7 +34,7 @@ from server.knowledge.app.removal_audit import (
     address_hmac,
     address_sha256,
 )
-from server.knowledge.app.source_exclusions import exclude_audit_subject
+from server.knowledge.app.source_exclusions import exclude_audit_subject, note_list_changes
 from server.knowledge.domain.removals import Decided, NoHolds, Removal
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as sources_store
@@ -191,7 +191,10 @@ async def test_a_delete_an_exclusion_and_a_release_are_found(
     assert r.status_code == 200, r.text[:300]
 
     add = KnowledgeSourceExcludeInput(org=org, namespace=ns, name="decks", add=[excluded])
-    subject = exclude_audit_subject(add, {"name": "decks", "excluded": 1, "retired": []})
+    # The row of a source whose list every reader is shown, whose changes the handler noted.
+    with request_work.bind(request_work.RequestWork()):
+        note_list_changes(org, ns, listed=[excluded], released=[])
+        subject = exclude_audit_subject(add, {"name": "decks", "excluded": 1, "retired": []})
     record = Removal(
         removal_id="r1",
         kind="removal",

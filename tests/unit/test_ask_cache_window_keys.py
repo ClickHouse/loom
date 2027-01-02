@@ -966,8 +966,7 @@ _FOUR_LISTED = (["ns"] * 4, ["m1", "m2", "m3", "m4"], [H1, H2, NAMED, NAMED])
 # The one line a synthesis prompt prints for the ranked rows its window leaves out.
 _LINE = {
     "budget": (
-        "[… 2 more retrieved memories not shown; keys: m2, m3. "
-        "Fetch by key if the answer needs them.]"
+        "[… 1 more retrieved memories not shown; keys: m2. Fetch by key if the answer needs them.]"
     ),
     "window": (
         "[… 2 more retrieved memories not shown, dated 2026-01-05 to 2026-03-09; "
@@ -982,14 +981,15 @@ def _listed(row: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
 
 
 def _three_rows_over_the_budget(env: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The search ranks three rows with no date, the second longer than the least token
-    budget the wire takes, so the budget keeps the first alone. Answers the ask's
-    fields."""
+    """The search ranks three rows with no date. The second is longer than the least
+    token budget the wire takes, and the third is short, so the budget keeps the
+    first and the third. Answers the ask's fields."""
     env.hits = [
         _hit("m1", excerpt="favorite color: blue"),
         _hit("m2", excerpt=("lives in Oslo. " * 114)[:1700]),
         _hit("m3", excerpt="painted the hallway teal"),
     ]
+    env.hashes["m3"] = "c" * 64
     monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
     return {"token_budget": 256}
 
@@ -1017,7 +1017,8 @@ async def test_a_precedent_lists_the_ranked_rows_its_window_leaves_out(
     assert degradations.current() == [], "no read of the ask fell back"
     [(_system, user)] = prec_env.llm.calls
     assert _LINE[left_out_by] in user
-    assert all(str(hit.content_excerpt) not in user for hit in prec_env.hits[-2:])
+    left_out = [prec_env.hits[1]] if left_out_by == "budget" else prec_env.hits[-2:]
+    assert all(str(hit.content_excerpt) not in user for hit in left_out)
     [row] = cache.rows.values()
     [stored] = prec_env.inserts
     assert stored["cited_keys"] == ["m1"]
@@ -1025,9 +1026,10 @@ async def test_a_precedent_lists_the_ranked_rows_its_window_leaves_out(
         assert row["window_keys"] == ["m1", "m2", "m3", "m4"]
         assert _listed(stored) == _FOUR_LISTED
     else:
-        assert out.context_trimmed == 2
+        assert "painted the hallway teal" in user
+        assert out.context_trimmed == 1
         assert row["window_keys"] == ["m1", "m2", "m3"]
-        assert _listed(stored) == (["ns"] * 3, ["m1", "m2", "m3"], [H1, NAMED, NAMED])
+        assert _listed(stored) == (["ns"] * 3, ["m1", "m2", "m3"], [H1, NAMED, "c" * 64])
 
 
 @pytest.mark.asyncio
@@ -1094,25 +1096,28 @@ async def test_a_precedent_lists_a_row_outside_its_window_under_the_namespace_it
 async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_window_leaves_out(
     prec_env: Any, monkeypatch: pytest.MonkeyPatch, left_out_by: str
 ) -> None:
-    """The ask reads `ns`, and the last ranked row is stored in the namespace `b` and
-    left out of the window: past it (`window`) or trimmed by the token budget (`budget`).
-    The prompt stands for that row with its one line, the scopes the key was hashed from
-    do not read it, and no answer is stored: the same ask, sent again, is synthesized.
+    """The ask reads `ns`, and a ranked row stored in the namespace `b` is left out of
+    the window: the last row, past the window (`window`), or the long row the token
+    budget leaves out (`budget`). The prompt stands for that row with its one line,
+    the scopes the key was hashed from do not read it, and no answer is stored: the
+    same ask, sent again, is synthesized.
     Fails when the store reads the rows of the window alone against those scopes, or the
     ranked rows past the window's size in place of the rows the settled window leaves
     out."""
     asked: dict[str, Any] = {}
     if left_out_by == "window":
         _four_ranked_rows(prec_env, monkeypatch)
+        outside = -1
     else:
         asked = _three_rows_over_the_budget(prec_env, monkeypatch)
-    _stored_in(prec_env.hits[-1], "b")
+        outside = 1  # the long row the budget leaves out
+    _stored_in(prec_env.hits[outside], "b")
     degradations.begin()
     out = await _ask(**asked)
     assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
     assert degradations.current() == [], "no read of the ask fell back"
     if left_out_by == "budget":
-        assert out.context_trimmed == 2
+        assert out.context_trimmed == 1
     [(_system, user)] = prec_env.llm.calls
     assert _LINE[left_out_by] in user
     assert prec_env.inserts == []

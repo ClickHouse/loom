@@ -25,11 +25,12 @@ Steps 1 and 3 reach the source copy of the namespace's flipped move too, until i
 (docs/architecture/content-shards.md#moving-a-namespace).
 
 The release leg (`release_holds`, from the source governance worker) applies the rule again
-for each hold let go, then deletes its key and the source keys under it; the user erasures a
-hold kept a document from run once no active hold names it (`content_erasure.finish_waits`).
-A wait's rows go 90 days after its done row (`forget_done_waits`). The batch logs carry no
-head the rule writes, so a content restore applies it again to each namespace it brings back
-that holds or held a hold (`rule_after_restore`).
+for each hold let go, then deletes its key and the source keys under it; the erasures a hold
+kept a document from, whose waits name their scope (`SHARD_SCOPES`), run once no active hold
+names it (`content_erasure.finish_waits`). A wait's rows go 90 days after its done row
+(`forget_done_waits`). The batch logs carry no head the rule writes, so a content restore
+applies it again to each namespace it brings back that holds or held a hold
+(`rule_after_restore`).
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ import logging
 import secrets
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
@@ -51,6 +52,7 @@ from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
+from server.erasure.app.label_reach import WAIT_SCOPE
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_seal
@@ -371,14 +373,29 @@ async def _rule(entry: Entry, holds: Holds, guard: str) -> tuple[str, dict[str, 
     return rule_statement(guard, entry.org_id, entry.ns_id, holds.shard, live, pairs)
 
 
-# -- a user erasure's skips --------------------------------------------------------------
+# -- an erasure's skips ------------------------------------------------------------------
+
+# The erasure scopes whose waits a shard runs on the release
+# (`content_erasure.finish_waits`): a user's by the user step, and a namespace's, a list's
+# and a label reach's by the end of the versions its row names.
+USER_SCOPE: Final = "user_id"
+SHARD_SCOPES: Final = frozenset({USER_SCOPE, "namespace", "namespace_list", WAIT_SCOPE})
 
 
 def wait_row(
-    entry: Entry, hold: int, erasure: UUID, doc_key: bytes, user_id: str, *, done: bool
+    entry: Entry,
+    hold: int,
+    erasure: UUID,
+    doc_key: bytes,
+    user_id: str,
+    *,
+    done: bool,
+    scope_type: str = USER_SCOPE,
+    versions: Collection[int] = (),
 ) -> dict[str, Any]:
-    """A `hold_waits` row: the user erasure `erasure` of `user_id` skipped `doc_key` under
-    `hold`, or with `done` ran it once no hold named it."""
+    """A `hold_waits` row: the erasure `erasure` of scope `scope_type` (of `user_id` for a
+    user's, else of `versions`) skipped `doc_key` under `hold`, or with `done` ran it once
+    no hold named it."""
     return {
         "org_id": entry.org_id,
         "ns_id": entry.ns_id,
@@ -389,6 +406,8 @@ def wait_row(
         "org": entry.org,
         "namespace": entry.namespace,
         "user_id": user_id,
+        "scope_type": scope_type,
+        "versions": sorted(versions),
     }
 
 
@@ -397,8 +416,8 @@ def wait_row(
 
 @dataclass
 class Released:
-    """What a release pass did: holds whose keys it deleted, erased heads it wrote, user
-    erasure waits it finished, holds or namespaces it left for unread holds, holds it left
+    """What a release pass did: holds whose keys it deleted, erased heads it wrote, erasure
+    waits it finished, holds or namespaces it left for unread holds, holds it left
     for a namespace that is not active (`not_active`), and whether it left work a pass could
     do at once (`left`): a full page of holds let go, which more may follow, holds or shards
     past its stop time, namespaces past their shard's share of that time, or a namespace's
@@ -562,6 +581,8 @@ async def forget_done_waits(c: Any, before: datetime) -> int:
 
 
 __all__ = [
+    "SHARD_SCOPES",
+    "USER_SCOPE",
     "Holds",
     "Released",
     "apply_rule",
