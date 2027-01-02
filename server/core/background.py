@@ -155,6 +155,18 @@ async def gather_pair_or_cancel[A, B](first: Awaitable[A], second: Awaitable[B])
     return cast(A, one), cast(B, two)
 
 
+async def eager_gather(coros: Iterable[Coroutine[Any, Any, object]]) -> None:
+    """Await every coroutine of `coros` as a task that runs to its first wait before this
+    waits, so a cut already due still reaches each one there (a plain gather's task is
+    cancelled before its first line). Once every one has ended, the first failure in `coros`
+    order is raised; a cut of the caller raises its cancellation instead."""
+    loop = asyncio.get_running_loop()
+    tasks = [asyncio.eager_task_factory(loop, coro) for coro in coros]
+    for ended in await asyncio.gather(*tasks, return_exceptions=True):
+        if isinstance(ended, BaseException):
+            raise ended
+
+
 async def read_beside[T, S](
     base: Awaitable[T], side: Coroutine[Any, Any, S], *, name: str
 ) -> tuple[T, S]:
@@ -187,16 +199,20 @@ class _NotStarted(Exception):
 
 @overload
 async def bounded_gather[T](
-    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[False] = False
+    limit: int | asyncio.Semaphore,
+    aws: Iterable[Awaitable[T]],
+    *,
+    return_exceptions: Literal[False] = False,
 ) -> list[T]: ...
 @overload
 async def bounded_gather[T](
-    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[True]
+    limit: int | asyncio.Semaphore, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[True]
 ) -> list[T | BaseException]: ...
 async def bounded_gather[T](
-    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: bool = False
+    limit: int | asyncio.Semaphore, aws: Iterable[Awaitable[T]], *, return_exceptions: bool = False
 ) -> list[T] | list[T | BaseException]:
-    """The results of `aws` in order, with at most `limit` of them awaited at once. With
+    """The results of `aws` in order, with at most `limit` of them awaited at once, or, for
+    a semaphore, each awaited holding one of its slots, which other work can share. With
     `return_exceptions`, each failure is its awaitable's result; without, the first
     failure, a BaseException such as a stopped pass's included, cancels the others and
     escapes once they have stopped (`gather_or_cancel`). No awaitable starts after that
@@ -205,7 +221,7 @@ async def bounded_gather[T](
     those, one cancelled while it waits for a slot, or one whose task was cancelled
     before its first step) is closed once the gather ends, so it does not warn that it
     was never awaited."""
-    gate = asyncio.Semaphore(limit)
+    gate = limit if isinstance(limit, asyncio.Semaphore) else asyncio.Semaphore(limit)
     failed = False
 
     async def one(aw: Awaitable[T]) -> T:

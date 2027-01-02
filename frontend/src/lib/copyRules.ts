@@ -206,7 +206,7 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     derived_from_mirror: "Its copy's label would name an access mirror",
     kind_row_apart:
       "A decision's or another kind's row cannot be copied apart here. Narrow the rule's type, key prefix or tags, or have this namespace's default label cover the source.",
-    held: "The key here is locked",
+    held: "The key here is locked or pinned",
   },
 };
 
@@ -268,7 +268,7 @@ export function previewSummary(answer: CopyRuleRun, namespace: string): PreviewS
   if (copied > 0) lines.push(`${fmtInt(copied)} ${isAre(copied)} already in ${namespace}.`);
   if (waits > 0)
     lines.push(
-      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals, counting any that some readers do not see` +
+      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals that every reader here sees` +
         (undecided > 0 ? `, and you see ${fmtInt(undecided)} undecided now.` : "."),
     );
   if (held > 0) lines.push(`${fmtInt(held)} ${isAre(held)} held back.`);
@@ -471,7 +471,8 @@ export function scheduleUnavailable(answer: Pick<CopyRuleRun, "truncated">): str
 }
 
 /** What the last run proposed that every reader of the namespace reads, with the writes
- *  that failed when there were any: a labelled proposal is counted for no one. */
+ *  that failed when there were any: a labelled proposal is counted for no one, and a
+ *  failed write only for a reader of the source. */
 export function lastRunCounts(run: Pick<CopyRuleLastRun, "applied" | "failed">): string {
   const failed = whole(run.failed);
   return (
@@ -500,7 +501,8 @@ const RUN_STOPPED: Record<string, string> = {
 /** A failed run is tried again whatever its code; one code says what failed. */
 const RUN_FAILED = "Failed. It is tried again within the hour.";
 const RUN_FAILED_BY: Record<string, string> = {
-  standing_unverified: "Failed: the owner's access could not be checked. It is tried again within the hour.",
+  standing_unverified:
+    "Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour.",
 };
 
 /** What the last run's outcome and reason say under its line; null for a run that ran,
@@ -512,7 +514,7 @@ export function runWords(outcome: string, reason: string | null | undefined): st
   const unknown = (code: string) => `Stopped for a reason this dashboard does not know (${code}).`;
   if (outcome === "ran") return null;
   if (outcome === "waiting")
-    return `Waiting: the rule holds ${RUN_BOUNDS.pending} undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.`;
+    return `Waiting: the rule holds ${RUN_BOUNDS.pending} undecided proposals that every reader here sees, its limit. Decide some and the next run proposes more.`;
   if (outcome !== "refused" && outcome !== "failed") return unknown(outcome);
   if (reason == null) return "Stopped. The reason is shown to the rule's owner and to readers of the source.";
   if (outcome === "failed") return Object.hasOwn(RUN_FAILED_BY, reason) ? RUN_FAILED_BY[reason] : RUN_FAILED;
@@ -535,9 +537,10 @@ export interface PastRun {
   proposed: number | null;
   /** Null when the record withholds it. */
   held: number | null;
-  failed: number;
+  /** Writes that failed; null when the record withholds it, as a count of the source. */
+  failed: number | null;
   /** True when the server withheld the counts of the rule's source namespace: the
-   *  reader does not read that namespace. */
+   *  reader does not read that namespace, or does not hold every removal entry of it. */
   withheld: boolean;
 }
 
@@ -565,12 +568,12 @@ export function pastRun(subject: Record<string, unknown>): PastRun | null {
   if (typeof rule !== "string" || rule === "" || revision === null) return null;
   // Every reader of the namespace reads the two, with or without the source's counts.
   const made = { trigger: text("trigger"), authorizedBy: text("authorized_by") };
-  const failed = count("failed") ?? 0;
   if (subject.source_counts === WITHHELD) {
     const applied = run ? count("applied") : null;
     if (run && applied === null) return null;
-    return { rule, revision, run, ...made, proposed: applied, held: null, failed, withheld: true };
+    return { rule, revision, run, ...made, proposed: applied, held: null, failed: null, withheld: true };
   }
+  const failed = count("failed") ?? 0;
   const noop = count("noop");
   const refused = count("refused");
   const proposed = count(run ? "applied" : "would_apply");

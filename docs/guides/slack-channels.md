@@ -422,6 +422,10 @@ retention's cut-off when that is later. `knowledge.source.list` and
 | `channels[].oldest_seen`       | The oldest UTC day Slack returned for the channel in its last completed daily read; `""` before one. |
 | `channels[].beyond_api_window` | Copies older than what Slack still returns that Loom keeps, as that read counted them.               |
 
+A read counts every message, so a source with a shared connection answers `oldest_seen`
+`""` and `beyond_api_window` 0 to a caller whose labels may hide a document of the
+namespace, in list, inspect and an update's answer.
+
 The dashboard's source details show the same per channel: "Reading back to", "Oldest
 seen", and "N copies kept that Slack no longer returns". The server CLI's
 `loom knowledge source inspect` prints `read_floor_days` with the source's settings, and
@@ -542,7 +546,8 @@ is checked once the thread is read, before it is stored.
 
 - **Threads no person wrote in**: a namespace admin can have the source leave out each
   thread in which only bots, apps, integrations or webhooks wrote, keeping those of named
-  channels and authors, and copy it once a person replies
+  channels and authors and of channels whose names start with a kept prefix, and copy it
+  once a person replies
   ([threads no person wrote in](../features/provenance.md#threads-no-person-wrote-in)).
 - Legal holds and speaker erasure apply to Slack documents as to any other: a removal of
   a held thread waits for the hold's end, and speaker erasure finds a person by Slack
@@ -839,9 +844,11 @@ source had already retired, such as a document of a channel you removed from the
 is not live: it stays restorable until its restore window ends, and its versions are
 deleted 90 days after it was retired. When no live copy is left, Loom writes one
 `knowledge.source.copies_purged` row to the audit log, naming the source, the cause and
-how many documents were removed and deferred: the receipt. `sync.revoked_purge_at` says
-when the deletion is due, and `loom knowledge source list` prints it on standard error
-with the command that stops it:
+how many documents were removed and deferred: the receipt. A signed-in reader of the
+audit log reads it without the counts, since they count copies that reader may not read;
+with auth off the counts are there. `sync.revoked_purge_at` says when the deletion is
+due, and `loom knowledge source list` prints it on standard error with the command that
+stops it:
 
 ```bash
 loom knowledge source rotate --namespace eng --name eng-slack --credential-file app-token.txt

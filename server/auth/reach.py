@@ -474,14 +474,34 @@ class _Bound:
     served: bool = False
     # The login handle of each spelling the request asked for (`login_handle`).
     login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
+    # A `noted_apart` block's: what it notes stays in it.
+    apart: bool = False
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
+# Inside `login_handles_apart`: the bound request whose login handles the block copied,
+# and the copy, which `login_handle` reads and fills in place of that request's.
+_HANDLES_APART: ContextVar[tuple[_Bound, dict[str, asyncio.Future[str]]] | None] = ContextVar(
+    "loom_reach_handles_apart", default=None
+)
 # The namespaces a `withheld_held` block noted as cut, kept from the bound request; None
 # outside one.
 _WITHHELD_HELD: ContextVar[dict[str, WithheldReason] | None] = ContextVar(
     "loom_reach_withheld_held", default=None
 )
+
+
+@dataclass(slots=True)
+class Cuts:
+    """The cuts a `cuts_seen` block noted for the bound request: each namespace cut, with
+    the withheld count it is noted under, and whether a scope cut namespaces unnamed."""
+
+    withheld: dict[str, WithheldReason] = field(default_factory=dict)
+    unlisted: bool = False
+
+
+# The innermost `cuts_seen` block; None outside one.
+_CUTS_SEEN: ContextVar[Cuts | None] = ContextVar("loom_reach_cuts_seen", default=None)
 
 
 @contextmanager
@@ -528,22 +548,35 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     the block too, which takes those the request read: for work whose reads the rows a
     caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
     read of the request reads what it would have had the block not run. Nothing changes
-    outside a bound request. A `withheld_held` block around it holds none of its cuts."""
+    outside a bound request. A `withheld_held` block around it holds none of its cuts, and
+    neither does a `cuts_seen` block around it or opened inside it (`in_noted_apart`). A
+    `withheld_held` block opened inside it keeps what it notes, so a check there opens
+    none (`namespace_labels._gate_check`)."""
     held = _BOUND.get()
     if held is None:
         yield
         return
-    handles = dict(held.login_handles) if reads_apart else held.login_handles
-    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles)
+    handles = _login_handles(held)
+    handles = dict(handles) if reads_apart else handles
+    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles, apart=True)
     token = _BOUND.set(apart)
-    unheld = _WITHHELD_HELD.set(None)
+    unheld, unseen = _WITHHELD_HELD.set(None), _CUTS_SEEN.set(None)
     quiet = _METERED.set(False)
     try:
         yield
     finally:
         _METERED.reset(quiet)
+        _CUTS_SEEN.reset(unseen)
         _WITHHELD_HELD.reset(unheld)
         _BOUND.reset(token)
+
+
+def in_noted_apart() -> bool:
+    """Whether the request's reads run inside a `noted_apart` block, whose notes no read
+    outside it may take: a check there keeps no cut for a later one
+    (`namespace_labels._gate_check`)."""
+    held = _BOUND.get()
+    return held is not None and held.apart
 
 
 @contextmanager
@@ -622,21 +655,48 @@ async def login_handle(org: str, subject: str) -> str:
     """The login handle of `subject` (`aliases.canonical_subject`), read once per bound
     request for each spelling, so the person's connected-account check and the live
     broker's identity check read one answer; outside a bound request, or for another org,
-    read each time. A failed read raises, and raises again for the rest of the request."""
+    read each time. A failed read raises, and raises again for the rest of the request, or
+    of the `login_handles_apart` block it ran in."""
     from server.auth import aliases
 
     state = _BOUND.get()
     if state is None or state.reach.org != org:
         return await aliases.canonical_subject(org, subject)
-    read = state.login_handles.get(subject)
+    handles = _login_handles(state)
+    read = handles.get(subject)
     if read is None:
-        read = state.login_handles[subject] = asyncio.ensure_future(
-            aliases.canonical_subject(org, subject)
-        )
+        read = handles[subject] = asyncio.ensure_future(aliases.canonical_subject(org, subject))
         # The read runs on when its awaiter is cancelled; its failure is retrieved here,
         # as in `audience_namespaces`.
         read.add_done_callback(lambda done: done.cancelled() or done.exception())
     return await asyncio.shield(read)
+
+
+def _login_handles(state: _Bound) -> dict[str, asyncio.Future[str]]:
+    """The login handles a read under `state` reads and fills: a `login_handles_apart`
+    block's copy of them, else its own."""
+    apart = _HANDLES_APART.get()
+    return apart[1] if apart is not None and apart[0] is state else state.login_handles
+
+
+@contextmanager
+def login_handles_apart() -> Iterator[None]:
+    """Inside the block, in this task and the tasks it starts, the login handles
+    `login_handle` reads are a copy of those the bound request read: what a read inside
+    reads, a failed read included, stays in the block, so a later read of the request
+    reads what it would have had the block not run. Everything else the block notes stays
+    the request's. For a read whose answer the request may not serve
+    (`document_reads._marks_apart`); a `noted_apart` block inside takes the copy. Nothing
+    changes outside a bound request."""
+    held = _BOUND.get()
+    if held is None:
+        yield
+        return
+    token = _HANDLES_APART.set((held, dict(_login_handles(held))))
+    try:
+        yield
+    finally:
+        _HANDLES_APART.reset(token)
 
 
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
@@ -774,20 +834,26 @@ async def _person_reach(org: str, handle: str) -> set[str]:
 def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
     """Note a namespace the caller reads and the audience cut: `audience` when the audience
     does not read it, `labelled_namespace` when it does not read a namespace of its default
-    label. Inside `withheld_held`, kept in that block's dict instead; nothing outside a
+    label. Inside `withheld_held`, kept in that block's dict instead; inside `cuts_seen`,
+    in that block's `Cuts` too, but for a `noted_apart` block's cut; nothing outside a
     bound request."""
     held = _BOUND.get()
     if held is None:
         return
-    kept = _WITHHELD_HELD.get()
-    (held.withheld if kept is None else kept)[namespace] = reason
+    if (kept := _WITHHELD_HELD.get()) is not None:
+        kept[namespace] = reason
+        return
+    held.withheld[namespace] = reason
+    if (seen := _CUTS_SEEN.get()) is not None and not held.apart:
+        seen.withheld[namespace] = reason
 
 
 @contextmanager
 def withheld_held() -> Iterator[dict[str, WithheldReason]]:
     """Keep the cuts noted inside (`note_withheld`) in the dict it yields rather than for
     the bound request, in this task and the tasks it starts: for a check whose cut is
-    noted only where a row a read found stands behind it (`link_targets.readable_rows`).
+    noted only where a row a read found stands behind it (`link_targets.readable_rows`),
+    or by each scope that takes a check several share (`namespace_labels._gate_check`).
     A `noted_apart` block inside keeps its cuts to itself. Everything else the block notes
     stays the request's."""
     kept: dict[str, WithheldReason] = {}
@@ -800,10 +866,44 @@ def withheld_held() -> Iterator[dict[str, WithheldReason]]:
 
 def note_unlisted() -> None:
     """Note that a read's scope cut namespaces the audience does not read without
-    naming them (an org-wide read's inclusion term)."""
+    naming them (an org-wide read's inclusion term); inside `cuts_seen`, in that block's
+    `Cuts` too, but for a `noted_apart` block's cut."""
     held = _BOUND.get()
     if held is not None:
         held.unlisted = True
+        if (seen := _CUTS_SEEN.get()) is not None and not held.apart:
+            seen.unlisted = True
+
+
+@contextmanager
+def cuts_seen() -> Iterator[Cuts]:
+    """The cuts the block notes for the bound request (`note_withheld`, `note_unlisted`),
+    in this task and the tasks it starts, kept in what it yields as well as noted for the
+    request, so what the block decides from them stands: for a read whose answer other
+    calls of the same caller and reach take, each of which notes them for itself
+    (`note_cuts`), or for a label scope whose later takers note them
+    (`LabelScope.withheld`). A cut a `withheld_held` block keeps, or one noted inside a
+    `noted_apart` block, is not the request's, and not seen, though the block is opened
+    inside it. A block inside another passes what it saw to the outer one."""
+    outer = _CUTS_SEEN.get()
+    seen = Cuts()
+    token = _CUTS_SEEN.set(seen)
+    try:
+        yield seen
+    finally:
+        _CUTS_SEEN.reset(token)
+        if outer is not None:
+            outer.withheld.update(seen.withheld)
+            outer.unlisted = outer.unlisted or seen.unlisted
+
+
+def note_cuts(cuts: Cuts) -> None:
+    """Note `cuts`, which a `cuts_seen` block saw, for the bound request, as its own reads
+    would have noted them."""
+    for namespace, reason in cuts.withheld.items():
+        note_withheld(namespace, reason)
+    if cuts.unlisted:
+        note_unlisted()
 
 
 @dataclass(frozen=True)
@@ -891,6 +991,7 @@ __all__ = [
     "SELF",
     "Audience",
     "AudienceWithheld",
+    "Cuts",
     "Reach",
     "audience_allows",
     "audience_cut",
@@ -902,15 +1003,20 @@ __all__ = [
     "counting_uncounted",
     "coverage_delegation",
     "current",
+    "cuts_seen",
     "for_token",
     "header_names_audience",
+    "in_noted_apart",
     "login_handle",
+    "login_handles_apart",
     "narrowed",
+    "note_cuts",
     "note_label_withheld",
     "note_served",
     "note_uncounted",
     "note_unlisted",
     "note_withheld",
+    "noted_apart",
     "parse_audience",
     "person_of",
     "rebound",

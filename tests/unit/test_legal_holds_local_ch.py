@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -20,6 +21,7 @@ from server.core import ch_params, label_scope
 from server.core.label_scope import LabelScope
 from server.knowledge.domain import legal_holds as d
 from server.knowledge.domain.legal_holds import Target, target_key
+from server.knowledge.store import documents
 from server.knowledge.store import legal_holds as store
 from tests.unit import clickhouse_local
 
@@ -2234,3 +2236,274 @@ def test_a_shadows_waiting_document_counts_only_where_the_caller_is_served_its_h
     assert finishing(whole) == [(ERASURE, "", 2, int(x["x"]))]
     assert [n for _, _, n, _ in finishing(None)] == [3]
     assert [n for _, _, n, _ in finishing(none)] == [1]
+
+
+# A document of source b a labelled write moved into the shadow under set 9: its tombstone
+# left under team, with no label, at the version of the shadow's live row.
+_MOVED = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, label_set_id, version, superseded_at, ingested_at)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://moved', 'Moved', ['source:b'], 0, 1, NULL, '2026-12-01 10:00:00'),
+  ('acme', 'team', 'docs://moved', 'Moved', ['source:b'], 0, 2, '2026-12-02 10:00:00',
+   '2026-12-02 10:00:00'),
+  ('acme', '{SHADOW}', 'docs://moved', 'Moved', ['source:b'], 9, 2, NULL, '2026-12-02 10:00:00')
+"""
+# A shared document of source b, deleted; and another person's kept version of it, of set
+# 11, live in the shadow at a newer version.
+_SHARED = """
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, label_set_id, version, superseded_at, ingested_at)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://shared', 'Shared', ['source:b'], 0, 1, NULL, '2026-12-01 10:00:00'),
+  ('acme', 'team', 'docs://shared', 'Shared', ['source:b'], 0, 2, '2026-12-02 10:00:00',
+   '2026-12-02 10:00:00')
+"""
+_KEPT = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, label_set_id, version, superseded_at, ingested_at)
+VALUES
+  ('acme', '{SHADOW}', 'docs://shared', 'Kept', ['source:b'], 11, 3, NULL, '2026-12-03 10:00:00')
+"""
+# An admin who reads every row of team and set 7 of its shadow, but not set 9 nor the kept
+# set 11; and one who reads set 9 too.
+_OTHER_SET = LabelScope(
+    targets=("team",),
+    shadows={SHADOW: (7,)},
+    loaded={SHADOW: frozenset({7, 9, 11})},
+    kept={SHADOW: frozenset({11})},
+)
+_MOVED_SET = dataclasses.replace(_OTHER_SET, shadows={SHADOW: (7, 9)})
+
+
+async def _heads_served(
+    ch: clickhouse_local.KeptCH, scope: LabelScope, *, deleted_heads: bool = True
+) -> dict[str, Any]:
+    """H-9's page of documents (source b) and the held documents per source, under `scope`
+    with the shadow's judgement of a deleted head (`deleted_heads`)."""
+    page = await store.documents_page(
+        ORG,
+        "team",
+        9,
+        after="",
+        limit=10,
+        scope=scope,
+        deleted_heads=deleted_heads,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    by_source = await store.on_hold_by_source(
+        ORG,
+        "team",
+        scope=scope,
+        deleted_heads=deleted_heads,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    return {"page": [r["source_uri"] for r in page], "by_source": by_source}
+
+
+@pytest.fixture
+def labelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org that may hold a labelled row."""
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+
+
+def test_a_moved_documents_tombstone_is_listed_and_counted_only_for_a_reader_of_its_set(
+    ch: clickhouse_local.KeptCH, labelled: None
+) -> None:
+    """Fails when a hold's page of documents or its held documents per source, read for an
+    admin who reads every row of the namespace but not the label set a labelled write moved
+    a document into the derived shadow under, answer otherwise than with nothing at that
+    address, before or after the versions fold: the tombstone the move left carries no
+    label and no removal entry, and judged by them alone it is listed with its title and
+    counted. Or when an admin who reads that set is not served it, or when a deleted shared
+    document is left out because another person kept a version the admin does not read."""
+    asyncio.run(ch.execute(_SHARED))
+    before = asyncio.run(_heads_served(ch, _OTHER_SET))
+    assert before == {
+        "page": ["docs://ab", "docs://shared"],
+        "by_source": {"source:a": 4, "source:b": 2},
+    }
+    asyncio.run(ch.execute(_MOVED))
+    asyncio.run(ch.execute(_KEPT))
+    assert asyncio.run(_heads_served(ch, _OTHER_SET)) == before
+    assert asyncio.run(_heads_served(ch, _MOVED_SET)) == {
+        "page": ["docs://ab", "docs://moved", "docs://shared"],
+        "by_source": {"source:a": 4, "source:b": 3},
+    }
+    # Judged by its removal entries alone, the tombstone is served.
+    plain = asyncio.run(_heads_served(ch, _OTHER_SET, deleted_heads=False))
+    assert "docs://moved" in plain["page"]
+    asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
+    assert asyncio.run(_heads_served(ch, _OTHER_SET)) == before
+
+
+def test_a_moved_documents_tombstone_stays_out_while_the_moved_row_waits_on_its_publication(
+    ch: clickhouse_local.KeptCH, labelled: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the row a labelled write moved into the derived shadow
+    can wait on its publication to ClickHouse after the tombstone it left under the
+    namespace landed there. Fails when a hold's page of documents or its held documents
+    per source, read for an admin who does not read set 9, list or count that tombstone
+    by ClickHouse's rows alone, which hold no shadow row at the address yet: the hold
+    answers as once the moved row lands. An admin who reads set 9 is served the tombstone
+    while the row waits, as ClickHouse holds it."""
+    from datetime import datetime
+
+    asyncio.run(ch.execute(_SHARED))
+    before = asyncio.run(_heads_served(ch, _OTHER_SET))
+    tombstone, moved = _MOVED.rsplit("),", 1)
+    assert SHADOW in moved
+    asyncio.run(ch.execute(f"{tombstone})"))
+    owed = {
+        "version": 2,
+        "superseded_at": None,
+        "label_set_id": 9,
+        "reach_removed": [],
+        "input_namespaces": [],
+    }
+    left = {**owed, "superseded_at": datetime(2026, 12, 2, 10), "label_set_id": 0}
+
+    async def heads_owed_among(
+        org: str, namespaces: list[str], *, limit: int
+    ) -> list[tuple[str, str, int, bool]]:
+        return [(SHADOW, "docs://moved", 2, False)] if SHADOW in namespaces else []
+
+    async def newest_rows(
+        org: str, namespace: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        row = left if namespace == "team" else owed
+        return {u: {**row, "source_uri": u} for u in uris if u == "docs://moved"}
+
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(documents, "heads_owed_among", heads_owed_among)
+    monkeypatch.setattr(documents, "_newest_rows", newest_rows)
+    assert asyncio.run(_heads_served(ch, _OTHER_SET)) == before
+    assert "docs://moved" in asyncio.run(_heads_served(ch, _MOVED_SET))["page"]
+
+
+@pytest.mark.parametrize("cause", ["unavailable", "busy", "past the cap"])
+def test_a_hold_whose_moved_addresses_cannot_be_judged_refuses_its_page_and_leaves_counts_out(
+    ch: clickhouse_local.KeptCH, labelled: None, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """Under the Postgres authority, for an admin who does not read set 9, while the
+    shadow's owed heads cannot be read, or number more than `MAX_SHADOW_OWED`. Fails when
+    the hold's page of documents answers from ClickHouse's rows alone, which would list the
+    tombstone of a move whose row waits, rather than 503 (the Postgres error's class, or
+    `BACKEND_UNAVAILABLE` with reason `shadow_owed_too_many`); or when its held documents
+    per source are answered rather than left out (None) and noted in `degraded`
+    (`hold_counts_unread`)."""
+    from server.core import pg
+    from server.core.errors import BackendUnavailableError, LoomServerError
+    from server.knowledge.app import legal_holds as app
+    from server.observability import degradations
+
+    asyncio.run(ch.execute(_SHARED))
+    tombstone, _ = _MOVED.rsplit("),", 1)
+    asyncio.run(ch.execute(f"{tombstone})"))
+    errors: dict[str, type[Exception]] = {
+        "unavailable": pg.PostgresUnavailableError,
+        "busy": pg.PgPoolBusyError,
+    }
+
+    async def heads_owed_among(
+        org: str, namespaces: list[str], *, limit: int
+    ) -> list[tuple[str, str, int, bool]]:
+        if cause in errors:
+            raise errors[cause]("Postgres did not answer")
+        return [(SHADOW, f"docs://owed/{n:05d}", 2, False) for n in range(limit)]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(documents, "heads_owed_among", heads_owed_among)
+    with pytest.raises(errors.get(cause, BackendUnavailableError)) as refused:
+        asyncio.run(_heads_served(ch, _OTHER_SET))
+    assert isinstance(refused.value, LoomServerError) and refused.value.status_code == 503
+    if cause == "past the cap":
+        assert refused.value.extra["reason"] == "shadow_owed_too_many"
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+
+    async def counts() -> tuple[dict[str, int] | None, list[str]]:
+        with degradations.scoped():
+            held = d.HeldSet(sources={"b": (9,)}, docs={})
+            found = await app.documents_on_hold(ORG, "team", held, _OTHER_SET)
+            return found, degradations.current()
+
+    found, degraded = asyncio.run(counts())
+    assert found is None
+    assert any("hold_counts_unread" in note for note in degraded)
+
+
+def test_an_org_that_holds_no_labelled_row_sends_the_statement_judged_by_removals_alone(
+    ch: clickhouse_local.KeptCH,
+) -> None:
+    """Fails when, in an org whose label state says no row carries a label, the shadow's
+    judgement of a deleted head is added to a hold's reads: no shadow row can outrank a
+    tombstone there, and the statement is decided by the org's label state alone."""
+    asyncio.run(ch.execute(_MOVED))
+    params: dict[str, Any] = {"org": ORG}
+    assert asyncio.run(documents.deleted_heads_and(ORG, "team", _OTHER_SET, params)) == ""
+    assert params == {"org": ORG}
+    assert asyncio.run(_heads_served(ch, _OTHER_SET)) == asyncio.run(
+        _heads_served(ch, _OTHER_SET, deleted_heads=False)
+    )
+
+
+# A document of source b at one address under both names, each row (name, version, deleted,
+# label set), and whether an admin who reads neither set 9 nor 11 is served the address in
+# a hold's page: the newest row under each name decides, a live one first, else the newer,
+# the shadow's at one version.
+_BOTH_NAMES = {
+    "moved, then deleted under the set": (
+        [("team", 1, False, 0), ("team", 2, True, 0), (SHADOW, 2, False, 9), (SHADOW, 3, True, 9)],
+        False,
+    ),
+    "deleted under the set, then written and deleted plainly": (
+        [(SHADOW, 1, False, 9), (SHADOW, 2, True, 9), ("team", 3, False, 0), ("team", 4, True, 0)],
+        True,
+    ),
+    "deleted under both names at one version": (
+        [("team", 1, False, 0), ("team", 2, True, 0), (SHADOW, 2, True, 9)],
+        False,
+    ),
+    "deleted beside a readable shadow row": (
+        [("team", 1, False, 0), ("team", 2, True, 0), (SHADOW, 3, True, 7)],
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_BOTH_NAMES))
+def test_a_deleted_head_is_judged_by_the_newest_row_under_either_name(
+    ch: clickhouse_local.KeptCH, labelled: None, case: str
+) -> None:
+    """Fails when a hold's page or its per-source counts judge a deleted head of the
+    namespace otherwise than `label_hidden` with `deleted_heads` judges its address, on
+    unmerged versions and after they fold: a deleted shadow row at the tombstone's version
+    or newer, of a set the admin does not read, hides it; an older one does not; and a
+    shadow row the admin reads serves it."""
+    rows, served = _BOTH_NAMES[case]
+    values = ", ".join(
+        f"('acme', '{ns}', 'docs://later', 'Later', ['source:b'], {label}, {version}, "
+        f"{'toDateTime(' + repr(f'2026-12-0{version} 10:00:00') + ')' if gone else 'NULL'}, "
+        f"'2026-12-0{version} 10:00:00')"
+        for ns, version, gone, label in rows
+    )
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, title, tags, label_set_id,"
+            f" version, superseded_at, ingested_at) SETTINGS optimize_on_insert = 0 VALUES {values}"
+        )
+    )
+    for _ in range(2):
+        got = asyncio.run(_heads_served(ch, _OTHER_SET))
+        assert ("docs://later" in got["page"], got["by_source"]["source:b"]) == (
+            served,
+            1 + served,
+        )
+        assert "docs://later" in asyncio.run(_heads_served(ch, _MOVED_SET))["page"]
+        asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from typing import Any
+from typing import Any, Final
 
 from server.core import label_scope, request_work
 from server.core.ch import get_client
@@ -21,8 +21,14 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.memory.app import graph_entities, served_reads
 from server.memory.domain.graph_quality import is_lexical_junk_entity
+from server.observability.budget_shape import note_costlier_budget_shape
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.observability.store.event_reads import MASKED_EVENTS
+
+# The budget shape of a call whose served figure is matched to the rows the caller may read
+# (`served_reads.matches_rows`), which reads `loom.memory` and the window's ledger twice
+# beside the other reads (`OP_SHAPE_BUDGETS_P99_MS`).
+MATCHED_SERVED_SHAPE: Final = "matched_served"
 
 
 @functools.cache
@@ -58,6 +64,10 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
     params = {"org": input.org, "ns": input.namespace}
     label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
     await request_work.withhold_store_parts_under(input.org, label)
+    # Noted in the request's own context, where the transport reads it, before the reads
+    # run side by side; the label scope it loads is the one the reads take.
+    if await served_reads.matches_rows(input.org, input.namespace):
+        note_costlier_budget_shape("namespace.summary", MATCHED_SERVED_SHAPE)
 
     async def _types() -> list[dict[str, Any]]:
         counted: dict[str, Any] = {"org": input.org}

@@ -32,7 +32,12 @@ from server.assistant.domain import outcomes
 from server.auth import authz, bot_flags, consent, reach
 from server.auth import routes as auth_routes
 from server.auth.jwt import mint_token, verify_token
+from server.insights.api.models_analysis import InsightsQueryInput
+from server.insights.app import doc_sets
+from server.insights.domain import report
+from server.knowledge.app import doc_set_resolve
 from server.llm import agent as models
+from server.observability.event_args import text_digest
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -362,30 +367,89 @@ BY_MONTH = (
     "ARRAY JOIN tags AS tag WHERE tag IN ('billing', 'login') GROUP BY tag, month "
     "ORDER BY month, tag"
 )
-BY_QUARTER = (
-    "SELECT 'timeout' AS symptom, toStartOfQuarter(dated_at) AS quarter, count() AS n "
-    "FROM docs_timeout GROUP BY quarter UNION ALL SELECT 'crash', toStartOfQuarter(dated_at), "
-    "count() FROM docs_crash GROUP BY 2 UNION ALL SELECT 'slow', toStartOfQuarter(dated_at), "
-    "count() FROM docs_slow GROUP BY 2 ORDER BY quarter, symptom"
+# Each ticket counts under the first symptom set that holds it. Each symptom set takes the
+# tickets set's filters, so its cap is spent on tickets alone; the recording cuts only the
+# tickets set, so every count is at least the one shown.
+BY_SYMPTOM = (
+    "SELECT multiIf(source_uri IN docs_timeout, 'timeout', source_uri IN docs_crash, 'crash', "
+    "source_uri IN docs_slow, 'slow', 'other') AS symptom, toStartOfMonth(dated_at) AS month, "
+    "count() AS n FROM docs_tickets GROUP BY symptom, month ORDER BY month, symptom"
 )
-SYMPTOMS = {name: {"query": name} for name in ("crash", "slow", "timeout")}
+SYMPTOMS = {
+    "tickets": {"tags": ["ticket"]},
+    **{name: {"query": name, "tags": ["ticket"]} for name in ("crash", "slow", "timeout")},
+}
 FILTERED = "SELECT count() AS n FROM docs_billing"
-RECORDED_QUERIES = {
-    BY_MONTH: "insights_query_by_month",
-    BY_QUARTER: "insights_query_doc_sets",
-    FILTERED: "insights_query_filter_only",
+BILLING = {"billing": {"tags": ["billing"]}}
+# Each statement the journey sends to insights.query: the document sets sent with it, and
+# the answer recorded for it.
+RECORDED_QUERIES: dict[str, tuple[dict[str, Any] | None, str]] = {
+    BY_MONTH: (None, "insights_query_by_month"),
+    BY_SYMPTOM: (SYMPTOMS, "insights_query_doc_sets"),
+    FILTERED: (BILLING, "insights_query_filter_only"),
 }
 
 
 def _query_answer(args: dict[str, Any]) -> dict[str, Any]:
-    return _recorded("insights.query", RECORDED_QUERIES[args["sql"]])
+    sets, name = RECORDED_QUERIES[args["sql"]]
+    assert args.get("doc_sets") == sets
+    return _recorded("insights.query", name)
+
+
+def _sets_coverage(reports: list[dict[str, Any]], hits: int) -> dict[str, Any]:
+    """The coverage insights.query answers for sets that resolved as `reports` say, in a
+    namespace with no source, holding `hits` distinct documents between them, a count the
+    per-set reports do not carry."""
+    sets = {
+        r["name"]: doc_set_resolve.Collected(
+            rows=dict.fromkeys((f"{r['name']}/{i}" for i in range(r["documents"])), b""),
+            more=r["cut"] == {"reason": "cap"},
+            cut_off=r["cut"] == {"reason": "deadline"},
+        )
+        for r in reports
+    }
+    resolved = doc_set_resolve.Resolved(sets=sets, sources=[], withheld={}, mirror_unread=False)
+    coverage = resolved.coverage().model_dump(mode="json")
+    (leg,) = coverage["legs"]
+    leg["hits"] = hits
+    return coverage
+
+
+@pytest.mark.parametrize("sql", list(RECORDED_QUERIES), ids=lambda sql: RECORDED_QUERIES[sql][1])
+def test_every_statement_the_journey_sends_is_one_insights_query_reads(sql: str) -> None:
+    """The journey answers insights.query from recordings, so a statement the op refuses
+    would pass there unseen. Each one passes the checks the op makes before it reads
+    anything: it parses as a report, names exactly the document sets sent with it, and
+    each set's own fields pass. Its recording reports the statement, the digest, the
+    columns and the coverage the op answers for it."""
+    sets, name = RECORDED_QUERIES[sql]
+    plan = report.parse(sql)
+    specs = doc_sets.checked(
+        InsightsQueryInput(org=ORG, namespace=NS, sql=sql, doc_sets=sets), plan
+    )
+    asyncio.run(doc_set_resolve.check(ORG, NS, specs))
+    recorded = _recorded("insights.query", name)
+    statement = doc_sets.statement_of(sql, specs)
+    assert recorded["statement"] == (statement if specs else "")
+    assert recorded["sql_digest"] == text_digest(statement)
+    assert [c["name"] for c in recorded["columns"]] == [f.label() for f in plan.fields]
+    reports = recorded["doc_sets"]
+    if not reports:
+        assert recorded["coverage"] is None
+        return
+    # A member of one set may be another's, so the sets hold between the largest set's
+    # documents and the sum of them all.
+    (leg,) = recorded["coverage"]["legs"]
+    counts = [r["documents"] for r in reports]
+    assert max(counts) <= leg["hits"] <= sum(counts)
+    assert recorded["coverage"] == _sets_coverage(reports, leg["hits"])
 
 
 def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An analyst reads the catalog, counts documents by tag and month and, over named
-    document sets, by symptom and quarter, then asks for a chart of each: every chart plots
+    document sets, by symptom and month, then asks for a chart of each: every chart plots
     its result's rows as they came, and the one over a cut set says its counts are lower
     bounds."""
     stream: list[bytes] = []
@@ -406,45 +470,42 @@ def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
         try:
             catalog = await agent.call("insights.catalog", {})
             by_month = await agent.call("insights.query", {"sql": BY_MONTH})
-            by_quarter = await agent.call(
-                "insights.query", {"sql": BY_QUARTER, "doc_sets": SYMPTOMS}
+            by_symptom = await agent.call(
+                "insights.query", {"sql": BY_SYMPTOM, "doc_sets": SYMPTOMS}
             )
-            billing = {"billing": {"tags": ["billing"]}}
-            filtered = await agent.call("insights.query", {"sql": FILTERED, "doc_sets": billing})
-            return catalog, by_month, by_quarter, filtered
+            filtered = await agent.call("insights.query", {"sql": FILTERED, "doc_sets": BILLING})
+            return catalog, by_month, by_symptom, filtered
         finally:
             await agent.close()
 
-    catalog, by_month, by_quarter, filtered = asyncio.run(explore())
+    catalog, by_month, by_symptom, filtered = asyncio.run(explore())
     # The columns the statements name are the catalog's.
     (table,) = catalog["tables"]
     assert table["name"] == "documents"
     assert {"tags", "dated_at"} <= {c["name"] for c in table["columns"]}
     kept_rows, kept_digest = by_month["rows"], by_month["sql_digest"]
-    cut = [s["name"] for s in by_quarter["doc_sets"] if s["truncated"]]
-    assert cut == ["timeout"] and by_quarter["coverage"]["complete"] is False
+    cut = [s["name"] for s in by_symptom["doc_sets"] if s["truncated"]]
+    assert cut == ["tickets"] and by_symptom["coverage"]["complete"] is False
     (set_read,) = filtered["doc_sets"]
     assert filtered["rows"] == [[set_read["documents"]]]
 
     # The answer queries again and declares a bar chart over each result.
     monkeypatch.setattr(settings, "ch_analysis_enabled", True)
-    text = (
-        f"Counts by month and by quarter.\n\n```sql\n{BY_MONTH}\n```\n\n```sql\n{BY_QUARTER}\n```"
-    )
+    text = f"Counts by tag and by symptom.\n\n```sql\n{BY_MONTH}\n```\n\n```sql\n{BY_SYMPTOM}\n```"
     month_chart = {"receipt": kept_digest, "mark": "bar", "x": "month", "y": "n"}
-    quarter_chart = {"receipt": by_quarter["sql_digest"], "mark": "bar", "x": "quarter", "y": "n"}
+    symptom_chart = {"receipt": by_symptom["sql_digest"], "mark": "bar", "x": "month", "y": "n"}
     played = ScriptedModel(
         [
             Turn(
                 calls=[
                     (QUERY, {"sql": BY_MONTH}),
-                    (QUERY, {"sql": BY_QUARTER, "doc_sets": SYMPTOMS}),
+                    (QUERY, {"sql": BY_SYMPTOM, "doc_sets": SYMPTOMS}),
                 ]
             ),
             Turn(
                 calls=[
                     (CHART_TOOL, {**month_chart, "color": "tag", "title": "Documents by tag"}),
-                    (CHART_TOOL, {**quarter_chart, "color": "symptom", "title": "Symptoms"}),
+                    (CHART_TOOL, {**symptom_chart, "color": "symptom", "title": "Symptoms"}),
                 ]
             ),
             text,
@@ -456,7 +517,7 @@ def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
 
     _, events = run_answer(
         monkeypatch,
-        "How many documents per tag each month, and per symptom each quarter?",
+        "How many documents per tag, and per symptom, each month?",
         agent_model=played,
         tools_answer=tools_answer,
     )
@@ -471,12 +532,12 @@ def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
 
     answer = asyncio.run(ask())
     assert answer.charts_dropped == ()
-    month, quarter = answer.charts
+    month, symptoms = answer.charts
     # The by-month chart plots the rows the analyst read, one point per row, in order.
     assert (month.receipt, month.points, month.lower_bound) == (kept_digest, len(kept_rows), False)
     assert month.title == "Documents by tag"
     plotted = [[v["color"], v["x"], v["y"]] for v in month.spec["data"]["values"]]
     assert plotted == kept_rows
     # The chart over the cut set says its counts are at least those shown.
-    assert quarter.receipt == by_quarter["sql_digest"] and quarter.lower_bound is True
-    assert quarter.title == "Symptoms (lower bound)" == quarter.spec["title"]
+    assert symptoms.receipt == by_symptom["sql_digest"] and symptoms.lower_bound is True
+    assert symptoms.title == "Symptoms (lower bound)" == symptoms.spec["title"]

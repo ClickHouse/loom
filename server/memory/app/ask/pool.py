@@ -138,7 +138,7 @@ class _AskRun:
     retrieved_at: Any = None
     retrieval: Any = None
     # The label scopes the precedent's key was hashed from, by namespace (None: no key);
-    # the store checks the window against them.
+    # the store checks the window and the ranked rows it leaves out against them.
     precedent_scopes: Mapping[str, LabelScope] | None = None
     # Rows dropped as superseded, sentences masked as stale, and the superseded rows
     # (the final pass builds its masks from them too).
@@ -766,18 +766,18 @@ async def _complete_facets(run: _AskRun) -> None:
 
 
 def _measured_rows(rows: list[Any]) -> list[Any]:
-    """The rows the similarity cut and the tier router measure: a hit of a plane whose
-    `similarity` is the cosine a search of the ask scored it with, that is no governed
+    """The rows the similarity cut and the tier router measure: a hit whose `similarity`
+    is the cosine a search scored it with (`verdict._has_cosine`), that is no governed
     definition (served for its term, whatever it scores) and that no leg of the ask read
     by an identifier, a key, its words or the date of its session (`_unmeasured`). The
     cut holds these against the best of them and the router reads the first as its top
     hit; every other row carries the place its leg gave it."""
-    from server.memory.app.search.verdict import _FLAG_COSINE_PLANES
+    from server.memory.app.search.verdict import _has_cosine
 
     return [
         m
         for m in rows
-        if str(getattr(m, "source", "") or "fact") in _FLAG_COSINE_PLANES
+        if _has_cosine(m)
         and not getattr(m, "governed", None)
         and not getattr(m, "_unmeasured", False)
     ]
@@ -1006,9 +1006,10 @@ async def _served_pool(ranked: list[Any], search_input: Any) -> list[Any]:
     search's page was checked, and a delivery ClickHouse has not published would put a
     row's old text in the prompt. The searches' own hits are checked again: the ask's
     model calls ran since. The pool as it is on ClickHouse."""
-    from server.memory.app.search.pg_validation import stale_flags
+    from server.memory.app.search.pg_validation import Verdict, stale_flags
 
-    stale = await stale_flags(search_input.org, search_input.namespace, ranked)
-    if any(stale):
-        logger.info("memory.ask: %d row(s) the authority no longer serves dropped", sum(stale))
-    return [h for h, s in zip(ranked, stale, strict=True) if not s]
+    verdicts = await stale_flags(search_input.org, search_input.namespace, ranked)
+    # A row of a key whose head the caller's scope leaves out is dropped uncounted.
+    if stale := sum(v == Verdict.STALE for v in verdicts):
+        logger.info("memory.ask: %d row(s) the authority no longer serves dropped", stale)
+    return [h for h, v in zip(ranked, verdicts, strict=True) if not v]

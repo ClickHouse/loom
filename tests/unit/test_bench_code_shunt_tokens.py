@@ -13,6 +13,13 @@ import pytest
 from bench import code_shunt_tokens as S
 
 
+@pytest.fixture(autouse=True)
+def _rates_per_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The o200k encoding is a file tiktoken fetches at first use, and a unit test reaches
+    no network, so these count by the per-kind rates."""
+    monkeypatch.setattr(S, "_encoding", lambda: None)
+
+
 def _handler(request: httpx.Request) -> httpx.Response:
     op = request.url.path.rsplit("/", 1)[-1]
     body = json.loads(request.content or b"{}")

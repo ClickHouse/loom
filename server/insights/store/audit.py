@@ -16,7 +16,7 @@ recounts them through `window_stats_many`; its progress and requeue rows are aud
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, NamedTuple
 
@@ -134,10 +134,26 @@ _DOCUMENT_MATCH = (
 # delete a released hold lets run, which name their addresses in a list (`address_hmacs`,
 # an earlier build's `address_sha256s`) where a person's delete and a sync's retirement of
 # one document name one `source_uri`. Such a row may name a copy the reader is not
-# served; a row this build writes where the org may hold a labelled row names none.
+# served.
 _LISTED_DELETES_CUT = (
     " AND NOT (event_type = 'knowledge.delete'"
     " AND (JSONHas(subject, 'address_hmacs') OR JSONHas(subject, 'address_sha256s')))"
+)
+# Those of them a document check leaves out for a reader with a caller served the counts
+# over the namespace's documents, as `served_counts.listed_served` judges them: a row that
+# names the lapsed removal entries of its namespace when it was written (`label_hmacs`)
+# where the reader does not hold every one (`listed_held`), and a null list or one not of
+# strings, which names no entry to hold. An earlier build's row, which holds no such key,
+# is matched. `JSONExtract` reads a number as its digits, so each raw element must be a
+# JSON string.
+_UNHELD_DELETES_CUT = (
+    " AND NOT (event_type = 'knowledge.delete'"
+    " AND (JSONHas(subject, 'address_hmacs') OR JSONHas(subject, 'address_sha256s'))"
+    " AND JSONHas(subject, 'label_hmacs')"
+    " AND NOT (JSONType(subject, 'label_hmacs') = 'Array'"
+    " AND arrayAll(h -> startsWith(h, '\"'), JSONExtractArrayRaw(subject, 'label_hmacs'))"
+    " AND hasAll({listed_held:Array(String)},"
+    " JSONExtract(subject, 'label_hmacs', 'Array(String)'))))"
 )
 
 
@@ -259,6 +275,7 @@ async def list_page(
     write: tuple[datetime, str] | None = None,
     document: DocumentMatch | None = None,
     listed_deletes: bool = True,
+    listed_held: Collection[str] | None = None,
     purged: DocumentMatch | None = None,
     term: tuple[str, str | None] | None = None,
     reasons: Sequence[str] = (),
@@ -277,12 +294,14 @@ async def list_page(
     `address_hmacs` or `released_hmacs`, a sha256 in `address_sha256`, `address_sha256s`
     or `released_sha256s`, an address in `source_uri` or `source_uris`; without
     `listed_deletes`, none of the `knowledge.delete` rows that name their addresses in a
-    list (`_LISTED_DELETES_CUT`), in the same statement. `purged` keeps
-    only the rows whose `address_hmac` or `address_sha256` is one of its hashes, a
-    `knowledge.document.purged` row's two fields (`_purge_match`). `term` = (kind,
-    name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of that exact
-    name when given, that are no dry run. `reasons` keeps only the rows whose subject's
-    `reason` is one of them."""
+    list (`_LISTED_DELETES_CUT`), and with it and `listed_held`, the keyed hashes of the
+    lapsed removal entries the reader holds, none of those whose `label_hmacs` names an
+    entry it does not hold or is null (`_UNHELD_DELETES_CUT`), in the same statement.
+    `purged` keeps only the rows whose `address_hmac` or `address_sha256` is one of its
+    hashes, a `knowledge.document.purged` row's two fields (`_purge_match`). `term` =
+    (kind, name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of
+    that exact name when given, that are no dry run. `reasons` keeps only the rows whose
+    subject's `reason` is one of them."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
@@ -324,6 +343,9 @@ async def list_page(
         )
         if not listed_deletes:
             where += _LISTED_DELETES_CUT
+        elif listed_held is not None:
+            where += _UNHELD_DELETES_CUT
+            params["listed_held"] = sorted(listed_held)
     if purged is not None:
         match, bound = _purge_match(purged)
         where += match

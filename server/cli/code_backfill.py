@@ -105,6 +105,26 @@ async def _refused_credential(embedder: Any, org: str, ns: str) -> str:
     return ""
 
 
+async def _embed_refusal(args: argparse.Namespace, embedder: Any, org: str, ns: str) -> str:
+    """Why a run with `--embed` does not start with `embedder`, or "": the fake embedder
+    without `--allow-fake-embedder`, or one that would store every chunk as a stub."""
+    from server.embedding.embedder import cl100k_refusal, provider_for
+
+    if refused := _fake_embedder_refusal(args, embedder):
+        return refused
+    # The credential check answers '' for a count that fails, so every chunk would be
+    # stored as a stub.
+    if (unloaded := cl100k_refusal(provider_for(embedder.model_name))) is not None:
+        return str(unloaded)
+    if refused := await _refused_credential(embedder, org, ns):
+        return (
+            f"the embedding provider refused the credentials for {embedder.model_name!r} "
+            f"({refused}): every chunk would be stored as a stub. Fix the key, or run "
+            "without --embed and fill the stubs with --phase embed after."
+        )
+    return ""
+
+
 def index_counters() -> dict[str, int]:
     return {"files": 0, "chunks": 0, "symbols": 0, "edges": 0, "errors": 0}
 
@@ -518,18 +538,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     # Before the lease: a run refused for its embedder does not wait for a refresh first.
     embedder = get_embedder() if args.embed else None
-    if embedder is not None:
-        if refused := _fake_embedder_refusal(args, embedder):
-            print(refused, file=sys.stderr)
-            return 2
-        if refused := await _refused_credential(embedder, org, ns):
-            print(
-                f"the embedding provider refused the credentials for {embedder.model_name!r} "
-                f"({refused}): every chunk would be stored as a stub. Fix the key, or run "
-                "without --embed and fill the stubs with --phase embed after.",
-                file=sys.stderr,
-            )
-            return 2
+    if embedder is not None and (refused := await _embed_refusal(args, embedder, org, ns)):
+        print(refused, file=sys.stderr)
+        return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
     if not await _held_refresh_lease(stack, org, ns, "loom code backfill"):
         return 1
@@ -600,7 +611,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
     if getattr(args, "contract_facets", False) and not held:
-        await _retire_orphan_contracts(run, counters)
+        await _retire_orphan_facets(run, counters)
     if owed and not held:
         if recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
@@ -793,46 +804,37 @@ def lane_languages(text: str) -> tuple[str, ...]:
     return langs
 
 
-async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
-    """The orphan sweep of `--contract-facets`: tombstone the live contract facts of the
-    paths the index no longer holds, 100 paths at a time, each path counted in
-    `contracts_retired`. Those are the rows of files deleted or renamed while a build
-    that did not retire them served, which the re-read of the tip cannot see. A path's
-    rows younger than two ingest passes are kept (`orphan_contract_paths`): under ClickHouse
-    alone an ingest pass may run beside the sweep, and a file being ingested writes them
-    before its file row. A failed read or write is named on stderr and counted in `errors`,
-    and the run still closes its index phase; the next run retires what is left."""
-    from server.code.store.index import CodeRepo
-    from server.settings import settings
+# not a setting: the orphan paths a read of the sweep takes from each table; the sweep reads
+# again until one comes back short
+_ORPHANS_PER_READ = 1_000
 
-    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
-    try:
-        orphans = await run.repo.orphan_contract_paths(run.org, run.ns, grace_s)
-    except Exception as e:  # noqa: BLE001 — the index phase must still close
-        counters["errors"] += 1
-        print(f"  ! read the orphan contract paths: {type(e).__name__}: {e}", file=sys.stderr)
-        return
+
+async def _retire_orphan_facets(run: _Run, counters: dict[str, int]) -> None:
+    """The orphan sweep of `--contract-facets`: tombstone the live test facets and contract
+    facts of the paths the index no longer holds (`orphans.retire_orphan_rows`, as the
+    retirement scan does), each path counted in `orphans_retired`. A failed read or write is
+    named on stderr and counted in `errors`, and the run still closes its index phase; the
+    next run, or the worker's next retirement scan, retires what is left."""
+    from server.code.app.index import orphans
+
     retired = 0
-    for start in range(0, len(orphans), 100):
-        batch = orphans[start : start + 100]
+    while True:
         try:
-            live = await run.repo.live_contracts_for_paths(run.org, run.ns, batch)
-            rows = [
-                CodeRepo.tombstone_of("code_contract_facets", r) for rs in live.values() for r in rs
-            ]
-            if rows:
-                await run.repo.insert_rows("code_contract_facets", rows)
+            n, done = await orphans.retire_orphan_rows(
+                run.repo, run.org, run.ns, orphans.FACET_TABLES, limit=_ORPHANS_PER_READ
+            )
         except Exception as e:  # noqa: BLE001 — the index phase must still close
             counters["errors"] += 1
-            print(
-                f"  ! retire the contract facts of {len(batch)} paths from {batch[0]}: "
-                f"{type(e).__name__}: {e}",
-                file=sys.stderr,
-            )
-            continue
-        retired += sum(1 for rs in live.values() if rs)
-    counters["contracts_retired"] = retired
-    print(f"retired the contract facts of {retired} files the index no longer holds")
+            print(f"  ! retire the orphan facet rows: {type(e).__name__}: {e}", file=sys.stderr)
+            break
+        retired += n
+        # A read that came back full is read again; one that retired nothing is not.
+        if done or not n:
+            break
+    counters["orphans_retired"] = retired
+    print(
+        f"retired the test facets and contract facts of {retired} file(s) the index no longer holds"
+    )
 
 
 def _repair_refusal(args: argparse.Namespace) -> str:

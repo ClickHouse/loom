@@ -19,6 +19,7 @@ from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
     any_one_of,
+    array_unfolded,
     chunks,
     encodes,
     fits,
@@ -28,6 +29,7 @@ from server.core.ch_params import (
     one_of,
     one_of_by_statement,
     one_of_unfolded,
+    spelled_in,
     text,
     text_tuple,
     url_width,
@@ -102,6 +104,36 @@ def test_fits_measures_the_whole_parameter_as_rendered() -> None:
     assert len(quotes[0]) < FIELD_BYTES < _bytes(quotes) and not fits(quotes)
     keys = [_cell_key(i) for i in range(1600)]
     assert not fits(keys) and fits(fitting(keys))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        0,
+        -7,
+        (1 << 64) - 1,
+        1.5,
+        -0.0,
+        1e300,
+        float("inf"),
+        float("nan"),
+        True,
+        None,
+        "it's",
+        "東京",
+        uuid.UUID(int=9),
+        [],
+        (),
+        [7],
+        (7,),
+        [1, 2.5, "a'b", None, True],
+        [[1, 2], [], [(3, "x")], ((4, 5),)],
+        [(ns, (1 << 63) + ns) for ns in range(100)],
+    ],
+)
+def test_a_values_width_is_its_rendering_by_the_driver_and_a_separator(value: object) -> None:
+    rendered = format_bind_value(value, top_level=False)
+    assert ch_params.rendered_width(value) == len(rendered.encode()) + 2
 
 
 def test_a_short_text_is_one_parameter() -> None:
@@ -282,6 +314,20 @@ def test_the_unfolded_form_tests_one_list_over_the_parameters_of_the_positive_fo
     assert params == one_of("x", _LONG, "hidden")[1]
 
 
+def test_the_unfolded_array_is_one_parameter_or_the_concatenation_of_fitting_ones() -> None:
+    """Fails when an empty list binds no parameter, so a statement that names the array
+    cannot be sent; when a list that fits is cut, or bound in another text than its one
+    parameter; or when a longer one holds a parameter past a field, drops, repeats or
+    reorders a value, or is cut differently from `one_of`."""
+    assert array_unfolded(list[str](), "p") == ("{p:Array(String)}", {"p": []})
+    assert array_unfolded([7, 8], "p", of="UInt64") == ("{p:Array(UInt64)}", {"p": [7, 8]})
+    sql, params = array_unfolded(_LONG, "hidden")
+    assert sql == "arrayConcat({hidden:Array(String)}, {hidden_1:Array(String)})"
+    assert all(fits(part) for part in params.values())
+    assert [value for part in params.values() for value in part] == _LONG
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
 @_binary
 def test_the_unfolded_form_holds_for_each_listed_value_and_an_empty_list_stays_planned() -> None:
     """On the `clickhouse` binary the unfolded form holds for a value of each parameter and
@@ -317,6 +363,51 @@ def test_the_unfolded_form_holds_for_each_listed_value_and_an_empty_list_stays_p
     ]
     assert any("Filter column" in line and re.search(r"\bn\)", line) for line in plan), plan
     assert not any("subquery" in line for line in plan), plan
+
+
+def test_spelled_in_tests_one_subquery_over_the_parameters_one_of_cuts() -> None:
+    """Fails when `spelled_in` binds a list in another text than one `IN` subquery folding
+    every parameter with `lowerUTF8`, or cuts a longer list differently from `one_of`."""
+    assert spelled_in("c", [], "p") == (
+        "lowerUTF8(c) IN (SELECT lowerUTF8(arrayJoin(arrayConcat({p:Array(String)}))))",
+        {"p": []},
+    )
+    sql, params = spelled_in("c", _LONG, "hidden")
+    assert sql == (
+        "lowerUTF8(c) IN (SELECT lowerUTF8(arrayJoin(arrayConcat("
+        "{hidden:Array(String)}, {hidden_1:Array(String)}))))"
+    )
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
+@_binary
+def test_spelled_in_holds_for_a_name_of_each_parameter_in_a_lowerutf8_case_and_none_of_an_empty_list() -> (
+    None
+):
+    """On the `clickhouse` binary `spelled_in` holds for a value that is a name of any of
+    its parameters in a case `lowerUTF8` folds onto it, U+019B against a name bound with
+    U+A7DC included, and for no other value; over an empty list it holds for none. Fails
+    when a parameter past the first is left out of the subquery, when one side is compared
+    unfolded, or when an empty list binds no parameter."""
+    clickhouse_local.assert_folds_apart()
+    newer = f"{clickhouse_local.NEWER_CAPITAL}mile"
+    term, params = spelled_in("name", [*_LONG, newer], "p")
+    assert len(params) == 2
+    other_case = f"{clickhouse_local.NEWER_CAPITAL_LOWERED}MILE"
+    probes = [_LONG[0].upper(), _LONG[-1], other_case, "absent"]
+    select = (
+        "SELECT name, {term} AS listed FROM (SELECT arrayJoin({{probes:Array(String)}}) AS name)"
+    )
+    rows = clickhouse_local.run([], select.format(term=term), {**params, "probes": probes})
+    assert {r["name"]: bool(r["listed"]) for r in rows} == {
+        _LONG[0].upper(): True,
+        _LONG[-1]: True,
+        other_case: True,
+        "absent": False,
+    }
+    empty, none = spelled_in("name", [], "p")
+    rows = clickhouse_local.run([], select.format(term=empty), {**none, "probes": probes})
+    assert [bool(r["listed"]) for r in rows] == [False] * len(probes)
 
 
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:

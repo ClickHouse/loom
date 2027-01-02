@@ -24,6 +24,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog,
+    served_counts,
     slack_sources,
     source_access,
     source_items_view,
@@ -51,6 +52,7 @@ from tests.unit.test_slack_private_options import (
     _waiting,
 )
 from tests.unit.test_slack_private_options import private as private
+from tests.unit.test_source_counts_served import _install
 
 MEMBER = to_json(AccessList(emails=("member@example.com",)))
 OTHER = to_json(AccessList(emails=("other@example.com",)))
@@ -343,6 +345,66 @@ def test_an_update_that_leaves_the_channels_answers_them_as_list_shows_an_admin(
     seen["lists"] = (MEMBER,)
     [item] = asyncio.run(app.handle_knowledge_source_update(rated)).items
     assert (item["id"], bool(item["read_from"])) == (SECRET, True)
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+def test_an_update_and_a_confirmation_mark_the_channel_counts_they_withhold(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A namespace-read source's channel counts take every copy, a hidden one's included,
+    so an update answers an admin whose labels may hide a document of the namespace none
+    of them. Fails when the answer of a window change or of a confirmation, the two that
+    carry the channels, does not say so (`counts_withheld`), so a client reads its nulls
+    as counts, or marks an answer to an admin served every row."""
+    _install(monkeypatch, partial=partial)
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
+    _waiting(world, _stored(world), CONFIRMED)
+    confirmed = asyncio.run(
+        app.handle_knowledge_source_update(
+            _update(confirm_channels=[CONFIRMED], members_notified=True)
+        )
+    )
+    window = asyncio.run(
+        app.handle_knowledge_source_update(_update(backfill_days=60, members_notified=True))
+    )
+    for out in (confirmed, window):
+        secret = next(c for c in out.channels if c.id == SECRET)
+        assert (out.counts_withheld, secret.documents) == ((True, None) if partial else (False, 4))
+
+
+def test_a_card_update_of_a_shared_chat_source_makes_no_count_decision(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card update answers a chat source's channel items by their visibility alone
+    (`source_items_view.apply_items`), with no walk figure. Fails when it makes the count
+    decision, which loads the caller's label scope, holds the request's store figures back
+    and notes a scope it cannot read, for an answer that withholds nothing; when it reads
+    the source's count rows, which it shows no figure of; or when it leaves the channel
+    item out."""
+    decided: list[str] = []
+    counted: list[list[str]] = []
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        decided.append(namespace)
+        return False
+
+    async def counted_rows(org: str, namespace: str, ids: Sequence[str]) -> dict[str, Any]:
+        counted.append(list(ids))
+        return {}
+
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    monkeypatch.setattr(catalog, "counted_rows", counted_rows)
+    _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}])
+    work = request_work.RequestWork()
+
+    async def answer() -> dict[str, Any]:
+        with request_work.bind(work):
+            return await app.card_update_registration(_stored(world))
+
+    items = asyncio.run(answer())["items"]
+    assert [i["id"] for i in items if i.get("type") == "channel"] == [SECRET]
+    assert (decided, work.store_parts_withheld, counted) == ([], False, [])
 
 
 @pytest.mark.parametrize("options", [MEMBERS, NAMESPACE], ids=["members", "namespace"])

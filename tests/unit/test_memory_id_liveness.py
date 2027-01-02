@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.core.ch_params import FIELD_BYTES, format_bind_value
+from server.core.label_scope import LabelScope
 from server.core.naming import NAMESPACE_MAX_LEN, shadow_of, target_of
 from server.memory.app import id_liveness
 from server.memory.app.id_liveness import MERGE_HOPS_MAX, live_or_merged
@@ -96,9 +97,18 @@ class _Stores:
         self.head_reads: list[tuple[list[str], list[str]]] = []
 
         async def _live_heads(
-            org: str, ids: Sequence[str], namespaces: Sequence[str] | None = None, *, strong: bool
+            org: str,
+            ids: Sequence[str],
+            namespaces: Sequence[str] | None = None,
+            *,
+            strong: bool,
+            label: LabelScope | None = None,
         ) -> list[IdHead]:
             assert org == "o" and strong
+            # A scope of the namespaces read, here the plain one, as no loader is
+            # installed; `test_evidence_states_labels.py` checks that a loaded scope's
+            # requested versions are left out.
+            assert label == LabelScope(targets=tuple(namespaces or ()))
             self.head_reads.append((list(ids), list(namespaces or [])))
             return [
                 h
@@ -389,7 +399,9 @@ async def test_the_reader_raises_when_a_read_fails(
 ) -> None:
     """A read that fails answers no pair: not the live one read before it either."""
 
-    async def _heads(org: str, ids: Any, namespaces: Any = None, *, strong: bool) -> list[IdHead]:
+    async def _heads(
+        org: str, ids: Any, namespaces: Any = None, *, strong: bool, label: Any = None
+    ) -> list[IdHead]:
         if failing == "heads":
             raise RuntimeError("head read down")
         return [_head(1), _head(2, deleted=_T)]

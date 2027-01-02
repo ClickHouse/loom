@@ -128,11 +128,12 @@ async def load_label(f: TurnFilter) -> TurnFilter:
 
 def _label(f: TurnFilter) -> label_scope.LabelScope:
     """The label scope a statement over `f`'s recorded turns reads under. One never loaded
-    is refused while a loader is installed, so a read cannot take the plain filter by
+    is refused while a loader answers `label_scope.scope` (`label_scope.scoped`: one
+    installed, or a `judged_as` binding), so a read cannot take the plain filter by
     omission; without one (unit tests, the CLI) it is the plain filter."""
     targets = tuple(sorted(set(f.namespaces)))
     if f.label is None:
-        if label_scope.installed():
+        if label_scope.scoped():
             raise RuntimeError("a read of recorded turns whose label scope was never loaded")
         return label_scope.every_row(*targets)
     if f.label.targets != targets:
@@ -598,13 +599,21 @@ async def session_writers(
     delete the session tells them nothing of a turn they cannot read. The shadow's evidence
     turns, those a capture stored with its facts, carry no label to judge them by, so their
     writers are answered apart (`SessionWriters.apart`): the verdict counts one only for its
-    writer and an admin (`delete_verdict`)."""
+    writer and an admin (`delete_verdict`).
+
+    Each session is read under every name of its namespace and judged after, so the rows
+    and bytes read grow with a turn there the caller is not served: a shadow's turn of a
+    label set the request does not read, or an evidence turn. The request's scope decides
+    its store figures before the read (`request_work.decided_scope`): one that reads a
+    label column holds them back, and the plain filter holds them back where the org may
+    hold a labelled row."""
     found = SessionWriters({}, {})
     if not pairs:
         return found
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "pairs": naming.under_every_key_name(pairs)}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
+    scope = await request_work.decided_scope(org, {ns for ns, _ in pairs})
+    names = label_scope.namespaces_sql(scope, params)
     held = f"(NOT {naming.shadow_name_sql()} OR {names})"
     rows = await ch.query_all(
         f"""

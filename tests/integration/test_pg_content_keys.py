@@ -22,7 +22,9 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, pg
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.core.seal import SEALED
 from server.erasure.store import consent, exports, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -47,6 +49,12 @@ MEMORY_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
 OTHER_ID = uuid.UUID("00000000-0000-4000-8000-000000000002")
 HIGH_ID = uuid.UUID("00000000-0000-4000-8000-000000000003")
 PROCEDURE_ID = uuid.UUID("00000000-0000-4000-8000-000000000004")
+# Another agent's pinned head of `k` in the shadow of `n`, of a label set the pin guard's
+# scope reads (`_pinned_heads`). Its id is its own: test_pg_head_readers' pinned head takes
+# the id HIGH_ID holds here.
+PINNED = ("o", shadow_of("n"), "b", "u1", "s1", "k")
+PINNED_ID = uuid.UUID("00000000-0000-4000-8000-000000000005")
+PINNED_ENTRIES = ("n2#0",)
 CREATED = datetime(2026, 1, 2, 3, 4, 5)
 SHA = "c" * 64
 PROCEDURE_BODY = '{"run_stats": {"total": 3}, "template": false}'
@@ -109,13 +117,10 @@ async def conn(plain: Any) -> Any:
     return plain
 
 
-async def _memory(
-    conn: Any, key: tuple[str, ...], memory_id: uuid.UUID, *, seq: int, **over: Any
-) -> None:
-    """A head and its journal row as a commit stores them, with a delivery pointing at that
-    row, parked or due."""
-    org, namespace, agent, user_id, session_id, memory_key = key
-    row = pg_memory.sparse_row(
+def _row(key: tuple[str, ...], memory_id: uuid.UUID, **over: Any) -> dict[str, Any]:
+    """The row of a memory at `key` as a head stores it, before its seal."""
+    memory_key = key[-1]
+    return pg_memory.sparse_row(
         pg_memory.encode_row(
             {
                 **dict(
@@ -137,6 +142,15 @@ async def _memory(
             }
         )
     )
+
+
+async def _memory(
+    conn: Any, key: tuple[str, ...], memory_id: uuid.UUID, *, seq: int, **over: Any
+) -> None:
+    """A head and its journal row as a commit stores them, with a delivery pointing at that
+    row, parked or due."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    row = _row(key, memory_id, **over)
     await conn.execute(
         "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_id, version, seq, content_sha256, row) "
@@ -187,6 +201,8 @@ _CONTENT = {
     str(HIGH_ID): {"value": "value of h", "entities": ["Alice"]},
     str(PROCEDURE_ID): {"value": PROCEDURE_BODY, "value_json": PROCEDURE_BODY},
 }
+# The content PINNED's head holds sealed. No journal row holds it: the pin guard reads heads.
+_PINNED_CONTENT = {"value": "value of the pin", "evidence": "pinned by b"}
 # The content fields a reader serves where it serves fewer than a row's (a value read as
 # `value_text`); the others serve every one.
 _SERVED = {
@@ -197,10 +213,13 @@ _SERVED = {
 }
 # The whole answer of a reader whose rows name no memory id.
 _ANSWERS = {
-    "chunk_heads": {
-        ("n", "a", "u1", "k"): [("value of k", "semantic")],
-        ("n", "a", "u2", "h"): [("value of h", "semantic")],
-    },
+    "chunk_heads": (
+        {
+            ("n", "a", "u1", "k"): [("value of k", "semantic")],
+            ("n", "a", "u2", "h"): [("value of h", "semantic")],
+        },
+        set(),
+    ),
     "high_entities_by_ids": {str(HIGH_ID): ["Alice"]},
     # A procedure's whole body, opened; another head's row is not.
     "guidance_heads of a procedure": {KEY: None, PROCEDURE: PROCEDURE_BODY},
@@ -236,7 +255,7 @@ def _assert_opened(reader: str, answer: Any) -> None:
     rows = list(_rows(answer))
     assert rows, (reader, answer)
     for row in rows:
-        written = _CONTENT[str(row["memory_id"])]
+        written = {**_CONTENT, str(PINNED_ID): _PINNED_CONTENT}[str(row["memory_id"])]
         content = {**_DEFAULTS, **written}
         for field in _SERVED.get(reader, ("value", *_DEFAULTS)):
             name = "value" if field == "value_text" else field
@@ -296,9 +315,49 @@ async def _swept() -> list[dict[str, Any]]:
     return [pg_memory.open_swept(r) for r in page]
 
 
+async def _pinned_heads(conn: Any) -> list[dict[str, Any]]:
+    """The pinned heads of `k` a write's pin guard reads (`pg_memory.pinned_key_heads`)
+    under a scope that reads `n` and a set of its shadow: PINNED's, which the first read
+    stores sealed under a key Postgres made, as a commit stores a head, so no page holds
+    its content plain."""
+    from server.core import content_keys
+
+    label_set_id = label_scope.label_identity(PINNED_ENTRIES, 0)
+    if not await conn.fetchval(
+        "SELECT count(*) FROM loom.memory_current WHERE memory_id = $1", PINNED_ID
+    ):
+        row = _row(
+            PINNED,
+            PINNED_ID,
+            pinned=1,
+            label_set_id=label_set_id,
+            input_namespaces=list(PINNED_ENTRIES),
+            **_PINNED_CONTENT,
+        )
+        ref = ("o", PINNED[1], PINNED_ID)
+        async with conn.transaction():
+            keys = await content_keys.keys_for(conn, [ref])
+            await conn.execute(
+                "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+                "memory_key, memory_id, version, seq, content_sha256, row) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, 3, 9, $8, $9)",
+                *PINNED,
+                PINNED_ID,
+                SHA,
+                seal_row(row, keys[ref]),
+            )
+    guarded = LabelScope(targets=("n",), shadows={shadow_of("n"): (label_set_id,)})
+    return await pg_memory.pinned_key_heads("o", guarded, ["k"])
+
+
+# The head readers of test_pg_head_readers, each over this file's sealed rows; the pin
+# guard's over a pinned head of this file's own (`_pinned_heads`).
+_HEAD_READERS = {**_READERS, "pinned_key_heads": _pinned_heads}
+
 _CONTENT_READERS: dict[str, Callable[[Any, pytest.MonkeyPatch], Awaitable[Any]]] = {
     **{
-        f"head reader {name}": (lambda c, _m, read=read: read(c)) for name, read in _READERS.items()
+        f"head reader {name}": (lambda c, _m, read=read: read(c))
+        for name, read in _HEAD_READERS.items()
     },
     "heads_by_keys within max_value_chars": lambda c, _m: pg_memory.heads_by_keys(
         [KEY, OTHER], max_value_chars=20
@@ -843,7 +902,7 @@ async def test_the_key_pass_waits_for_a_row_a_delete_holds_one_row_at_a_time(
     )
     assert {w["wrap"] for w in left} == {2}
     if rolled_back:
-        for name, read in _READERS.items():
+        for name, read in _HEAD_READERS.items():
             _assert_opened(f"head reader {name}", await read(conn))
 
 
@@ -1610,7 +1669,7 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     for t in stored:
         still_plain = f"SELECT count(*) FROM loom.{t.table} WHERE NOT ({t.column} ? '{SEALED}')"
         assert await plain.fetchval(still_plain) == 0
-    for name, read in _READERS.items():
+    for name, read in _HEAD_READERS.items():
         _assert_opened(f"head reader {name}", await read(plain))
     (definition,) = await pg_shared.definitions("o", "n", 10, conn=plain)
     assert definition["term"] == "value of k"

@@ -71,7 +71,6 @@ from server.knowledge.store.chunks import (
     REVISION_PICK,
     ChunkFlags,
     RevisionMove,
-    column_file,
     moves_parts,
     moves_revision_params,
     revision_params,
@@ -405,8 +404,8 @@ async def vectors_by_input(
                 raise
             return {}  # the namespace is too large for a probe: its inputs are embedded
     else:
-        tables = ExternalData(**column_file("listed", "source_uri", source_uris))
-        tables.add_file(**column_file("wanted", "sha", input_shas))
+        tables = ExternalData(**ch_params.column_file("listed", "source_uri", source_uris))
+        tables.add_file(**ch_params.column_file("wanted", "sha", input_shas))
         rows = await ch.query_all(listed_sql, params=params, external_data=tables)
     return {str(r["sha"]): [float(x) for x in r["vector"]] for r in rows}
 

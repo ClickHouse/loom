@@ -39,6 +39,11 @@ Reason = Literal[
 ]
 RULES: Final[tuple[Rule, ...]] = get_args(Rule)
 REASONS: Final[tuple[Reason, ...]] = get_args(Reason)
+# The rules that read the source's live calls alone. Every other rule reads figures taken
+# over every copy of a source, a hidden one's included (the sync spend, which books every
+# copy's writes, and the reads of its indexed copies), so a reader whose counts are
+# withheld is shown none of its moves, a rule added later included.
+LIVE_RULES: Final[frozenset[Rule]] = frozenset({"promote_index", "promote_cache"})
 
 
 @dataclass(frozen=True, slots=True)

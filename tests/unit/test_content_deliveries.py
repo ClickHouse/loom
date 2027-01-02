@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -30,14 +31,20 @@ from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
     ErasureUnfinished,
+    NotFoundError,
     ValidationError,
 )
 from server.core.hashing import served_row_value, sha256_value
+from server.memory.app import change_requests as change_request_app
+from server.memory.domain.labels import LabelSet
+from server.memory.domain.protection import RefusedChange
 from server.memory.store import (
+    change_requests,
     embeddings,
     entities,
     inserts,
     pg_memory,
+    reads,
     refusals,
     shared,
     vector_index,
@@ -263,37 +270,45 @@ async def test_a_send_over_two_orgs_opens_and_closes_a_row_per_pair_in_one_state
     assert world.rows == {}
 
 
-@pytest.mark.parametrize("under_target", [True, False], ids=["under_target", "own_name"])
-async def test_a_shadow_chunk_sent_under_its_target_opens_and_locks_the_target_too(
-    world: _World, monkeypatch: pytest.MonkeyPatch, under_target: bool
+async def test_a_shadow_chunk_send_opens_its_row_in_the_shadow_and_tries_both_names_locks(
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A chunk stored in a derived shadow and sent `under_target`, as an evidence import
-    sends a labelled chunk, commits a delivery row for the shadow and for its target and
-    tries the refusal locks of both, so an erasure of the target waits for the send as it
-    waits for one into the target. Sent without it, the chunk names its shadow alone."""
+    """A chunk stored in a derived shadow, as an evidence import stores a labelled chunk,
+    commits its delivery row under the shadow, which a namespace erasure of the target reads
+    since the scope it erases lists the shadow (`saga_steps.erased_scope`), and tries the
+    refusal locks of both names its key is held under, as every write does, so an erasure
+    page that holds either refuses it."""
+    from server.erasure.app import saga_steps
+
     opened: list[set[tuple[str, str]]] = []
-    locked: list[set[tuple[str, str]]] = []
+    tried: list[set[str]] = []
     real_insert = _CH.insert
-    real_lock = refusals.lock_postgres
+    real_fetchval = _Conn.fetchval
 
     async def insert(self: _CH, table: str, rows: Any, **kw: Any) -> None:
         opened.append({(org, ns) for org, ns, _ in world.rows})
         await real_insert(self, table, rows, **kw)
 
-    async def lock(conn: _Conn, rows: Any, **kwargs: Any) -> None:
-        locked.append({(str(r["org"]), str(r["namespace"])) for r in rows})
-        await real_lock(conn, rows, **kwargs)
+    async def fetchval(self: _Conn, sql: str, *args: Any) -> Any:
+        if sql == refusals._TRY_SHARED:
+            tried.append(set(args[0]))
+        return await real_fetchval(self, sql, *args)
+
+    async def no_mirrors(*_: Any, **__: Any) -> dict[str, str]:
+        return {}
 
     monkeypatch.setattr(_CH, "insert", insert)
-    monkeypatch.setattr(refusals, "lock_postgres", lock)
+    monkeypatch.setattr(_Conn, "fetchval", fetchval)
+    monkeypatch.setattr(saga_steps, "mirrors_of", no_mirrors)
     shadow = naming.shadow_of("ns")
     row = _row("loom.memory_chunks", namespace=shadow)
-    await refusals.insert_content_rows(
-        _CH(world), "loom.memory_chunks", [row], under_target=under_target
-    )
-    pairs = {("o", shadow), ("o", "ns")} if under_target else {("o", shadow)}
-    assert opened == [pairs] and locked == [pairs]
+    await refusals.insert_content_rows(_CH(world), "loom.memory_chunks", [row])
+    assert opened == [{("o", shadow)}]
+    (names,) = tried
+    assert {refusals._scope("namespace", "o", n) for n in ("ns", shadow)} <= names
     assert world.rows == {} and world.landed[0]["namespace"] == shadow
+    async with saga_steps.erased_scope("o", "namespace", "ns") as erased:
+        assert shadow in erased
 
 
 @pytest.mark.parametrize(
@@ -477,6 +492,81 @@ async def test_under_clickhouse_alone_a_content_send_keeps_its_fence(
     policy = refusals.content_policy_row(row, refusals._raw_content_values(row))
     assert fence["slots"] == refusals.fence_slots([policy])
     assert world.log == ["insert"] and world.rows == {}
+
+
+@pytest.mark.parametrize("authority", ["postgres", "clickhouse"])
+async def test_an_ask_reads_its_memory_again_once_its_write_holds_its_place(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """An ask (`memory.suggest_change`) reads its memory's head again once its write holds
+    its place, before the refusal checks: under Postgres once its content delivery row
+    committed, holding no pooled connection, and under ClickHouse alone inside the fence
+    over its stripe. A decision move's purge deletes the head there, under Postgres before
+    it waits for the sends whose row committed, and under ClickHouse alone inside the fence
+    that takes every stripe. Fails when the read runs anywhere else, when the row is
+    versioned before it (`change_requests.put` draws the version, so no caller can send one
+    drawn before its write held its place), or when an ask whose head it finds gone lands
+    in the store the decision left, where nobody would see it: it answers 404, sends
+    nothing and, under Postgres, discards its row."""
+    memory_id = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a10"
+    heads: dict[str, list[Any]] = {memory_id: [object()]}
+
+    def drawn() -> int:
+        world.log.append("version")
+        return 7
+
+    async def settling(org: str, namespace: str, ids: list[str], *, strong: bool) -> dict:
+        world.log.append("head")
+        assert strong and world.held == 0
+        return {i: heads[i] for i in ids if i in heads}
+
+    @asynccontextmanager
+    async def fenced_many(names: list[str], **kwargs: Any) -> AsyncIterator[Any]:
+        world.log.append("fence")
+        try:
+            yield lambda _v: None
+        finally:
+            world.log.append("release")
+
+    async def admit() -> None:
+        await change_request_app._head_stands("o", "ns", memory_id)
+
+    monkeypatch.setattr(reads, "settling_heads_by_ids", settling)
+    monkeypatch.setattr(change_requests, "next_version", drawn)
+    if authority == "clickhouse":
+        monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+        monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
+    ask = change_requests.ask_row(
+        RefusedChange("o", "ns", memory_id, "deploy/freeze", 3, "text", "no deploys on Fridays"),
+        fingerprint="f" * 64,
+        requester="r1",
+        identity={"agent": "a", "user_id": "u", "session_id": "s"},
+        reason="",
+        base_sha256="",
+        asked_by="process:bot",
+        asked_agent="bot",
+        asked_session="",
+        now=datetime(2026, 12, 3, 9, 30),
+        label=LabelSet((), (), "bot", "agent"),
+    )
+    assert "version" not in ask
+    await change_requests.put([ask], ch=_CH(world), admit=admit)
+    if authority == "postgres":
+        assert world.log == [
+            *("open", "head", "version", "BEGIN", "lock", "check"),
+            *("insert", "close", "COMMIT"),
+        ]
+    else:
+        assert world.log == ["fence", "head", "version", "insert", "release"]
+    assert world.landed == [{**ask, "version": 7}]
+    heads.clear()
+    world.log.clear()
+    with pytest.raises(NotFoundError):
+        await change_requests.put([ask], ch=_CH(world), admit=admit)
+    assert world.log == (
+        ["open", "head", "discard"] if authority == "postgres" else ["fence", "head", "release"]
+    )
+    assert len(world.landed) == 1 and world.rows == {}
 
 
 # The statements, each by the primary key or a prefix of it

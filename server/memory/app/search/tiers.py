@@ -7,6 +7,7 @@ import json
 import logging
 from typing import Any
 
+from server.core import request_work
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
@@ -15,6 +16,7 @@ from server.memory.app.read_receipts import note_row
 from server.memory.app.search import pg_validation
 from server.memory.app.search.context import StaleVersions
 from server.memory.app.search_tag_filter import stamp_row_tags
+from server.memory.domain.decision_filters import keeps_high
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_sql import hard_tag_filter
 from server.memory.domain.trust import attests
@@ -39,8 +41,10 @@ def _reader_user_id(input: Any) -> str:
     absent or "-" under read_scope=namespace — reads every user's rows ("*",
     the repository wildcard), so a row written under a caller-chosen user_id
     is not invisible to anchor_first, recent_first and bodies=unit. A named
-    user (or a read_scope that pinned one) stays that user."""
-    uid = str(getattr(input, "user_id", None) or "").strip()
+    user (or a read_scope that pinned one) stays that user. The user is read off the
+    input itself: an input that holds no such field fails here instead of reading every
+    user."""
+    uid = str(input.user_id or "").strip()
     return uid if uid and uid != "-" else "*"
 
 
@@ -49,10 +53,19 @@ def _tier_sessions(input: Any) -> tuple[str, list[str]]:
     A read bounded to a session reads that session, inside the set when it names one too;
     a read bounded to a set alone reads every session of the set ("*", the repository
     wildcard, under the set); a read bounded to neither reads the rows written for no
-    session ("-")."""
-    session_ids = [str(s) for s in getattr(input, "session_ids", None) or []]
-    session_id = str(getattr(input, "session_id", None) or "")
+    session ("-"). Both are read off the input itself: an input that holds neither field
+    fails here instead of reading every session."""
+    session_ids = [str(s) for s in input.session_ids]
+    session_id = str(input.session_id or "")
     return session_id or ("*" if session_ids else "-"), session_ids
+
+
+def _names_the_wildcard(input: Any) -> bool:
+    """Whether the read names `*` as its user or its session. To the legs it is a name
+    (`user_session_bounds`), the name of a user or session that wrote no row; the
+    repository the tier reads through takes it as every user or every session. Such a
+    read takes no tier row, so the tier serves nothing the legs could not."""
+    return "*" in (input.user_id, input.session_id)
 
 
 def _tier_window(tier_rows: list[Any], hits: list[Any], input: Any) -> list[Any]:
@@ -80,34 +93,44 @@ async def _prepend_tier(
     memories of this identity (and of `run_id` when the request names one) ahead of the
     similarity hits, de-duplicated, within top_k. The identity's session is the one the
     read is bounded to; a read bounded to a session set reads the rows of the set's
-    sessions (`_tier_sessions`). Rows carry score_components[tier] = 1.0 and
+    sessions (`_tier_sessions`), and a read that names `*` as its user or session reads
+    no tier row (`_names_the_wildcard`). Rows carry score_components[tier] = 1.0 and
     rank_score 0, so a consumer can tell the tier from a match. Returns the hits and how
     many tier rows it read the Postgres authority no longer serves; `counted`, the versions
     already counted as dropped, gains this tier's. A row an instruction file of the
-    request's repository already carries is left out, counted in `work`."""
+    request's repository already carries is left out, counted in `work`. Under hard tags
+    that name a people tag the search withholds its store parts
+    (`request_work.withhold_store_parts`)."""
     n = int(getattr(input, tier, 0) or 0)
-    if n <= 0:
+    if n <= 0 or _names_the_wildcard(input):
         return hits, 0
+    # The identity is read before the guarded read: an input that lacks a field of it
+    # fails here, where a tier that caught the error would serve the search without one.
+    session_id, session_ids = _tier_sessions(input)
+    agent, user_id = str(input.agent or "*"), _reader_user_id(input)
+    run_id = str(input.run_id or "")
     try:
         from server.memory.api.models_search import _MemorySearchHit
         from server.memory.store import Identity, list_by_namespace
 
-        session_id, session_ids = _tier_sessions(input)
+        tag_filter = hard_tag_filter(input)
+        if not keeps_high(tag_filter):
+            # A read that names a person reports no store figures.
+            request_work.withhold_store_parts()
         ident = Identity(
             org=input.org,
             namespace=input.namespace,
-            agent=str(getattr(input, "agent", "*") or "*"),
-            user_id=_reader_user_id(input),
+            agent=agent,
+            user_id=user_id,
             session_id=session_id,
         )
-        run_id = str(getattr(input, "run_id", "") or "")
         rows = await list_by_namespace(
             ident,
             session_ids=session_ids,
             order_by=_TIER_ORDER[tier],
             limit=n * 4 if run_id else n,
             # The request's hard filter, matched exactly as every memory.search leg does.
-            tag_filter=hard_tag_filter(input),
+            tag_filter=tag_filter,
             scope=request_scope(),
             # A 'high' row is never in a search leg; it is readable by key only.
             exclude_high_sensitivity=True,
@@ -191,6 +214,8 @@ async def _served(
         if not refused:
             kept.append(hit)
             continue
+        if refused == pg_validation.Verdict.HIDDEN:
+            continue  # answers as a row of a key with no head: not counted
         if hit._row_identity is None:  # refused unread: counted, never keyed
             stale += 1
             continue

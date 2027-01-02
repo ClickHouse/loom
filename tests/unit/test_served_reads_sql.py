@@ -25,7 +25,16 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse
 M1 = "00000000-0000-0000-0000-0000000000a1"
 M2 = "00000000-0000-0000-0000-0000000000a2"
 M3 = "00000000-0000-0000-0000-0000000000a3"
+M4 = "00000000-0000-0000-0000-0000000000a4"
 OWN_U1 = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+# The bounds of a pick that reads every agent, user, session and run.
+EVERY_ROW: dict[str, Any] = {
+    "agent": None,
+    "user_id": None,
+    "session_id": None,
+    "session_ids": [],
+    "run_id": None,
+}
 
 
 def _memory(mid: str, user: str, updated: str) -> str:
@@ -53,8 +62,9 @@ def ch(tmp_path: Path) -> KeptCH:
 
 
 def _record(ch: KeptCH, agent: str, scope: ReadFilters | None = None) -> None:
-    kw = {"scope": scope} if scope else {}
-    asyncio.run(served.record_served("o", {"n": ["k"]}, agent=agent, ch=ch, **kw))  # type: ignore[arg-type]
+    asyncio.run(
+        served.record_served("o", {"n": ["k"]}, agent=agent, scope=scope or WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    )
 
 
 def _by_agent(ch: KeptCH, scope: ReadFilters | None = None) -> list[tuple[str, int]]:
@@ -79,6 +89,24 @@ def test_the_key_counts_every_live_row_and_a_narrowed_reader_its_own(ch: KeptCH)
     assert _by_agent(ch) == [("mine", 1), ("wide", 2)]
     # u1 sees its own agent's read, never what landed on u2's copy
     assert _by_agent(ch, OWN_U1) == [("mine", 1)]
+
+
+def _read_sum(db: KeptCH) -> int:
+    """The worklist's served total of `n` over the last 30 days (`served.read_sum`)."""
+    since = naive_utc_now().date() - timedelta(days=30)
+    return asyncio.run(served.read_sum("o", "n", since, ch=db))  # type: ignore[arg-type]
+
+
+def test_the_worklists_served_total_under_a_plain_scope_sums_the_namespaces_ledger(
+    ch: KeptCH,
+) -> None:
+    """Two reads landed on u2's copy of `k` and one on u1's: a reader of every row of `n`
+    and none of its shadow (a plain label scope) sums all three from the ledger alone.
+    Fails when the plain sum leaves out the reads of a copy."""
+    _record(ch, "wide")
+    _record(ch, "wide")
+    _record(ch, "mine", OWN_U1)
+    assert _read_sum(ch) == 3
 
 
 S1 = "00000000-0000-0000-0000-0000000000b1"
@@ -165,11 +193,24 @@ def _labelled_by_agent(db: KeptCH, namespace: str) -> list[tuple[str, int]]:
     return sorted((r["agent"], int(r["n"])) for r in rows)
 
 
-def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
-    """The key's served reads and their agents as the worklist's served order counts them
-    (`by_key_sql`), read through the whole ranking statement of `n` (`worklist.ranked`),
-    whose own namespace condition binds its values beside the served order's. Only the
-    target copy of M1 needs review, even when the shadow is readable."""
+# Key `k`'s copies of M1 and S1 as changed evidence names them: the target's row of M1,
+# then the kept version of M1 and S1 in the shadow.
+_TARGET_M1 = (M1, "n", "w", "-", "-", "k")
+_EVERY_COPY = [
+    _TARGET_M1,
+    (M1, shadow_of("n"), "w", "-", "-", "k"),
+    (S1, shadow_of("n"), "a", "-", "-", "k"),
+]
+
+
+def _worklist_served(
+    db: KeptCH, evidence: list[tuple[str, ...]] = _EVERY_COPY
+) -> list[tuple[str, int, int]]:
+    """The served reads and their agents of key `k` as the worklist's served order counts
+    them (`by_key_sql`), one per name its copies are stored under, read through the whole
+    ranking statement of `n` (`worklist.ranked`), whose own namespace condition binds its
+    values beside the served order's: the copies `evidence` names are changed evidence, so
+    each of them the request reads is a row."""
     rows = asyncio.run(
         worklist.ranked(
             "o",
@@ -177,13 +218,12 @@ def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
             naive_utc_now().date() - timedelta(days=30),
             10,
             scope=WHOLE_NAMESPACE,
-            evidence_rows=[(M1, "n", "w", "-", "-", "k")],
+            evidence_rows=evidence,  # type: ignore[arg-type]
             ch=db,  # type: ignore[arg-type]
         )
     )
-    assert [r["namespace"] for r in rows] == ["n"]
-    (key,) = {(r["memory_key"], int(r["served_count"]), int(r["served_agents"])) for r in rows}
-    return key
+    assert {r["memory_key"] for r in rows} == {"k"}
+    return sorted({(r["namespace"], int(r["served_count"]), int(r["served_agents"])) for r in rows})
 
 
 def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
@@ -196,38 +236,62 @@ def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
     assert _labelled_by_agent(labelled, shadow_of("n")) == [("own", 1), ("readable", 2)]
 
 
-def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_as_the_worklist_does(
+def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_and_the_worklist_each_name(
     labelled: KeptCH,
 ) -> None:
     """Fails when memory.get of the target's own row leaves out the reads of the key's
-    readable shadow copy, which the worklist's served order counts (`by_key_sql`), or
-    either counts the reads of a hidden copy, the kept version that shares the target
-    row's id among them."""
+    readable shadow copy, or counts the reads of a hidden copy, the kept version that
+    shares the target row's id among them; or when the worklist's served order
+    (`by_key_sql` with `by_name`) does not count each name's copies apart: the target's
+    row its own read alone, the shadow's readable copy its two."""
     assert _labelled_by_agent(labelled, "n") == [("own", 1), ("readable", 2)]
-    assert _worklist_served(labelled) == ("k", 3, 2)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 2, 1)]
 
 
 def test_a_reader_of_both_copies_of_one_id_counts_each_read_once(
     labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a read of a key whose id is live under the target and in the shadow is
-    counted once for each of them: the worklist joins its reads to the copies by id."""
+    counted once for each of them, or on the other name's row: the worklist joins its
+    reads to the copies by name and id, and the target's row and the kept version in the
+    shadow, which shares its id, count their own."""
     _reading(monkeypatch, READ_SET, HIDDEN_SET)
     expected = [("hidden", 5), ("kept", 4), ("own", 1), ("readable", 2)]
     assert _labelled_by_agent(labelled, "n") == expected
-    assert _worklist_served(labelled) == ("k", 12, 4)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 11, 3)]
+    # Evidence of the target's row lists that row alone, though its id's kept version is read.
+    assert _worklist_served(labelled, [_TARGET_M1]) == [("n", 1, 1)]
 
 
 def test_the_breakdown_counts_the_rows_the_point_lookup_serves(
     labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the breakdown or the worklist's served order leaves out the reads of a
-    row memory.get serves the request: its writer's own row of a set it reads on its own
-    rows alone, and the version an open publication request lets it read."""
+    """Fails when the breakdown leaves out the reads of a row memory.get serves the
+    request: its writer's own row of a set it reads on its own rows alone, and the version
+    an open publication request lets it read; or when the worklist's served order, which
+    reports on the namespace's rows, leaves out the first or counts the second."""
     _reading(monkeypatch, READ_SET, own_and_asked=True)
     expected = [("asked", 6), ("mine", 3), ("own", 1), ("readable", 2)]
     assert _labelled_by_agent(labelled, "n") == expected
-    assert _worklist_served(labelled) == ("k", 12, 4)
+    assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 5, 2)]
+
+
+def test_the_worklists_served_total_counts_a_deleted_row_the_caller_may_read(
+    labelled: KeptCH,
+) -> None:
+    """Under a label scope that is not plain the worklist's served total matches each read
+    to a row of `n` or its shadow the caller may read, deleted ones included: the target's
+    row M1, deleted since its read, keeps its read beside the readable shadow copy's two,
+    and the reads of the copies the caller may not read, the kept version of M1 among them,
+    are not summed. Fails when the matched sum keeps live rows alone, or sums a read of a
+    hidden copy."""
+    assert _read_sum(labelled) == 3
+    labelled.create(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, value, version, updated_at, tombstoned_at) VALUES ('o', 'n', 'w', '-',"
+        f" '-', 'k', '{M1}', 'v', 2, '2026-01-02 00:00:00', '2026-01-02 00:00:00')"
+    )
+    assert _read_sum(labelled) == 3
 
 
 def _two_copies(tmp_path: Path, *setup: str) -> KeptCH:
@@ -271,7 +335,9 @@ def test_a_read_lands_on_a_copy_its_readers_labels_admit(
     holds S1, of a set the second reader reads and newer, and S2, of one it does not."""
     db = _two_copies(tmp_path)
     shadow = shadow_of("n")
-    record = served.record_served("o", {shadow: ["k"]}, agent="p", label=label, ch=db)  # type: ignore[arg-type]
+    record = served.record_served(  # type: ignore[arg-type]
+        "o", {shadow: ["k"]}, agent="p", scope=WHOLE_NAMESPACE, label=label, ch=db
+    )
     asyncio.run(record)
     rows = asyncio.run(
         db.query_all("SELECT toString(memory_id) AS m, agent FROM loom.memory_served_daily")
@@ -304,10 +370,12 @@ def test_a_labelled_pick_over_two_namespaces_lands_in_each_name_asked(tmp_path: 
     asked = {"m": ["k"], shadow_of("n"): ["k", "j"]}
     expected = [("m", "k", M2), (shadow_of("n"), "k", S2)]
     pairs = {(ns, k) for ns, keys in asked.items() for k in keys}
-    read = usage._newest_admitted_ids(db, "o", pairs, WHOLE_NAMESPACE, label)  # type: ignore[arg-type]
+    read = usage._newest_admitted_ids(db, pairs, "", {"org": "o"}, label)  # type: ignore[arg-type]
     rows = asyncio.run(read)
     assert sorted((r["namespace"], r["memory_key"], r["memory_id"]) for r in rows) == expected
-    rows = asyncio.run(usage.newest_key_ids("o", asked, label=label, ch=db))  # type: ignore[arg-type]
+    rows = asyncio.run(
+        usage.newest_key_ids("o", asked, scope=WHOLE_NAMESPACE, label=label, ch=db, **EVERY_ROW)  # type: ignore[arg-type]
+    )
     assert sorted((r["namespace"], r["memory_key"], r["memory_id"]) for r in rows) == expected
 
 
@@ -334,10 +402,11 @@ def test_a_reader_shown_a_requested_version_is_credited_on_the_copy_health_count
     _reading(monkeypatch, READ_SET, own_and_asked=True)
     monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(subject="reader"))
     label = asyncio.run(recall_credit.reader_label("o", [shadow]))
-    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=label, ch=db))  # type: ignore[arg-type]
+    every = {"scope": WHOLE_NAMESPACE, **EVERY_ROW}
+    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=label, ch=db, **every))  # type: ignore[arg-type]
     assert [(r["namespace"], r["memory_id"]) for r in rows] == [(shadow, S1)]
     shown = asyncio.run(label_scope.scope("o", ["n"]))
-    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=shown, ch=db))  # type: ignore[arg-type]
+    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=shown, ch=db, **every))  # type: ignore[arg-type]
     assert [(r["namespace"], r["memory_id"]) for r in rows] == [(shadow, S4)]
 
 
@@ -404,6 +473,12 @@ def test_a_credited_search_raises_the_figures_of_a_copy_its_readers_labels_admit
         {shadow: ["k"]},
         event_type="recall",
         agent="p",
+        scope=WHOLE_NAMESPACE,
+        read_agent=None,
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        run_id=None,
         label=label,
         ch=db,  # type: ignore[arg-type]
     )
@@ -531,10 +606,11 @@ def test_health_counts_a_read_that_landed_on_a_copy_it_does_not_list(
 
 
 def test_the_grouped_read_and_the_single_read_agree(tmp_path: Path) -> None:
-    """Fails when the grouped sum differs from the single one for a namespace, when rows
-    of one `(memory, agent, day)` that no merge has folded yet are not all counted, when
-    a namespace with no row in the window is in the map, or when a row dated on `since`
-    is counted."""
+    """Under a plain label scope, as in an org with no label set and no removal entry: fails
+    when the grouped sum differs from the single one for a namespace, when rows of one
+    `(memory, agent, day)` that no merge has folded yet are not all counted, when a
+    namespace with no row in the window is in the map, when a row dated on `since` is
+    counted, or when either reads `loom.memory`, which the fixture does not create."""
     db = KeptCH(tmp_path, ddl("memory_served_daily"))
     today = naive_utc_now().date()
     since = today - timedelta(days=7)
@@ -561,8 +637,97 @@ def test_the_grouped_read_and_the_single_read_agree(tmp_path: Path) -> None:
         f" last_at) VALUES ('other', 'team', '{M1}', 'a', today(), 1000, now())",
     )
     names = ["team", "home", "old", "never"]
-    sums = asyncio.run(served.served_sums("o", names, since, ch=db))  # type: ignore[arg-type]
+    sums = asyncio.run(served.read_sums("o", names, since, ch=db))  # type: ignore[arg-type]
     assert sums == {"team": 9, "home": 5}
     for namespace in names:
-        single = asyncio.run(served.served_sum("o", namespace, since, ch=db))  # type: ignore[arg-type]
+        single = asyncio.run(served.read_sum("o", namespace, since, ch=db))  # type: ignore[arg-type]
         assert single == sums.get(namespace, 0), namespace
+
+
+def test_the_grouped_sum_takes_a_readable_shadows_reads_into_its_target(
+    labelled: KeptCH,
+) -> None:
+    """Fails when the grouped sum answers a shadow apart from its target, or sums other
+    reads than the single sum of the target does: the target's own row and the shadow copy
+    the caller may read."""
+    since = naive_utc_now().date() - timedelta(days=30)
+    sums = asyncio.run(served.read_sums("o", ["n"], since, ch=labelled))  # type: ignore[arg-type]
+    assert sums == {"n": _read_sum(labelled)} == {"n": 3}
+
+
+# A removal entry that lapsed for `team` and that the request does not hold.
+REMOVED = "hr#0:everyone"
+
+
+def _removals_world(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool, erased: bool = False
+) -> None:
+    """`team`'s row M1, served twice in the window, and `home`'s M3, served once, as the
+    default client; with `hidden`, `team`'s row M2 too, which carries `REMOVED`, served
+    five times; with `erased`, four reads of `home`'s M4, a row no longer stored. The
+    request's scope leaves out each row of `team` that carries `REMOVED`, and reads `home`
+    as the plain filter does."""
+    db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"))
+    today = naive_utc_now().date().isoformat()
+
+    def memory(namespace: str, mid: str, removed: list[str]) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " memory_id, value, version, updated_at, reach_removed) VALUES ('o',"
+            f" '{namespace}', 'w', '-', '-', 'k-{mid[-2:]}', '{mid}', 'v', 1,"
+            f" '2026-01-01 00:00:00', {removed})"
+        )
+
+    def read(namespace: str, mid: str, n: int) -> str:
+        return (
+            "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day,"
+            f" served, last_at) VALUES ('o', '{namespace}', '{mid}', 'codex', '{today}', {n},"
+            f" '{today} 12:00:00')"
+        )
+
+    db.create(
+        memory("team", M1, []), memory("home", M3, []), read("team", M1, 2), read("home", M3, 1)
+    )
+    if hidden:
+        db.create(memory("team", M2, [REMOVED]), read("team", M2, 5))
+    if erased:
+        db.create(read("home", M4, 4))
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        unheld = {"team": (REMOVED,)} if "team" in (targets or ()) else {}
+        return LabelScope(targets=targets, unheld=unheld)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr("server.core.repo_base._default_client", lambda: db)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["without", "with-hidden-row"])
+def test_the_summaries_served_figures_leave_out_the_reads_of_a_hidden_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when `namespace.summary`'s `served_7d` (`served_reads.served_7d`) or the Flow
+    summary's per-namespace figures (`served_7d_by_namespace`) count the reads of a row
+    whose removal entry the caller does not hold: the ledger holds no label column, and
+    each figure must be the one a world without that row answers."""
+    from server.memory.app import served_reads
+
+    _removals_world(tmp_path, monkeypatch, hidden=hidden)
+    single = asyncio.run(served_reads.served_7d("o", "team"))
+    grouped = asyncio.run(served_reads.served_7d_by_namespace("o", ["team", "home"]))
+    assert (single, grouped) == (2, {"team": 2, "home": 1})
+
+
+def test_a_plain_namespace_beside_a_labelled_one_sums_as_it_does_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Flow summary's figure of a namespace the request reads as the plain
+    filter does (`home`) differs from `namespace.summary`'s because another namespace of
+    the list (`team`) is labelled: alone it is summed from the ledger, the reads of a row
+    since erased included, and beside `team` it must be too, while `team`'s leaves out
+    its hidden row's reads."""
+    from server.memory.app import served_reads
+
+    _removals_world(tmp_path, monkeypatch, hidden=True, erased=True)
+    single = {ns: asyncio.run(served_reads.served_7d("o", ns)) for ns in ("team", "home")}
+    grouped = asyncio.run(served_reads.served_7d_by_namespace("o", ["team", "home"]))
+    assert grouped == single == {"team": 2, "home": 5}

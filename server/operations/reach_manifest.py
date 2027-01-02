@@ -340,6 +340,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "collection.list": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),

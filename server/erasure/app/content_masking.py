@@ -23,13 +23,35 @@ Each run of a shard, on its writer service:
    while their vectors can still be read (`org_lists.subtract`);
 4. sends one lightweight delete per table (`census.CONTENT_MASKS`, and every table for a
    dropped namespace), each reading the run's keys by kind, but a deleted version a
-   restore made live again or can still make live (`content_passes._RESTORED`);
+   restore made live again or can still make live (`content_passes._restored`);
 5. once every delete has returned, deletes each dropped namespace's restore markers, batch
    logs, org lists' records and lease rows and turns its `placement` row `dropped`; takes
    a namespace's members out of the sums of a model it no longer serves
    (`org_lists.retire`) and adds re-listed members to them (`org_lists.sum_relisted`), as
-   a run with nothing to stage does too; drops the run's partition, and only then advances
-   the watermarks.
+   a run with nothing to stage does too; hands the run's keys over to the daily step when
+   it staged an ended version (`content_passes.hand_over`), whose postings and pairs no
+   delete of the run names, or else drops the run's partition, and only then advances the
+   watermarks.
+
+The daily step (`mask_postings`) deletes the postings and pairs of the handed runs' ended
+versions (`census.CONTENT_DAILY_MASKS`) a page of keys at a time, and drops a page's runs'
+partitions once both its deletes returned. The compaction pass runs it first on each shard,
+so its rewrite takes what it deleted; with `erasure_reclaim_enabled` off, when no compaction
+pass runs, this pass runs it on a shard after the shard's run once a
+`content_compaction_interval_hours` passed since its last. A step that fails leaves the page
+it failed on and those after it to the next one, which resumes there, and the shard's run
+is not failed for it. The 30-day TTL of `pass_sets` takes a handed run a step never reads,
+so a step whose keys have waited for that TTL less the interval and two days, and at least a
+day past the interval, first stages every ended version on the shard again from its heads,
+one namespace at a time in a run it hands over to itself, and again each time that long
+passes with no step gone through (`restage_after`); a restage cut short goes on at the next
+step from the namespaces it has not staged. A shard whose keys have waited for the interval
+plus a day is late: its bound no longer holds, `loom doctor` fails it (`findings`), and a
+pass whose step fails on it names it in its `late` shards.
+
+With reclaim off the pass deletes, just before a shard's daily step, the shard's hold waits
+finished more than `DONE_KEPT_DAYS` ago, the compaction pass's step 5, so an erased user's
+id leaves a finished wait whether or not reclaim is on.
 
 A run cut short advances nothing: the next one stages the same versions again, and the
 abandoned run's rows leave with the table's 30-day TTL. While a slice's training mark is
@@ -40,6 +62,7 @@ during the training's re-list loses the code row the re-list wrote for it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from collections import defaultdict
@@ -47,11 +70,13 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any, Final
 from uuid import UUID
 
 from server.core import ch, content_directory, content_placement, org_registry, rmt_carry
 from server.core.content_directory import Entry
 from server.core.content_placement import Placed
+from server.erasure.app.hold_waits import DONE_KEPT_DAYS
 from server.erasure.store import content_passes as store
 from server.erasure.store import org_deletions
 from server.erasure.store.content_passes import (
@@ -59,12 +84,14 @@ from server.erasure.store.content_passes import (
     DROPPING,
     EVIDENCE,
     MASKING,
+    POSTINGS,
+    RESTAGED,
     RETIRED_DELETED,
     RETIRED_SUPERSEDED,
     TRAINING,
     Window,
 )
-from server.knowledge.app import org_lists, vector_training
+from server.knowledge.app import content_holds, org_lists, vector_training
 from server.knowledge.domain.org_lists import SummedVersion
 from server.settings import settings
 from server.workers import pass_context
@@ -73,6 +100,9 @@ log = logging.getLogger(__name__)
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 NO_NONCE = UUID(int=0)
+FAIL: Final = "FAIL"  # the grade of a late shard, a doctor finding
+WARN: Final = "WARN"  # the grade of a shard that did not answer
+_PROBE_S: Final = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 # Every shard table a namespace leaves when it is dropped, its `placement` row aside, and
 # those whose delete writes a patch part.
 DROPPED_TABLES = store.DROPPED
@@ -95,8 +125,15 @@ class Result:
     subtracted: int = 0
     retired: int = 0
     summed: int = 0
+    # Handed runs whose postings and pairs the daily step deleted, and finished hold waits
+    # deleted with it while reclaim is off.
+    daily_runs: int = 0
+    waits: int = 0
+    # The shards whose daily step failed once their keys had waited for it past the
+    # compaction interval plus a day (`late_after`).
+    late: list[int] = field(default_factory=list)
 
-    def as_dict(self) -> dict[str, int]:
+    def as_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -162,7 +199,10 @@ async def run(shards: Sequence[int] | None = None) -> Result:
         except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
             log.warning("content masking: shard %d left for the next pass: %s", shard_id, e)
             pass_context.note_failure(e, f"content shard {shard_id}")
-    if not result.staged and not result.dropped:
+        # With reclaim on, the compaction pass runs the daily step before its rewrite.
+        if not settings.erasure_reclaim_enabled:
+            await _daily_step(shard_id, result)
+    if not result.staged and not result.dropped and not result.daily_runs and not result.waits:
         pass_context.mark_idle()
     return result
 
@@ -174,7 +214,8 @@ async def placements(
     `pooled` one the `dropping` namespaces of the orgs being deleted among those it drops. A
     move's source copy is taken on the shard alone: its directory row places it elsewhere. An
     org a move between cells fences is left to the cell that serves it after the flip: both
-    cells reach the shard, and only one masks it."""
+    cells reach the shard, and only one masks it. While the cell gate is shut, when this
+    process's listing may be older than such a fence, every org is left."""
     worked = ("active", DROPPING, "draining")
     placed = [p for p in await content_placement.every(c) if p.state in worked]
     by_org: dict[str, list[Placed]] = defaultdict(list)
@@ -187,7 +228,7 @@ async def placements(
     dropped: list[Placed] = []
     moved: list[Placed] = []
     for org, rows in sorted(by_org.items()):
-        if org_registry.fenced(org):
+        if org_registry.gate_shut() or org_registry.fenced(org):
             continue
         entries = {e.ns_id: e for e in await content_directory.org_entries(org)}
         here = {ns_id for ns_id, e in entries.items() if shard_id in _shards_of(e)}
@@ -315,7 +356,11 @@ async def mask_shard(shard_id: int, result: Result) -> None:
         await finish_drops(c, shard_id, found.moved, cell_rows=False)
     result.dropped += len(gone)
     await _org_lists(c, shard_id, found, result)
-    await store.drop_run(c, run)
+    # Only once every delete has returned: the daily step drops a handed run's partition.
+    if store.DAILY_STATES & kinds.keys():
+        await store.hand_over(c, run)
+    else:
+        await store.drop_run(c, run)
     await store.write_marks(
         c,
         [
@@ -331,6 +376,233 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             if m.advance
         ],
     )
+
+
+class LateStep(RuntimeError):
+    """A daily step that failed once the shard's keys had waited for it past `late_after`,
+    raised from the step's error, whose text it keeps."""
+
+
+def late_after() -> timedelta:
+    """How long the handed keys wait for a daily step before the shard is late: a day past
+    the compaction interval, when the compaction bound no longer holds for them."""
+    return timedelta(hours=settings.content_compaction_interval_hours, days=1)
+
+
+def restage_after() -> timedelta:
+    """How long the handed keys wait for a daily step, since the last one or since the last
+    restage began, before a step stages every ended version on the shard again: the TTL of
+    `pass_sets` less the compaction interval and two days, and never less than `late_after`,
+    so a step that comes an interval after the last does not restage. A shard whose step is
+    tried only once an interval so restages before the TTL takes a key handed since, and
+    again before it takes the last restage's run."""
+    interval = timedelta(hours=settings.content_compaction_interval_hours)
+    return max(store.SETS_KEPT - interval - timedelta(days=2), late_after())
+
+
+async def mask_postings(c: ch.ContentShardClient, shard_id: int, now: datetime) -> int:
+    """The daily step on shard `shard_id` behind `c`, whose clock read `now`: the handed
+    runs' keys deleted from each posting table a page at a time (`store.handed_pages`), with
+    the restore markers counted from the settle time and the orphan lag before `now`, as a
+    run counts them; each page's runs dropped once both its deletes returned, and then the
+    shard's `postings` mark written. Returns the runs whose keys it deleted. A delete that
+    fails leaves its page and the pages after it, and the next step resumes at that page.
+
+    Once the keys have waited past `restage_after` since the last step or the last restage,
+    the step first stages every ended version on the shard again (`_restage`), so the TTL of
+    `pass_sets` never takes a key no later run holds. A step that fails once its keys have
+    waited past `late_after` raises `LateStep`."""
+    marks = await store.marks(c, [POSTINGS, RESTAGED])
+    waited = await _waiting_since(c, marks)
+    try:
+        if waited is not None:
+            restaged = marks.get((0, 0, RESTAGED))
+            last = waited if restaged is None else max(waited, restaged.watermark)
+            if now - last > restage_after():
+                log.warning(
+                    "content masking: shard %d's handed keys have waited %s for the daily "
+                    "step: every ended version on it is staged again",
+                    shard_id,
+                    now - waited,
+                )
+                await _restage(c, now)
+        with within():
+            handed = await store.handed_runs(c)
+        upto = now - timedelta(seconds=settings.knowledge_content_recount_settle_s)
+        cutoff = store.marker_cutoff(upto, orphan_lag_s())
+        for runs, ranged in store.handed_pages(handed):
+            if ranged:
+                await _delete_by_range(c, runs[0], cutoff)
+            else:
+                await _delete_page(c, store.HandedPage(tuple(runs)), cutoff)
+            for run in runs:
+                await store.drop_run(c, run)
+        await store.write_marks(c, [store.shard_mark_row(POSTINGS, now)])
+        return len(handed)
+    except Exception as e:
+        if waited is not None and now - waited > late_after():
+            raise LateStep(str(e)) from e
+        raise
+
+
+async def _delete_by_range(c: ch.ContentShardClient, run: int, cutoff: datetime) -> None:
+    """Delete the keys of run `run`, which has more than a page, one page's key range at a
+    time. It starts past the last range a step recorded for the run and records each range
+    once both its deletes have returned."""
+    after = await store.paged_to(c, run)
+    while True:
+        with within():
+            upto = await store.page_end(c, run, after)
+        last = store.LAST_KEY if upto is None else upto
+        await _delete_page(c, store.HandedPage((run,), after, last), cutoff)
+        if upto is None:
+            return
+        await store.mark_paged(c, run, upto)
+        after = upto
+
+
+async def _delete_page(c: ch.ContentShardClient, page: store.HandedPage, cutoff: datetime) -> None:
+    """One delete per posting table of `page`'s keys, counting the restore markers inserted
+    after `cutoff`."""
+    for table in store.DAILY_MASKED:
+        pass_context.check_stop()
+        with within():
+            await store.mask_handed(c, table, page, cutoff=cutoff)
+
+
+async def _restage(c: ch.ContentShardClient, now: datetime) -> None:
+    """Every ended version of each `active` or `draining` namespace on the shard behind `c`,
+    whose clock read `now`, staged from its heads, whenever they were written, one namespace
+    at a time in one run handed over to the daily step, then the shard's `restaged` mark
+    written at when the restage began: a version whose handed run the TTL took is found
+    again by its newest head, an erasure's `erased` one included, which the compaction pass
+    keeps until a step has deleted the version's postings. A batch that never reached its
+    head insert has no head to be found by.
+
+    The run records each namespace it has staged, so a restage cut short goes on at the
+    next step from the namespaces it has not (`_restage_run`)."""
+    run, began, done = await _restage_run(c, now)
+    placed = await content_placement.every(c)
+    left = {(p.org_id, p.ns_id) for p in placed if p.state in ("active", "draining")} - done
+    for org_id, ns_id in sorted(left):
+        pass_context.check_stop()
+        with within():
+            await store.restage(c, run, org_id, ns_id)
+        await store.mark_restaged(c, run, org_id, ns_id)
+    await store.hand_over(c, run)
+    await store.write_marks(c, [store.shard_mark_row(RESTAGED, began)])
+
+
+async def _restage_run(
+    c: ch.ContentShardClient, now: datetime
+) -> tuple[int, datetime, set[tuple[int, int]]]:
+    """The run a restage at `now` stages in, when that restage began and the namespaces it
+    has staged: the newest restage not handed over, if it began within `restage_after`, or
+    a new one. An older one is not gone on with, since the TTL could take its first keys
+    before a later restage stages them again; its run, never handed over and so read by no
+    step, is dropped."""
+    found = await store.restaging(c)
+    if found is not None:
+        run, began = found
+        if now - began <= restage_after():
+            return run, began, await store.restaged_in(c, run)
+        await store.drop_run(c, run)
+    run = store.new_run()
+    await store.begin_restage(c, run, at=now)
+    return run, now, set()
+
+
+async def last_daily_step(c: ch.ContentShardClient) -> datetime:
+    """When the daily step last went through on the shard behind `c`, by the shard's clock:
+    its `postings` mark, or the epoch."""
+    mark = (await store.marks(c, [POSTINGS])).get((0, 0, POSTINGS))
+    return EPOCH if mark is None else mark.watermark
+
+
+async def _waiting_since(
+    c: ch.ContentShardClient, marks: Mapping[tuple[int, int, str], store.Mark]
+) -> datetime | None:
+    """Since when the handed keys on the shard behind `c` may have waited for a daily step,
+    by the shard's clock: its `postings` mark among `marks`, or, before the shard's first
+    step, its oldest handed run; None when no key waits for a first step."""
+    mark = marks.get((0, 0, POSTINGS))
+    return mark.watermark if mark is not None else await store.oldest_handed(c)
+
+
+async def findings() -> list[tuple[str, str]]:
+    """What `loom doctor` reports of the daily step, as (grade, text) pairs: a FAIL for each
+    serving shard whose handed keys have waited past `late_after`, and a WARN for the shards
+    that did not answer."""
+    shards = await content_directory.serving_shards()
+    found = await asyncio.gather(*(_waited(s) for s in shards), return_exceptions=True)
+    interval = settings.content_compaction_interval_hours
+    lines = []
+    unread = []
+    for shard_id, waited in zip(shards, found, strict=True):
+        if isinstance(waited, BaseException):
+            log.info("content masking: shard %d's daily step not read: %r", shard_id, waited)
+            unread.append(shard_id)
+        elif waited is not None and waited > late_after():
+            hours = waited / timedelta(hours=1)
+            lines.append(
+                (
+                    FAIL,
+                    f"content shard {shard_id}'s handed keys have waited {hours:.1f} h for the "
+                    f"daily step, more than the {interval} h compaction interval and a day: the "
+                    "postings and pairs of their versions, erased ones included, stay past "
+                    "the compaction bound; the content_compaction worker's status names why "
+                    "its step fails (content_masking's with LOOM_ERASURE_RECLAIM_ENABLED off)",
+                )
+            )
+    if unread:
+        names = ", ".join(str(s) for s in unread)
+        lines.append((WARN, f"content shards {names} did not answer: their daily step is unread"))
+    return lines
+
+
+async def _waited(shard_id: int) -> timedelta | None:
+    """How long shard `shard_id`'s handed keys have waited for a daily step
+    (`_waiting_since`), by its clock, or None when none waits."""
+    async with asyncio.timeout(_PROBE_S):
+        c = await content_directory.writer_client(shard_id)
+        since = await _waiting_since(c, await store.marks(c, [POSTINGS]))
+        return None if since is None else await store.now(c) - since
+
+
+async def _daily_step(shard_id: int, result: Result) -> None:
+    """The daily step on shard `shard_id`, once its `postings` mark is a compaction interval
+    old (`content_compaction_interval_hours`): as often as the compaction pass runs it,
+    after the shard's finished hold waits past `DONE_KEPT_DAYS` are deleted
+    (`_forget_waits`). One that fails leaves the handed runs to the next pass."""
+    try:
+        c = await content_directory.writer_client(shard_id)
+        now = await store.now(c)
+        interval = timedelta(hours=settings.content_compaction_interval_hours)
+        if now - await last_daily_step(c) >= interval:
+            await _forget_waits(c, shard_id, now, result)
+            result.daily_runs += await mask_postings(c, shard_id, now)
+    except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
+        if isinstance(e, LateStep):
+            result.late.append(shard_id)
+        log.warning(
+            "content masking: shard %d's daily step left for the next pass: %s", shard_id, e
+        )
+        pass_context.note_failure(e, f"content shard {shard_id} daily step")
+
+
+async def _forget_waits(
+    c: ch.ContentShardClient, shard_id: int, now: datetime, result: Result
+) -> None:
+    """The compaction pass's step 5, which runs here while no compaction pass does: every
+    row of each `hold_waits` wait on the shard behind `c`, whose clock read `now`, finished
+    more than `DONE_KEPT_DAYS` ago, the erased user's id with them. One that fails is left
+    to the next daily step and does not stop this one."""
+    try:
+        before = now - timedelta(days=DONE_KEPT_DAYS)
+        result.waits += await content_holds.forget_done_waits(c, before)
+    except Exception as e:  # noqa: BLE001 — the daily step must still run
+        log.warning("content masking: shard %d's finished hold waits left: %s", shard_id, e)
+        pass_context.note_failure(e, f"content shard {shard_id} hold waits")
 
 
 async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:

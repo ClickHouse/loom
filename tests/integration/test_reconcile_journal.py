@@ -310,8 +310,7 @@ async def test_an_erasure_runs_again_and_its_census_finds_nothing_left(
 ) -> None:
     """On a ClickHouse-only deployment the restore took back a completed erasure: its record
     and receipt run it again, which takes the user's rows the backup held and leaves another
-    user's, and the residue census, bounded at the second the erasure was recorded in,
-    counts none."""
+    user's, and the residue census counts none."""
     await get_client().connect()
     org = unique_org("reconcile-erase")
     _write_memory(ch_client, org, "theirs", POINT - timedelta(hours=1), user_id="ada")

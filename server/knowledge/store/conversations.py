@@ -1083,8 +1083,7 @@ async def list_saved_messages(
 
     Under the Postgres authority the saved keys and their `saved_at` are the user's
     claims in the projection, or the thread's versions when the call names one, each
-    confirmed on its latest version. The page scans the namespace by its names, so its
-    scope decides the request's store figures first (`request_work.decided_terms`)."""
+    confirmed on its latest version."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1617,9 +1616,7 @@ async def recent_threads(
     latest message's agent (`last_agent`), role and first
     `THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS` characters (`last_content`, so the listing
     can check them for a high shape before it cuts the excerpt); off, they are empty. With
-    both off, the page's threads are not read whole. The read scans the namespace by its
-    names, so its scope decides the request's store figures first
-    (`request_work.decided_terms`)."""
+    both off, the page's threads are not read whole."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,

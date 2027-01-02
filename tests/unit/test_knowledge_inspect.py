@@ -462,13 +462,16 @@ class Stubs:
         self.answers |= {"document_ingestions": INGESTIONS, "retirements": RETIREMENTS}
         for name in ("document_ingestions", "retirements"):
             monkeypatch.setattr(ki.past_store, name, self._stub(name))
-        # The reads behind a listed document's links: it names none and none names it.
+        # The reads behind a listed document's links: it names none and none names it,
+        # and its open marks, read for its sources whatever edges were found.
         self.answers |= {
             "page_links": ki.links_read.PageLinks({}),
             "serve": ki.links_read.NO_LINKS,
+            "open_reads": {},
         }
         for name in ("page_links", "serve"):
             monkeypatch.setattr(ki.links_read, name, self._stub(name))
+        monkeypatch.setattr(ki.links_read.document_marks, "open_reads", self._stub("open_reads"))
         self.answers["head_notes"] = {("ns", "docs/b.md", 3): ("Says the new limit", "human:dana")}
         monkeypatch.setattr(store, "head_notes", self._stub("head_notes"))
         self.answers["published_notes"] = {("docs/b.md", 0): ("never numbered", "human:bo")}
@@ -661,6 +664,7 @@ async def test_a_report_of_one_document_reads_no_other_section(
         "marks_for",
         "page_links",
         "serve",
+        "open_reads",
         "run_checks",
         "head_notes",
         "published_notes",
@@ -1616,7 +1620,7 @@ async def test_decisions_and_memory_findings_are_read_at_one_projection_wait(
 
     waits: list[str] = []
 
-    async def behind(org: str, namespaces: Any) -> bool:
+    async def behind(org: str, namespaces: Any, **_: object) -> bool:
         waits.append(org)
         raise ProjectionBehindError()
 
@@ -1882,7 +1886,7 @@ class _Authority:
             assert limit == ki.CANCELS_PAGE
             return Stubs._answer(self.cancels)
 
-        async def nothing_behind(*_: object) -> bool:
+        async def nothing_behind(*_: object, **__: object) -> bool:
             return False  # the memory rows are all in ClickHouse
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -1949,7 +1953,7 @@ async def test_under_postgres_an_unanswering_authority_reads_on_and_says_so(
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def down(*_: object) -> bool:
+    async def down(*_: object, **__: object) -> bool:
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
@@ -2252,8 +2256,14 @@ async def test_a_failed_read_of_the_stored_names_stops_the_label_scope_read_besi
         await started.wait()
         raise BackendUnavailableError("down")
 
+    async def no_postings(self: Any, model: str) -> tuple[None, None]:
+        return None, None
+
     monkeypatch.setattr(label_scope, "_loader", hang)
     monkeypatch.setattr(store, "stored_names", down)
+    # The postings section reads the scope alone, before the listed documents: it would
+    # hang there, ahead of the read this case is about.
+    monkeypatch.setattr(ki._Inspect, "postings", no_postings)
     report = ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md") if one else _inp())
     with pytest.raises(BackendUnavailableError):
         await asyncio.wait_for(report, 10)
@@ -2318,7 +2328,7 @@ async def test_under_postgres_a_failed_listing_check_lists_clickhouses_rows(
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def no_wait(*_: object) -> bool:
+    async def no_wait(*_: object, **__: object) -> bool:
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
@@ -2434,7 +2444,7 @@ async def test_under_postgres_a_failed_job_comparison_reads_the_jobs_on(
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def no_wait(*_: object) -> bool:
+    async def no_wait(*_: object, **__: object) -> bool:
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
@@ -2562,7 +2572,7 @@ async def test_under_postgres_an_outage_after_the_job_comparison_says_nothing_of
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def no_wait(*_: object) -> bool:
+    async def no_wait(*_: object, **__: object) -> bool:
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
@@ -2828,7 +2838,7 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     stubs.checks = DocumentChecks(
         findings=[_document_finding("document_link_broken")], rules_run=["document_link_broken"]
     )
-    key = ("docs/b.md", 7)
+    key = ("docs/b.md", "docs", 7)
     cursor = check_rules.encode_cursor("document_link_broken", 1, key)
     out = await ki.handle_knowledge_inspect(
         _inp(

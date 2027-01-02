@@ -185,6 +185,25 @@ describe("Namespaces in your org for an org admin", () => {
     expect(await screen.findByTestId("org-cut")).toBeInTheDocument();
   });
 
+  it("reads no org list in an org a platform admin opened", async () => {
+    // namespace.list refuses a token of another org, whatever that token administers in its own.
+    useStore.setState({ whoami: { ...who(["PLATFORM_ADMIN", "ORG_ADMIN"], true), org: "home", org_reach: true } });
+    listMine.mockResolvedValue([mineRow("annadmin", "admin")]);
+    listOrgNamespaces.mockResolvedValue({ rows: [org("team-x")], truncated: false });
+    render(<Browse />);
+    expect(within(await managed()).getByRole("button", { name: "annadmin" })).toBeInTheDocument();
+    expect(listOrgNamespaces).not.toHaveBeenCalled();
+  });
+
+  it("lists the org's namespaces for an org_admin `*` claim the server reads the org whole for", async () => {
+    // A flat `*` claim without its own reach: namespace.list answers it as it does an org admin.
+    useStore.setState({ whoami: { ...who(["ORG_ADMIN"], true), namespaces: ["*"], org_reach: false } });
+    listMine.mockResolvedValue([]);
+    listOrgNamespaces.mockResolvedValue({ rows: [org("team-x")], truncated: false });
+    render(<Browse />);
+    expect(await within(await managed()).findByRole("button", { name: "team-x" })).toBeInTheDocument();
+  });
+
   it("reads no org list for a token the server says reaches nothing past its claim", async () => {
     // An org admin token of org `*` holds the role and administers no org.
     useStore.setState({ whoami: who(["ORG_ADMIN"], false) });

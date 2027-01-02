@@ -21,6 +21,7 @@ from server.core import label_scope, leases
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     ChangeRequestLimitError,
+    LabelTooWideError,
     MemoryMovedError,
     NotFoundError,
     OverloadedError,
@@ -35,9 +36,10 @@ from server.memory.api.models_change_requests import (
     SuggestChangeInput,
 )
 from server.memory.app import change_requests as app
-from server.memory.app import pin_guard
+from server.memory.app import pin_guard, write
 from server.memory.domain import change_requests as domain
 from server.memory.domain import protection
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.protection import (
     AGENT,
     MemoryProtectedError,
@@ -97,6 +99,17 @@ def _refused(head: MemoryRow, value: str, **more: Any) -> MemoryProtectedError:
     return refused.value
 
 
+# The label of an ask whose asker read nothing labelled, as a row stores it, and as the
+# asker's revision computes it.
+_NO_LABEL = {"input_namespaces": [], "label_set_id": 0, "reach_removed": [], "label_recorded": 1}
+_READ_NOTHING = LabelSet((), (), "bot", "agent")
+
+
+def _texts(text: str, reason: str = "") -> domain.Asked:
+    """The last ask of a change, of `text` (JSON), by an asker that read nothing labelled."""
+    return domain.Asked(text, reason, domain.AskLabel())
+
+
 @pytest.fixture
 def asked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """An agent's call over MCP on a fleet that holds requests; the rows of the memory."""
@@ -114,6 +127,10 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def none_blocked(**_: Any) -> None:
         return None
 
+    async def read_nothing(*_: Any, **__: Any) -> LabelSet:
+        return _READ_NOTHING
+
+    monkeypatch.setattr(write, "revision_label", read_nothing)
     monkeypatch.setattr(app, "fleet_at_cached", ready)
     monkeypatch.setattr(store, "for_change", for_change)
     monkeypatch.setattr(app.refusals, "refused_values", none_deleted)
@@ -129,6 +146,7 @@ def _ask(requester: str = "r1", **over: Any) -> dict[str, Any]:
         "asked_at": _AT,
         "state": "open",
         "decided_at": None,
+        **_NO_LABEL,
         **over,
     }
 
@@ -317,7 +335,7 @@ def test_a_text_refused_beside_a_pin_keeps_its_label_and_whose_it_is(labelled: s
         "everywhere", _MID, "-", "-", sha256_value(_HELD), False, high=labelled == "holder"
     )
     row = _head(user_id="u1", value=_NEW, sensitivity="high" if labelled == "written" else "")
-    change = pin_guard.held_change(holder, dict(row), _NEW)
+    change = pin_guard.held_change(holder, dict(row), _NEW, apart=False)
     assert change is not None
     assert (change.users, change.high) == ({"-", "u1"}, bool(labelled))
 
@@ -426,7 +444,9 @@ def test_one_card_a_memory_the_last_asked_first() -> None:
 
 
 def test_each_row_sets_every_column() -> None:
-    """A row that left one out would store its DEFAULT over the version before it."""
+    """A row that left one out would store its DEFAULT over the version before it. The
+    version of every row but a `closed` decision is `put`'s to draw, once the write holds
+    its place: a row built with one could be sent with a version drawn before that."""
     ask = store.ask_row(
         RefusedChange("o", "n", _MID, "deploy/freeze", _VERSION, "text", _NEW),
         fingerprint="f" * 64,
@@ -438,18 +458,43 @@ def test_each_row_sets_every_column() -> None:
         asked_agent="bot",
         asked_session="",
         now=_AT,
+        label=_READ_NOTHING,
     )
-    decision = store.decision_row("o", "n", _group(_MID, "f" * 64, _AT), "closed")
-    assert set(ask) == set(decision) == set(columns("memory_change_requests"))
+    group = _group(_MID, "f" * 64, _AT)
+    decision = store.decision_row("o", "n", group, "closed")
+    person = store.decision_row("o", "n", group, "rejected", decided_by="human:ann")
+    assert set(decision) == set(columns("memory_change_requests"))
+    assert set(ask) == set(person) == set(decision) - {"version"}
 
 
-def test_a_closed_row_stands_below_a_persons_decision() -> None:
+async def test_a_closed_row_stands_below_a_persons_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `closed` row keeps the version of the change's last ask; a person's decision is
+    versioned by `put` once its write holds its place, newer."""
+    sent: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def publication(
+        _ch: Any, rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
+        await admit()
+        yield
+
+    class Sent:
+        async def insert(self, table: str, rows: Any, **_: Any) -> None:
+            sent.extend(rows)
+
+    monkeypatch.setattr(store.refusals, "publication", publication)
     group = _group(_MID, "f" * 64, _AT)
     closed = store.decision_row("o", "n", group, "closed")
     assert (closed["version"], closed["decided_at"]) == (group.last_version, _AT)
     person = store.decision_row("o", "n", group, "rejected", decided_by="human:ann",
                                 decided_at=_LATER)  # fmt: skip
-    assert person["version"] > closed["version"] and person["requester"] == ""
+    await store.put([closed, person], ch=Sent())
+    assert sent[0] == closed and "version" not in person
+    assert sent[1] == {**person, "version": sent[1]["version"]}
+    assert sent[1]["version"] > closed["version"] and person["requester"] == ""
     assert person["suggested_value"] == person["reason"] == ""
 
 
@@ -460,9 +505,12 @@ async def test_a_row_is_judged_in_the_memorys_session_and_in_the_askers(
     judged: list[Any] = []
 
     @asynccontextmanager
-    async def publication(_ch: Any, rows: Any, *, content: bool) -> AsyncIterator[None]:
+    async def publication(
+        _ch: Any, rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
         assert content
         judged.extend((r["user_id"], r["session_id"], json.loads(r["value"])) for r in rows)
+        await admit()
         yield
 
     class Sent:
@@ -481,6 +529,7 @@ async def test_a_row_is_judged_in_the_memorys_session_and_in_the_askers(
         asked_agent="bot",
         asked_session="s-2",
         now=_AT,
+        label=_READ_NOTHING,
     )
     decision = store.decision_row("o", "n", _group(_MID, "f" * 64, _AT), "closed")
     await store.put([ask, decision], ch=Sent())
@@ -500,7 +549,7 @@ async def test_a_lagging_read_closes_nothing(monkeypatch: pytest.MonkeyPatch) ->
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [unpin, gone]
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     _stored_heads(monkeypatch, lambda: [_head(pinned=sequential_reads_active())])
@@ -533,7 +582,7 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
         counts.append(sequential_reads_active())
         return list(waiting), {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         waiting.extend(_group(_MID, r["fingerprint"], r["asked_at"]) for r in rows)
 
     monkeypatch.setattr(app, "require_fleet_cached", passes)
@@ -598,8 +647,8 @@ async def test_an_audience_is_shown_only_the_memories_it_reads(
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [_group(_MID, "f1", _AT), _group(theirs, "f2", _LATER)]
 
-    async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, tuple[str, str]]:
-        return {pair: (json.dumps(_NEW), "it moved") for pair in shown}
+    async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, domain.Asked]:
+        return {pair: _texts(json.dumps(_NEW), "it moved") for pair in shown}
 
     _stored_heads(monkeypatch, lambda: list(heads.values()))
     monkeypatch.setattr(store, "open_page", page)
@@ -652,7 +701,7 @@ async def _decision(
         return [_group(_MID, "f" * 64, _AT)] if listed else [], {}
 
     async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
-        return {(_MID, "f" * 64): (text, "")} if text else {}
+        return {(_MID, "f" * 64): _texts(text)} if text else {}
 
     monkeypatch.setattr(app, "_decides", lambda: True)
     monkeypatch.setattr(app, "require_fleet_cached", ready)
@@ -762,7 +811,7 @@ def _waiting_change(
         await asyncio.sleep(0)
         return ([] if stored else [_group(_MID, "f" * 64, _AT)]), {}
 
-    async def put(rows: list[dict[str, Any]]) -> None:
+    async def put(rows: list[dict[str, Any]], **_: Any) -> None:
         await asyncio.sleep(0)
         stored.extend(rows)
         asked.insert(0, _decided(rows[0]["state"]))
@@ -849,24 +898,71 @@ async def test_an_accept_of_a_waiting_change_takes_no_claim(
 
     stored, events = _waiting_change(monkeypatch, asked)
     wanted = _claim_held(monkeypatch)
-    revised: list[tuple[str, Any, str]] = []
+    revised: list[tuple[str, Any, str, bool]] = []
 
     async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
-        return {(_MID, "f" * 64): (json.dumps(_NEW), "")}
+        return {(_MID, "f" * 64): _texts(json.dumps(_NEW))}
 
     async def revise(
-        sent: MemoryUpdateByIdInput, _head: MemoryRow, *, op: str
+        sent: MemoryUpdateByIdInput,
+        _head: MemoryRow,
+        *,
+        op: str,
+        labelled: bool,
+        drawn_from: Any = (),
     ) -> MemoryUpdateByIdOutput:
-        revised.append((sent.memory_id, sent.value, op))
+        revised.append((sent.memory_id, sent.value, op, labelled))
         return MemoryUpdateByIdOutput(updated=True)
 
     monkeypatch.setattr(store, "texts", texts)
     monkeypatch.setattr(update, "revise_fetched_row", revise)
     said = await app.decide(_decide("accept"))
     assert (said.decided, said.state) == (True, "accepted")
-    assert revised == [(_MID, _NEW, "memory.change_request_decide")]
+    # The accepted text is the accepting person's revision, labelled with their reads.
+    assert revised == [(_MID, _NEW, "memory.change_request_decide", True)]
     assert [row["state"] for row in stored] == ["accepted"]
     assert events == ["memory.change_request"] and wanted == []
+
+
+# Fails when an accept whose revision is refused for its label settles the change. The
+# accepted text is the person's revision, labelled as their memory.update_by_id of it would
+# be, so a label refused there refuses the accept, 422 `label_too_wide`: no decision row
+# and no audit event, and the change keeps waiting, as a reject after it shows.
+async def test_an_accept_refused_for_its_label_leaves_the_change_waiting(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import update, write
+
+    stored, events = _waiting_change(monkeypatch, asked)
+    claims = memory_claims(monkeypatch)
+    labelled: list[str] = []
+
+    async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {(_MID, "f" * 64): _texts(json.dumps(_NEW))}
+
+    async def too_wide(org: str, row: MemoryRow, **_: Any) -> Any:
+        labelled.append(str(row.memory_id))
+        # A decision of the namespace itself, whose record a label stored apart cannot keep.
+        raise LabelTooWideError(
+            write.REVISION_KIND_LABEL_TEXT.format(names="s"),
+            namespaces=["s"],
+            limit=0,
+            cause="record",
+        )
+
+    monkeypatch.setattr(store, "texts", texts)
+    monkeypatch.setattr(update, "revision_label", too_wide)
+    with pytest.raises(LabelTooWideError) as refused:
+        await app.decide(_decide("accept"))
+    assert (refused.value.status_code, refused.value.to_detail()["reason"]) == (
+        422,
+        "label_too_wide",
+    )
+    assert labelled == [_MID]
+    assert stored == [] and events == []
+    said = await app.decide(_decide("reject"))
+    assert (said.decided, said.state) == (True, "rejected")
+    assert [row["state"] for row in stored] == ["rejected"] and not claims.held
 
 
 # ---- the audit rows that name the memory ----------------------------------------------
@@ -912,7 +1008,7 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     async def passes(*_: Any, **__: Any) -> None:
         return None
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
@@ -996,13 +1092,15 @@ async def test_a_change_is_judged_shown_and_decided_on_the_shared_version_beside
         return None
 
     async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
-        return {(_MID, "f" * 64): (json.dumps(_NEW), "")}
+        return {(_MID, "f" * 64): _texts(json.dumps(_NEW))}
 
-    async def revise(input: Any, head: MemoryRow, *, op: str) -> Any:
+    async def revise(
+        input: Any, head: MemoryRow, *, op: str, labelled: bool, drawn_from: Any = None
+    ) -> Any:
         revised.append(head)
         return SimpleNamespace(updated=True)
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     monkeypatch.setattr(store, "open_page", page)
@@ -1041,8 +1139,8 @@ async def test_a_card_shows_the_newest_shared_head_its_caller_reads_and_notes_it
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [_group(_MID, "f1", _AT, value_sha256=sha256_value("another text"))]
 
-    async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, tuple[str, str]]:
-        return {pair: (json.dumps("another text"), "") for pair in shown}
+    async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, domain.Asked]:
+        return {pair: _texts(json.dumps("another text")) for pair in shown}
 
     monkeypatch.setattr(store, "open_page", page)
     monkeypatch.setattr(store, "texts", texts)
@@ -1073,7 +1171,7 @@ async def test_a_change_stays_open_while_both_names_hold_a_shared_head(
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [change]
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     monkeypatch.setattr(store, "open_page", page)
@@ -1109,7 +1207,7 @@ async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_reader
     async def open_changes(*_: Any) -> Any:
         return [], {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         return None
 
     _stored_heads(monkeypatch, lambda: [_head(reach_removed=(_REMOVAL,))])
@@ -1141,7 +1239,7 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
     async def waiting(*_: Any, **__: Any) -> Any:
         return [_group(_MID, "f" * 64, _AT)], {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         return None
 
     emitted: list[dict[str, Any]] = []

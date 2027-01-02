@@ -859,9 +859,27 @@ def _another_users_row(read: _ReadById, monkeypatch: pytest.MonkeyPatch) -> dict
     return {}
 
 
-def _a_row_past_its_retention(read: _ReadById, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def _a_high_row_past_its_expiry(
+    read: _ReadById, _monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
     """A `high` row whose expiry has passed."""
     read.held = _held_row(sensitivity="high", expires_at=datetime(2000, 1, 2))
+    return {}
+
+
+def _an_unlabelled_row_past_its_expiry(
+    read: _ReadById, _monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """A row with no sensitivity label whose expiry has passed."""
+    read.held = _held_row(expires_at=datetime(2000, 1, 2))
+    return {}
+
+
+def _a_medium_row_past_its_expiry(
+    read: _ReadById, _monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """A `medium` row whose expiry has passed."""
+    read.held = _held_row(sensitivity="medium", expires_at=datetime(2000, 1, 2))
     return {}
 
 
@@ -1013,7 +1031,9 @@ def _an_id_its_lookup_checks_and_finds_in_no_namespace_at_a_past_time(
     "not_there",
     [
         _another_users_row,
-        _a_row_past_its_retention,
+        _a_high_row_past_its_expiry,
+        _an_unlabelled_row_past_its_expiry,
+        _a_medium_row_past_its_expiry,
         _a_row_its_read_checks_and_does_not_serve,
         _an_id_its_lookup_checks_and_finds_in_no_namespace,
         _an_id_its_lookup_checks_and_finds_in_no_namespace_at_a_past_time,
@@ -1028,12 +1048,13 @@ def test_a_read_by_id_answered_as_for_a_missing_row_is_filed_as_an_id_no_namespa
     transport: str,
 ) -> None:
     """Fails when `memory.get_by_id` of an id a namespace the caller reads holds, answered
-    as for a missing row (the row is outside the token's read scope or past its retention,
-    its read or the lookup of its namespace checked a mirrored item and served no row, or
-    at another time its key is dropped or outside that scope), leaves another answer,
-    ledger row or mentor question than the same call of an id no namespace holds: the row
-    is filed as the gate admitted the call and the mentor is asked for no namespace, and
-    an answer that serves no row carries no `mirrored` mark."""
+    as for a missing row (the row is outside the token's read scope or past its expiry,
+    whatever its level, its read or the lookup of its namespace checked a mirrored item
+    and served no row, or at another time its key is dropped or outside that scope),
+    leaves another answer, ledger row or mentor question than the same call of an id no
+    namespace holds: the row is filed as the gate admitted the call and the mentor is
+    asked for no namespace, and an answer that serves no row carries no `mirrored`
+    mark."""
     fields = not_there(read_by_id, monkeypatch)
     answer, row, hint = read_by_id.ask(transport, _MID, **fields)
     unheld_answer, unheld, unheld_hint = read_by_id.ask(transport, _UNHELD, **fields)
@@ -1179,7 +1200,12 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     async def _held(*_a: Any, **_k: Any) -> AsyncIterator[None]:
         yield
 
+    async def _no_label(*_a: Any, **_k: Any) -> None:
+        # A revision's label is computed from its runs' reads before its lock; none here.
+        return None
+
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
+    monkeypatch.setattr(memory_update, "revision_label", _no_label)
     monkeypatch.setattr(authz, "row_reach", _reach)
     monkeypatch.setattr(memory_repo, "get_by_id", _head)
     monkeypatch.setattr(memory_repo, "heads_by_ids", _heads)

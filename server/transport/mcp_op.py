@@ -904,16 +904,17 @@ _BOT_THREADS = (
     "A namespace admin sets whether a chat source leaves out the threads no person wrote "
     "in, with `loom call knowledge.source.update org=<org> namespace=<ns> name=<source> "
     '\'bot_threads:={"exclude": true, "keep_channels": ["<channel id>"]}\'` (the SDK '
-    "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
-    f"keep. {_NO_WORKAROUND}"
+    "CLI): the rule replaces the stored one. Tell the user which channels, channel name "
+    f"prefixes and authors to keep. {_NO_WORKAROUND}"
 )
 _PUBLIC_GRANT = (
-    "A collection admin who is also an org admin, or a platform admin, grants a collection "
-    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
-    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
-    "org=<org> namespace=<collection> subject=public role=viewer dry_run=true` prints what "
-    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
-    "in place of `dry_run=true` grants it. Tell the user which collection to open. "
+    "A collection admin who is also an org admin, signed in on their own token, grants a "
+    "collection to public, as viewer, after a dry run: in the dashboard (Documents → the "
+    "collection → Share → Grant readable outside the org…) or with the SDK CLI: `loom call "
+    "grants.create org=<org> namespace=<collection> subject=public role=viewer dry_run=true` "
+    "prints what the grant opens and its preview_sha256, then the same call with "
+    "`preview_sha256=<hash>` in place of `dry_run=true` grants it. Tell the user which "
+    "collection to open. "
     f"{_NO_WORKAROUND}"
 )
 _DISCLOSURE = (

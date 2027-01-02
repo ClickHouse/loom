@@ -5724,6 +5724,11 @@ fn knowledge_delete() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.delete:marks_open"
     );
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.delete:note"
+    );
 }
 #[test]
 fn knowledge_restore() {
@@ -7701,6 +7706,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:deferred_deletions"
     );
     assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:hold_counts_withheld"
+    );
+    assert_eq!(
         encoded["retirements"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:retirements"
@@ -8223,6 +8233,11 @@ fn knowledge_source_update() {
         encoded["copies_delete_at"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:copies_delete_at"
+    );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.update:counts_withheld"
     );
     assert_eq!(
         encoded["channels"],
@@ -8927,6 +8942,11 @@ fn knowledge_source_consolidate() {
         encoded["preview_sha256"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.consolidate:preview_sha256"
+    );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.consolidate:counts_withheld"
     );
 }
 #[test]
@@ -11829,6 +11849,11 @@ fn conflicts_list() {
         "conflicts.list:next_version_cursor"
     );
     assert_eq!(
+        encoded["next_row_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:next_row_cursor"
+    );
+    assert_eq!(
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:total"
@@ -12022,6 +12047,11 @@ fn erasure_request() {
         "erasure.request:holds_partial"
     );
     assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:hold_counts_withheld"
+    );
+    assert_eq!(
         encoded["purge"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "erasure.request:purge"
@@ -12035,6 +12065,11 @@ fn erasure_request() {
         encoded["steps_completed"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.request:steps_completed"
+    );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.request:counts_withheld"
     );
     assert_eq!(
         encoded["ignored_args"],
@@ -12133,6 +12168,11 @@ fn erasure_status() {
         "erasure.status:copies_reached"
     );
     assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.status:counts_withheld"
+    );
+    assert_eq!(
         encoded["storage_clear_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:storage_clear_at"
@@ -12181,6 +12221,11 @@ fn erasure_status() {
         encoded["holds_partial"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:holds_partial"
+    );
+    assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:hold_counts_withheld"
     );
     assert_eq!(
         encoded["reference"],
@@ -13953,6 +13998,11 @@ fn audit_list() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.list:document_sha256_of"
     );
+    assert_eq!(
+        encoded["documents_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.list:documents_withheld"
+    );
 }
 #[test]
 fn audit_reads() {
@@ -14038,6 +14088,11 @@ fn audit_mirror_purges() {
         encoded["document_sha256_of"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.mirror_purges:document_sha256_of"
+    );
+    assert_eq!(
+        encoded["documents_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:documents_withheld"
     );
 }
 #[test]
@@ -15334,6 +15389,11 @@ fn namespace_findings_history() {
     let value: clickhouse_loom::NamespaceFindingsHistoryOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"window_days\":1,\"scheduled\":false,\"cadence_seconds\":1,\"codes\":[],\"days\":[],\"not_shown\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.findings_history:counts_withheld"
+    );
 }
 #[test]
 fn namespace_confirm_ontology() {

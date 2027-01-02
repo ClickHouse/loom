@@ -150,6 +150,11 @@ class _Index(_State):
         ]
 
 
+def _writer(mid: str) -> dict[str, str]:
+    """The writer of memory `mid`'s row, which its links name."""
+    return {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": f"k-{mid}"}
+
+
 class _World:
     """A repository, its index and the links of its memories, followed a pass at a time."""
 
@@ -157,6 +162,8 @@ class _World:
         self.repo, self.index = repo, index
         self.links: list[store.LinkRow] = []
         self.heads: dict[str, dict[str, Any]] = {}
+        # other rows of those ids, read after them: a person's kept version in the shadow
+        self.kept: list[dict[str, Any]] = []
         self.heads_read: list[str] = []
         self.versions = 256
 
@@ -165,12 +172,15 @@ class _World:
     ) -> None:
         """A memory written at `commit` about `name` of `path`."""
         d = await _defined(commit, path, name)
-        self.heads.setdefault(mid, {"mid": mid, "sha": "s"})
+        # the row and its links are at one place: its name, writer and id
+        self.heads.setdefault(mid, {"mid": mid, "sha": "s", "namespace": "agent-a"} | _writer(mid))
         self.links.append(
             store.link_row(
                 org="o",
                 code_namespace=CNS,
+                namespace="agent-a",
                 memory_id=mid,
+                **_writer(mid),
                 path=path,
                 qualified_name=d.qualified_name,
                 anchored_commit=commit,
@@ -217,7 +227,9 @@ class _World:
 
     async def memory_heads(self, org: str, ids: Sequence[str]) -> list[dict[str, Any]]:
         self.heads_read += ids
-        return [self.heads[i] for i in ids if i in self.heads]
+        return [self.heads[i] for i in ids if i in self.heads] + [
+            h for h in self.kept if h["mid"] in ids
+        ]
 
     async def deps_unchecked(
         self, org: str, cns: str, *, after: str, limit: int
@@ -1260,6 +1272,25 @@ async def test_a_link_never_computed_names_no_change_its_memory_was_confirmed_af
     head = world.repo.commit({"pkg/other.py": ONE})
     await world.follow(head)
     assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([], head)
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside_a_kept_version"])
+async def test_a_link_never_computed_reads_the_confirmation_of_its_own_row(world, beside):
+    """A person's kept version of the memory, in the shadow with another text, was
+    confirmed after the change, and the shared row was not: the shared row's link names
+    the change, whether the kept version's head is read beside its own or not."""
+    await _caller_of_limit(world, computed=False)
+    changed = world.repo.commit({RULES: TWO})
+    committed = int(git(world.repo.root, "log", "-1", "--format=%ct"))
+    if beside:
+        said = to_naive_utc(datetime.fromtimestamp(committed + 1, UTC))
+        world.kept.append(
+            {"mid": "m", "sha": "t", "namespace": "agent-a~derived", "confirmed_at": said}
+            | _writer("m")
+        )
+    head = world.repo.commit({"pkg/other.py": ONE})
+    await world.follow(head)
+    assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([("limit", changed)], head)
 
 
 async def test_only_the_newest_changed_callees_are_named_and_the_rest_counted(world):

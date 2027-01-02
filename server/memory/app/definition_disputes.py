@@ -84,8 +84,9 @@ async def handle_memory_definitions_disputes(
     input: MemoryDefinitionsDisputesInput,
 ) -> MemoryDefinitionsDisputesOutput:
     """Under Postgres the read starts once ClickHouse holds every memory row the namespace
-    committed (503 PROJECTION_BEHIND past the wait), as memory.list does, and every
-    statement reads sequentially, so a caller's own edit is compared."""
+    committed that the caller's label scope admits (503 PROJECTION_BEHIND past the wait),
+    as memory.list does, and every statement reads sequentially, so a caller's own edit is
+    compared."""
     only = None
     if input.term is not None:
         # Folding walks the text on the loop, and no compared definition writes a name
@@ -98,7 +99,8 @@ async def handle_memory_definitions_disputes(
         only = fold_name(input.term)
         if not only:
             raise ValidationError("term is empty once folded; pass a definition's term or an alias")
-    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope)
     with own_write_reads():
         out = await disputes(input.org, input.namespace, only)
         # Inside the same block, so a request the caller just filed is listed.
@@ -346,8 +348,8 @@ class _Kept:
 # answers a mark only while the heads that mark located are the entry's: each one's
 # `(memory_id, version)` pair and whether it is redacted. A located row's names,
 # liveness fields and presence change only with those:
-# - a write to a key (set, update, rollback, restore, pin, touch, verify, lock, the
-#   sensitivity relabel) stores the head's next version, so the key's pair changes;
+# - a write to a key (set, update, namespace.rollback, restore, pin, touch, verify, lock,
+#   the sensitivity relabel) stores the head's next version, so the key's pair changes;
 # - a delete, an expiry or another status stores a version that is not located, and an
 #   erasure removes the rows: the pair leaves; a first write to a key adds one;
 # - memory.redact rewrites a version in place and sets its `redacted_at`. It refuses a

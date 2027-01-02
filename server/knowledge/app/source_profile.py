@@ -72,6 +72,7 @@ from server.knowledge.app import (
     facet_dictionaries,
     field_masking,
     hidden_reads,
+    source_passes,
     source_publication,
 )
 from server.knowledge.domain import (
@@ -1804,10 +1805,18 @@ async def _backfill(
     digests of the stored and the sent profile (`item_links_write.applied_digests`), else
     none. The copies are counted only for a source shown to every reader of its namespace
     (`served`), as its other sync counts are: a mirrored source's read 0, since its copies
-    are each shown only to the readers its access list admits."""
+    are each shown only to the readers its access list admits. The count takes every copy,
+    a hidden one's included, so it reads 0 too to a caller whose label scope may hide a
+    document of the namespace, as inspect's re-derivation counts do, decided before it is
+    read (`source_passes.counts_decided`), and is marked withheld
+    (`PreviewBackfill.withheld`), which the update answer says in `counts_withheld`."""
     classes = sorted(c for c, d in now.items() if was[c] != d)
     if not classes or not domain.served(src):
         return PreviewBackfill(classes=classes)
+    if not await source_passes.counts_decided(
+        src.org, src.namespace, [src], op="knowledge.source.update"
+    ):
+        return PreviewBackfill.withheld(classes)
     items = await item_derive_store.live_count(src.org, namespace, domain.copy_tag(src))
     return PreviewBackfill(items=items, classes=classes)
 

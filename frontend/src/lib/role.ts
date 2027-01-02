@@ -11,18 +11,25 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  * - `hasAdminClaim`: the flat roles the server counts reach ADMIN, the flat role a
  *   registry op's gate counts (`server/auth/authz.py::check_authorized`). It opens
  *   no `/v1/admin/*` route: those want ORG_ADMIN or PLATFORM_ADMIN.
- * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. The org-wide ops gate
- *   here: `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN (a PLATFORM_ADMIN
+ * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. Beside the org
+ *   match (`administersOrgOf`), the claim alone is what the org-wide ops need:
+ *   `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN (a PLATFORM_ADMIN
  *   claim counts for nothing there), as does `org_admin_router` in
- *   `server/insights/app/admin_routes.py`, and `resolve_org_scope` widens
- *   `audit.list` / `cost.summary` to the whole org only at ORG_ADMIN. An ADMIN
- *   claim does not reach it. org.owner.set and grants.create of a platform grant need more:
- *   `holdsOrgAdmin`.
+ *   `server/insights/app/admin_routes.py`. An ADMIN claim does not reach it. An
+ *   `audit.list` or `cost.summary` that names no namespace reads the org whole only where
+ *   `context.reads_every_namespace` admits the token: `readsOrgWhole`. org.owner.set and
+ *   grants.create of a platform grant need more: `holdsOrgAdmin`.
+ * - `administersOrgOf`: `hasOrgAdminClaim` on a token of the page's org
+ *   (`authz.org_admin_of`), the gate on an ORG_ADMIN op that names no namespace.
  * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
  *   `workers.status`, `settings.*`; `/v1/admin/models`).
  * - `readsOrg`: the server admits the token past its claim and grants in its own org
  *   (whoami's `reads_org`); links and the picker reach those namespaces (`lib/ownReach.ts`).
+ *   `readsOrgOf`: the same in the org a page acts in, on a token of that org.
+ * - `readsEveryNamespace`: `readsOrg` on an org_admin claim, which the server reads its org
+ *   whole for (`context.reads_every_namespace`), so `namespace.list` lists that org's
+ *   namespaces to it. `readsEveryNamespaceOf`: the same in the org a page acts in.
  * - `canAdministerOrgs`: that, on a server with auth on, the gate on the org ops.
  * - `adminRoleLabel`: the role the account menu names, "Platform admin" or "Org admin".
  * - `adminEverywhere`: an admin claim read as admin on every namespace the dashboard shows —
@@ -41,16 +48,18 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
  * - Gates only lazy pages read live in `lib/namespaceUpdate.ts`, out of the boot chunk:
- *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's own
- *   grant list, `grants.list`), `roleOnRepository` and `administersAccess` (a repository's
- *   Access tab and members dialog), `roleOnRow` (a list_mine row's role, a repository's own
- *   for a row of kind `code`), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
- *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the restricted
- *   gate's misses, `canCallOn` (an op on one repository row's namespace),
- *   `canChangeOrgAdmins` (who makes and removes an org's org admins: a platform admin, or an
- *   org admin of that org, `server/identity/app/org_admin_changes.py`) and `holdsOrgAdmin`
- *   (an org admin's own token of the org, `authz.org_reach`: org_admin among the minted
- *   `roles`, so never a platform admin's token, nor a scoped or delegated one).
+ *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's
+ *   own grant list, `grants.list`), `roleOnRepository` (a repository's Access tab and
+ *   members dialog), `roleOnRow` (a list_mine row's role, a repository's own for a row of
+ *   kind `code`), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
+ *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the
+ *   restricted gate's misses, `canCallOn` (an op on one repository row's namespace),
+ *   `holdsOrgAdmin` (an org admin's own token of the org, as whoami's `org_reach` answers
+ *   `authz.org_reach`: who makes and removes the org's org admins, changes its owner address
+ *   and its platform grants, and deletes the org), `orgWideAdmin` (that token, or the single
+ *   user with sign-in off: the other controls of ops that check `authz.org_reach`) and
+ *   `readsOrgWhole` (whether the server reads the org whole for the caller, as an org-wide
+ *   `audit.list` or `cost.summary` is scoped).
  *
  * An `org_admin` claim administers every standard namespace of its org
  * (`server/auth/authz.py::org_reach`); a restricted namespace keeps its own gate
@@ -211,17 +220,34 @@ export function readsOrg(whoami: WhoAmI | null): boolean {
   return !!whoami.reads_org;
 }
 
+/** `readsOrg` in `org`, the org a page acts in: a token of that org, never a platform admin
+ *  in an org it opened, whatever it reaches in its own. */
+export function readsOrgOf(whoami: WhoAmI | null, org: string): boolean {
+  return readsOrg(whoami) && whoami?.org === org;
+}
+
 /** An org admin of the token's own org (`authz.org_admin_of`): a token of `*` that holds
  *  org_admin administers no org. */
 export function administersOrg(whoami: WhoAmI | null): boolean {
   return hasOrgAdminClaim(whoami) && whoami?.org !== "*";
 }
 
-/** An org admin's own reach (`authz.org_reach`), not a `*` claim's: the org's namespaces
- *  are listed for it (`namespace.list`), and its reach decides no step of the server-side
- *  default (`savePick`). */
-export function hasOwnReach(whoami: WhoAmI | null): boolean {
+/** An org admin of `org` (`authz.org_admin_of`), the gate on an ORG_ADMIN op that names no
+ *  namespace: a token of that org itself, never an org admin of another org, a platform
+ *  admin in an org it opened included. */
+export function administersOrgOf(whoami: WhoAmI | null, org: string): boolean {
+  return administersOrg(whoami) && whoami?.org === org;
+}
+
+/** whoami's `reads_org` on an org_admin claim: `context.reads_every_namespace` for the token's
+ *  own org, so `namespace.list` lists that org and a pick waits for list_mine (`savePick`). */
+export function readsEveryNamespace(whoami: WhoAmI | null): boolean {
   return readsOrg(whoami) && hasOrgAdminClaim(whoami);
+}
+
+/** `readsEveryNamespace` in `org`, the org a page acts in (`readsOrgOf`). */
+export function readsEveryNamespaceOf(whoami: WhoAmI | null, org: string): boolean {
+  return readsEveryNamespace(whoami) && whoami?.org === org;
 }
 
 /** A platform admin on a server with auth on: the org ops (`org.*`) refuse every caller

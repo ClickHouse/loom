@@ -236,6 +236,10 @@ class Stores:
     heads: dict[tuple[str, str], HeadFacts] = field(default_factory=dict)
     # The (namespace, address) of each document whose newest row the label condition hides.
     hidden: set[tuple[str, str]] = field(default_factory=set)
+    # The (namespace, address) of each tombstone a labelled write left when it moved the
+    # document into the derived shadow under a set the caller does not read: hidden only
+    # from a read that judges deleted heads (`documents.label_hidden`'s `deleted_heads`).
+    moved: set[tuple[str, str]] = field(default_factory=set)
     by_link: list[tuple[str, str]] = field(default_factory=list)
     mirror_rows: list[dict[str, Any]] = field(default_factory=list)
     # By (namespace, address): an erasure writes its entries in the namespaces it covers.
@@ -324,10 +328,13 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("heads", uris)
         return {u: h for (ns, u), h in s.heads.items() if ns == namespace and u in uris}
 
-    async def label_hidden(org: str, namespace: str, uris: Any, **_: Any) -> set[str]:
+    async def label_hidden(
+        org: str, namespace: str, uris: Any, *, deleted_heads: bool = False, **_: Any
+    ) -> set[str]:
         if uris:  # with no address the store reads nothing
             read("label", uris)
-        return {u for ns, u in s.hidden if ns == namespace and u in uris}
+        hidden = s.hidden | s.moved if deleted_heads else s.hidden
+        return {u for ns, u in hidden if ns == namespace and u in uris}
 
     async def holding(org: str, namespace: str, addresses: Any) -> dict[str, Any]:
         read("holders", addresses)  # `holding` binds the hashes a fitting part at a time
@@ -597,6 +604,31 @@ def test_a_document_the_label_condition_hides_is_not_located(stores: Stores) -> 
         by_address,
         narrowed,
     ]
+
+
+def test_a_document_a_labelled_write_moved_into_the_shadow_is_not_located(
+    stores: Stores,
+) -> None:
+    """Fails when the tombstone a labelled write left under the namespace, once it moved the
+    document into the derived shadow under a set the caller does not read, is located as a
+    deleted document, or stands as a stored-link match: the heads are judged as a read of
+    deleted heads judges them (`documents.label_hidden` with `deleted_heads`), so found by
+    its stored link or named by its address it answers as an address Loom never held a
+    document at, with the same reads."""
+    stores.sources = [WIKI]
+    stores.by_link = [("notion:open", LINK)]
+    stores.heads = {(NS, "notion:open"): head(link=LINK, tags=("source:wiki",))}
+    never = locate(LINK, "notion:moved"), dict(stores.asked), list(stores.reads)
+    stores.asked.clear()
+    stores.reads.clear()
+    stores.by_link.append(("notion:moved", LINK))
+    stores.heads[(NS, "notion:moved")] = head(deleted=True, link=LINK, tags=("source:wiki",))
+    stores.moved = {(NS, "notion:moved")}
+    by_link, by_address = locate(LINK, "notion:moved")
+    assert states(by_link) == [("indexed", "wiki", "notion:open", "")]
+    assert states(by_address) == [("not_seen", "", "notion:moved", "not_listed")]
+    assert ([by_link, by_address], stores.reads) == (never[0], never[2])
+    assert stores.asked["label"] >= {"notion:moved", "notion:open"}
 
 
 def test_the_home_namespace_reads_come_after_the_hold(

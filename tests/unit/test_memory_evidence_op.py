@@ -5,6 +5,7 @@ CH-free: the repository lookup and the client are faked."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import datetime
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, label_scope, pg, request_work
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import conversations as conversations_app
@@ -22,10 +23,13 @@ from server.memory.api.models_lifecycle import MemoryEvidenceInput, MemoryEviden
 from server.memory.app import evidence_reads, evidence_turns
 from server.memory.app import ops as _memory_ops
 from server.memory.app.evidence_reads import evidence_scope, handle_memory_evidence
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.store import pg_memory
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.session_reach_fakes import everyone, mine_only, read_for_a_group
 from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
     _WORDS,
@@ -105,11 +109,11 @@ class _FakeCH:
                 for t in sorted({c["thread_id"] for c in in_reach})
             ]
         if "memory_belief_sources" in sql:
-            assert ("tombstoned_at IS NULL" in sql or "tomb_latest IS NULL" in sql) and params
+            assert "NOT tombstoned" in sql and params
             return self.links
         if "FROM loom.memory FINAL" in sql and "memory_id IN" in sql:
             assert params is not None
-            return [m for m in self.memories if m["eid"] in params["ids"]]
+            return [m for m in self.memories if m["memory_id"] in params["ids"]]
         if "FROM loom.memory FINAL" in sql and "memory_key = {k:String}" in sql:
             return self.heads
         assert "memory_evidence" in sql and params is not None
@@ -121,6 +125,8 @@ class _Row:
     value = "User's dog Max is awesome at catching frisbees mid-air."
     sensitivity = ""
     source_class = "extracted"
+    # The row's identity, where its links are judged: the fake client reads no key.
+    namespace, agent, user_id, session_id, memory_key = "ns", "a", "-", "-", "k"
 
 
 @pytest.mark.asyncio
@@ -190,11 +196,26 @@ async def test_missing_key_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None
     assert out.found is False and out.items == []
 
 
-class _DerivedRow:
+class _DerivedRow(_Row):
     memory_id = "mem-d"
     value = "User keeps two dogs, Max and Bowie."
     sensitivity = ""
     source_class = "derived"
+
+
+def _ch_source(mid: str, key: str, value: str, at: datetime, cls: str) -> dict[str, Any]:
+    """ClickHouse's row of source memory `mid` at `key` in the target."""
+    return {
+        "memory_id": mid,
+        "namespace": "ns",
+        "memory_key": key,
+        "value": value,
+        "created_at": at,
+        "source_class": cls,
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+    }
 
 
 @pytest.mark.asyncio
@@ -208,20 +229,16 @@ async def test_derived_links_resolve_to_the_source_memories(
         ],
         evidence=[],
         memories=[
-            {
-                "eid": "m1",
-                "memory_key": "user_dog_max",
-                "value": "User has a dog named Max.",
-                "observed_at": datetime(2026, 9, 1),
-                "source_class": "imported",
-            },
-            {
-                "eid": "m2",
-                "memory_key": "user_dog_bowie",
-                "value": "User has a dog named Bowie.",
-                "observed_at": datetime(2026, 9, 2),
-                "source_class": "asserted",
-            },
+            _ch_source(
+                "m1", "user_dog_max", "User has a dog named Max.", datetime(2026, 9, 1), "imported"
+            ),
+            _ch_source(
+                "m2",
+                "user_dog_bowie",
+                "User has a dog named Bowie.",
+                datetime(2026, 9, 2),
+                "asserted",
+            ),
         ],
     )
 
@@ -257,13 +274,7 @@ async def test_a_row_that_names_no_class_is_named_imported(
         links=[{"eid": "m1", "support_type": "derived_from", "char_start": 0, "char_end": 0}],
         evidence=[],
         memories=[
-            {
-                "eid": "m1",
-                "memory_key": "user_dog_max",
-                "value": "User has a dog named Max.",
-                "observed_at": datetime(2026, 9, 1),
-                "source_class": "",
-            }
+            _ch_source("m1", "user_dog_max", "User has a dog named Max.", datetime(2026, 9, 1), "")
         ],
     )
 
@@ -294,9 +305,18 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
     `memory_id` and the links' ids alone either way."""
 
     class _Apart(_Row):
-        namespace = "ns~derived"
+        namespace, user_id = "ns~derived", "u"
 
-    head = {"mid": "mem-1", "stored_in": "ns~derived", "value": _Row.value, "source_class": ""}
+    head = {
+        "memory_id": "mem-1",
+        "content_sha256": "h",
+        "namespace": "ns~derived",
+        "value": _Row.value,
+        "source_class": "",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+    }
     link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 3}
     turn = {"eid": "e1", "role": "user", "observed_at": datetime(2026, 1, 5), "content": "Max!"}
     ch = _FakeCH(links=[link], evidence=[turn], heads=[head])
@@ -306,13 +326,16 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
 
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    user = "x" if found_by == "key" else "*"
+    # A key read under any agent, or an open user: the served row names the axis left open.
+    agent, user = ("*", "u") if found_by == "key" else ("a", "*")
     out = await handle_memory_evidence(
-        MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id=user, memory_key="k")
+        MemoryEvidenceInput(org="o", namespace="ns", agent=agent, user_id=user, memory_key="k")
     )
     assert out.found and out.memory_id == "mem-1"
     (links,) = [c for c in ch.calls if "mid" in c]
-    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    assert (links["linked"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    # The row served, as it is stored, judges its links (`named_memories.rows_term`).
+    assert (links["rows"], links["ns"]) == ([("a", "u", "-", "k")], "ns~derived")
     (turns,) = [c for c in ch.calls if "ids" in c]
     assert (turns["ns"], turns["ids"]) == (["ns", "ns~derived"], ["e1"])
     assert [(it.evidence_id, it.content) for it in out.items] == [("e1", "Max!")]
@@ -331,7 +354,8 @@ async def test_a_read_under_a_wildcard_user_or_session_names_the_class_of_the_ro
     copied class, `imported` for a row that names none. Fails when that path names no
     class: a copied memory's value is then served unfenced."""
     head = {
-        "mid": "mem-w",
+        "memory_id": "mem-w",
+        "content_sha256": "h",
         "value": "Rotate the keys yearly.",
         "sensitivity": "",
         "memory_type": "semantic",
@@ -371,8 +395,9 @@ async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where
     the row by its key (`get_by_key`) does. Fails when the trust read keys it by the target,
     whose key holds another row or none: `[('ns', ...)] == [('ns~derived', ...)]`."""
     head = {
-        "mid": "mem-w",
-        "stored_in": "ns~derived",
+        "memory_id": "mem-w",
+        "content_sha256": "h",
+        "namespace": "ns~derived",
         "value": "Ship on Fridays.",
         "sensitivity": "",
         "memory_type": "decision",
@@ -406,6 +431,451 @@ async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where
     )
     assert (out.found, out.memory_id) == (True, "mem-w")
     assert trusted == [("ns~derived", "a", "u", "s1", "k")]
+
+
+class _Authority:
+    """The Postgres authority's heads of a key, each served only to a caller whose label
+    scope reads its label set (`readable`), as the statement's label condition serves it.
+    `requested` records whether each read let in a requested version."""
+
+    def __init__(self, heads: list[dict[str, Any]], readable: set[int]) -> None:
+        self.heads, self.readable = heads, readable
+        self.calls: list[tuple[tuple[str, ...], list[str], ReadFilters]] = []
+        self.requested: list[bool] = []
+
+    async def heads_for_identity(
+        self, identity: tuple[str, ...], keys: list[str], *, scope: ReadFilters, **kw: Any
+    ) -> dict[str, dict[str, Any]]:
+        self.calls.append((identity, list(keys), scope))
+        self.requested.append(kw.get("requested", True))
+        return {
+            h["memory_key"]: h
+            for h in self.heads
+            if h["memory_key"] in keys and h["label_set_id"] in self.readable
+        }
+
+
+# `k` as ClickHouse still holds it, version 1 in the shadow under label set 3, and as the
+# authority holds it, version 2 under label set 9, a revision under a label that admits
+# fewer readers; and a link from the row's id to a turn stored apart in the shadow.
+_STALE_HEAD = {
+    "memory_id": "mem-k",
+    "content_sha256": "h",
+    "namespace": "ns~derived",
+    "value": "The deploy key rotates yearly.",
+    "sensitivity": "",
+    "memory_type": "semantic",
+    "agent": "a",
+    "user_id": "u",
+    "session_id": "s1",
+    "source_resource_id": "",
+    "source_class": "extracted",
+    "input_namespaces": [],
+    "label_set_id": 3,
+    "reach_removed": [],
+}
+_AUTHORITY_HEAD = {
+    "org": "o",
+    "namespace": "ns~derived",
+    "agent": "a",
+    "user_id": "u",
+    "session_id": "s2",
+    "memory_key": "k",
+    "memory_id": "mem-k",
+    "version": 2,
+    "value": "The deploy key rotates monthly.",
+    "sensitivity": "",
+    "memory_type": "semantic",
+    "source_resource_id": "",
+    "source_class": "extracted",
+    "input_namespaces": ["finance"],
+    "label_set_id": 9,
+    "reach_removed": [],
+}
+_APART_LINK = {"eid": "e9", "support_type": "extracted_from", "char_start": 0, "char_end": 6}
+_APART_TURN = {
+    "eid": "e9",
+    "role": "user",
+    "observed_at": datetime(2026, 3, 2),
+    "content": "Ops rotates the deploy key.",
+}
+
+
+def _open_axis_under_the_authority(
+    monkeypatch: pytest.MonkeyPatch, authority: _Authority
+) -> _FakeCH:
+    """A read under the Postgres authority whose exact read misses, as one under a `*`
+    user or session does, with ClickHouse holding `_STALE_HEAD`, the link and the turn.
+    The decision trust read adds nothing."""
+    ch = _FakeCH(links=[_APART_LINK], evidence=[_APART_TURN], heads=[_STALE_HEAD])
+
+    async def missed(identity: Any, key: str, **kw: Any) -> Any:
+        return None
+
+    async def reach(org: str, namespaces: list[str]) -> Reach:
+        return everyone(*namespaces)
+
+    async def untrusted(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", untrusted)
+    monkeypatch.setattr(pg_memory, "heads_for_identity", authority.heads_for_identity)
+    monkeypatch.setattr(memory_repo, "get_by_key", missed)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(evidence_turns, "session_reach", reach)
+    return ch
+
+
+def _key_heads_read(ch: _FakeCH) -> list[dict[str, Any]]:
+    """The ClickHouse statements that read the key's head (`_key_head`)."""
+    return [c for c in ch.calls if c.get("k") == "k" and "mid" not in c]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("user_id", "session_id"), [("*", "-"), ("u", "*")])
+async def test_an_open_axis_read_under_the_postgres_authority_serves_no_link_of_a_revision_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, user_id: str, session_id: str
+) -> None:
+    """The authority's head of `k` is a revision under a label set the caller does not
+    read, and ClickHouse still holds the version before it, under one the caller reads.
+    The key answers as one with no head, as the exact read answers it, with no link read.
+    Fails when the open-axis read takes ClickHouse's head: the answer then serves the older
+    version and the turn its id links to a caller the revision's label leaves out."""
+    authority = _Authority([_AUTHORITY_HEAD], readable={3})
+    ch = _open_axis_under_the_authority(monkeypatch, authority)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        out = await handle_memory_evidence(
+            MemoryEvidenceInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                user_id=user_id,
+                session_id=session_id,
+                memory_key="k",
+            )
+        )
+    assert [(it.evidence_id, it.content) for it in out.items] == []
+    assert out == MemoryEvidenceOutput(found=False)
+    # A head the caller is not served is noted for none of its audit rows.
+    assert work.row_labels == {} and not work.labelled_noted
+    assert [c[:2] for c in authority.calls] == [(("o", "ns", "a", user_id, session_id), ["k"])]
+    # The statements are those of a key with no head: ClickHouse is read for no head and
+    # no link, so they do not tell the hidden revision is there.
+    assert ch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_open_axis_read_under_the_postgres_authority_serves_the_authoritys_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller who reads the revision's label set is served the authority's head, its
+    value, id and links where it is stored, and its trust fields from its key there.
+    Fails when the read serves ClickHouse's older version."""
+    authority = _Authority([_AUTHORITY_HEAD], readable={3, 9})
+    ch = _open_axis_under_the_authority(monkeypatch, authority)
+    trusted: list[tuple[Any, ...]] = []
+
+    async def apply_page_trust(org: str, pairs: Any, **_: Any) -> None:
+        trusted.extend(
+            tuple(r[c] for c in ("namespace", "session_id", "memory_key", "label_set_id"))
+            for _m, r in pairs
+        )
+
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", apply_page_trust)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(
+            org="o", namespace="ns", agent="a", user_id="u", session_id="*", memory_key="k"
+        )
+    )
+    assert (out.found, out.value) == (True, "The deploy key rotates monthly.")
+    assert out.memory_id == "mem-k"
+    assert [(it.evidence_id, it.content) for it in out.items] == [
+        ("e9", "Ops rotates the deploy key.")
+    ]
+    assert _key_heads_read(ch) == []
+    (links,) = [c for c in ch.calls if "mid" in c]
+    assert (links["linked"], links["mid"]) == (["ns", "ns~derived"], "mem-k")
+    # The authority's head, as it is stored, judges its links (`named_memories.rows_term`).
+    assert (links["rows"], links["ns"]) == ([("a", "u", "s2", "k")], "ns~derived")
+    assert trusted == [("ns~derived", "s2", "k", 9)]
+
+
+@pytest.mark.asyncio
+async def test_an_open_axis_read_under_the_postgres_authority_keeps_to_the_requests_read_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token bounded to one user and session reads the authority's head inside that
+    bound, with no requested version. Fails when the read passes the authority another
+    scope, such as the whole namespace, which would find another user's head of the key,
+    or lets in a version an open publication request names, which ClickHouse's open-axis
+    read leaves out."""
+    authority = _Authority([_AUTHORITY_HEAD], readable={3, 9})
+    _open_axis_under_the_authority(monkeypatch, authority)
+    bound = ReadFilters(scope="own_session", user_id="u", session_id="s2")
+    monkeypatch.setattr(evidence_reads, "request_scope", lambda: bound)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(
+            org="o", namespace="ns", agent="a", user_id="u", session_id="*", memory_key="k"
+        )
+    )
+    assert authority.calls == [(("o", "ns", "a", "u", "*"), ["k"], bound)]
+    # With no requested version, as ClickHouse's open-axis read takes none.
+    assert authority.requested == [False]
+    assert (out.found, out.memory_id) == (True, "mem-k")
+
+
+@pytest.mark.asyncio
+async def test_an_open_axis_read_the_authority_does_not_answer_serves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed read of the authority's head fails the call, as a failed exact read does,
+    with no link read. Fails when the read falls back to ClickHouse's head."""
+    authority = _Authority([_AUTHORITY_HEAD], readable={3})
+    ch = _open_axis_under_the_authority(monkeypatch, authority)
+
+    async def down(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
+        raise BackendUnavailableError("the authority could not be read")
+
+    monkeypatch.setattr(pg_memory, "heads_for_identity", down)
+    with pytest.raises(BackendUnavailableError):
+        await handle_memory_evidence(
+            MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id="*", memory_key="k")
+        )
+    assert ch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_authoritys_open_axis_read_opens_a_starred_axis_and_matches_a_dash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The authority's read takes the key under the agent named, any user for a `*` one,
+    and session `-` as written, as ClickHouse's open-axis read does. Fails when it reads
+    the user `*` as written, which no row holds, or opens the session `-`."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    asked = MemoryEvidenceInput(
+        org="o", namespace="ns", agent="a", user_id="*", session_id="-", memory_key="k"
+    )
+    assert await evidence_reads._key_head(None, asked, WHOLE_NAMESPACE) is None
+    ((sql, args),) = sent
+    assert args[:4] == ("o", ["k"], "a", "-")
+    assert "AND agent = $3 AND session_id = $4" in sql and "user_id =" not in sql
+
+
+class _SourceAuthority:
+    """The Postgres authority's heads of the source memories a derived row's links cite:
+    each live one that is not `high` and that the caller's label scope reads (`readable`),
+    as its statement selects them."""
+
+    def __init__(self, heads: list[dict[str, Any]], readable: set[int]) -> None:
+        self.heads, self.readable = heads, readable
+        self.calls: list[tuple[str, str, list[str], ReadFilters]] = []
+
+    async def source_heads_by_ids(
+        self, org: str, namespace: str, ids: list[str], *, scope: ReadFilters
+    ) -> list[dict[str, Any]]:
+        self.calls.append((org, namespace, list(ids), scope))
+        return [
+            h for h in self.heads if h["memory_id"] in ids and h["label_set_id"] in self.readable
+        ]
+
+
+def _source_head(mid: str, key: str, value: str, **over: Any) -> dict[str, Any]:
+    """The authority's head of source memory `mid` at `key`, stored in the target."""
+    return {
+        "org": "o",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "memory_key": key,
+        "memory_id": mid,
+        "version": 2,
+        "content_sha256": f"h-{mid}",
+        "value": value,
+        "created_at": datetime(2026, 9, 3),
+        "sensitivity": "",
+        "source_class": "",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+        **over,
+    }
+
+
+# A derived row's links to its three sources, which ClickHouse still holds as they were
+# before the authority committed: `s-gone` since deleted, `s-high` since marked `high`, and
+# `s-live` since revised.
+_SOURCE_LINKS = [
+    {"eid": mid, "support_type": "derived_from", "char_start": 0, "char_end": 0}
+    for mid in ("s-gone", "s-high", "s-live")
+]
+_CH_SOURCES = [
+    _ch_source(mid, key, value, datetime(2026, 9, 1), "")
+    for mid, key, value in (
+        ("s-gone", "dog_rex", "User has a dog named Rex."),
+        ("s-high", "dog_vet", "Max sees the vet on Main Street."),
+        ("s-live", "dog_max", "User has a dog named Max."),
+    )
+]
+
+
+def _derived_under_the_authority(
+    monkeypatch: pytest.MonkeyPatch,
+    authority: _SourceAuthority | None,
+    links: list[dict[str, Any]] = _SOURCE_LINKS,
+) -> _FakeCH:
+    """A key read of a derived row under the Postgres authority, with ClickHouse holding
+    its `links` and `_CH_SOURCES`, and the authority's source heads read from `authority`,
+    or with None through `pg_memory.source_heads_by_ids`."""
+    ch = _FakeCH(links=links, evidence=[], memories=_CH_SOURCES)
+
+    async def derived(identity: Any, key: str, **kw: Any) -> Any:
+        return _DerivedRow()
+
+    async def untrusted(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", untrusted)
+    monkeypatch.setattr(memory_repo, "get_by_key", derived)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    if authority is not None:
+        monkeypatch.setattr(pg_memory, "source_heads_by_ids", authority.source_heads_by_ids)
+    return ch
+
+
+def _sources_read_from_clickhouse(ch: _FakeCH) -> list[dict[str, Any]]:
+    """The ClickHouse statements that read the source memories by id."""
+    return [c for c in ch.calls if "ids" in c and "s-live" in c["ids"]]
+
+
+@pytest.mark.asyncio
+async def test_a_derived_rows_sources_under_the_postgres_authority_are_the_authoritys_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a derived row's sources are the authority's heads by
+    id: the source it deleted and the one it marked `high` answer as sources with no row,
+    and the one it revised with the revision's text and class. Fails when the sources are
+    read from ClickHouse, which still serves the deleted source's text and the `high`
+    one's until it catches up with the authority."""
+    revised = _source_head(
+        "s-live", "dog_max", "User has two dogs, Max and Bowie.", source_class="imported"
+    )
+    authority = _SourceAuthority([revised], readable={0})
+    ch = _derived_under_the_authority(monkeypatch, authority)
+    bound = ReadFilters(scope="own_session", user_id="u", session_id="s1")
+    monkeypatch.setattr(evidence_reads, "request_scope", lambda: bound)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="consolidated:dogs")
+    )
+    assert [(it.evidence_id, it.role, it.content, it.source_class) for it in out.items] == [
+        ("s-live", "memory", "[dog_max] User has two dogs, Max and Bowie.", "imported"),
+        ("s-gone", "", "", ""),
+        ("s-high", "", "", ""),
+    ]
+    assert out.derived == 3
+    assert authority.calls == [("o", "ns", ["s-gone", "s-high", "s-live"], bound)]
+    assert _sources_read_from_clickhouse(ch) == []
+
+
+# A source memory's id, as the authority's statement binds ids, and a derived row's link to it.
+_SOURCE_ID = "00000000-0000-4000-8000-0000000000b1"
+_SOURCE_ID_LINK = {
+    "eid": _SOURCE_ID,
+    "support_type": "derived_from",
+    "char_start": 0,
+    "char_end": 0,
+}
+# The shadow term of a Postgres label condition: a name and the label sets read under it.
+_SHADOW_TERM = re.compile(
+    r"namespace = \$(\d+)::text AND \(row->>'label_set_id'\)::numeric = ANY\(\$(\d+)::numeric\[\]\)"
+)
+
+
+def _authority_answering(
+    monkeypatch: pytest.MonkeyPatch, heads: list[dict[str, Any]]
+) -> list[tuple[str, tuple[Any, ...]]]:
+    """`pg.fetch` answering the authority's statement from `heads` by the label condition it
+    binds, as Postgres would: a head of a name bound whole (`namespace = ANY(...)`), or of a
+    name bound with label sets, under one of them. The statements sent."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        # No other term lets a row in: no requested version and no row of the caller's own.
+        assert "unnest(" not in sql and "row->>'actor'" not in sql
+        whole = {
+            name
+            for i in re.findall(r"namespace = ANY\(\$(\d+)::text\[\]\)", sql)
+            for name in args[int(i) - 1]
+        }
+        sets = {args[int(n) - 1]: set(args[int(m) - 1]) for n, m in _SHADOW_TERM.findall(sql)}
+        return [
+            {
+                **{col: h[col] for col in TYPED_HEAD_FIELDS},
+                "row": sealed(pg_memory.encode_row(h)),
+                "content_key": CONTENT_KEY,
+            }
+            for h in heads
+            if h["namespace"] in whole or h["label_set_id"] in sets.get(h["namespace"], ())
+        ]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_a_derived_rows_hidden_source_answers_as_a_missing_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a label scope that reads label set 7 of the shadow and not set 9, the
+    authority's statement of source heads (`pg_memory.source_heads_by_ids`) admits no head
+    of set 9: a source stored there answers exactly as one the authority does not hold, with
+    the same answer, the same statements and no note for the call's audit rows, while a
+    source of set 7 is served and noted. Fails when the statement lets set 9 in, or when
+    the hidden source's text, a statement of its own or its label reaches the call."""
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        assert targets == ("ns",)
+        return label_scope.LabelScope(targets=("ns",), org="o", shadows={"ns~derived": (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+    async def read(heads: list[dict[str, Any]]) -> tuple[Any, ...]:
+        sent = _authority_answering(monkeypatch, heads)
+        ch = _derived_under_the_authority(monkeypatch, None, [_SOURCE_ID_LINK])
+        work = request_work.RequestWork()
+        with request_work.bind(work):
+            out = await handle_memory_evidence(
+                MemoryEvidenceInput(
+                    org="o", namespace="ns", agent="a", memory_key="consolidated:dogs"
+                )
+            )
+        return out, ch.calls, sent, work.row_labels, work.labelled_noted
+
+    def stored_under(label_set: int) -> dict[str, Any]:
+        said = "Max is on payroll's leave list."
+        return _source_head(
+            _SOURCE_ID, "dog_max", said, namespace="ns~derived", label_set_id=label_set
+        )
+
+    hidden_read, missing_read = await read([stored_under(9)]), await read([])
+    assert hidden_read == missing_read
+    out, _, sent, labels, noted = hidden_read
+    assert [(it.evidence_id, it.content) for it in out.items] == [(_SOURCE_ID, "")]
+    assert len(sent) == 1 and (labels, noted) == ({}, False)
+    out, _, _, labels, noted = await read([stored_under(7)])
+    assert [it.content for it in out.items] == ["[dog_max] Max is on payroll's leave list."]
+    assert noted and (("o", "ns", _SOURCE_ID) in labels)
 
 
 @pytest.mark.asyncio
@@ -752,3 +1222,43 @@ async def test_the_key_read_serves_a_newer_conflicted_row_over_an_older_active_o
     )
     hit = await evidence_reads._key_head(ch, asked, WHOLE_NAMESPACE)
     assert hit is not None and hit["agent"] == "b"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("newer", "served"), [("ns", "ns"), ("ns~derived", "ns~derived"), ("", "ns")]
+)
+async def test_clickhouses_source_read_serves_the_newer_head_of_an_id_held_under_both_names(
+    monkeypatch: pytest.MonkeyPatch, newer: str, served: str
+) -> None:
+    """A source held live under the target and, under a label set the caller reads, its
+    shadow (a person's kept version keeps the shared row's id) answers with its newer head
+    alone, whichever name holds it, and at one version (`newer` '') with the target's, as
+    the authority's read picks it. Fails when the read returns both heads: the answer then
+    keeps whichever came last, and the target's sorts first, so a newer one there gives
+    way to the shadow's older one; or when a tie is left to the order rows come in."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    mid = "00000000-0000-0000-0000-0000000000a1"
+    rows = ", ".join(
+        f"('o', '{name}', 'a', '-', '-', '{mid}', 'k', 'semantic', 'text in {name}', "
+        f"{2 if name == newer else 1}, {label}, '2026-01-01 00:00:00')"
+        for name, label in (("ns", 0), ("ns~derived", 9))
+    )
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
+        f"memory_key, memory_type, value, version, label_set_id, created_at) VALUES {rows}",
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=("ns",), org="o", shadows={"ns~derived": (9,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    asked = MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="digest")
+    heads = await evidence_reads._source_heads(ch, asked, [mid], WHOLE_NAMESPACE)
+    assert [(h["memory_id"], h["namespace"], h["value"]) for h in heads] == [
+        (mid, served, f"text in {served}")
+    ]

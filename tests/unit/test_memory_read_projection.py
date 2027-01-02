@@ -984,8 +984,9 @@ async def test_undecided_only_reaches_every_list_path(monkeypatch) -> None:
         memory_id="11111111-1111-1111-1111-111111111111",
         tags=assistant,
     )
-    assert past_time_list._matches(listing(), None, row)
-    assert not past_time_list._matches(listing(), None, row.model_copy(update={"pinned": True}))
+    assert past_time_list._matches(listing(), None, row, high=False)
+    pinned = row.model_copy(update={"pinned": True})
+    assert not past_time_list._matches(listing(), None, pinned, high=False)
     assert past_time_list._cursor_scope(listing()) != past_time_list._cursor_scope(
         listing().model_copy(update={"undecided_only": False})
     )

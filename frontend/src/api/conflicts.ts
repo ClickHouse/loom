@@ -19,16 +19,42 @@ export function countReview(
   );
 }
 
+/** Where the next page of `listConflicts` starts: below `before_version` or, with
+ *  `row_cursor`, after the last row listed among the rows of that version, so rows that
+ *  share a version are each listed once. */
+export interface ConflictCursor {
+  before_version: number | string;
+  row_cursor?: string;
+}
+
+export interface ConflictPage {
+  rows: ConflictRow[];
+  next_before_version: number | null;
+  next_version_cursor?: string | null;
+  /** Absent from a server that pages by version alone. */
+  next_row_cursor?: string | null;
+}
+
+/** The cursor of the page after `page`, null on the last page. */
+export function nextConflictCursor(page: ConflictPage): ConflictCursor | null {
+  const version = page.next_version_cursor ?? page.next_before_version;
+  if (version === null || version === undefined) return null;
+  return page.next_row_cursor
+    ? { before_version: version, row_cursor: page.next_row_cursor }
+    : { before_version: version };
+}
+
 export async function listConflicts(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { limit?: number; before_version?: number | string; fresh?: boolean } & RequestOpts = {},
-): Promise<{ rows: ConflictRow[]; next_before_version: number | null; next_version_cursor?: string | null }> {
+  opts: { limit?: number; fresh?: boolean } & Partial<ConflictCursor> & RequestOpts = {},
+): Promise<ConflictPage> {
   const body: Record<string, unknown> = {
     org: id.org,
     namespace: id.namespace,
     limit: opts.limit || 50,
   };
   if (opts.before_version) body["before_version"] = opts.before_version;
+  if (opts.before_version && opts.row_cursor) body["row_cursor"] = opts.row_cursor;
   if (opts.fresh) body["fresh"] = true;
   return post("/v1/conflicts.list", body, opts.signal);
 }

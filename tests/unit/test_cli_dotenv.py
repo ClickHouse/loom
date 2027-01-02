@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -14,6 +13,7 @@ import pytest
 
 from server.cli._entrypoint import _load_dotenv_like_the_container
 from server.core.env_file import env_file_path
+from tests._inner_run import run_inner
 
 _CLI_SETTINGS = """
 import json
@@ -68,14 +68,8 @@ def _cli_settings(
             "tilde": "~/keys.env",
             "disabled": "",
         }[selection]
-    result = subprocess.run(
-        [sys.executable, "-B", "-c", _CLI_SETTINGS, entrypoint],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
+    result = run_inner(
+        [sys.executable, "-B", "-c", _CLI_SETTINGS, entrypoint], cwd=tmp_path, env=env
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.splitlines()[-1])
@@ -384,15 +378,7 @@ def test_a_command_that_reads_no_settings_files_runs_beside_ones_that_do_not_dec
         env["LOOM_ENV_FILE"] = str(selected)
     if selection == "settings-file":
         env["LOOM_SETTINGS_FILE"] = str(yaml_file)
-    result = subprocess.run(
-        [sys.executable, "-B", "-c", _CLIENT_ONLY, *argv],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-B", "-c", _CLIENT_ONLY, *argv], cwd=tmp_path, env=env)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout.splitlines()[-1]) == {
         "code": 0,

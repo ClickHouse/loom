@@ -492,8 +492,8 @@ export function Documents() {
   // so nothing flips from available to locked; a role the dashboard cannot know once read
   // (unread, a `*` claim over a lower grant, a scoped token with no row) keeps the writes and
   // the server decides.
-  // A repository's trunk reads the repository's own role, as its memory page does: an org or
-  // platform admin's own reach covers no repository.
+  // A repository's trunk reads the repository's own role, as its memory page does: an org
+  // admin's own reach covers no repository.
   const roleRead = useRoleRead(picked.org, picked.namespace, trunk.repository !== "");
   const whoami = useStore((s) => s.whoami);
   // Who the tree remembers folds for. App draws no page before whoami answers (with auth off
@@ -1215,8 +1215,9 @@ export function Documents() {
     );
   }, [pendingDocSourceUri, rows, rowsScope, collection, shown, clearPendingDoc, readKey, identity.namespace]);
   // After a row's delete, the read that drops the row hands focus to the search field (a
-  // move's dialog hands it there itself as it closes).
-  useEffect(() => {
+  // move's dialog hands it there itself as it closes). A layout effect: it runs in the commit
+  // that takes the row out, before the row list looks for a row to hand the focus to.
+  useLayoutEffect(() => {
     if (!focusSearchOnRead.current) return;
     focusSearchOnRead.current = false;
     searchRef.current?.focus();

@@ -1,6 +1,7 @@
 """The compaction bound of a content shard (`server/erasure/domain/compaction_bound.py`,
 docs/architecture/content-shards.md#the-compaction-bound): an org's bound from its metered
-bytes, a shard's from its orgs', and when a pass rewrites."""
+bytes, a shard's from its orgs', when a pass rewrites, and when it rewrites with a writer
+replica down."""
 
 from __future__ import annotations
 
@@ -16,16 +17,16 @@ PB = 150_675_000_000_000  # `content_source_pb_bytes`' default: a PB of source
 NOW = datetime(2026, 6, 1, tzinfo=UTC)
 
 
-def test_the_content_bound_setting_takes_1_to_720_hours_and_leaves_the_cells_alone() -> None:
+def test_the_content_bound_setting_takes_1_to_336_hours_and_leaves_the_cells_alone() -> None:
     content = KnowledgeSettings()
     assert content.content_compaction_interval_hours == 24
     assert content.content_compaction_pb_a_day == 12
     assert content.content_source_pb_bytes == PB
     assert ErasureSettings().erasure_compaction_interval_hours == 24
-    for hours in (1, 720):
+    for hours in (1, 336):
         taken = KnowledgeSettings.model_validate({"content_compaction_interval_hours": hours})
         assert taken.content_compaction_interval_hours == hours
-    for hours in (0, 721):
+    for hours in (0, 337):
         with pytest.raises(ValidationError):
             KnowledgeSettings.model_validate({"content_compaction_interval_hours": hours})
 
@@ -81,3 +82,16 @@ def test_a_rewrite_is_due_one_interval_before_the_bound(
     every masked row's wait within it."""
     last = NOW - timedelta(hours=since_h)
     assert bound.due(last, NOW, bound_h, 24) is due
+
+
+@pytest.mark.parametrize(
+    ("bound_h", "since_h", "overdue"),
+    [(24, 47, False), (24, 48, True), (100, 123, False), (100, 124, True), (720, 744, True)],
+)
+def test_a_rewrite_is_overdue_one_interval_past_the_bound(
+    bound_h: int, since_h: int, overdue: bool
+) -> None:
+    """Past it the rewrite runs with a writer replica down: at the default interval a bound
+    of one interval would otherwise let a down replica hold no rewrite back at all."""
+    ends = NOW - timedelta(hours=since_h) + timedelta(hours=bound_h)
+    assert bound.overdue(ends, NOW, 24) is overdue

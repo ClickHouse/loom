@@ -26,7 +26,7 @@ from server.auth.fail_closed import (
     reset,
 )
 from server.auth.reader_identity import live_accounts_subject, reader_subject
-from server.core import label_scope, request_work
+from server.core import label_scope, request_work, tenant_pool
 from server.core.ch import set_quota_key, uncounted_in_request
 from server.core.ch_params import chunks, none_of, one_of
 from server.core.label_scope import LabelScope
@@ -51,19 +51,19 @@ def current_auth() -> AuthInfo | None:
     return current_auth_var.get()
 
 
+def reads_every_copy() -> bool:
+    """Whether the request reads every row a count may take: it has no principal (auth
+    off) and its read is not narrowed to an audience. A count of rows each reader reads
+    through its own grants (a source purge's copies at a mirror, an erasure's rows) goes
+    to such a request alone, since any other reader may not read every row it counts."""
+    return current_auth() is None and not reach.narrowed()
+
+
 def caller_in(org: str) -> str:
     """Who the request's token is in `org` (`subject_in`), as the rows it writes there name
     it; '' with no token or one that names no subject."""
     auth = current_auth()
     return subject_in(auth, org) if auth is not None and auth.subject else ""
-
-
-def current_caller() -> tuple[str, str | None]:
-    """(subject, org) of the current principal; auth-off gives ("", None)."""
-    auth = current_auth()
-    if auth is None:
-        return "", None
-    return auth.subject or "", auth.org
 
 
 def caller_org(auth: Any) -> str | None:
@@ -181,6 +181,17 @@ def org_quota_key(org: str) -> str:
     return f"{org}:"
 
 
+def set_org_keys(org: str) -> None:
+    """Make the running task's work `org`'s own, as a call's statements are: they send the
+    quota key the org's callers share (`org_quota_key`), and their units of the pools count
+    under the org's key in the tenant reserve (`tenant_pool.set_key`). For a read or task
+    of one org's data that no request holds, run in a context of its own: with one key and
+    not the other it would be charged or pooled under another tenant, the caller that
+    started it or `-` (docs/architecture/failure-and-recovery.md#tenant-reserve)."""
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
+
+
 def set_current_auth(auth: AuthInfo | None) -> None:
     current_auth_var.set(auth)
     fanout_memo.set(None)
@@ -197,7 +208,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
 
 
 @contextmanager
-def request_memos_apart(shared: str | None = None) -> Iterator[None]:
+def request_memos_apart(shared: str | None = None, *, seeded: bool = False) -> Iterator[None]:
     """Inside the block, each memo `set_current_auth` binds for the request is one of the
     block's own, and the request's are bound again at its end. A read inside starts from
     a copy of the fan-outs, the creator grants, the repository answers, the caller's
@@ -206,13 +217,14 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
     running reads and locks; the item loads share the request's `ApartLoads`. For work
     whose reads the rows a caller may not read decide (a write's citation,
     `namespace_labels.citing`): no later read of the request takes an answer read
-    inside, so none runs fewer statements for it. With `shared`, the memos are those of
-    every block of the request under that name while it reads as one principal
-    (`request_work.kept_apart`): the first takes the copies, and the others, a block
-    inside one too, read and fill them. Their gate checks and item loads start from
-    copies of what the request judged (`GateChecks.seeded`, `ItemMemo.seeded`), and each
-    block entered from the request adds to the copies what the request judged since
-    (`_take_newer`), so a scope a block builds again loads and checks nothing the
+    inside, so none runs fewer statements for it. With `seeded`, the block's gate checks
+    and item loads start from copies of what the request judged (`GateChecks.seeded`,
+    `ItemMemo.seeded`), so a scope it builds again loads and checks nothing the request
+    judged. With `shared`, the memos are those of every block of the request under that
+    name while it reads as one principal (`request_work.kept_apart`): the first takes the
+    copies, and the others, a block inside one too, read and fill them. They are seeded,
+    and each block entered from the request adds to the copies what the request judged
+    since (`_take_newer`), so a scope a block builds again loads and checks nothing the
     request judged before the blocks or between them; nothing goes the other way."""
     held = None if shared is None else request_work.kept_apart(shared)
     auth, bound = current_auth_var.get(), namespace_labels.items_memo.get()
@@ -220,7 +232,7 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
     # for: `set_current_auth` binds a new one, and so does `renew_items_memo`.
     kept: _Copies | None = None if held is None else held.principal
     if kept is None or kept.auth is not auth or not (bound is kept.taken_from or bound is kept.own):
-        kept = _copies(auth, bound, seeded=held is not None)
+        kept = _copies(auth, bound, seeded=seeded or held is not None)
         if held is not None and bound is not None:
             held.principal = kept
     elif bound is kept.taken_from:
@@ -1154,6 +1166,7 @@ __all__ = [
     "org_wide_read_shows",
     "readable_collections",
     "readable_named_claims",
+    "reads_every_copy",
     "reads_every_namespace",
     "reads_past_claims",
     "resolve_my_namespaces",

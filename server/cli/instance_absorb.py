@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 import threading
@@ -45,6 +46,7 @@ from server.cli._apply import add_apply_flags
 from server.cli.instance_wait import add_erasure_wait
 from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.listed_names import quoted_name, quoted_names
 from server.core.lite_command import lite_flags
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain import deployment_versions as rules
@@ -198,17 +200,28 @@ def add_absorb_parser(isub: Any) -> None:
 # beside a pass deletes what the pass copies and records.
 ABSORB_LEASE = "instance.absorb"
 _LEASE_S = 60  # not a setting: renewed while a pass or abandon runs
+# The loop and ClickHouse client of the run holding `ABSORB_LEASE`, for the thread of a
+# pass it runs: the pass's step under its orgs' leases runs on them (`_drop_started`).
+_RUNNER: contextvars.ContextVar[tuple[asyncio.AbstractEventLoop, Any] | None] = (
+    contextvars.ContextVar("absorb_runner", default=None)
+)
 
 
 @contextlib.asynccontextmanager
 async def alone(ch: Any = None) -> AsyncIterator[None]:
     """Hold `ABSORB_LEASE` for the block, renewed; refused while another pass or abandon
-    holds it. Once the lease is lost the block is cancelled (`leases.cluster_lease`)."""
+    holds it. Once the lease is lost the block is cancelled (`leases.cluster_lease`). The
+    block's loop and `ch` are recorded (`_RUNNER`) for the thread of a pass it runs, which
+    takes the block's context (`shielded.in_thread`)."""
     from server.core import leases
 
     try:
         async with leases.cluster_lease(ABSORB_LEASE, ttl_s=_LEASE_S, ch=ch):
-            yield
+            runner = _RUNNER.set((asyncio.get_running_loop(), ch))
+            try:
+                yield
+            finally:
+                _RUNNER.reset(runner)
     except leases.LeaseBusy:
         raise AbsorbRefused(
             "another absorb pass or abandon runs in this deployment: run this once it ends"
@@ -581,6 +594,8 @@ def _absorb_checked(
     landed = _move_row(dst, target.database, absorb_id, "target")
     if landed and landed["state"] == "moved":
         return _already_landed(request, named, cc.recorded_orgs(done), landed, fence, say)
+    # Before the pass deletes or waits for anything; a landed absorb deletes nothing here.
+    _refuse_default_org(checked, [request.as_org] if request.as_org else named, absorb_id)
     # An org named that the source let go since an earlier pass keeps the record's key and
     # leaves the pass, which deletes what was copied of it here (`_Landing._track_orgs`).
     orgs = [o for o in named if o in held_there]
@@ -1074,8 +1089,9 @@ def _check_claimed(checked: _Checked, orgs: list[str], own: str, *, resuming: bo
     """The checks of the orgs new to an absorb (`_preflight`), again once the pass's claim
     `own` names them: another absorb that claimed one, or an import or a merge that wrote
     rows of one, since this pass checked is seen here. Of two absorbs that checked at once,
-    the later to claim sees the other's claim, so at most one copies; an import or a create
-    that checked before this claim and writes after this check is not seen."""
+    the later to claim sees the other's claim, so at most one copies; an import that checked
+    before this claim and writes after this check is not seen. A write of an org's
+    directory or admin rows is read again under the org's lease (`_drop_started`)."""
     dst, target = checked.here
     _refuse_beside_named(checked, orgs, own=own)
     _refuse_begun_elsewhere(checked, orgs, resuming=resuming, own=own)
@@ -1399,6 +1415,28 @@ def _preflight(
     return side.plan(orgs, request.live, copied) if side is not None else {}
 
 
+def _refuse_default_org(checked: _Checked, orgs: Sequence[str], absorb_id: str) -> None:
+    """Refuse `self_signup_org` until the absorb `absorb_id`'s orgs are served here: a call
+    that names no org writes there, and until then each pass deletes its orgs' rows here as
+    its own copies (docs/architecture/deployment-moves.md#absorbing-an-installation)."""
+    from server.settings import settings
+
+    org = settings.self_signup_org
+    if org not in orgs or _committed(checked, absorb_id):
+        return
+    way = ""
+    if _begun_here(checked, absorb_id):
+        way = _abandon_line(absorb_id)
+    elif checked.pg_side is None:  # --as-org is ClickHouse's alone
+        way = ", or land the org under another name with --as-org"
+    raise AbsorbRefused(
+        f"every call that names no org acts in {_orgs_named([org])} here "
+        "(LOOM_SELF_SIGNUP_ORG: with auth off each call without a token, with auth on a `*` "
+        "token's), and an absorb lands orgs that are new here: set it on every process here "
+        f"to a name no org uses and keep it until the absorb's orgs are served here{way}"
+    )
+
+
 def _wait_for_erasures(
     src: Any, database: str, orgs: list[str], seconds: int, stop: Callable[[], bool]
 ) -> frozenset[tuple[str, str]]:
@@ -1716,7 +1754,7 @@ class _Landing:
     def _track_orgs(self, done: Mapping[Any, Any], committed: bool, say: Say) -> None:
         """Claim the absorb's orgs (`ORGS_CLAIM`), check those new to its record again,
         delete the directory row a start gave each here under the ClickHouse authority
-        (`consolidate_ch.drop_started`), record them (`ORGS_RECORD`), and delete what
+        (`_drop_started`, under its lease), record them (`ORGS_RECORD`), and delete what
         earlier passes copied of an org the source no longer holds, which a pass of every
         org it holds left behind otherwise: the org never landed here, so those rows, the
         objects they name in this deployment's bucket and the state this deployment's
@@ -1732,11 +1770,20 @@ class _Landing:
         database = target.database
         before = cc.recorded_orgs(done)
         left = self.orgs_left(done, committed)
+        new = sorted(set(orgs) - set(before))
+        # A start writes the row under ClickHouse alone.
+        runner = _runner_here() if new and self.side is None else None
         claimed = cc.claim_orgs(dst, database, self.absorb_id, [*before, *orgs])
-        if new := sorted(set(orgs) - set(before)):
+        if new:
             begun = cc.ORGS_RECORD in done
             try:
                 _check_claimed(self.checked, new, self.absorb_id, resuming=begun)
+                if runner and (cleared := _drop_started(runner, dst, database, new)):
+                    say(
+                        f"  deleted the directory row a start gave {_orgs_named(cleared)} "
+                        "here: org.update and org.admin.add refuse them until the absorb lands "
+                        "them or lets them go"
+                    )
             except BaseException:
                 # The claim back to the record, whatever stopped the check. Should that
                 # write fail too, the claim still refuses others the new orgs, and the
@@ -1747,13 +1794,6 @@ class _Landing:
                 else:
                     cc.forget_claim(dst, database, self.absorb_id)
                 raise
-            # A start writes the row under ClickHouse alone.
-            if self.side is None and (cleared := cc.drop_started(dst, database, new)):
-                say(
-                    f"  deleted the directory row a start gave {', '.join(cleared)} here: "
-                    "org.update and org.admin.add refuse them until the absorb lands them or "
-                    "lets them go"
-                )
             cc.record_orgs(dst, database, self.absorb_id, [*before, *orgs])
         if not left:
             return
@@ -1798,6 +1838,66 @@ class _Landing:
             "updated_at": datetime.now(UTC),
             "actor": request.actor,
         }
+
+
+def _runner_here() -> tuple[asyncio.AbstractEventLoop, Any]:
+    """The loop and client of the run holding `ABSORB_LEASE` (`alone`), which every runner
+    of a pass that applies holds."""
+    if (runner := _RUNNER.get()) is None:
+        raise RuntimeError("a pass that applies runs outside the absorb's lease")
+    return runner
+
+
+def _drop_started(
+    runner: tuple[asyncio.AbstractEventLoop, Any], dst: Any, database: str, orgs: list[str]
+) -> list[str]:
+    """`consolidate_ch.drop_started` of `orgs` under their leases (`org_admins.lease_name`),
+    once a second read of their directory and admin rows finds none but a start's, so that
+    no write of them is missed (docs/architecture/deployment-moves.md, "Absorbing an
+    installation"). The step runs on `runner`'s loop (`_runner_here`), and its statements in
+    a thread, so that loop keeps renewing `ABSORB_LEASE`; this pass's thread waits for it.
+    The orgs whose row it deleted; AbsorbRefused when a lease is busy or not taken, or the
+    step ran past its share of the leases."""
+    from server.cli import consolidate_ch as cc
+    from server.core import leases, org_admins
+    from server.core.shielded import in_thread
+
+    loop, ch = runner
+    named = _orgs_named(orgs)
+
+    def drop() -> list[str]:
+        if rows := cc.held_rows(dst, database, orgs, but_started=True, tables=cc.LEASED_TABLES):
+            raise _rows_refusal(rows, _NEW_HERE)
+        return cc.drop_started(dst, database, orgs)
+
+    async def leased() -> list[str]:
+        names = [org_admins.lease_name(o) for o in orgs]
+        try:
+            async with leases.holding_all(
+                names, ttl_s=org_admins.LEASE_TTL_S, wait_s=org_admins.LEASE_WAIT_S, ch=ch
+            ) as held:
+                if not held:
+                    raise AbsorbRefused(f"another change of {named} is running: run the pass again")
+                return await in_thread(drop)
+        except leases.ClaimExpired:
+            raise AbsorbRefused(
+                f"reading and deleting the start's rows of {named} ran past its share of "
+                "their leases, and may have deleted them: run the pass again"
+            ) from None
+        except leases.LeaseUnavailable as e:
+            raise AbsorbRefused(
+                f"the leases of {named} were not taken ({e}): run the pass again"
+            ) from None
+
+    return asyncio.run_coroutine_threadsafe(leased(), loop).result()
+
+
+def _orgs_named(orgs: Sequence[str]) -> str:
+    """`orgs` as a refusal names them: all of them, quoted, or how many (`quoted_names`)."""
+    if len(orgs) == 1:
+        return f"org {quoted_name(orgs[0])}"
+    listed = quoted_names(orgs)
+    return f"orgs {listed}" if listed else f"{len(orgs)} orgs"
 
 
 def _changed_since_copy(before: Sequence[str], now: Sequence[str]) -> AbsorbRefused:
@@ -2110,10 +2210,11 @@ async def give_rows_back(say: Say) -> None:
     try:
         written = await boot.configure_org_directory()
     except Exception as e:  # noqa: BLE001 — the pass or abandon is done; a start writes them
-        logging.getLogger(__name__).warning("configured orgs' directory rows not written: %s", e)
+        logging.getLogger(__name__).warning("writing configured orgs' directory rows failed: %s", e)
         say(
-            "  the directory rows of configured orgs that have none were not written "
-            f"({caller_text(e)}): a server's next start or `loom org admin add` writes them"
+            "  writing the directory rows of configured orgs that have none failed "
+            f"({caller_text(e)}): a server's next start or `loom org admin add` writes "
+            "those still missing"
         )
         return
     if written:
@@ -2350,11 +2451,7 @@ def _target_checks(
 
     if not orgs:
         return
-    advice = stuck or (
-        "To add current data, use `loom instance merge`. The org's memory history, "
-        "conversations and tasks stay on the source. On ClickHouse alone, use "
-        "`loom instance absorb --org <source> --as-org <new-name>` to include history."
-    )
+    advice = stuck or _NEW_HERE
     if held := cc.held_orgs(dst, database, orgs):
         raise AbsorbRefused(
             "this deployment already holds "
@@ -2367,15 +2464,30 @@ def _target_checks(
         for name, by_org in cc.held_rows(dst, db, orgs, but_started=True).items()
     }
     if rows:
-        named = sorted({org for by_org in rows.values() for org in by_org})
-        shown = [f"{t} {sum(by_org.values()):,}" for t, by_org in sorted(rows.items())[:5]]
-        more = f", and {len(rows) - 5} tables more" if len(rows) > 5 else ""
-        raise AbsorbRefused(
-            f"this deployment's ClickHouse holds rows of {', '.join(named)} ("
-            + ", ".join(shown)
-            + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
-            f"rows in each table it copies, so it lands orgs that hold none here. {advice}"
-        )
+        raise _rows_refusal(rows, advice)
+
+
+# What the refusal of orgs this deployment holds advises, where a resumed pass under the
+# Postgres authority does not say why it is stuck instead (`_postgres_stuck`).
+_NEW_HERE = (
+    "To add current data, use `loom instance merge`. The org's memory history, "
+    "conversations and tasks stay on the source. On ClickHouse alone, use "
+    "`loom instance absorb --org <source> --as-org <new-name>` to include history."
+)
+
+
+def _rows_refusal(rows: Mapping[str, Mapping[str, int]], advice: str) -> AbsorbRefused:
+    """The refusal of the orgs that `rows` (table -> org -> rows) finds here, though no
+    account, namespace or memory of them (`_target_checks`)."""
+    named = sorted({org for by_org in rows.values() for org in by_org})
+    shown = [f"{t} {sum(by_org.values()):,}" for t, by_org in sorted(rows.items())[:5]]
+    more = f", and {len(rows) - 5} tables more" if len(rows) > 5 else ""
+    return AbsorbRefused(
+        f"this deployment's ClickHouse holds rows of {_orgs_named(named)} ("
+        + ", ".join(shown)
+        + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
+        f"rows in each table it copies, so it lands orgs that hold none here. {advice}"
+    )
 
 
 def _refuse_custom_retention(

@@ -166,7 +166,7 @@ import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
 import { useRoleRead } from "../lib/useGrantRows";
-import { historyChange, previousVersion } from "../lib/historyChange";
+import { earlierVersions, historyChange } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
 import {
@@ -1022,7 +1022,6 @@ export function MemoryInspector({
   const restoreReason = why("memory.restore");
   const lockReason = why(detail?.lock_mode ? "memory.unlock" : "memory.lock");
   const rejectReason = why("memory.reject");
-  const shareReason = why("memory.promote");
   const unshareReason = why("memory.demote");
   // The server also refuses a definition past its expiry or one whose value reads medium.
   const namespaceWide = [detail?.agent, detail?.user_id, detail?.session_id].every((v) => !v || v === "-");
@@ -1037,6 +1036,11 @@ export function MemoryInspector({
   const governed = isDefinition || underDefinitionKey;
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
+  // The shared layer carries no expiry, so the server refuses a row whose expiry anonymizes
+  // it. Listed with that reason, not hidden: the drawer shows nothing else of what an expiry does.
+  const anonymizes = !!detail?.expires_at && detail?.on_expire === "anonymize";
+  const shareReason =
+    why("memory.promote") ?? (anonymizes ? "A memory whose text is removed when it expires cannot be shared." : null);
   const redactReason = why("memory.redact");
   // Shown only to a role that can send it: the form is a rare, deliberate write.
   const mayAmend = !repository && why("memory.amend") === null;
@@ -3045,7 +3049,7 @@ export function MemoryInspector({
                         const isOpen = diffVersion === rowId;
                         const label = versionLabel(h, isCurrent);
                         const writtenAt = relativeTime(h.written_at || h.created_at);
-                        const changed = historyChange(h, previousVersion(history, idx));
+                        const changed = historyChange(h, earlierVersions(history, idx));
                         // A delete holds no text, so it has no period.
                         const period = h.tombstoned_at ? null : holdsLine(h);
                         const amended = !h.tombstoned_at && h.amend === true;
@@ -4607,7 +4611,8 @@ function applyEverywhereRefusal(e: unknown): string | null {
   return `Not changed: ${e.serverMessage || e.message}`;
 }
 
-/** One More-menu item: `reason` is why the caller's role cannot use it, if it cannot. */
+/** One More-menu item: `reason` is why the caller cannot use it now (their role, or a state
+ *  of the row), if they cannot. */
 interface MoreItem {
   label: string;
   icon: IconName;

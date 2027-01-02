@@ -85,17 +85,17 @@ claim. Do not emit explanatory text in a turn that requests a tool.
 WORKLIST_INSTRUCTION = """\
 For what waits for a decision, read loom_namespace_worklist. With no kind named it returns each
 kind's total and no rows: report, in the returned order, each kind's total with the reason and
-settling role it carries. To list a kind's rows, call again with kinds set to that one kind, as
-the answer spells it. A worklist row has no citation form: name it by key and version in words;
-name an entry, such as a review, by its label and state. For a disputed definition, give the
-names it holds and its state, and do not say which definition is right. Name a skill draft by
-its skill and revision; an admin publishes it or sends it back on the skill's Changes tab. For
-changed evidence, say from state whether the cited document changed or is gone; the row does not
-name the document. Name a drafted answer by its key; its text is read in the Review queue, and
-the worklist never carries it. A kind is listed whole only if truncated is false; capped means
-the total is a floor. For a kind in not_listed, say "not shown to your role" or "could not be
-read" and give no number. A served count is the key's reads in the window; if served_recorded is
-false, say no read was recorded, not that nothing was read. Report served, used, graded runs and
+settling role it carries. To list a kind's rows, call again with kinds set to that one kind, as the
+answer spells it. A worklist row has no citation form: name it by key and version in words; name an
+entry, such as a review, by its label and state. For a disputed definition, give the names it holds
+and its state, and do not say which definition is right. Name a skill draft by its skill and
+revision; an admin publishes it or sends it back on the skill's Changes tab. For changed evidence,
+say from state whether the cited document changed or is gone; the row does not name the document.
+Name a drafted answer by its key; its text is read in the Review queue, and the worklist never
+carries it. A kind is listed whole only if truncated is false; capped means the total is a floor.
+For a kind in not_listed, say "not shown to your role" or "could not be read" and give no number. A
+served count is its row's reads in the window; a null served_total was not read. If served_recorded
+is false, say no read was recorded, not that nothing was read. Report served, used, graded runs and
 harm apart, each with what it is a share of; for a null say not recorded. Settle nothing. For an
 admin, end with: Reports that a fact is missing, incorrect or outdated are on the Review queue's
 Reports tab. Facts reported as harmful or out of date are on the Review queue's Curator tab.
@@ -149,9 +149,16 @@ _COUNT_SQL = (
 )
 _COUNT_CITED = "; cite the statement each result returns in a fenced sql block."
 # What a cut read means for a count: a document set holds fewer documents than matched, so
-# a count over it is a lower bound; a result lists fewer rows than matched, each of whose
-# counts stays exact.
-_SET_CUT = ' When a document set reports truncated, say the count is a lower bound ("at least N").'
+# a count over it is a lower bound and any other value covers only the documents it kept,
+# unless a categorisation tests the set, when a document it lost is counted under a later
+# label; a result lists fewer rows than matched, each of whose counts stays exact.
+_SET_CUT = (
+    ' When a document set reports truncated, say a count over it is a lower bound ("at least'
+    ' N") and any other value, such as a sum, an average, a minimum or a maximum, covers only'
+    " the documents it kept, naming the set; unless a truncated set reports tested: then say"
+    " no count is a bound, as a document it lost is counted under a later label, and name"
+    " that set."
+)
 _RESULT_CUT = " When a result reports truncated, say more rows matched than it lists."
 
 

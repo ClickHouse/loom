@@ -66,7 +66,6 @@ nothing.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import logging
@@ -81,6 +80,7 @@ import pydantic
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import caller_in
+from server.auth.fail_closed import private_answer
 from server.core import ch, governance_journal, instances, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -122,6 +122,7 @@ from server.knowledge.app import (
     mail_access,
     mail_guard,
     mirrors,
+    served_counts,
     source_controls,
     source_narrowing,
     source_push_turns,
@@ -158,6 +159,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.audience_admission import Enrolment
 from server.knowledge.domain.mail_guard import MailConfig, named_mailboxes
 from server.knowledge.domain.source_contract import Terms
+from server.knowledge.domain.source_passes import copies_labelled
 from server.knowledge.domain.sources import (
     DEFAULT_IDENTITY_KIND,
     MIRRORED_ACCESS,
@@ -1500,6 +1502,19 @@ def _named_for_a_person(left: Mapping[str, str]) -> str:
     return "; ".join(f"{why}: {', '.join(keys)}" for why, keys in sorted(by_reason.items()))
 
 
+async def _previewed(request: _Request) -> _Plan:
+    """`_planned` with no lease held: an assignment can make the source between the read
+    that found none and the checks that its name is free and the namespace has room, so a
+    call either check refuses is planned again against what is stored now. A name another
+    kind of source holds, or a full namespace, is refused again."""
+    try:
+        return await _planned(request)
+    except ValidationError as e:
+        if e.to_detail()["code"] not in ("SOURCE_EXISTS", "SOURCE_QUOTA"):
+            raise
+    return await _planned(request)
+
+
 async def handle_knowledge_source_worker_assign_preview(
     input: KnowledgeSourceWorkerAssignPreviewInput,
 ) -> KnowledgeSourceWorkerAssignPreviewOutput:
@@ -1511,7 +1526,7 @@ async def handle_knowledge_source_worker_assign_preview(
     # Any admin may preview attestations: the preview writes nothing.
     await _mail_gates(sent, input.terms, person=False)
     owner = await source_push_turns.card_fields(input)
-    plan = await _planned(request)
+    plan = await _previewed(request)
     _require_minable(input, plan)
     await _refuse_windowed(input, plan)
     stored = await _owner_card(plan, {**owner, **sent})
@@ -1604,7 +1619,7 @@ async def _switch_preview(
     # A mirror's copies are counted only on a request that is marked as reading one.
     if mirrored and not request_work.mark_mirrored():
         return {"switch": switch.way, **(await _switch_readers(switch, plan.row, readers))}
-    with sequential_reads(), private_work() if mirrored else contextlib.nullcontext():
+    with sequential_reads(), private_answer(mirrored):
         home = await mirrors.assigned_home(held)
         # In the namespace, those the caller is served; a mirror's, read privately, whole.
         copies = await source_ops.served_copies(held, home) if home else 0
@@ -1700,10 +1715,8 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     has (`_change`), so only the subject that assigned it changes it and a value it
     already holds writes nothing. A resume also needs namespace administration, the role
     a re-sent assignment needs; a pause needs the writer role alone. A pause answers what
-    becomes of the copies: nothing verifies a paused source, so the copies it holds are
-    withheld and then deleted at the two times its list entry shows (`expiring`), and
-    `none` when it holds no copy the caller is served (`sources.served_copies`). A resume
-    keeps them."""
+    becomes of the copies (`_pause_answer`), read before it is stored, so no read fails a
+    pause after its commit and a retry finds the same answer. A resume keeps them."""
     registrant = caller_in(src.org)
     trust = _trust_of(src.namespace, src.worker_subject)
     async with source_ops.sources_lease(src.org, src.namespace):
@@ -1740,19 +1753,38 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             group_evidence=held.group_evidence,
         )
         changed = _change(held, row, registrant)
-        if not paused:
+        if paused:
+            answer = await _pause_answer(held)
+        else:
             # A resume restarts the worker subject's writes, so it needs the role a
             # re-sent assignment needs, whatever the flag holds now.
             await source_ops.require_source_admin(held.org, held.namespace)
+            answer = KnowledgeSourceUpdateOutput(name=held.name, copies="kept")
         if changed is not None:
             await store.insert_assigned_source(changed)
-        if not paused:
-            return KnowledgeSourceUpdateOutput(name=held.name, copies="kept")
-        with sequential_reads():
-            home = await mirrors.assigned_home(held)
-            copies = await source_ops.served_copies(held, home) if home else 0
-        state = await source_ops._read_state(held) if copies else {}
-    if not copies:
+    return answer
+
+
+async def _pause_answer(held: KnowledgeSource) -> KnowledgeSourceUpdateOutput:
+    """What a pause of the assigned source `held` answers of its copies, read before the
+    pause is stored, which changes no copy. Nothing verifies a paused source, so the copies
+    it holds are withheld and then deleted at the two times its list entry shows
+    (`expiring`), and `none` when it holds no copy the caller is served
+    (`sources.served_copies`). Of copies that carry their uploads' labels, a caller whose
+    labels may hide a document of the namespace, or could not be read
+    (`served_counts.counts_whole`, which notes an unread scope and never raises), is
+    answered `expiring` with the two times, with no count read and `counts_withheld`, as a
+    removal answers `retiring`: whether it holds a copy the caller reads would tell of the
+    hidden ones."""
+    with sequential_reads():
+        home = await mirrors.assigned_home(held)
+        counted = not copies_labelled(held) or await served_counts.counts_whole(
+            held.org, held.namespace, op="knowledge.source.update"
+        )
+        # A caller not counted is not told whether it holds a copy it is served.
+        holds = bool(home) and (not counted or await source_ops.served_copies(held, home) > 0)
+        state = await source_ops._read_state(held) if holds else {}
+    if not holds:
         return KnowledgeSourceUpdateOutput(name=held.name, copies="none")
     # The times of the source's list entry, which a pause does not move.
     sync = source_ops._assigned_sync(held, source_ops._state_detail(state), utc_now())
@@ -1761,6 +1793,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
         copies="expiring",
         copies_withheld_at=sync.copies_withheld_at,
         copies_delete_at=sync.copies_delete_at,
+        counts_withheld=not counted,
     )
 
 

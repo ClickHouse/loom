@@ -25,7 +25,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import governance_journal, leases, pg, pg_grants, pg_registry
+from server.core import absorbs_here, governance_journal, leases, pg, pg_grants, pg_registry
 from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.grant_sql import LIVE_GRANT
@@ -82,6 +82,16 @@ def local() -> bool:
     return not settings.cell and not pg.enabled()
 
 
+async def absorb_brings(org: str, ch: Any = None) -> bool:
+    """Whether an absorb begun here brings `org` and has not landed it, read only where
+    each of its passes deletes the org's rows here as its own copies: with no router under
+    the ClickHouse authority (`local`). A person's first account there waits until it
+    lands, and a security canary round does not start (`absorbs_here`)."""
+    if not local():
+        return False
+    return bool(await absorbs_here.unlanded(get_client() if ch is None else ch, [org]))
+
+
 def kept() -> bool:
     """Whether this deployment keeps org admin rows at all: on a cell, or with no router
     under the ClickHouse authority (`local`)."""
@@ -97,7 +107,8 @@ def last_admin(org: str, subject: str) -> PreconditionFailedError:
 
 
 def lease_name(org: str) -> str:
-    """The lease every write of `org`'s directory row and admin rows takes with no router."""
+    """The lease every write of `org`'s directory row and admin rows takes with no router,
+    as an absorb's pass does to delete a start's row (`instance_absorb._drop_started`)."""
     return f"org-directory:{org}"
 
 
@@ -180,7 +191,9 @@ async def claimable(org: str) -> Claimable | None:
 async def grant(org: str, subject: str) -> bool:
     """Make `subject` an org admin of `org`, again if it was revoked. Whether this call
     made it one: False for a subject that held a live row, which is left as it is. With no
-    router, LeaseRefused when the org's lease was not taken: nothing was written."""
+    router, LeaseRefused when the org's lease was not taken, and OrgExistsError for an org
+    an absorb begun here and not landed brings, read under the lease
+    (`instance_absorb._drop_started`). Nothing was written then."""
     granted = {"org": org, "subject": subject, "revoked_at": None}
     return await governance_journal.governed_write(
         TABLE, [granted], lambda: _grant(org, subject), wrote=bool
@@ -194,6 +207,7 @@ async def _grant(org: str, subject: str) -> bool:
         row = await _admin_row(org, subject)
         if row is not None and row["revoked_at"] is None:
             return False
+        await absorbs_here.refuse_unlanded(get_client(), org)
         now = datetime.now(UTC).replace(tzinfo=None)
         await _insert_admin(org, subject, now, None, _next_version(row))
         return True

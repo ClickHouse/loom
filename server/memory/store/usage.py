@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
@@ -25,7 +25,8 @@ from server.core.label_scope import LabelScope
 from server.core.naming import every_key_name, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.search_sql import run_bound, user_session_bounds
 from server.memory.domain.session_memory import OUTCOMES, Signal
 from server.memory.store import pg_memory
 from server.settings import settings
@@ -357,7 +358,10 @@ async def record_usage_event(
 async def rejection_count(org: str, namespace: str, memory_id: str, *, ch: _CHClient) -> int:
     """The `rejection` events inside the usage window of the row of `memory_id` stored under
     `namespace`, which the quarantine counts: those recorded under that name. Nothing
-    compensates one."""
+    compensates one. The read takes the granules of the name and id whatever its caller
+    reads, so in an org that may hold a labelled row it holds the request's store figures
+    back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     row = await ch.query_one(
         "SELECT sum(event_count) AS n FROM loom.memory_usage_events "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -383,7 +387,9 @@ async def evidence_recorded_by(
     events, found by the leading columns of the table's sort key, whether or not `agent`
     holds one, less those the skip indexes on `credited_at` and `actor` leave out. Its
     `LIMIT` can end the read early and is no bound on it. No statement is sent when the
-    buffer answers for every row. A failed read raises."""
+    buffer answers for every row. A failed read raises. The read takes those granules
+    whatever its caller reads, so in an org that may hold a labelled row it holds the
+    request's store figures back first (`request_work.withhold_store_parts_in`)."""
     wanted = {(str(ns), str(mid)) for ns, mid in rows if mid}
     buffered = wanted & {
         (str(e["namespace"]), str(e["memory_id"]))
@@ -394,6 +400,7 @@ async def evidence_recorded_by(
         and e["org"] == org
     }
     unanswered = sorted(wanted - buffered)
+    await request_work.withhold_store_parts_in(org)
     found = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -426,6 +433,12 @@ async def record_usage_for_keys(
     event_type: str,
     agent: str = "",
     consumer: str | None = None,
+    scope: ReadFilters,
+    read_agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
+    run_id: str | None,
     label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> int:
@@ -435,14 +448,34 @@ async def record_usage_for_keys(
     reader's label condition (`recall_credit.reader_label`), keeps each pick on a
     copy the reader's labels admit (`newest_key_ids`).
 
+    `scope` is the request's read scope and `read_agent`, `user_id`, `session_id`,
+    `session_ids` and `run_id` the agent, user, session, session set and run the read was
+    bounded to (None, and an empty set, for a read bounded to none): the pick is made
+    among the rows the read could serve, so a read bounded to one agent, user, session or
+    run credits no other's row of a key. `read_agent` bounds the pick; `agent` is the
+    reader the event is written for. The six are required, so no caller credits the
+    newest row of a key under any identity by leaving them out.
+
     One funnel for key-addressed usage credit: the search handler's recall
     auto-touch and memory.ask's cited-key `used` credit and `contradicted` mark
-    resolve keys the same way, so a tombstoned or unknown key is silently skipped
-    in each rather than raising in one."""
+    resolve keys the same way, so a tombstoned or unknown key, and a key with no live
+    row inside the scope and the bounds, is silently skipped in each rather than raising
+    in one."""
     from server.core.repo_base import _default_client
 
     ch = ch or _default_client()
-    rows = await newest_key_ids(org, ns_keys, label=label, ch=ch)
+    rows = await newest_key_ids(
+        org,
+        ns_keys,
+        scope=scope,
+        agent=read_agent,
+        user_id=user_id,
+        session_id=session_id,
+        session_ids=session_ids,
+        run_id=run_id,
+        label=label,
+        ch=ch,
+    )
     return await record_usage_for_rows(
         org, rows, event_type=event_type, agent=agent, consumer=consumer, ch=ch
     )
@@ -474,11 +507,41 @@ async def record_usage_for_rows(
     return credited
 
 
+def _in_reach(
+    scope: ReadFilters,
+    params: dict[str, Any],
+    agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
+    run_id: str | None,
+) -> str:
+    """The ` AND` terms that keep a pick over `loom.memory` inside the reader's scope
+    (`scope_and`) and the read's agent, user, session, session set and run, as the fact
+    leg spells them (`user_session_bounds`, `run_bound`), their values bound in `params`;
+    '' for a read bounded to none. `loom.memory` holds no shared row, so the agent term
+    is the agent's own rows."""
+    terms: list[str] = []
+    if agent is not None:
+        terms.append("agent = {agent:String}")
+        params["agent"] = agent
+    terms += user_session_bounds(
+        user_id, session_id, [str(s) for s in session_ids], params, alias=""
+    )
+    terms += run_bound(run_id, params, alias="")
+    return scope_and(scope, params) + "".join(f" AND {term}" for term in terms)
+
+
 async def newest_key_ids(
     org: str,
     ns_keys: Mapping[str, Iterable[str]],
     *,
-    scope: ReadFilters = WHOLE_NAMESPACE,
+    scope: ReadFilters,
+    agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
+    run_id: str | None,
     label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -489,8 +552,13 @@ async def newest_key_ids(
     row carries it, resolved when the credit is written so that it lands on a row the key
     still holds live (a revision keeps the row's id; a key deleted and set again takes a
     new one). `scope` keeps the pick inside a narrowed reader's rows, the ones it could have
-    been served. `label`, the reader's label condition over the pairs' targets, keeps it
-    inside the rows that reader's labels admit, as its point lookup renders them
+    been served, and `agent`, `user_id`, `session_id`, `session_ids` and `run_id` inside
+    the agent, user, session, session set and run a read was bounded to (`_in_reach`): a
+    usage credit passes its read's, and a served row and the usage fold's acted credit
+    pass None and an empty set, which name every one. The scope and the five are required,
+    so no caller picks across the namespace or across every agent, user, session or run by
+    leaving one out. `label`, the reader's label condition over the pairs' targets, keeps
+    it inside the rows that reader's labels admit, as its point lookup renders them
     (`loom.memory`), so a read of a copy another reader may not see never lands on one that
     reader sees: the served reads and the usage credits of a request with a caller pass it.
     None for a request with no caller (auth off), which has no reader to hide a row from,
@@ -501,25 +569,43 @@ async def newest_key_ids(
     no total counts the acted kind (`memory_usage_totals_mv` maps evidence, recall, used
     and harm alone), and only memory.search's `acted_count` reads it (`payload._fill_hit_usage`).
     With no label, the pick reads every live row. Under Postgres, from the authority's heads
-    by key; ClickHouse sorts `loom.memory` by key last, so its read scans the namespace."""
+    by key; ClickHouse sorts `loom.memory` by key last, so its read scans the namespace.
+    With a label, the request's store figures are held back by it before either read
+    (`request_work.withhold_store_parts_under`): a served-reads or credit step runs in its
+    request's context, and one that ends before the answer's figures are reported adds its
+    read to them."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
+    if label is not None:
+        await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
-        return await pg_memory.newest_live_ids(org, pairs, scope=scope, label=label)
+        return await pg_memory.newest_live_ids(
+            org,
+            pairs,
+            scope=scope,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            session_ids=session_ids,
+            run_id=run_id,
+            label=label,
+        )
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    reach = _in_reach(scope, params, agent, user_id, session_id, session_ids, run_id)
     if label is None:
-        return await _newest_ids(ch, org, pairs, scope)
-    return await _newest_admitted_ids(ch, org, pairs, scope, label)
+        return await _newest_ids(ch, pairs, reach, params)
+    return await _newest_admitted_ids(ch, pairs, reach, params, label)
 
 
 async def _newest_ids(
-    ch: _CHClient, org: str, pairs: set[tuple[str, str]], scope: ReadFilters
+    ch: _CHClient, pairs: set[tuple[str, str]], reach: str, params: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """`newest_key_ids` with no label condition, for the usage fold's acted credit and a
-    request with no caller (auth off): the newest live row of each pair asked."""
-    params: dict[str, Any] = {
-        "org": org,
+    request with no caller (auth off): the newest live row of each pair asked, inside
+    `reach` (`_in_reach`), whose values `params` holds beside the org."""
+    params |= {
         "namespaces": sorted({ns for ns, _k in pairs}),
         "keys": sorted({k for _ns, k in pairs}),
     }
@@ -531,7 +617,7 @@ async def _newest_ids(
           AND namespace IN {namespaces:Array(String)}
           AND memory_key IN {keys:Array(String)}
           AND tombstoned_at IS NULL"""
-        + scope_and(scope, params)
+        + reach
         + """
         GROUP BY namespace, memory_key
         """,
@@ -543,17 +629,18 @@ async def _newest_ids(
 
 async def _newest_admitted_ids(
     ch: _CHClient,
-    org: str,
     pairs: set[tuple[str, str]],
-    scope: ReadFilters,
+    reach: str,
+    params: dict[str, Any],
     label: LabelScope,
 ) -> list[dict[str, Any]]:
     """`newest_key_ids` under the reader's label condition `label`, rendered as its point
-    lookup renders it: the newest live row of each pair among the rows it admits. The
-    pairs bound the read to the names asked, as the Postgres pick reads each pair alone.
-    The condition names the table's columns through its alias (`m.memory_id` of a
-    requested version), which the output's `memory_id` would otherwise shadow."""
-    params: dict[str, Any] = {"org": org, "pairs": sorted(pairs)}
+    lookup renders it: the newest live row of each pair among the rows it admits, inside
+    `reach` (`_in_reach`), whose values `params` holds beside the org. The pairs bound
+    the read to the names asked, as the Postgres pick reads each pair alone. The
+    condition names the table's columns through its alias (`m.memory_id` of a requested
+    version), which the output's `memory_id` would otherwise shadow."""
+    params["pairs"] = sorted(pairs)
     admitted = label_scope.namespaces_sql(label, params, table="loom.memory", alias="m")
     return await ch.query_all(
         f"""
@@ -561,7 +648,7 @@ async def _newest_admitted_ids(
         FROM loom.memory AS m FINAL
         WHERE org = {{org:String}} AND {admitted}
           AND (namespace, memory_key) IN {{pairs:Array(Tuple(String, String))}}
-          AND tombstoned_at IS NULL{scope_and(scope, params)}
+          AND tombstoned_at IS NULL{reach}
         GROUP BY namespace, memory_key
         """,
         params=params,
@@ -575,12 +662,15 @@ async def live_memories_by_key(
     copy: memory_id, the namespace it is stored in, memory_type, agent, user_id, session_id
     and `kept`, whether it is a kept version (`label_scope.holds_kept`). A key is shared by
     every session's copy of the fact, and a run's credit is one use. Only rows the
-    request's label condition admits take credit."""
+    request's label condition admits take credit. A key without its writer is no prefix
+    of the sort key past the namespace, so the read scans the namespace by its names and
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -730,8 +820,12 @@ async def session_signals(
     under the derived shadow it is stored in, and names its target here. Only `runs`' own
     reports are read, so a kept version's and the shared row's of its id are both the
     session's. From the events, not from the runs' rows, which never name a private note.
-    Raises past `_SIGNALS_MAX`."""
+    Raises past `_SIGNALS_MAX`. The sort key ends at the id and time, so the read takes the
+    events of every run of those ids under both names, and the ids stored beside them in its
+    granules, whatever its caller reads; in an org that may hold a labelled row it holds the
+    request's store figures back (`request_work.withhold_store_parts_in`)."""
     served = set(namespaces)
+    await request_work.withhold_store_parts_in(org)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""

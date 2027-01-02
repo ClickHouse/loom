@@ -684,6 +684,29 @@ async def test_an_org_a_move_between_cells_fences_keeps_its_holds_for_the_next_c
     assert (again.holds, again.erased) == (1, 1) and let_go.keys == []
 
 
+@pytest.mark.parametrize("before", [0, 1])
+async def test_the_release_leg_lets_go_of_no_hold_while_the_cell_gate_is_shut(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch, before: int
+) -> None:
+    """Fails when the release leg lets go of a hold while this process's gate is shut, when
+    its listing may be older than a move's fence, or marks the pass behind for the full page
+    it ends: the holds after the gate shut keep their keys for a pass whose gate is open."""
+    monkeypatch.setattr(settings, "content_hold_release_page", 2)
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
+    # The gate shuts before the walk, or once it took its first hold's leases.
+    shut = True
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: shut and len(let_go.leased) >= before)
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.holds, result.failed, result.left) == (before, [], False)
+    assert len(let_go.keys) == 2 - before and len(let_go.leased) == before
+    shut = False
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert again.holds == 2 - before and let_go.keys == []
+
+
 async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_let_go(
     let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -793,6 +816,31 @@ async def test_a_step_writes_the_held_keys_rows_through_the_writer_and_reads_the
     with pytest.raises(BackendUnavailableError):
         await content_holds.write_held_keys(TEAM, holds, held)  # type: ignore[arg-type]
     assert [c[0] for c in shard["calls"]] == ["make", "write"]
+
+
+async def test_a_split_namespaces_kept_keys_are_read_on_the_shard_of_each_document(
+    shard: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a shard is asked for a document whose bucket another shard holds: from a
+    split's flip to its drop the source copy keeps the moved buckets' rows as they were at
+    the flip, so a version that lacks its kept key there would get a second row. A shard
+    that holds none of the named documents is not read."""
+    shards = (ShardRange(0, 0, 1), ShardRange(1, 2, 2), ShardRange(3, 3, 3))
+    spread = Entry(**{**TEAM.__dict__, "shards": shards, "writer_buckets": 4})
+    first, last = b"\x00" * 16, b"\xff" * 16
+    assert (spread.shard_of(first), spread.shard_of(last)) == (1, 3)
+    holds = content_holds.Holds(
+        "team", (2, 3), ShardHolds(tags=(("source:s", 3),), docs=((first, 2), (last, 3)))
+    )
+    asked: dict[str, tuple[tuple[bytes, int], ...]] = {}
+
+    async def lacking(c: str, org_id: int, ns_id: int, held: ShardHolds) -> list[Any]:
+        asked[c] = held.docs
+        return []
+
+    monkeypatch.setattr(shard_store, "lacking", lacking)
+    assert await content_holds.write_held_keys(spread, holds, []) == 0
+    assert asked == {"shard1": ((first, 2),), "shard3": ((last, 3),)}
 
 
 async def test_the_kept_source_keys_are_read_one_writer_bucket_at_a_time(
@@ -1246,3 +1294,18 @@ async def test_held_document_keys_are_read_in_parts_that_each_fit_one_field(
     # No versions, no statement.
     assert await shard_store.held_document_keys(TEAM, Shard(), []) == {}  # type: ignore[arg-type]
     assert len(sent) == parts
+
+
+async def test_held_document_keys_binds_a_version_named_twice_once() -> None:
+    """A version the list names twice is bound once, as `held_keys` binds its versions."""
+    once, repeated = (bytes(16), 2), (bytes([1]) * 16, 1)
+    sent: list[list[tuple[bytes, int]]] = []
+
+    class Shard:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params["versions"])
+            return []
+
+    asked = [repeated, once, repeated]
+    found = await shard_store.held_document_keys(TEAM, Shard(), asked)  # type: ignore[arg-type]
+    assert found == {} and sent == [[once, repeated]]

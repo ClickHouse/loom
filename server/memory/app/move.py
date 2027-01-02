@@ -250,25 +250,53 @@ async def _carried_label(source: MemoryRow) -> LabelSet | None:
     return await labels.with_revised_items(source.org, label, source, ctx=None)
 
 
+def _overrides_content(input: MemoryMoveInput) -> bool:
+    """Whether the move writes content of the mover's in place of its source's: a `value`,
+    `tags` or `entities`, any of which can hold what the mover's runs read, as memory.set
+    labels a write's text, tags and entities alike. Its type, start and resource id hold
+    no content."""
+    return any(f is not None for f in (input.value, input.tags, input.entities))
+
+
 async def _destination_label(
     input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow
 ) -> tuple[LabelSet | None, bool]:
     """The label the destination's write starts from, and whether it is the source's
-    carried as it is. A rename keeps who reads the row: without a `value` the text is the
-    source's, written with its label, never without it, and with its outcome over a
-    version at the new key that carries items (`_carried_label`). A `value` is the mover's
-    text, which can hold what the mover's runs read: its label is the mover's, computed as
-    memory.set computes a write's, with the source's joined as a revision of the source
-    joins it (`write.rewritten_label`), so the text reaches no reader of the source's
-    label that what the mover read excludes. Refused as memory.set refuses that label,
-    and, since the move retires the source for it, where the row would be read by other
-    readers than the source (`MemorySetInput._renamed_user`): kept for one person or
-    withheld for its writer where the source is not, shared where the source is kept, or
-    filed under another user, 422 `renamed_readers`."""
-    if input.value is None:
+    carried as it is. A rename keeps who reads the row: without an override of its content
+    (`_overrides_content`) the row is the source's, written with its label, never without
+    it, and with its outcome over a version at the new key that carries items
+    (`_carried_label`). A `value`, `tags` or `entities` override is the mover's, which can
+    hold what the mover's runs read: its label is the mover's, computed as memory.set
+    computes a write's, with the source's joined as a revision of the source joins it
+    (`write.rewritten_label`), so the row reaches no reader of the source's label that
+    what the mover read excludes. Refused as memory.set refuses that label, and, since the
+    move retires the source for it, where the row would be read by other readers than the
+    source (`MemorySetInput._renamed_user`): kept for one person or withheld for its writer
+    where the source is not, shared where the source is kept, or filed under another user,
+    422 `renamed_readers`."""
+    if not _overrides_content(input):
         label = await _carried_label(source)
         return label, label is not None
     return await write_mod.rewritten_label(set_input, source), False
+
+
+def _renamed(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> None:
+    """The row the destination renames, for the move and its dry run alike: the row is
+    held to its width as a rename (`MemorySetInput._renamed_label`), whether it is stored
+    apart is kept for the refusal of a held kind row or of a move over one
+    (`MemorySetInput._renamed_apart`), an override of its content is held to its readers
+    (`MemorySetInput._renamed_user`, `labels.refuse_renamed_readers`), and a kind's or a
+    decision's row to its namespace (`MemorySetInput._kind_row`)."""
+    set_input._renamed_label = label_rules.row_label(source)
+    set_input._renamed_apart = naming.is_shadow(source.namespace)
+    set_input._renamed_user = source.user_id if _overrides_content(input) else None
+    # A kind's or a decision's row, one already in the shadow too, is stored apart by no
+    # move: its record is kept beside a row of its namespace. Nor is its redirect, which
+    # takes the destination's label where it is narrower and keeps the row's type: a
+    # retype away from a kind is stored apart only with `keep_redirect: false`.
+    set_input._kind_row = labels.is_kind_row(set_input.memory_type, set_input.tags) or (
+        input.keep_redirect and labels.is_kind_row(source.memory_type, source.tags)
+    )
 
 
 async def _labelled(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> bool:
@@ -284,6 +312,23 @@ async def _labelled(input: MemoryMoveInput, set_input: MemorySetInput, source: M
         and not set_input._kind_row
         and await _refuse_redirect_beside(set_input, source)
     )
+
+
+async def _refuse_as_moved(
+    input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow
+) -> None:
+    """A dry run's refusals of the destination's label, the ones the move would meet, with
+    nothing stored or counted: the label computed as the move computes it (`_labelled`,
+    for a dry run, which counts no refusal and stores no item set, with its redirect's
+    refusals at the old key) and settled at the new key as its memory.set would settle it
+    (`write.refuse_as_stored`), which reads the key's versions under both names in one
+    statement and splits them by the request's label scope, so it answers what the move
+    would, `row_key_held` included. A source whose lock refuses the deletion the move would
+    make in place of its redirect is refused as the move refuses it, 423 `LOCKED`."""
+    set_input.dry_run = True
+    if await _labelled(input, set_input, source):
+        _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
+    await write_mod.refuse_as_stored(set_input)
 
 
 async def _labelled_for_move(
@@ -920,7 +965,9 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     # The new key is written first: refused at the old one's retirement, both would be live.
     await protection_gate.refuse_early([source], "move")
     set_input = _destination_input(input, source)
+    _renamed(input, set_input, source)
     if input.dry_run:
+        await _refuse_as_moved(input, set_input, source)
         return MemoryMoveOutput(
             from_key=input.from_key,
             to_key=input.to_key,
@@ -943,16 +990,6 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     _trace_moved(set_input, source, edges)
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
-    # The row it renames: held to its width, and for a value to its readers.
-    set_input._renamed_label = label_rules.row_label(source)
-    set_input._renamed_user = source.user_id if input.value is not None else None
-    # A kind's or a decision's row, one already in the shadow too, is stored apart by no
-    # move: its record is kept beside a row of its namespace. Nor is its redirect, which
-    # takes the destination's label where it is narrower and keeps the row's type: a
-    # retype away from a kind is stored apart only with `keep_redirect: false`.
-    set_input._kind_row = labels.is_kind_row(set_input.memory_type, set_input.tags) or (
-        input.keep_redirect and labels.is_kind_row(source.memory_type, source.tags)
-    )
     await _labelled_for_move(input, set_input, source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.

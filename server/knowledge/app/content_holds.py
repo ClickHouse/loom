@@ -27,9 +27,9 @@ Steps 1 and 3 reach the source copy of the namespace's flipped move too, until i
 The release leg (`release_holds`, from the source governance worker) applies the rule again
 for each hold let go, then deletes its key and the source keys under it; the user erasures a
 hold kept a document from run once no active hold names it (`content_erasure.finish_waits`).
-A wait's rows go 90 days after its done row (`forget_done_waits`, the compaction pass). The
-batch logs carry no head the rule writes, so a content restore applies it again to each
-namespace it brings back that holds or held a hold (`rule_after_restore`).
+A wait's rows go 90 days after its done row (`forget_done_waits`). The batch logs carry no
+head the rule writes, so a content restore applies it again to each namespace it brings back
+that holds or held a hold (`rule_after_restore`).
 """
 
 from __future__ import annotations
@@ -158,23 +158,30 @@ def held_key_row(
 
 async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowLease]) -> int:
     """Write the `held_keys` row of each version a document target of `holds` names that
-    lacks one, on `entry`'s shards: the version's document key re-wrapped under the hold's
-    key, made where the hold has none. The rows go through the namespace's writer under the
-    step's writer leases `held` (`content_writer.write_as_operation`), so they reach the
-    batch log a restore replays; then they are read back under sequential consistency:
-    BackendUnavailableError when one is refused or missing, so no key is deleted. The
-    writer sends them on the source copy of the namespace's flipped move too, until its
-    drop, ahead of the namespace's own (`content_writer._send_to_source_copies`), so that
-    copy lacks none the namespace's shards hold when the rule runs there. A version whose
-    source key no hold keeps gets no row, and the rule erases it. The rows written."""
+    lacks one, read on the shard that holds each document's bucket (`Entry.shard_of`), as
+    the rule and the kept source keys are read by bucket: a split's source copy keeps the
+    moved buckets' rows as they were at the flip. Each row is the version's document key
+    re-wrapped under the hold's key, made where the hold has none. The rows go through the
+    namespace's writer under the step's writer leases `held`
+    (`content_writer.write_as_operation`), so they reach the batch log a restore replays;
+    then they are read back under sequential consistency: BackendUnavailableError when one
+    is refused or missing, so no key is deleted. The writer sends them on the source copy of
+    the namespace's flipped move too, until its drop, ahead of the namespace's own
+    (`content_writer._send_to_source_copies`), so that copy lacks none the namespace's
+    shards hold when the rule runs there. A version whose source key no hold keeps gets no
+    row, and the rule erases it. The rows written."""
     if not holds.shard.doc_holds:
         return 0
     async with pg.transaction() as conn:
         await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.shard.doc_holds])
+    by_shard: dict[int, set[bytes]] = {}
+    for doc_key, _ in holds.shard.docs:
+        by_shard.setdefault(entry.shard_of(doc_key), set()).add(doc_key)
     lacking: list[store.Lacking] = []
-    for shard_id in entry.shard_ids():
+    for shard_id, doc_keys in sorted(by_shard.items()):
         c = await content_directory.writer_client(shard_id)
-        lacking += await store.lacking(c, entry.org_id, entry.ns_id, holds.shard)
+        mine = holds.shard.of_docs(doc_keys)
+        lacking += await store.lacking(c, entry.org_id, entry.ns_id, mine)
     rows = await _held_key_rows(entry, holds.owner, lacking) if lacking else {}
     if not rows:
         return 0
@@ -382,10 +389,11 @@ class Released:
     """What a release pass did: holds whose keys it deleted, erased heads it wrote, user
     erasure waits it finished, holds or namespaces it left for unread holds, holds it left
     for a namespace that is not active (`not_active`), and whether it left work a pass could
-    do at once (`left`): a full page of holds let go, which more may follow, holds, shards
-    or namespaces past its stop time, or a namespace's waits past its share of that time
-    when those read last held one no hold names. A hold on a namespace that is not active,
-    waits a hold still names, and a failure, are left for a later pass and do not set it."""
+    do at once (`left`): a full page of holds let go, which more may follow, holds or shards
+    past its stop time, namespaces past their shard's share of that time, or a namespace's
+    waits past its own share when those read last held one no hold names. A hold on a
+    namespace that is not active, waits a hold still names, a failure, and the holds and
+    waits a shut cell gate leaves, are left for a later pass and do not set it."""
 
     holds: int = 0
     erased: int = 0
@@ -418,13 +426,17 @@ async def release_holds(result: Released, stop_at: float) -> None:
     of the holds let go from a random start, which keeps holds that stay in place from
     filling every page. An org a move between cells fences keeps its holds, with their keys,
     for the cell that serves it after the flip, as its waits are kept
-    (`content_erasure.finish_waits`): both cells reach its shards between the fences."""
+    (`content_erasure.finish_waits`): both cells reach its shards between the fences. While
+    the cell gate is shut, when this process's listing may be older than such a fence, the
+    walk ends: what it leaves is no work a pass can do at once, and does not set `left`."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
         let_go = await hold_keys.let_go(conn, page, secrets.randbits(63))
     for org, owner, hold_no in let_go:
         if time.monotonic() >= stop_at:
             result.left = True
+            return
+        if org_registry.gate_shut():
             return
         if org_registry.fenced(org):
             continue
@@ -460,11 +472,12 @@ async def _covered(org: str, owner: str) -> list[Entry]:
 # What this process did for each hold let go whose key it left in place: the namespaces it
 # ruled, each as its id, generation and shards, and whether it said that it left the hold. A
 # pass that leaves the hold again rules none of them again and says so at debug. A namespace
-# is ruled once more when one of the three changes: a namespace erasure with no active hold
-# gives it a fresh id (`content_directory.renumber`), a restore and a move's flip each serve
-# it at a later generation, and a change of its writer-bucket count gives it other shard
-# entries. A flipped one is ruled on both its copies (`apply_rule`); a move that is aborted
-# leaves the namespace as recorded, on the copy that took the rule.
+# is ruled once more when one of the three changes: a namespace erasure gives it a fresh id
+# (`content_directory.renumber`) while no target of an active hold applies to it (a mirror
+# takes its parent's `source` targets alone), a restore, a move's flip and its org's move
+# between cells each serve it at a later generation, and a change of its writer-bucket count
+# gives it other shard entries. A flipped one is ruled on both its copies (`apply_rule`); a
+# move that is aborted leaves the namespace as recorded, on the copy that took the rule.
 #
 # An entry is only a reason to skip a rule that ran, so one that is gone costs one more run
 # of the rule, which ends no version twice: after a restart, in another process that takes
@@ -532,9 +545,8 @@ def erasure_id(saga: str) -> UUID:
 
 
 async def forget_done_waits(c: Any, before: datetime) -> int:
-    """The compaction pass's step on the shard behind `c`: every row of each wait whose done
-    row was written before `before` deleted, `content_hold_release_page` keys a read. The
-    waits deleted."""
+    """Every row of each wait on the shard behind `c` whose done row was written before
+    `before`, deleted by key, `content_hold_release_page` keys a read. The waits deleted."""
     return await store.forget_done(c, before, int(settings.content_hold_release_page))
 
 

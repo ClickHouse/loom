@@ -29,6 +29,7 @@ import { linkPatternLine } from "../lib/sourceContract";
 
 export const DESCRIPTION_WITHHELD = "Description withheld: it fails the card lint (see findings).";
 export const TAGS_PENDING = "Tags are being applied to copies.";
+export const DOCUMENTS_WITHHELD = "Withheld: your labels may hide documents of this namespace, or could not be read.";
 
 const STATE_TONE: Readonly<Record<string, BadgeState>> = {
   current: "success",
@@ -153,7 +154,9 @@ export function CatalogueCard({
         </div>
       )}
       <MetaList>
-        <MetaRow label="Documents">{card.documents === null ? "—" : fmtInt(card.documents)}</MetaRow>
+        <MetaRow label="Documents">
+          {card.counts_withheld ? DOCUMENTS_WITHHELD : card.documents === null ? "—" : fmtInt(card.documents)}
+        </MetaRow>
         {card.facet_prefixes.length > 0 && (
           <MetaRow label="Filter with" mono>
             {card.facet_prefixes.join(", ")}

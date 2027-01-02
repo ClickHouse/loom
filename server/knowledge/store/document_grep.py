@@ -83,10 +83,9 @@ async def grep_keys(
     """The next `limit` live documents in path order after `after` (Q-G1): key columns only,
     each term a range of the primary key but the withheld one. The read scans the
     namespaces by their names, so it holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     params: dict[str, Any] = {"org": org, "n": int(limit)}
-    label = await label_scope.scope(org, namespaces)
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, namespaces)
     names = label_scope.namespaces_sql(label, params)
     where = _scope_sql(params, after=after, prefixes=prefixes, exclude=exclude)
     rows = await (ch or _default_client()).query_all(

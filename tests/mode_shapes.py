@@ -467,21 +467,6 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.anchoring.read", "document_parses", "document_open_marks"),
         _CH_ROWS,
     ),
-    # The edges naming a deleted or restored document: the pages built from it.
-    *_kept(
-        ("knowledge.delete",),
-        _seq(
-            "knowledge.app.writes.handle_knowledge_delete",
-            "document_link_targets",
-            "document_links",
-        ),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("knowledge.restore",),
-        _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
-        _CH_ROWS,
-    ),
     # A deleted or restored document's own edges: a delete ends its replaces edges.
     *_kept(
         ("knowledge.delete", "knowledge.restore"),
@@ -575,11 +560,12 @@ P_KEPT: tuple[Kept, ...] = (
         _seq(
             "memory.app.search.handler._admit",
             "entity_summaries",
+            "memory",
             "memory_belief_sources",
             "memory_chunks",
             "memory_code_links",
             "memory_embeddings",
-            "memory_reinforcement",
+            "memory_folds",
             "memory_user_corrections",
             "session_summaries",
         ),

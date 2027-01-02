@@ -758,6 +758,9 @@ Each line:
 
 What this gives a coding agent, and where to start:
 [memory linked to code](../use-cases/memory-linked-to-code.md).
+Which clients add a file's memories on their own, which leave `memory.for_file` to the
+agent, and where a comment or a test still belongs:
+[Why not just inline comments or regression tests?](../getting-started/overview.md#why-not-just-inline-comments-or-regression-tests).
 
 A memory about code is linked to the definitions and files it names, and the links
 follow the code. The `memory_code_links` worker links each memory tagged `repo:<id>`
@@ -1009,8 +1012,11 @@ went, as a search does. A move does not show in any of these.
 `revise` judges a changed link once per edit, within a per-pass budget
 (`memory_code_links_revise_per_pass`). A memory labelled `high` sensitivity is never sent
 to the model. A memory a person pinned, locked (until the lock lapses) or verified, and
-one naming more code than the link cap, is only flagged. Links made for an earlier value
-of a memory (its text, files, repository or user) are ignored by every read until it is
+one naming more code than the link cap, is only flagged. A memory stored with labels takes
+its namespace's policy, and a read serves its `suggestion` beside a row the caller is
+served that holds its memory id and was linked from the same text, files, repository and
+user ([labels](../architecture/labels.md#derived-rows)). Links made for an earlier value of
+a memory (its text, files, repository or user) are ignored by every read until it is
 relinked.
 
 Links are kept against the trunk. On another branch, a lesson compares the branch's own
@@ -1650,7 +1656,7 @@ unattested `external` rows out of its synthesis
 | The resumable state of one line of work                    | **Session briefs**, `session.brief_*`               | A brief is restored by choice, never ranked into another task's answer.                             |
 | A document, spec or runbook; anything over a few kilobytes | **Knowledge**, `knowledge.add` / `knowledge.upsert` | Documents are chunked by heading; a memory is embedded from an excerpt of at most 1,200 characters. |
 | A chat turn log                                            | **Conversations**, `conversation.*`                 | Turns are evidence, not beliefs; `memory.recall` reads the turns an extraction used.                |
-| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field (a kind's record is restated whole) and filter exactly.                 |
+| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field onto the same user's record (a kind's is restated) and filter exactly.  |
 | Always-loaded persona or preferences                       | **Profile**, `profile.*`                            | Fetched by label every time; ranking it against questions wastes the slot.                          |
 
 For documents: store the document in knowledge and write one short memory under a
