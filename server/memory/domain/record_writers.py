@@ -73,13 +73,23 @@ def writer_hidden(
 # deleted, earlier or later, under any memory id, so no FINAL. No skip index reads
 # `sensitivity`, so the test comes first (`PREWHERE`) and the key columns are read for the
 # versions that pass it. `/*high_at*/` names the writers and keys a statement asks of,
-# which with those names complete the table's sort key up to the version.
+# which with those names complete the table's sort key up to the version: the read is
+# then a keyed one, and the `sensitivity` test reads the granules the key leaves.
 _HIGH_WRITERS = """
     SELECT agent, user_id, session_id, memory_key
     FROM loom.memory_versions
     PREWHERE sensitivity = 'high'
     WHERE org = {org:String}
       AND namespace IN {high_names:Array(String)}/*high_at*/"""
+
+
+def high_writers_sql(terms: Sequence[str] = ()) -> str:
+    """`_HIGH_WRITERS` with `terms` at its `/*high_at*/` place, each a condition over a
+    version's own columns, added with `AND`: the one text of the test for a `high`
+    version, which `writer_high` puts in a record read's statement and
+    `reads.high_identity_keys` sends for the writers and keys it names. A caller binds
+    `{org}`, `{high_names}` (`naming.key_names`) and what its terms name."""
+    return _HIGH_WRITERS.replace("/*high_at*/", "".join(f"\n      AND {term}" for term in terms))
 
 
 def writer_high(
@@ -107,10 +117,9 @@ def writer_high(
     `writer_hidden` takes them. A record with no key, or whose writer has no row at the
     key, has no row to be `high`."""
     params["high_names"] = naming.key_names(namespace)
-    at = f"\n      AND (agent, user_id, session_id, memory_key) IN ({writers})" if writers else ""
-    at += "".join(f"\n      AND {term}" for term in row_terms)
+    asked = [f"(agent, user_id, session_id, memory_key) IN ({writers})"] if writers else []
     col = f"{alias}." if alias else ""
     return (
         f"({col}memory_key != '' AND ({col}identity_agent, {col}user_id, {col}session_id, "
-        f"{col}memory_key)\n       IN ({_HIGH_WRITERS.replace('/*high_at*/', at)}))"
+        f"{col}memory_key)\n       IN ({high_writers_sql([*asked, *row_terms])}))"
     )

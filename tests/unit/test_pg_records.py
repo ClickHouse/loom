@@ -1995,7 +1995,7 @@ async def test_a_write_over_a_record_of_a_high_memory_answers_an_empty_fold_unde
     # The one statement that reads that row's sensitivity is the write's own head read.
     (read,) = [s[1] for s in _statements(written) if pg_records._WRITER_HIGH in s[1]]
     assert "FROM loom.records r" in read
-    assert asked == [("acme", "team", *WRITER, out.memory_key)]
+    assert asked == [(*WRITER, out.memory_key)]
     if high:
         assert (out.fold, out.conflicts) == ({}, 0)
     else:
@@ -2082,20 +2082,14 @@ async def test_a_write_over_another_writers_head_of_a_high_memory_answers_as_a_f
     assert len([s for s in _statements(written) if s[1] == pg_records._DELETE_HEAD]) == 1
 
 
-@pytest.mark.parametrize("again", [False, True], ids=["that head", "another writer's head"])
-async def test_a_write_asks_of_a_head_stored_since_it_asked_before_it_folds_onto_it(
-    monkeypatch: pytest.MonkeyPatch, written: list[Any], again: bool
-) -> None:
-    """A memory.record.write under Postgres at a key whose head another writer stored
-    after the write asked ClickHouse of the key's head writer: under the key's lock it
-    reads a head of WRITER, of whose memory row it asked nothing. It ends that
-    transaction with nothing written, asks of WRITER and runs the transaction once more.
-    Over the same head, no version of whose writer's row is `high`, the fold names the
-    changed field with both values and stores its conflict row. Over a head of yet
-    another writer the write asks no more: it answers the empty fold and stores no
-    conflict row. Fails when a write that waited on the key's lock behind another
-    writer's first record loses its fold and its conflict row, or folds onto a head of a
-    writer it asked nothing of."""
+def _heads_in_turn(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any], heads: list[dict[str, Any]]
+) -> tuple[list[Any], list[jobs.Job]]:
+    """A memory.record.write under Postgres at a key whose head was agent-9's when the
+    write asked ClickHouse of its writer, and whose transactions then read `heads` under
+    the key's lock, one each, in turn. ClickHouse holds no `high` version of any writer's
+    memory row. Returns the writers and keys the write asked ClickHouse of, and the jobs
+    it sent."""
     from server.memory.app import records as h
 
     sent: list[jobs.Job] = []
@@ -2111,9 +2105,6 @@ async def test_a_write_asks_of_a_head_stored_since_it_asked_before_it_folds_onto
     async def earlier_writer(org: str, namespace: str, schema_name: str, keys: Any) -> list[Any]:
         return [(key, "agent-9", "-", "-") for key in keys]
 
-    rated = json.dumps({"name": "Acme", "rating": "4"})
-    heads = [_replaced_head(record_json=rated)]
-    heads.append(_replaced_head(record_json=rated, identity_agent="agent-7") if again else heads[0])
     conn = _WriteConn(written)
 
     @contextlib.asynccontextmanager
@@ -2130,20 +2121,119 @@ async def test_a_write_asks_of_a_head_stored_since_it_asked_before_it_folds_onto
     monkeypatch.setattr(record_publish, "send_held", send_held)
     monkeypatch.setattr(pg_records, "head_writers", earlier_writer)
     monkeypatch.setattr(pg_records, "high_identity_keys", no_high_version)
+    return asked, sent
+
+
+async def test_a_write_asks_of_a_head_stored_since_it_asked_before_it_folds_onto_it(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    """A memory.record.write under Postgres at a key whose head another writer stored
+    after the write asked ClickHouse of the key's head writer: under the key's lock it
+    reads a head of WRITER, of whose memory row it asked nothing. It ends that
+    transaction with nothing written, asks of WRITER and runs the transaction once more.
+    Over the same head, no version of whose writer's row is `high`, the fold names the
+    changed field with both values and stores its conflict row. Fails when a write that
+    waited on the key's lock behind another writer's first record loses its fold and its
+    conflict row, or folds onto a head of a writer it asked nothing of."""
+    from server.memory.app import records as h
+
+    rated = _replaced_head(record_json=json.dumps({"name": "Acme", "rating": "4"}))
+    heads = [rated, rated]
+    asked, sent = _heads_in_turn(monkeypatch, written, heads)
     out = await h.handle_memory_record_write(_write_input(fields={"name": "Acme", "rating": "5"}))
-    at = ("acme", "team")
-    assert asked == [(*at, "agent-9", "-", "-", out.memory_key), (*at, *WRITER, out.memory_key)]
+    assert asked == [("agent-9", "-", "-", out.memory_key), (*WRITER, out.memory_key)]
     # Two transactions, and the first wrote nothing.
     first = written[: written.index("commit")]
     assert written.count("commit") == 2 and heads == []
     assert [s[0] for s in _statements(first) if "loom.records r" not in s[1]] == ["execute"] * 2
     assert len([s for s in _statements(written) if s[1] == pg_records._DELETE_HEAD]) == 1
     _records, _fields, conflicts = pg_records.decode_payload(_jsonb(sent[0].payload))
-    if again:
-        assert (out.fold, out.conflicts, conflicts) == ({}, 0, [])
-    else:
-        assert out.fold["changed"] == [{"field": "rating", "prior": "4", "incoming": "5"}]
-        assert out.conflicts == 1 and [c["field_name"] for c in conflicts] == ["rating"]
+    assert out.fold["changed"] == [{"field": "rating", "prior": "4", "incoming": "5"}]
+    assert out.conflicts == 1 and [c["field_name"] for c in conflicts] == ["rating"]
+
+
+async def test_a_write_that_twice_reads_a_head_it_asked_nothing_of_answers_a_retryable_503(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    """A memory.record.write under Postgres whose two transactions each read, under the
+    key's lock, a head of a writer it asked ClickHouse nothing of: WRITER's, then
+    agent-7's. It asks of WRITER after the first. After the second it asks no more and
+    answers what a lock wait past `pg_commit_lock_timeout_ms` answers, a 503 to send
+    again after a second. Each transaction ends at its read of the head: none reads a
+    field row, deletes or stores a head or holds a `record.publish` job, and nothing is
+    sent. Fails when the write folds onto, or replaces, a head of a writer it asked
+    nothing of."""
+    import asyncpg
+
+    from server.memory.app import records as h
+
+    rated = json.dumps({"name": "Acme", "rating": "4"})
+    heads = [
+        _replaced_head(record_json=rated),
+        _replaced_head(record_json=rated, identity_agent="agent-7"),
+    ]
+    asked, sent = _heads_in_turn(monkeypatch, written, heads)
+    key = "vendor:acme"
+    write = _write_input(fields={"name": "Acme", "rating": "5"}, memory_key=key)
+    with pytest.raises(pg.PostgresUnavailableError) as refused:
+        await h.handle_memory_record_write(write)
+    with pytest.raises(pg.PostgresUnavailableError) as waited:
+        pg._raise_if_unavailable(asyncpg.exceptions.LockNotAvailableError("lock timeout"))
+    assert refused.value.to_detail() == waited.value.to_detail()
+    assert (refused.value.status_code, refused.value.headers()) == (503, {"Retry-After": "1"})
+    assert asked == [("agent-9", "-", "-", key), (*WRITER, key)]
+    assert written.count("commit") == 2 and heads == []
+    # Each transaction bounds its lock waits, takes the key's lock and reads the head.
+    assert [s[0] for s in _statements(written)] == ["execute", "execute", "fetchrow"] * 2
+    assert all("FROM loom.records r" in s[1] for s in _statements(written) if s[0] == "fetchrow")
+    assert sent == []
+
+
+async def test_a_write_whose_read_of_the_head_writers_versions_fails_opens_no_transaction(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    """A memory.record.write under Postgres over a rated head, whose read of the versions
+    ClickHouse holds of the head's writer's memory row fails (`_high_versions`), then the
+    same write once that read answers. The first raises the read's own error, as the
+    transport answers any failed ClickHouse read: no transaction opens, so no head is
+    replaced and no `record.publish` job is held or sent. The second replaces the head
+    and sends its job. Fails when a write folds onto a head whose writer's versions it
+    could not read, or changes a row before that read."""
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import records as h
+
+    sent: list[jobs.Job] = []
+    down = BackendUnavailableError("ClickHouse did not answer")
+    answers: list[Any] = [down, set()]
+
+    async def send_held(job: jobs.Job, **made: Any) -> None:
+        sent.append(job)
+
+    async def versions(org: str, namespace: str, keys: Any) -> set[Any]:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return set(answer)
+
+    monkeypatch.setattr(h, "_schema_by_name", _vendor_schema)
+    monkeypatch.setattr(h, "_schema_fields", _vendor_fields)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(record_publish, "send_held", send_held)
+    monkeypatch.setattr(pg_records, "high_identity_keys", versions)
+    head = _replaced_head(record_json=json.dumps({"name": "Acme", "rating": "4"}))
+    _transaction(monkeypatch, _WriteConn(written, head=head, fields=[_stored_field()]))
+    rated = _write_input(fields={"name": "Acme", "rating": "5"})
+    with pytest.raises(BackendUnavailableError) as failed:
+        await h.handle_memory_record_write(rated)
+    assert failed.value is down
+    # No lock taken, no version drawn, no statement and no commit; nothing to send.
+    assert written == [] and sent == []
+    out = await h.handle_memory_record_write(rated)
+    assert out.superseded_record_id == PRIOR and written.count("commit") == 1
+    for statement in (pg_records._DELETE_HEAD, pg_records._INSERT_HEAD):
+        assert len([s for s in _statements(written) if s[1] == statement]) == 1
+    (job,) = sent
+    assert job.kind == pg_records.KIND and answers == []
 
 
 @pytest.mark.parametrize(
@@ -2178,7 +2268,7 @@ async def test_a_write_asks_clickhouse_of_the_writers_whose_head_it_may_replace(
     monkeypatch.setattr(pg_records, "head_writers", head_writers)
     monkeypatch.setattr(pg_records, "high_identity_keys", no_high_version)
     versions = await pg_records._high_versions("acme", "team", schema, "k", WRITER)
-    assert asked == [("acme", "team", *writer, "k") for writer in asked_of]
+    assert asked == [(*writer, "k") for writer in asked_of]
     assert versions == dict.fromkeys(asked_of, False)
 
 

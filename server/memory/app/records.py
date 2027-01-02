@@ -1223,7 +1223,7 @@ async def _unserved(
     read serves it."""
     if record.writer is None:
         return True
-    ident = (input.org, input.namespace, *record.writer, memory_key)
+    ident = (*record.writer, memory_key)
     with traced("records.writer_versions"):
         return ident in await high_identity_keys(input.org, input.namespace, [ident], ch=ch)
 

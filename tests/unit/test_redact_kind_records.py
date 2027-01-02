@@ -468,7 +468,7 @@ async def _count_purged(
 
     async def high_versions(org: str, namespace: str, keys: Any, **_kw: Any) -> set[Any]:
         assert (org, namespace) == ("acme", "team")
-        assert list(keys) == [("acme", "team", "agent-1", "u1", "-", _KEY)]
+        assert list(keys) == [("agent-1", "u1", "-", _KEY)]
         if asked is not None:
             asked.append(list(keys))
         return set(keys) if high else set()
@@ -880,7 +880,7 @@ async def test_a_purged_record_of_a_memory_with_a_high_version_is_not_counted(
         journal={"team": team} if authority == "postgres" else None,
     )
     assert purged == (0 if high else 1, [_rid(11)])
-    assert asked == [[("acme", "team", "agent-1", "u1", "-", _KEY)]]
+    assert asked == [[("agent-1", "u1", "-", _KEY)]]
 
 
 async def test_a_record_of_overlapping_calls_stays_with_its_unscrubbed_version(

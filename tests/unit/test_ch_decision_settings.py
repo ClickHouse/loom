@@ -6255,7 +6255,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "high versions of a record's writer": lambda c: high_identity_keys(
         "acme",
         "team",
-        [("acme", "team", "a", "-", "-", "k1")],
+        [("a", "-", "-", "k1")],
         ch=c,  # type: ignore[arg-type]
     ),
     # The heads a write revises pick the version it keeps the label of.

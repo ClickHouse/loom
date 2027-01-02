@@ -544,8 +544,10 @@ class ActiveRecord(NamedTuple):
     under, its version, the label columns a request's label scope tests it by, the
     class it stores ('' for none, which the fold reads as copied), when it ends and its
     writer (agent, user_id, session_id), whose memory row at the key a record read judges
-    it by and whose user it is filed under. None where the writer was not read: a write
-    then reads it as another writer's record that memory.record.query,
+    it by and whose user it is filed under. None from `active_record`, whose statements
+    read no writer; a record write reads the key's records with their writers
+    (`active_records_of_key`, or under Postgres its transaction's head), and takes one
+    with none as another writer's record that memory.record.query,
     memory.record.history, memory.record.conflicts and the search records leg leave
     out."""
 
@@ -952,13 +954,10 @@ def _active(row: Mapping[str, Any]) -> ActiveRecord:
     )
 
 
-def _written_by(row: Mapping[str, Any]) -> tuple[str, str, str] | None:
-    """The writer (agent, user_id, session_id) of the record `row`; None for a row read
-    without one of the three."""
-    agent, user, session = (row.get(c) for c in ("identity_agent", "user_id", "session_id"))
-    if agent is None or user is None or session is None:
-        return None
-    return str(agent), str(user), str(session)
+def _written_by(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    """The writer (agent, user_id, session_id) of the record `row`, a row of
+    `_ACTIVE_RECORDS_OF_KEY`."""
+    return str(row["identity_agent"]), str(row["user_id"]), str(row["session_id"])
 
 
 async def assessed_fields(

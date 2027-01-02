@@ -5,8 +5,11 @@ may not read, what a read for an audience left out of memory.record.query and
 memory.record.history (`audience_cost`, `history_audience_cost`), and the conflicts
 between the field values of records the request reads (`record_conflicts`). A read that
 an erasure's fence holds users or the decision extractor for leaves their records out
-(`_unfenced`), and every read of records leaves out, in its statement, the record of a
-memory whose row is `high` in any version (`record_writers.writer_high`)."""
+(`_unfenced`). The statements of `_build_record_query`, `_build_record_query_at`,
+`build_audience_cost`, `record_history_start` and `history_audience_cost`, and a record
+history's through `not_high_versions`, leave out the record of a memory whose row is
+`high` in any version (`_not_high`), and `record_conflicts` each conflict row that
+quotes one (`_high_records`): both take `record_writers.writer_high`."""
 
 from __future__ import annotations
 

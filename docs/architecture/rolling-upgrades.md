@@ -40489,26 +40489,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (with a time field or none), `memory.record.history`, `memory.record.conflicts` and
       search records leg test each record that has a key, in their statement, against
       every stored version of its writer's memory row at the key, and leave the record out
-      while one is `high`. N sends each of those `memory.record.*` statements as a
-      decision statement at sequential consistency under every label scope, and the leg's
-      as a decision statement. Under the Postgres memory authority N also tests that row's
-      head there, with a Postgres statement of the read, and waits at no delivery barrier
-      for it. Those statements read the namespace's records and the versions of their
-      writers' rows under every scope, so N holds the store figures back for every request
-      of `memory.record.query`, `memory.record.history` and `memory.record.conflicts`, of
-      a keyed record write (`memory.record.write`, `decision.record` and the kind record
-      ops) and of a `memory.redact` of a decision's or a kind's row
-      (`record_admission.admit_record_read`, `request_work.withhold_store_parts`): its
-      `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`. N's
-      `memory.record.write` by another writer reads the key of such a record as holding no
-      record: it answers as a first write, names no record in `superseded_record_id`,
-      takes `if_record_version: "absent"` for it and keeps none of its values. Sent by the
-      record's own writer, it answers an empty `fold`, counts in `field_count` the fields
-      it states and stores no conflict row. N's `memory.redact` counts no such record in
-      `records_deleted`. No stored value, payload or wire field changes. A request is
-      answered by the build that receives it, so what this rule states holds for every
-      request once no N-1 process serves. A rollback needs no step and no operator step is
-      needed. `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
+      while one is `high`. A record is judged by the versions of its own writer's row, and
+      the values it keeps from a record it was folded onto are part of it, judged with it
+      and not by that earlier record's writer. N sends each of those `memory.record.*`
+      statements as a decision statement at sequential consistency under every label
+      scope, and the leg's as a decision statement. Under the Postgres memory authority N
+      also tests that row's head there, with a Postgres statement of the read, and waits
+      at no delivery barrier for it. Those statements read the namespace's records and the
+      versions of their writers' rows under every scope, so N holds the store figures back
+      for every request of `memory.record.query`, `memory.record.history` and
+      `memory.record.conflicts`, of a keyed record write (`memory.record.write`,
+      `decision.record` and the kind record ops) and of a `memory.redact` of a decision's
+      or a kind's row (`record_admission.admit_record_read`,
+      `request_work.withhold_store_parts`): its `Server-Timing` carries no `ch` part and
+      its ledger row no `out_ch_*`. N's `memory.record.write` by another writer reads the
+      key of such a record as holding no record: it answers as a first write, names no
+      record in `superseded_record_id`, takes `if_record_version: "absent"` for it and
+      keeps none of its values. Sent by the record's own writer, it answers an empty
+      `fold`, counts in `field_count` the fields it states and stores no conflict row. N's
+      `memory.redact` counts no such record in `records_deleted`. No stored value, payload
+      or wire field changes. A request is answered by the build that receives it, so what
+      this rule states holds for every request once no N-1 process serves. A rollback
+      needs no step and no operator step is needed.
+      `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them

@@ -1704,7 +1704,8 @@ async def _key_is_high(key: IdentityKey, heads: Iterable[MemoryRow]) -> bool:
     the Postgres authority ClickHouse may not hold yet."""
     import server.memory.store as memory_repo
 
-    held = key in await memory_repo.high_identity_keys(key[0], key[1], [key])
+    written = key[2:]
+    held = written in await memory_repo.high_identity_keys(key[0], key[1], [written])
     return held or any(head.sensitivity == "high" for head in heads)
 
 

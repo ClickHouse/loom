@@ -439,14 +439,15 @@ versions under those two names with the `sensitivity` test first. A statement of
 `memory.record.query`, `memory.record.history` or `memory.record.conflicts` runs as a
 decision statement at sequential consistency (`record_query._WRITER_SETTINGS`) under every
 scope; the records leg's is a decision statement at the consistency of the search's other
-legs. The three `memory.record.*` reads and a keyed record write (`records.write_record`,
-for `memory.record.write`, `decision.record` and the kind record ops) hold the request's
-store figures back for every request (`request_work.withhold_store_parts`). Under the
-Postgres authority the versions judged are those delivered to ClickHouse and the row's
-head there; no read waits at the delivery barrier for them. A query's hydration tests that
-head for a record that is its key's head (`pg_records.heads_by_ids`), and a record
-history, a query at a past time, the conflict read and the records leg test it after their
-statement, for the writers of the rows it answered (`record_query.served_by_authority`,
+legs. The three `memory.record.*` reads, a keyed record write (`records.write_record`, for
+`memory.record.write`, `decision.record` and the kind record ops) and a `memory.redact` of
+a decision's or a kind's row (`curation._purge_kind_records`) hold the request's store
+figures back for every request (`request_work.withhold_store_parts`). Under the Postgres
+authority the versions judged are those delivered to ClickHouse and the row's head there;
+no read waits at the delivery barrier for them. A query's hydration tests that head for a
+record that is its key's head (`pg_records.heads_by_ids`), and a record history, a query
+at a past time, the conflict read and the records leg test it after their statement, for
+the writers of the rows it answered (`record_query.served_by_authority`,
 `pg_records.high_writers`), with a statement sent when theirs answered a row. A
 `memory.record.write` over such a record asks the same of the record's writer before it
 checks `if_record_version` and folds (`records._unserved`, `pg_records.Prior.high`). Sent

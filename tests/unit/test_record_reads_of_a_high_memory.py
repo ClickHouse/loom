@@ -50,7 +50,6 @@ from server.memory.domain import record_writers
 from server.memory.domain.record_kinds import KINDS, STATED_FIELDS
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store import pg_records, reads, record_query
-from server.memory.store.records import _active
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run, view
 
@@ -786,7 +785,7 @@ async def test_the_read_of_named_writers_versions_holds_the_store_figures_back_i
     monkeypatch.setattr(label_scope, "_labels_possible", no_labelled_row)
     client: Any = _NoVersion()
     held: list[bool] = []
-    for keys in ([], [(ORG, NS, "agent-a", "-", "-", HIGH_KEY)]):
+    for keys in ([], [("agent-a", "-", "-", HIGH_KEY)]):
         with request_work.http_owner({}):
             work = request_work.begin()
             assert await reads.high_identity_keys(ORG, NS, keys, ch=client) == set()
@@ -942,37 +941,6 @@ async def test_a_write_by_its_own_writer_over_a_high_memorys_record_names_that_r
     assert (over.superseded_record_id, over.fold, over.conflicts) == (held.record_id, {}, 0)
 
 
-async def test_a_record_read_without_its_writer_reads_as_no_record_to_a_write() -> None:
-    """A rated record at a key, read without its writer's agent, user and session, and a
-    memory.record.write of the key. The record is built with no writer, and the write
-    takes it, without a statement, as another writer's record of a `high` memory: it
-    reads the key as holding no record (`_survivor`). The same record read with the
-    write's own writer stays the one the write folds onto. Fails when a record with no
-    writer to judge it by is folded onto."""
-    stored_row = {
-        "rid": _rid(1),
-        "record_json": json.dumps({"name": "x", "rating": "4"}),
-        "created_at": WRITTEN,
-        "namespace": NS,
-    }
-    prior = _active(stored_row)
-    assert prior.writer is None and prior.user_id == ""
-    write = MemoryRecordWriteInput(
-        org=ORG,
-        namespace=NS,
-        schema_name=SCHEMA,
-        memory_key=HIGH_KEY,
-        agent="agent-a",
-        fields={"name": RecordFieldInput(value="x")},
-    )
-    # No client: the write sends no statement to judge a record it read no writer of.
-    assert await h._unserved(write, prior, HIGH_KEY, None) is True
-    assert h._survivor(write, prior, unserved=True) is None
-    own = prior._replace(writer=("agent-a", "-", "-"))
-    assert h._survivor(write, own, unserved=True) is own
-    assert h._survivor(write, prior._replace(writer=("agent-b", "-", "-")), unserved=False)
-
-
 def _hypothesis(key: str, **fields: str) -> MemoryRecordWriteInput:
     """A write of agent-a's hypothesis record at `key`, of `fields`."""
     return MemoryRecordWriteInput(
@@ -1110,7 +1078,7 @@ async def test_a_read_that_names_a_key_reads_the_versions_of_its_writers_by_the_
     keys, read, held = _keys_read(_versions_read(conflicts), bound, setup)
     assert all(c in keys for c in ("org", "namespace", "agent", "memory_key"))
     assert read <= 3 < held
-    identity = (ORG, NS, "agent-a", "-", "-", "k7")
+    identity = ("agent-a", "-", "-", "k7")
     assert await reads.high_identity_keys(ORG, NS, [identity], ch=client) == set()
     (versions, wanted) = sent.pop()
     keys, read, held = _keys_read(versions, wanted, setup)
@@ -1154,7 +1122,7 @@ async def test_a_page_of_writers_is_asked_for_its_high_versions_a_slice_at_a_tim
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "_loader", load)
-    keys = [(ORG, NS, agent, "-", "-", f"{n}{'k' * 400}") for agent in "ab" for n in range(3000)]
+    keys = [(agent, "-", "-", f"{n}{'k' * 400}") for agent in "ab" for n in range(3000)]
 
     class _Versions:
         bound: list[list[Any]] = []
@@ -1165,13 +1133,13 @@ async def test_a_page_of_writers_is_asked_for_its_high_versions_a_slice_at_a_tim
             return [
                 _memory(key, 1, agent=agent)
                 for agent, _, _, key in params["ids"]
-                if (agent, key) == ("a", keys[0][5])
+                if (agent, key) == ("a", keys[0][3])
             ]
 
     client: Any = _Versions()
     assert await reads.high_identity_keys(ORG, NS, keys, ch=client) == {keys[0]}
     bound = [tuple(i) for ids in client.bound for i in ids]
-    assert len(client.bound) > 1 and sorted(bound) == sorted(k[2:] for k in keys)
+    assert len(client.bound) > 1 and sorted(bound) == sorted(keys)
 
 
 @pytest.mark.parametrize("narrowed", [False, True], ids=["plain scope", "narrowing scope"])

@@ -29,7 +29,7 @@ from collections.abc import (
     Sequence,
 )
 from datetime import datetime
-from typing import Any, Literal, NamedTuple, overload
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import governance_journal, jobs, label_scope, naming, pg
@@ -1022,7 +1022,9 @@ async def copy_heads(
 
 class _Unasked(NamedTuple):
     """The writer of a head a write read under the key's lock and had not asked ClickHouse
-    of (`_high_versions`): the transaction ended with nothing written."""
+    of (`_high_versions`): the transaction ended with nothing written. `write` asks of
+    that writer and runs the transaction once more; answered this again, it answers a
+    retryable 503."""
 
     writer: tuple[str, str, str]
 
@@ -1055,79 +1057,40 @@ async def write(
     row is `high` is asked before the transaction (`_high_versions`), so no ClickHouse
     statement runs under the key's lock. A head whose writer was not asked of, stored
     between that read and the lock, ends the transaction with nothing written: the write
-    asks of that writer (`_versions_of`) and runs the transaction once more, where a head
-    of yet another writer is taken as `high`."""
+    asks of that writer (`_versions_of`) and runs the transaction once more. A head of a
+    writer not asked of there either ends that transaction the same way, and the write
+    answers the same retryable 503 (`pg.PostgresUnavailableError`) with nothing
+    written."""
     versions = await _high_versions(org, namespace, schema_name, memory_key, writer)
-    done = await _write_under_lock(
-        build,
-        versions,
-        again=False,
-        org=org,
-        namespace=namespace,
-        schema_name=schema_name,
-        memory_key=memory_key,
-        writer=writer,
-        close_at=close_at,
-        now=now,
-        retire_unless_live=retire_unless_live,
-    )
-    if not isinstance(done, _Unasked):
-        return done
-    versions |= await _versions_of(org, namespace, memory_key, [done.writer])
-    return await _write_under_lock(
-        build,
-        versions,
-        again=True,
-        org=org,
-        namespace=namespace,
-        schema_name=schema_name,
-        memory_key=memory_key,
-        writer=writer,
-        close_at=close_at,
-        now=now,
-        retire_unless_live=retire_unless_live,
-    )
 
+    async def under_lock() -> tuple[jobs.Job, Written, bool] | _Unasked:
+        return await _write_under_lock(
+            build,
+            versions,
+            org=org,
+            namespace=namespace,
+            schema_name=schema_name,
+            memory_key=memory_key,
+            writer=writer,
+            close_at=close_at,
+            now=now,
+            retire_unless_live=retire_unless_live,
+        )
 
-@overload
-async def _write_under_lock(
-    build: Callable[[Prior | None, int, dict[str, Any]], Written],
-    versions: Mapping[tuple[str, str, str], bool],
-    *,
-    again: Literal[False],
-    org: str,
-    namespace: str,
-    schema_name: str,
-    memory_key: str,
-    writer: tuple[str, str, str],
-    close_at: datetime,
-    now: datetime,
-    retire_unless_live: bool,
-) -> tuple[jobs.Job, Written, bool] | _Unasked: ...
-
-
-@overload
-async def _write_under_lock(
-    build: Callable[[Prior | None, int, dict[str, Any]], Written],
-    versions: Mapping[tuple[str, str, str], bool],
-    *,
-    again: Literal[True],
-    org: str,
-    namespace: str,
-    schema_name: str,
-    memory_key: str,
-    writer: tuple[str, str, str],
-    close_at: datetime,
-    now: datetime,
-    retire_unless_live: bool,
-) -> tuple[jobs.Job, Written, bool]: ...
+    done = await under_lock()
+    if isinstance(done, _Unasked):
+        versions |= await _versions_of(org, namespace, memory_key, [done.writer])
+        done = await under_lock()
+    if isinstance(done, _Unasked):
+        # Answered as a lock wait past the timeout is: the caller sends the write again.
+        raise pg.PostgresUnavailableError("Postgres did not answer")
+    return done
 
 
 async def _write_under_lock(
     build: Callable[[Prior | None, int, dict[str, Any]], Written],
     versions: Mapping[tuple[str, str, str], bool],
     *,
-    again: bool,
     org: str,
     namespace: str,
     schema_name: str,
@@ -1139,8 +1102,8 @@ async def _write_under_lock(
 ) -> tuple[jobs.Job, Written, bool] | _Unasked:
     """The transaction of `write`. `versions` says, by writer, whether a version
     ClickHouse holds of that writer's memory row at the key is `high`. A head of a writer
-    it does not name ends the transaction with nothing written and answers that writer;
-    `again`, the transaction after that one, takes such a head as `high`."""
+    it does not name ends the transaction with nothing written and answers that writer
+    (`_Unasked`)."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -1160,7 +1123,7 @@ async def _write_under_lock(
             if head is not None:
                 held = _record(head)
                 theirs = (held["identity_agent"], held["user_id"], held["session_id"])
-                if theirs not in versions and not again:
+                if theirs not in versions:
                     return _Unasked(theirs)
                 fields = await conn.fetch(_FIELDS_OF, org, namespace, head["record_id"])
                 prior = Prior(
@@ -1168,7 +1131,7 @@ async def _write_under_lock(
                     [_field(f) for f in fields],
                     _writer_label(head),
                     _close_label(head),
-                    bool(head["writer_high"]) or versions.get(theirs, True),
+                    bool(head["writer_high"]) or versions[theirs],
                 )
             own = await conn.fetchrow(_WRITER_ROW, org, namespace, memory_key, *writer, schema_name)
             written = build(prior, version, _writer_label(own))
@@ -1309,8 +1272,8 @@ async def _high_versions(
     `loom.memory_current` (`_WRITER_HIGH`), which holds a memory row's newest version
     alone, and a record holds the fields of the row it is written for, so a head is
     judged by every version ClickHouse holds too (`_versions_of`). A key with no such
-    head asks ClickHouse nothing: a head stored since is asked of once the write reads
-    it (`_Unasked`)."""
+    head asks ClickHouse nothing. The writer of a head stored since is asked of after the
+    transaction that read that head (`_Unasked`), one time for a write."""
     heads = await head_writers(org, namespace, schema_name, [memory_key])
     writers = [(agent, user, session) for _, agent, user, session in heads]
     if schema_name in PER_WRITER:
@@ -1323,9 +1286,8 @@ async def _versions_of(
 ) -> dict[tuple[str, str, str], bool]:
     """Whether a version ClickHouse holds of the memory row of each of `writers` at
     `memory_key` is `high` (`reads.high_identity_keys`), by writer."""
-    keys = [(org, namespace, w[0], w[1], w[2], memory_key) for w in writers]
-    high = await high_identity_keys(org, namespace, keys)
-    return {w: k in high for w, k in zip(writers, keys, strict=True)}
+    high = await high_identity_keys(org, namespace, [(*w, memory_key) for w in writers])
+    return {w: (*w, memory_key) in high for w in writers}
 
 
 async def head_writers(

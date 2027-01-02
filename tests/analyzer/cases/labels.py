@@ -365,7 +365,7 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await record_query.history_audience_cost(ORG, NS, _RECORD_ID, label, ch=ch)
     # Sent under a scope that leaves out no row alone (`records._beside_audience_cost`).
     await record_query.audience_cost(query, LabelScope(targets=(NS,)), ch=ch)
-    await M.high_identity_keys(ORG, NS, [(ORG, NS, "bot", "-", "-", "k1")], ch=ch)
+    await M.high_identity_keys(ORG, NS, [("bot", "-", "-", "k1")], ch=ch)
     quoting = {"schema_name": "vendor", "memory_key": "k1", "prid": _RECORD_ID, "irid": _RECORD_ID}
     with patch.object(pg, "enabled", return_value=True):
         await record_query.quoting_served(ORG, NS, [quoting], ch)
