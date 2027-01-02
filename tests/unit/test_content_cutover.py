@@ -492,8 +492,12 @@ async def test_a_restarted_copy_logs_its_namespace_quoted(
     async def no_waits(_org: str, _namespace: str) -> list[dict[str, Any]]:
         return []
 
+    async def none_headless(_org: str, _namespace: str) -> int:
+        return 0
+
     monkeypatch.setattr(cutover_store, "done", not_done)
     monkeypatch.setattr(cutover_store, "waiting", no_waits)
+    monkeypatch.setattr(content_cutover, "adopt_headless", none_headless)
     monkeypatch.setattr(content_cutover, "_place", made_before)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_restores, "delete_pairs", delete_pairs)

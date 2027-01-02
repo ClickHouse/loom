@@ -1,5 +1,10 @@
 ---
 import HomePage from "../../components/HomePage.astro";
+
+const answers = [
+  { href: "/id/indeks-kode-bersama", label: "Indeks kode bersama" },
+  { href: "/id/context-plane-untuk-agen-ai-perusahaan", label: "Context plane untuk agen perusahaan" },
+];
 ---
 
-<HomePage locale="id" />
+<HomePage locale="id" answers={answers} />

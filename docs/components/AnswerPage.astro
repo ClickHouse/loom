@@ -1,0 +1,36 @@
+---
+import { Title } from "@clickhouse/click-ui/Title";
+import { headAlternates } from "../scripts/guide-alternates.mjs";
+import SiteFrame from "./SiteFrame.astro";
+import type { LocaleAlternate, SiteLocale } from "./site-locales";
+
+interface Props {
+  title: string;
+  description: string;
+  path: string;
+  locale: SiteLocale;
+}
+
+const { title, description, path, locale } = Astro.props;
+const alternates = headAlternates(path) as LocaleAlternate[];
+---
+
+<SiteFrame title={title} description={description} path={path} locale={locale} alternates={alternates}>
+  <article class="answer">
+    <Title type="h1" size="lg">{title}</Title>
+    <slot />
+  </article>
+</SiteFrame>
+
+<style>
+  .answer {
+    display: grid;
+    gap: 1.05rem;
+    max-width: 68ch;
+  }
+  .answer :global(h1) {
+    max-width: 22em;
+    font-size: clamp(1.9rem, 3.6vw, 3.1rem);
+    letter-spacing: -0.03em;
+  }
+</style>
