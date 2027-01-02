@@ -35817,16 +35817,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       form or wire field; `record_admission.admit_record_read`). While the erasure
       ledger names a user or holds an erasure of a person's words whose decisions reach
       the namespace, the conflict statement judges both records of every row by reading
-      the namespace's records. Before it sends that statement, N holds the request's
-      store figures back by its scope (`request_work.withhold_store_parts_under`): always
-      under a scope whose condition reads a label column, and under the plain filter in
-      an org that may hold a labelled row, so its `Server-Timing` carries no `ch` part
-      and its ledger row no `out_ch_*`. N-1 holds them back only under a scope that
+      the namespace's records. Before its first statement, N holds the request's store
+      figures back for every request (`request_work.withhold_store_parts`), whatever its
+      scope reads and whatever the org holds, so its `Server-Timing` carries no `ch`
+      part and its ledger row no `out_ch_*`. N-1 holds them back only under a scope that
       leaves out rows of the namespace, so while both serve, the figures N-1 reports for
       such a request grow with a record of the namespace's derived shadow sorted beside
-      its records. A request whose condition leaves out no row of the namespace, while
-      the ledger holds no such erasure, reads the conflict rows alone and keeps its
-      figures. A rollback needs no step, and the upgrade needs no operator step.
+      its records. A rollback needs no step, and the upgrade needs no operator step.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the
       mixed-version gate does not check this rule.
 
@@ -40501,19 +40498,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of `memory.record.query`, `memory.record.history` and `memory.record.conflicts`, of
       a keyed record write (`memory.record.write`, `decision.record` and the kind record
       ops) and of a `memory.redact` of a decision's or a kind's row
-      (`record_admission.admit_record_read`, `request_work.withhold_store_parts`), a
-      conflict read that keeps its figures under rule 1352 included: its `Server-Timing`
-      carries no `ch` part and its ledger row no `out_ch_*`. N's `memory.record.write` by
-      another writer reads the key of such a record as holding no record: it answers as a
-      first write, names no record in `superseded_record_id`, takes
-      `if_record_version: "absent"` for it and keeps none of its values. Sent by the
+      (`record_admission.admit_record_read`, `request_work.withhold_store_parts`): its
+      `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`. N's
+      `memory.record.write` by another writer reads the key of such a record as holding no
+      record: it answers as a first write, names no record in `superseded_record_id`,
+      takes `if_record_version: "absent"` for it and keeps none of its values. Sent by the
       record's own writer, it answers an empty `fold`, counts in `field_count` the fields
       it states and stores no conflict row. N's `memory.redact` counts no such record in
       `records_deleted`. No stored value, payload or wire field changes. A request is
-      answered by the build that receives it: N-1 does not judge a record by the versions
-      of its writer's row, so what this rule states holds for every request once no N-1
-      process serves. A rollback needs no step and no operator step is needed.
-      `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
+      answered by the build that receives it, so what this rule states holds for every
+      request once no N-1 process serves. A rollback needs no step and no operator step is
+      needed. `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them
