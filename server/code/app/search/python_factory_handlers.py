@@ -220,43 +220,141 @@ def _factory_source(
 class _Factory:
     nodes: list[ast.AST]
     field: str
-    replaced: set[str]
+    forwarded: set[str]
 
 
-def _unverified_parameters(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    """A matching name can refer to a replacement or to a global."""
-    params = {p.arg for p in (*fn.args.args, *fn.args.kwonlyargs)}
-    nodes = list(ast.walk(fn))
-    counts = binding_counts(nodes)
-    names = {k.arg for k in nodes if isinstance(k, ast.keyword) and k.arg}
-    names.update(
-        arg.id
-        for n in nodes
-        if isinstance(n, ast.Call)
-        for arg in n.args
-        if isinstance(arg, ast.Name)
-    )
-    return {k for k in names if k not in params or counts[k] != 1}
-
-
-def _replaced_options(factory: ast.FunctionDef, call: ast.Call, table: str) -> set[str]:
-    """Only a parameter of the returned closure can pass through a constructor option."""
-    options = {k.arg for k in call.keywords if k.arg}
-    options.update(a.id for a in call.args if isinstance(a, ast.Name))
-    options.discard(table)
-    if not options:
+def _passed(fn: ast.FunctionDef, call: ast.Call, *, bound: bool = False) -> set[str]:
+    """Only unchanged parameters in their original slots or same-name keywords pass through."""
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(not k.arg for k in call.keywords):
         return set()
-    match factory.body[-1]:
-        case ast.Return(value=ast.Name(id=name)):
+    params = fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs
+    passed = {
+        p.arg
+        for p, value in zip(params[int(bound) :], call.args, strict=False)
+        if isinstance(value, ast.Name) and value.id == p.arg
+    }
+    passed.update(
+        k.value.id for k in call.keywords if isinstance(k.value, ast.Name) and k.arg == k.value.id
+    )
+    counts = binding_counts(ast.walk(fn))
+    return {
+        p.arg for p in fn.args.args + fn.args.kwonlyargs if p.arg in passed and counts[p.arg] == 1
+    }
+
+
+def _generated_fields(cls: ast.ClassDef) -> set[str]:
+    """A generated initializer accepts ordinary annotated fields without a converter or alias."""
+    if len(cls.decorator_list) != 1:
+        return set()
+    decorator = cls.decorator_list[0]
+    if isinstance(decorator, ast.Call):
+        if decorator.args or any(
+            not k.arg
+            or not isinstance(k.value, ast.Constant)
+            or (k.arg == "init" and k.value.value is not True)
+            for k in decorator.keywords
+        ):
+            return set()
+        decorator = decorator.func
+    match decorator:
+        case ast.Name(id="dataclass" | "define") | ast.Attribute(attr="dataclass" | "define"):
             pass
         case _:
-            return options
-    for fn in factory.body:
-        if isinstance(fn, ast.FunctionDef) and fn.name == name and not fn.decorator_list:
-            scope = _binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
-            if call in scope:
-                return _unverified_parameters(fn)
-    return options
+            return set()
+    fields = set()
+    for stmt in cls.body:
+        if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+            continue
+        if any(
+            isinstance(n, ast.Name)
+            and n.id in {"ClassVar", "InitVar"}
+            or isinstance(n, ast.Attribute)
+            and n.attr in {"ClassVar", "InitVar"}
+            or isinstance(n, ast.Constant)
+            and isinstance(n.value, str)
+            for n in ast.walk(stmt.annotation)
+        ):
+            continue
+        match stmt.value:
+            case None | ast.Constant():
+                pass
+            case ast.Call(
+                func=ast.Name(id="field") | ast.Attribute(attr="field"), args=[], keywords=options
+            ) if all(
+                k.arg in {"default", "default_factory", "repr", "kw_only", "compare"}
+                for k in options
+            ):
+                pass
+            case _:
+                continue
+        fields.add(stmt.target.id)
+    return fields
+
+
+def _field_write(stmt: ast.stmt, job: str, table: str) -> bool:
+    """An unrelated field can be initialized without exposing the job to a mutator."""
+    match stmt:
+        case ast.Assign(targets=[ast.Attribute() as dest], value=value):
+            base: ast.expr = dest
+            while isinstance(base, ast.Attribute) and base.attr != table:
+                base = base.value
+            return (
+                isinstance(base, ast.Name)
+                and base.id == job
+                and not any(isinstance(n, ast.Name) and n.id == job for n in ast.walk(value))
+            )
+    return False
+
+
+def _copy(call: ast.Call) -> bool:
+    return (
+        isinstance(call.func, ast.Name)
+        and call.func.id == "dict"
+        and len(call.args) == 1
+        and not call.keywords
+    )
+
+
+def _handoff(
+    factory: ast.FunctionDef, stmt: ast.Assign | ast.Return, call: ast.Call, table: str
+) -> set[str] | None:
+    """Follow the table into the returned object, directly or through a returned closure."""
+    fn = factory
+    if stmt not in factory.body:
+        match factory.body[-2:]:
+            case [
+                ast.FunctionDef(decorator_list=[]) as inner,
+                ast.Return(value=ast.Name(id=name)),
+            ] if name == inner.name and stmt in inner.body:
+                fn = inner
+            case _:
+                return None
+    scope = _binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
+    if sum(isinstance(n, ast.Return) for n in scope) != 1:
+        return None
+    if isinstance(stmt, ast.Return):
+        if stmt is not fn.body[-1]:
+            return None
+    else:
+        match stmt.targets:
+            case [ast.Name(id=target)]:
+                pass
+            case _:
+                return None
+        tail = fn.body[fn.body.index(stmt) + 1 :]
+        match tail:
+            case [ast.Return(value=ast.Call(args=[*prefix, ast.Name(id=name)], keywords=[]))] if (
+                _copy(call)
+                and name == target
+                and all(isinstance(a, ast.Name) and a.id != target for a in prefix)
+            ):
+                return set()
+            case [*updates, ast.Return(value=ast.Name(id=result))] if target == result:
+                if not all(_field_write(s, target, table) for s in updates):
+                    return None
+            case _:
+                return None
+    return _passed(fn, call) if fn is not factory else set()
 
 
 def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
@@ -265,7 +363,7 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
         return None
     nodes: list[ast.AST] = list(factory.body)
     methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-    fields: set[ast.stmt] = set()
+    fields: dict[ast.stmt, ast.ClassDef] = {}
     for node in nodes:
         if isinstance(node, ast.ClassDef):
             # Method locals do not rebind the factory parameter, but writes still matter.
@@ -273,7 +371,7 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     methods.append(member)
                 else:
-                    fields.add(member)
+                    fields[member] = node
                     nodes.append(member)
         else:
             nodes.extend(ast.iter_child_nodes(node))
@@ -282,7 +380,7 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
     if (
         len(refs) != 1
         or counts[table]
-        or writes_attribute(nodes, {table})
+        or _mutated(nodes, table)
         or any(
             isinstance(n, ast.keyword) and n.arg == table and n.value is not refs[0] for n in nodes
         )
@@ -302,48 +400,35 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
         if isinstance(stmt, ast.Assign):
             match stmt.targets:
                 case [ast.Name(id=target)] if counts[target] == 1:
-                    if stmt in fields:
-                        field = target
-                    elif not _handed_off(nodes, target):
-                        return None
                     if _mutated(nodes, target) or any(
                         _mutated(list(ast.walk(m)), target) for m in methods
                     ):
                         return None
+                    if stmt in fields:
+                        field = target
                 case _:
                     return None
-        replaced = _replaced_options(factory, call, table)
+        constructor = None
+        forwarded: set[str] | None
+        if owner := fields.get(stmt):
+            match factory.body[-1]:
+                case ast.Return(value=ast.Name(id=name)) if name == owner.name and _copy(call):
+                    initializers = [m for m in methods if m.name == "__init__" and m in owner.body]
+                    constructor = initializers[0] if len(initializers) == 1 else None
+                    forwarded = set() if initializers else _generated_fields(owner)
+                case _:
+                    return None
+        else:
+            forwarded = _handoff(factory, stmt, call, table)
+            if forwarded is None:
+                return None
         for method in methods:
-            if method.name == "__init__":
-                replaced.update(_unverified_parameters(method))
-            nodes.extend(_method_sources(method))
-        return _Factory(nodes, field, replaced)
+            source, supplied = _method_sources(method)
+            nodes.extend(source)
+            if method is constructor:
+                forwarded = supplied
+        return _Factory(nodes, field, forwarded)
     return None
-
-
-def _handed_off(nodes: list[ast.AST], target: str) -> bool:
-    """A local table must reach one return directly, without merges or unpacking."""
-    receivers = {n.value for n in nodes if isinstance(n, ast.Attribute)}
-    reads = [
-        n
-        for n in nodes
-        if isinstance(n, ast.Name)
-        and n.id == target
-        and isinstance(n.ctx, ast.Load)
-        and n not in receivers
-    ]
-    if len(reads) != 1:
-        return False
-    return any(
-        stmt.value is reads[0]
-        or (
-            isinstance(stmt.value, ast.Call)
-            and reads[0] in stmt.value.args
-            and not stmt.value.keywords
-        )
-        for stmt in nodes
-        if isinstance(stmt, ast.Return)
-    )
 
 
 def _table_aliases(nodes: list[ast.AST], target: str) -> set[str]:
@@ -398,12 +483,15 @@ def _mutated(nodes: list[ast.AST], target: str) -> bool:
     return False
 
 
-def _method_sources(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+def _method_sources(
+    method: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[list[ast.AST], set[str]]:
     """An unchanged constructor argument or a field copied from the receiver keeps its value."""
     nodes = list(ast.walk(method))
     args = method.args.posonlyargs + method.args.args
+    supplied: set[str] = set()
     if not args:
-        return nodes
+        return nodes, supplied
     receiver = args[0].arg
     params = {a.arg for a in (*args[1:], *method.args.kwonlyargs)}
     counts = binding_counts(nodes)
@@ -420,6 +508,15 @@ def _method_sources(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.
                 arg=option, value=ast.Attribute(value=ast.Name(id=owner), attr=field)
             ) if owner == receiver and option == field and counts[receiver] == 1:
                 forwarded.add(node)
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Call(func=ast.Name(id="super"), args=[], keywords=[]),
+                        attr="__init__",
+                    )
+                ) as call
+            ) if isinstance(method, ast.FunctionDef) and node in method.body:
+                supplied = _passed(method, call, bound=True)
             case ast.Assign(
                 targets=[ast.Attribute(value=ast.Name(id=obj), attr=field) as dest], value=value
             ) if counts[receiver] == 1:
@@ -430,14 +527,20 @@ def _method_sources(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.
                     and isinstance(value, ast.Name)
                     and value.id == field
                     and counts[field] == 1
-                ) or (
+                    and node in method.body
+                ):
+                    supplied.add(field)
+                    forwarded.add(dest)
+                elif (
                     isinstance(value, ast.Attribute)
                     and value.attr == field
                     and isinstance(value.value, ast.Name)
                     and value.value.id == receiver
                 ):
                     forwarded.add(dest)
-    return [n for n in nodes if n not in forwarded]
+    if method.decorator_list or isinstance(method, ast.AsyncFunctionDef):
+        supplied.clear()
+    return [n for n in nodes if n not in forwarded], supplied
 
 
 def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict, _Factory] | None:
@@ -773,7 +876,7 @@ def _select(
     options = {
         k.arg: k.value.id
         for k in setup.keywords
-        if isinstance(k.value, ast.Name) and k.arg not in factory.replaced
+        if isinstance(k.value, ast.Name) and k.arg in factory.forwarded
     }
     for _, name in targets:
         index = functions.get(name)

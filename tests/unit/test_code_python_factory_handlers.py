@@ -64,6 +64,14 @@ def _case(*, callback: bool = False) -> tuple[_SearchState, list[CodeUnit]]:
             "class_skeleton",
         )
         rows[2] = _unit("fees", "record", "def record(): pass", 12)
+        rows[3] = _unit(
+            "plans",
+            "build",
+            "def build(handlers):\n"
+            "    def plan(data, meter): return Job(data, meter, handlers=handlers)\n"
+            "    return plan",
+            5,
+        )
         rows[7] = _unit("fees", "Meter::add_fee", "    def add_fee(self, n): return n + 1", 2)
         rows.append(bundle)
     for i, row in enumerate(rows, 1):
@@ -752,12 +760,17 @@ def test_a_returned_class_can_change_the_dispatch_table(change: str) -> None:
         ("self.meter = other.meter", False),
         ("setattr(self, 'meter', Fixed())", False),
         ("self.meter = meter", True),
-        ("other.meter = self.meter", True),
+        ("self.meter = meter; other.meter = self.meter", True),
+        ("other.meter = self.meter", False),
         ("self.meter = meter; copy(meter=self.meter)", True),
         ("meter = Fixed(); super().__init__(data, meter=meter)", False),
         ("super().__init__(data, meter=meter)", True),
         ("copy(meter=other.meter)", False),
-        ("self.unrelated = True", True),
+        ("self.meter = meter; self.unrelated = True", True),
+        ("self.unrelated = True", False),
+        ("super().__init__(data, meter)", True),
+        ("super().__init__(data, Fixed())", False),
+        ("self.meter = meter; super().__init__(data, Fixed())", False),
     ],
 )
 def test_a_returned_class_can_replace_or_forward_the_callback(change: str, retained: bool) -> None:
@@ -902,3 +915,122 @@ def test_a_module_can_read_the_dispatch_table_and_write_an_unrelated_mapping() -
     rows.append(_unit("plans", "", "defaults['round'] = Plan.RULES['round']", 14, "other"))
     order = place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "job.handlers['round'] = fixed_round",
+        "job.handlers.update(round=fixed_round)",
+        "job.handlers |= {'round': fixed_round}",
+        "del job.handlers['round']",
+        "alias = job.handlers; alias['round'] = fixed_round",
+        "rewrite(job.handlers)",
+        "job.handlers.__setitem__('round', fixed_round)",
+        "job.handlers['round'], cost = replacement",
+    ],
+)
+def test_the_returned_job_must_keep_its_original_dispatch_table(change: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    def plan(data, meter):\n"
+        "        job = Job(data, meter, handlers=handlers)\n"
+        f"        {change}\n"
+        "        return job\n"
+        "    return plan",
+        5,
+    )
+    assert place_factory_handlers(state, rows, _CALLBACK, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "data, Fixed(), handlers=handlers",
+        "data, replacement, handlers=handlers",
+        "data, handlers=handlers",
+        "meter, data, handlers=handlers",
+        "data, other=meter, handlers=handlers",
+        "data, meter=transform(meter), handlers=handlers",
+        "data, choose(meter), handlers=handlers",
+        "data, None, meter, handlers=handlers",
+    ],
+)
+def test_only_forwarded_parameters_identify_the_callback(arguments: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    def plan(data, meter):\n"
+        "        log(meter)\n"
+        f"        return Job({arguments})\n"
+        "    return plan",
+        5,
+    )
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert "Meter::add_fee" not in state.body_group
+
+
+@pytest.mark.parametrize(
+    ("decorator", "declaration", "retained"),
+    [
+        ("dataclass", "meter: Meter", True),
+        ("dataclass(frozen=True)", "meter: Meter = field(default=None)", True),
+        ("define", "meter: Meter = field(default=None)", True),
+        ("dataclass(init=False)", "meter: Meter", False),
+        ("dataclass", "meter: Meter = field(init=False, default=Fixed())", False),
+        ("dataclass", "meter: ClassVar[Meter] = Fixed()", False),
+        ("define", "meter: Meter = field(converter=replace)", False),
+        ("define", "meter: Meter = field(alias='other')", False),
+        ("unknown", "meter: Meter", False),
+        ("dataclass", "other: Meter", False),
+    ],
+)
+def test_generated_constructor_fields_must_accept_the_supplied_option(
+    decorator: str,
+    declaration: str,
+    retained: bool,
+) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        f"    @{decorator}\n"
+        "    class Runner:\n"
+        "        RULES = dict(handlers)\n"
+        f"        {declaration}\n"
+        "    return Runner",
+        5,
+    )
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is retained
+
+
+def test_an_opaque_builder_proves_only_the_registered_handlers() -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit("plans", "build", "def build(handlers): return Runner(handlers)", 5)
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert "Meter::add_fee" not in state.body_group
+
+
+@pytest.mark.parametrize("factory_class", [True, False])
+def test_a_transform_is_not_a_direct_copy_of_the_handler_table(factory_class: bool) -> None:
+    state, rows = _case()
+    if factory_class:
+        factory = _class_factory("self.meter = meter")
+        factory.body = factory.body.replace("dict(handlers)", "replace(handlers)")
+    else:
+        factory = _unit(
+            "plans", "build", "def build(handlers): table = replace(handlers); return Job(table)", 5
+        )
+    rows[3] = factory
+    assert place_factory_handlers(state, rows, _QUERY, []) is rows
