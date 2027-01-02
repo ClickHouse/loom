@@ -211,6 +211,15 @@
           "memory_key": {
             "type": "string"
           },
+          "seq": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Position of this memory in its run."
+          },
           "memory_type": {
             "default": "semantic",
             "type": "string"

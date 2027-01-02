@@ -142,8 +142,7 @@ _WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
 
 class CutoverMismatch(RuntimeError):
     """A namespace's copy did not verify: its shard holds other rows than main holds, or
-    main holds a head whose text the copy would not hold. The run raises it too for a
-    namespace main holds documents of with no verified copy once the copy ended."""
+    main holds a head whose text the copy would not hold."""
 
 
 @dataclass

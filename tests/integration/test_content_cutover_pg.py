@@ -234,7 +234,9 @@ async def _main_chunks(
     `unembedded` numbers; a chunk holding `hidden` is marked hidden."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
-    lines = [(line, {"char_start": start}) for start, line in _chunks(text)]
+    lines: list[tuple[str, dict[str, object]]] = [
+        (line, {"char_start": start}) for start, line in _chunks(text)
+    ]
     rows = []
     for i, (chunk, meta) in enumerate([(c.text, c.meta) for c in cut] or lines):
         marked = hidden and hidden in chunk
@@ -1972,9 +1974,10 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
     with pytest.raises(content_cutover_run.CutoverRefused) as refused:
         await content_cutover_run.run()
     named = f"{quoted_scope(org, NS)}, {quoted_scope(org, 'later')}"
-    assert f"after the copy ended, 2 in all: {named};" in str(refused.value)
-    assert "main's tables stay, since main may hold documents of them" in str(refused.value)
-    assert "report it to Loom's maintainers on the bug form" in str(refused.value)
+    said = str(refused.value)
+    assert f"after the copy ended, 2 in all: {named};" in said
+    assert "main's tables stay, since main may hold documents or sync state of them" in said
+    assert "report it to Loom's maintainers on the bug form" in said
     assert copies == [] and await store.verified(org) == set()
     assert await store.record(store.COPIED) == copied
     assert "later" not in (await content_directory.resolve(org, ["later"])).placed
