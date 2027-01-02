@@ -320,7 +320,8 @@ def refusal(args: argparse.Namespace) -> str | None:
     cost leg the model's rates, for the exhaustive leg a threshold to sweep around, and for
     the lexical leg a labelled set. A resumed run continues on the services, deal and corpus
     of the run it resumes, and a fresh one deals into a folder no earlier run left
-    (`content_scale_loaders`)."""
+    (`content_scale_loaders`). An input file it cannot use, such as a `--rig` that names no
+    spec, raises OSError or ValueError naming it, which `content_scale.py run` refuses on."""
     from bench import content_scale_loaders as loaders  # it reads this module's helpers
 
     other = [leg for leg in legs(args) if leg not in gates.LEGS[args.rung]]
@@ -359,10 +360,7 @@ def refusal(args: argparse.Namespace) -> str | None:
     if args.corpus == "generator":
         if not args.rig:
             return "the generator runs at the spec the rig calibrated: --rig"
-        try:
-            rig_generator(args.rig)
-        except ValueError as e:
-            return str(e)
+        rig_generator(args.rig)  # raises, naming the file, on one that names no spec
         # No gate reads which corpus a section came from: a generator's filtered or
         # latency cells would be merged with the real corpus's.
         if set(legs(args)) != {"growth"}:

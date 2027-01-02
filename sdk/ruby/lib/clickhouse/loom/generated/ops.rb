@@ -2496,7 +2496,7 @@ module ClickHouse
         end
 
         # `inbox.principals` (admin, Idempotency-Key, experimental).
-        # The identities loom already knows in the org — the poster picker's
+        # Identities on the namespaces a grant, claim or inbox names that the caller reads.
         # Required: org, namespace, inbox.
         def principals(body = nil, request_options: nil, **fields)
           call_op("inbox.principals", body, fields, request_options)
