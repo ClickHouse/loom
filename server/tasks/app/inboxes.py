@@ -3,12 +3,16 @@ that may post, and the owner's policy rows."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 
 from server.auth import authz
+from server.auth.context import current_auth
+from server.auth.directory import repositories_read_once
 from server.code.domain.index.repos import derived_once
 from server.core.datetimes import utc_now as _now
-from server.observability import degradations
+from server.operations.base import Role
 from server.tasks.api.models_task import (
     InboxListInput,
     InboxListOutput,
@@ -35,9 +39,6 @@ from server.tasks.app.common import (
     _policy_payload,
     _require_admin_side,
 )
-from server.tasks.app.trust import (
-    _poster_may_post,
-)
 from server.tasks.domain.questions import (
     QUESTION_INBOX_PREFIX,
     default_inbox,
@@ -46,10 +47,10 @@ from server.tasks.domain.questions import (
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import GrantSubjectRow, InboxRow, PolicyRow, ServiceAccountRow
 
-# The pages of `limit` inboxes one `mine_everywhere` listing reads to find `limit` the caller
-# may post to; a listing the bound stops short names `inbox: mine_everywhere_cut` in `degraded`.
-# not a setting: the wire contract of `inbox.list` (its `limit` field says 10)
-INBOX_PAGES_MAX = 10
+# How far back the poster picker reads the ledger for who called in the namespaces the
+# caller reads, and when: a month is one or two of its monthly partitions.
+# not a setting: the wire contract of `inbox.principals` (its `last_seen` field says 30 days)
+LAST_SEEN_LOOKBACK_DAYS = 30
 
 
 async def fetch_inbox(org: str, inbox: str) -> dict[str, Any] | None:
@@ -139,26 +140,32 @@ async def handle_inbox_list(input: InboxListInput) -> InboxListOutput:
 
 async def _postable_inboxes(input: InboxListInput) -> list[InboxRow]:
     """The first `limit` inboxes of the org by name that `namespace` owns or the caller may
-    post to (`_poster_may_post`): pages of `limit` inboxes are read past the others, at most
-    `INBOX_PAGES_MAX`, and a read that ends there on a full page names
-    `inbox: mine_everywhere_cut` in `degraded`. A filter never marks the answer unverified."""
+    post to, bound in the statement before its limit: an owner namespace the gate admits
+    the caller to at writer, each asked once, or a posters list that names the caller's
+    subject, or its agent label with no subject to check (`trust._poster_may_post`). Every
+    inbox with auth off. A refusal never marks the answer unverified."""
+    auth = current_auth()
+    if auth is None:
+        return await repo.list_inboxes(input.org, limit=input.limit)
+    gate = authz.CachedGate(auth, input.org, hides_answer=False)
+    owners = await repo.inbox_owner_namespaces(input.org)
+    writable = await _admitted(gate, owners, Role.WRITER)
     subject = _caller_subject(input.org)
-    kept: list[InboxRow] = []
-    after: str | None = None
-    for _ in range(INBOX_PAGES_MAX):
-        rows = await repo.list_inboxes(input.org, after=after, limit=input.limit)
-        for r in rows:
-            if r["owner_namespace"] == input.namespace or await _poster_may_post(
-                r, subject, input.agent, hides_answer=False
-            ):
-                kept.append(r)
-                if len(kept) == input.limit:
-                    return kept
-        if len(rows) < input.limit:
-            return kept
-        after = rows[-1]["inbox"]
-    degradations.partial("inbox", "mine_everywhere_cut")
-    return kept
+    return await repo.list_inboxes(
+        input.org,
+        owners=sorted(writable | {input.namespace}),
+        poster=subject or ("" if input.agent == "-" else input.agent),
+        limit=input.limit,
+    )
+
+
+async def _admitted(gate: authz.CachedGate, names: Iterable[str], role: Role) -> set[str]:
+    """Those of `names` the gate admits at `role`, each asked once. The gate takes grants
+    from the cached maps, and the repository registry and the configured code entries are
+    read once for them all, so the number of names adds no statement."""
+    ordered = sorted(set(names))
+    with repositories_read_once(ordered), derived_once():
+        return {ns for ns in ordered if await gate.admits(ns, role)}
 
 
 def _principal_kind(subject: str) -> str:
@@ -182,32 +189,36 @@ def _claimed(sa: ServiceAccountRow) -> dict[str, set[str]]:
 
 
 async def _readable_named(
-    org: str, accounts: list[ServiceAccountRow], grants: list[GrantSubjectRow]
+    org: str, owner_ns: str, accounts: list[ServiceAccountRow], grants: list[GrantSubjectRow]
 ) -> set[str]:
-    """The namespaces the org's grants and service accounts' claims name that the caller may
-    read (`authz.readable_among`). One whose reach cannot be read is left out and named in
-    `degraded` as `identity: principals_unverified`."""
-    named = {str(g["namespace"]) for g in grants}
+    """The namespaces the org's grants and service accounts' claims name, and `owner_ns`,
+    that the caller may read (`_admitted`); every one with auth off. One whose reach cannot
+    be read is left out and named in `degraded` as `identity: principals_unverified`."""
+    named = {owner_ns, *(str(g["namespace"]) for g in grants)}
     for sa in accounts:
         named.update(_claimed(sa))
     named.discard("*")
-    with derived_once():  # the gate is asked of each namespace
-        return set(await authz.readable_among(org, named, unverified="principals_unverified"))
+    auth = current_auth()
+    if auth is None:
+        return named
+    gate = authz.CachedGate(auth, org, unverified="principals_unverified")
+    return await _admitted(gate, named, Role.VIEWER)
 
 
 def _principal_book(
     accounts: list[ServiceAccountRow],
     grants: list[GrantSubjectRow],
     readable: set[str],
+    seen: dict[str, datetime],
     *,
     owner_ns: str,
     listed: set[str],
 ) -> dict[str, dict[str, Any]]:
     """The principals the caller is shown, by subject: each holder of a grant on a
-    `readable` namespace, each of the inbox's `listed` posters, and each service account
-    whose claim names a `readable` namespace or is `*` under a creator such a grant shows.
-    What each holds is kept to those namespaces; `can_already_post` is a writer or admin
-    role on `owner_ns`."""
+    `readable` namespace, each of the inbox's `listed` posters, each subject `seen` calling
+    in one, and each service account whose claim names one or is `*` under a creator such a
+    grant shows. What each holds is kept to those namespaces, `last_seen` is its newest call
+    `seen` there, and `can_already_post` is a writer or admin role on `owner_ns`."""
     book: dict[str, dict[str, Any]] = {}
 
     def entry(subject: str) -> dict[str, Any]:
@@ -232,9 +243,12 @@ def _principal_book(
         e["roles"].add(str(g["role"]))
         if g["namespace"] == owner_ns and g["role"] in ("writer", "admin"):
             e["can_already_post"] = True
-    # Subjects are compared as the gate compares a delegated token's creator: lowercased.
+    # Lowercased, as the gate reads a subject's grants; a creator whose grant is under
+    # another spelling of the same person leaves the bot out.
     granted = {subject.lower() for subject in book}
     for subject in listed:  # a listed poster the directory has forgotten still shows
+        entry(subject)
+    for subject in seen:  # a person who reaches a namespace through a group holds no grant
         entry(subject)
     for sa in accounts:
         subject = str(sa.get("sa_subject") or "")
@@ -254,16 +268,19 @@ def _principal_book(
             e["roles"].update(roles)
         if shown.get(owner_ns, set()) & {"writer", "admin"}:
             e["can_already_post"] = True
+    for subject, e in book.items():
+        e["last_seen"] = seen.get(subject)
     return book
 
 
 async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipalsOutput:
     """Admin side. The poster picker's source: the identities the org already knows on the
     namespaces the caller reads — grant holders (people under their login email, bots under
-    ``sa:`` subjects) and service accounts — and the inbox's listed posters, with what they
-    hold there and when they were last seen. Nobody is typed in by hand. Any person
-    administers a namespace of their own, so a namespace the caller cannot read, and a
-    principal known only through one, is never named."""
+    ``sa:`` subjects), service accounts and the subjects the ledger saw calling there — and
+    the inbox's listed posters, with what they hold there and when they last called there.
+    Nobody is typed in by hand. Any person administers a namespace of their own, so a
+    namespace the caller cannot read, a principal known only through one and a call made in
+    one are never named."""
 
     # An inbox being registered has no row yet: the picker then reads the
     # directory against the caller's own namespace (the transport already
@@ -282,12 +299,11 @@ async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipal
 
     accounts = await repo.list_service_accounts(input.org)
     grants = await repo.list_grant_subjects(input.org)
-    readable = await _readable_named(input.org, accounts, grants)
-    book = _principal_book(accounts, grants, readable, owner_ns=owner_ns, listed=listed)
-    # The ledger names no namespace: it dates the principals shown and adds none.
-    for subject, seen in (await repo.subjects_last_seen(input.org)).items():
-        if subject in book:
-            book[subject]["last_seen"] = seen
+    readable = await _readable_named(input.org, owner_ns, accounts, grants)
+    seen = await repo.subjects_seen(
+        input.org, sorted(readable), lookback_days=LAST_SEEN_LOOKBACK_DAYS
+    )
+    book = _principal_book(accounts, grants, readable, seen, owner_ns=owner_ns, listed=listed)
 
     q = input.query.strip().lower()
     rows = [

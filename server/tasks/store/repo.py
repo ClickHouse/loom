@@ -41,6 +41,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.domain.read_scope import ReadFilters, scope_where
+from server.observability.store.event_reads import MASKED_EVENTS
 from server.settings import settings
 from server.tasks.domain.cursors import BACKFILLED
 from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
@@ -225,12 +226,14 @@ async def list_inboxes(
     *,
     namespace: str | None = None,
     owner_agent: str | None = None,
-    after: str | None = None,
+    owners: Sequence[str] | None = None,
+    poster: str = "",
     limit: int = 200,
     ch: _CHClient | None = None,
 ) -> list[InboxRow]:
-    """At most `limit` live inboxes of `org` by name, those named after `after` alone when
-    it is given: the next page of a read that filters what it lists."""
+    """At most `limit` live inboxes of `org` by name. With `owners`, only those an owner
+    namespace among them owns or, with `poster`, whose posters list names it: the inboxes a
+    caller may post to, bound in the statement before its limit."""
     ch = ch or _default_client()
     where = ["org = {org:String}", "is_deleted = 0"]
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
@@ -240,9 +243,13 @@ async def list_inboxes(
     if owner_agent:
         where.append("owner_agent = {agent:String}")
         params["agent"] = owner_agent
-    if after is not None:
-        where.append("inbox > {after:String}")
-        params["after"] = after
+    if owners is not None:
+        owned, bound = ch_params.one_of("owner_namespace", owners, "owners")
+        params.update(bound)
+        if poster:
+            owned = f"({owned} OR has(posters, {{poster:String}}))"
+            params["poster"] = poster
+        where.append(owned)
     return cast(
         "list[InboxRow]",
         await ch.query_all(
@@ -251,6 +258,18 @@ async def list_inboxes(
             params=params,
         ),
     )
+
+
+async def inbox_owner_namespaces(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The namespaces that own a live inbox of `org`, by name."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT DISTINCT owner_namespace FROM loom.task_inboxes FINAL "
+        "WHERE org = {org:String} AND is_deleted = 0 ORDER BY owner_namespace "
+        "SETTINGS select_sequential_consistency = 1",
+        params={"org": org},
+    )
+    return [str(r["owner_namespace"]) for r in rows]
 
 
 async def insert_inbox_version(row: InboxRow, *, ch: _CHClient | None = None) -> None:
@@ -321,13 +340,22 @@ async def list_grant_subjects(org: str, *, ch: _CHClient | None = None) -> list[
     )
 
 
-async def subjects_last_seen(org: str, *, ch: _CHClient | None = None) -> dict[str, datetime]:
-    """When each subject last called loom (the ledger roll-up)."""
+async def subjects_seen(
+    org: str, namespaces: Sequence[str], *, lookback_days: int, ch: _CHClient | None = None
+) -> dict[str, datetime]:
+    """Each subject's newest call of the last `lookback_days` days in one of `namespaces`
+    (the ledger, which is ordered by namespace), a worker's replay of a call left out: who
+    was seen calling there, and when. Bounded by days as the agents plane's reads are, since
+    unbounded it would read the org's whole history."""
+    if not namespaces:
+        return {}
     ch = ch or _default_client()
+    scoped, params = ch_params.one_of("namespace", namespaces, "ns")
     rows = await ch.query_all(
-        "SELECT subject, maxMerge(last_seen) AS last_seen FROM loom.subject_last_seen "
-        "WHERE org = {org:String} GROUP BY subject",
-        params={"org": org},
+        f"SELECT subject, max(ts) AS last_seen FROM {MASKED_EVENTS} "
+        f"WHERE org = {{org:String}} AND {scoped} AND subject NOT IN ('', '*') "
+        "AND kind != 'worker' AND ts > now() - toIntervalDay({lb:UInt16}) GROUP BY subject",
+        params={**params, "org": org, "lb": int(lookback_days)},
     )
     return {str(r["subject"]): r["last_seen"] for r in rows}
 

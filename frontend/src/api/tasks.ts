@@ -231,9 +231,11 @@ export async function registerInbox(
   return post("/v1/inbox.register", body(id, input));
 }
 
-/** One identity loom already knows in the org — the poster picker's row.
+/** One identity on the namespaces the caller reads — the poster picker's row.
  *  People come under their login subject (an email) with kind `human`;
- *  bots under `sa:` subjects with the service-account name as `label`. */
+ *  bots under `sa:` subjects with the service-account name as `label`.
+ *  `namespaces` and `roles` name only those namespaces, and `last_seen` is the
+ *  newest call there in the last 30 days. */
 export interface Principal {
   subject: string;
   label: string;
@@ -247,10 +249,10 @@ export interface Principal {
   listed: boolean;
 }
 
-/** Admin side: the identities the org knows, marked against `inbox` — who
- *  can already post there and who is listed. The posters list is chosen from
- *  these, never typed. A listed subject the directory does not return is
- *  still included by the server so it can be unchecked. */
+/** Admin side: the identities on the namespaces the caller reads, marked
+ *  against `inbox` — who can already post there and who is listed. The posters
+ *  list is chosen from these, never typed. A listed subject the directory does
+ *  not return is still included by the server so it can be unchecked. */
 export async function listPrincipals(
   id: Caller,
   opts: { inbox: string; query?: string; limit?: number },

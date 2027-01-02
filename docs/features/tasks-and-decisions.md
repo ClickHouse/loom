@@ -282,18 +282,19 @@ or reopens; into In progress starts; into Waiting blocks; into Closed marks done
 reach in one step are dimmed while it is held. Inbox settings pick posters from the identities Loom already knows in
 the org (`inbox.principals`, admin). Every person administers a namespace of their own, so the picker answers from the
 namespaces its caller reads: it lists the holders of a grant on one, the service accounts whose claim names one, a
-`*` service account whose creator such a grant shows, and the inbox's listed posters, each with the namespaces and
+`*` service account whose creator such a grant shows, the subjects the ledger saw calling in one in the last 30 days
+(a person who reaches it through a group among them), and the inbox's listed posters, each with the namespaces and
 roles it holds among those. A principal known only through a namespace the caller cannot read is not listed, and
-`truncated` counts only the principals shown. `last_seen` dates a listed principal's newest call in the org and adds
-no one. A namespace whose reach cannot be read is left out and `degraded` names `identity: principals_unverified`.
+`truncated` counts only the principals shown. `last_seen` is a principal's newest call in the last 30 days in a
+namespace the caller reads, null when there is none. A namespace whose reach cannot be read is left out and `degraded`
+names `identity: principals_unverified`.
 The page answers and dismisses questions too
 ([answering on the Tasks page](#answering-on-the-tasks-page)), and a task's `origin` that is an `http(s)` address is
 a link.
 
 `inbox.list` with `mine_everywhere` lists, beside the inboxes the namespace owns, every inbox of the org the caller
-may post to, by name: its `limit` counts the inboxes listed. The org's inboxes are read in pages of `limit`, at most
-10, past those the caller may not post to; a read that stops there on a full page answers what it found and
-`degraded` names `inbox: mine_everywhere_cut`.
+may post to, by name: one whose owner namespace it may write, or whose posters list names it. Its `limit` counts the
+inboxes listed, and the inboxes the caller cannot post to change nothing in the answer.
 
 From a terminal, `loom tasks list --namespace <ns> --inbox <name>` lists an inbox's unfinished tasks and
 `loom tasks show <task_id>` prints one, with `--history` its events. `loom tasks accept <task_id>` moves a task in

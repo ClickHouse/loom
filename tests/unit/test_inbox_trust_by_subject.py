@@ -14,7 +14,14 @@ from fastapi import HTTPException
 from server.tasks.api import models_task as wire
 from server.tasks.app import common, inboxes, transitions
 from server.tasks.domain.questions import QUESTION_INBOX_CREATOR
-from tests.unit.test_task_inbox import ORG, FakeRepo, _caller, _register, patch_handlers
+from tests.unit.test_task_inbox import (
+    ORG,
+    FakeRepo,
+    _caller,
+    _register,
+    gate_answers,
+    patch_handlers,
+)
 
 OWNER = "owner@acme.com"
 
@@ -216,19 +223,18 @@ def test_owner_subject_reads_both_actor_kinds() -> None:
 
 
 @pytest.mark.asyncio
-async def test_inbox_list_everywhere_admits_an_agent_label_only_without_a_token(
+async def test_inbox_list_everywhere_admits_an_agent_label_only_without_a_subject(
     fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A tokened caller naming a listed agent label does not see the inbox (its
-    posters, webhook, owner namespace); the label admits only an unauthenticated
-    caller, the rule posting applies."""
+    posters, webhook, owner namespace); the label admits only a caller with no subject to
+    check, the rule posting applies."""
     await _register(fake)
     fake.inboxes[(ORG, "private-bot")]["posters"] = ["label-bot"]
-    patch_handlers(monkeypatch, "_in_scope", _no_write)
     listing = wire.InboxListInput(**_caller("public", "label-bot"), mine_everywhere=True)
-    _as(monkeypatch, "sa:stranger")
+    gate_answers(monkeypatch, lambda ns, role: False, subject="sa:stranger")
     assert (await inboxes.handle_inbox_list(listing)).inboxes == []
-    _as(monkeypatch, "")  # no token: the label is all there is to check
+    gate_answers(monkeypatch, lambda ns, role: False, subject="")  # the label is all there is
     assert [i.inbox for i in (await inboxes.handle_inbox_list(listing)).inboxes] == ["private-bot"]
 
 
@@ -238,15 +244,16 @@ async def test_inbox_list_everywhere_leaves_out_an_inbox_the_caller_may_only_rea
 ) -> None:
     """The listing names the inboxes a post or reassign can reach: read on the owner
     namespace alone does not admit one, write or a poster entry does."""
+    from server.operations.base import Role
+
     await _register(fake)
     fake.inboxes[(ORG, "private-bot")]["posters"] = []
     can_write = False
 
-    async def _reader(org: str, namespace: str, *, write: bool, hides_answer=True) -> bool:
-        return namespace == "private" and (not write or can_write)
+    def _reader(namespace: str, role: Role) -> bool:
+        return namespace == "private" and (role == Role.VIEWER or can_write)
 
-    patch_handlers(monkeypatch, "_in_scope", _reader)
-    _as(monkeypatch, "sa:viewer")
+    gate_answers(monkeypatch, _reader, subject="sa:viewer")
     listing = wire.InboxListInput(**_caller("public", "viewer"), mine_everywhere=True)
     assert (await inboxes.handle_inbox_list(listing)).inboxes == []
     fake.inboxes[(ORG, "private-bot")]["posters"] = ["sa:viewer"]
