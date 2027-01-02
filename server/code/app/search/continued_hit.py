@@ -12,7 +12,7 @@ from server.code.app.search.script_options import _FUNCTION_HEAD, _option_names,
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
-from server.code.domain.units import CodeUnit, budget_units
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 _READ = re.compile(r"(?<![\w$.])([a-zA-Z_$][\w$]*)\.([a-zA-Z_$][\w$]*)")
 _CONDITION = re.compile(r"\bif\s*\(([^{};\n]{1,256})\)\s*\{")
@@ -48,19 +48,24 @@ def _extension(st: _SearchState, ranked: list[CodeUnit], hit: CodeUnit) -> CodeU
     )
 
 
-def _option_branch(hit: CodeUnit, source: str, keys: set[str]) -> str:
-    """Return the source from the first later check of a supplied option."""
+def _option_branch(hit: CodeUnit, source: str, keys: set[str], query: str) -> set[int]:
+    """Find a later check of the same option in the named script operation."""
     if not keys or not _production(hit):
-        return ""
+        return set()
+    calls = re.findall(r"(?<![\w$])([a-zA-Z_$][\w$]*)(?:\s*\(|\s+with\s*\{)", query)
+    if len(calls) != 1 or not re.match(
+        rf"^{re.escape(calls[0])}(?:$|[A-Z_$])", bare_name(hit.symbol)
+    ):
+        return set()
     # Mask literals across the boundary. Comment text in a later piece
     # can otherwise look like a decision on the input.
-    text = _NON_CODE.sub(lambda match: " " * len(match[0]), source)
+    text = _NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), source)
     first, rest = text[: len(hit.body)], text[len(hit.body) :]
     if not (signature := _FUNCTION_HEAD.match(first)):
-        return ""
+        return set()
     arguments = set(_parameters(signature[0]))
     if not 1 <= len(arguments) <= 16:
-        return ""
+        return set()
     reads = set(_READ.findall(first))
     body = text[signature.end() :]
     for owner in tuple(arguments):
@@ -77,8 +82,61 @@ def _option_branch(hit: CodeUnit, source: str, keys: set[str]) -> str:
     for test in _CONDITION.finditer(rest):
         for owner, name in _READ.findall(test[1]):
             if name in keys and owner in arguments and (owner, name) in reads:
-                return rest[test.start() :]
-    return ""
+                return _decision_lines(text, len(first) + test.start(), test[1], owner, keys)
+    return set()
+
+
+def _decision_lines(text: str, offset: int, test: str, owner: str, keys: set[str]) -> set[int]:
+    """Keep the branch to the end, plus reads and declarations it depends on."""
+    names = set(re.findall(r"[\w$]+", test))
+    start = text.count("\n", 0, offset)
+    return {
+        i
+        for i, line in enumerate(text.split("\n"))
+        if i >= start
+        or any(var == owner and key in keys for var, key in _READ.findall(line))
+        or any(name in names for name in re.findall(r"\b(?:var|let|const)\s+([\w$]+)", line))
+    }
+
+
+def _preview(whole: CodeUnit, hit: CodeUnit, lines: set[int], limit: int) -> CodeUnit | None:
+    """Keep every line already visible. Mark any gaps before the later branch."""
+    rows = whole.body.splitlines(keepends=True)
+    if len(rows) != whole.end_line - whole.start_line + 1 or len(rows) > 512:
+        return None
+    head = hit.end_line - hit.start_line + 1
+    numbered = [f"{whole.start_line + i}\t{line}" for i, line in enumerate(rows)]
+    preview = whole.model_copy(
+        update={"granularity": "preview", "next": f"code.symbol name={whole.symbol}"}
+    )
+    # Fill backwards from the branch without fitting the whole page for each line.
+    low, high = head, len(rows)
+    best = ""
+    while low <= high:
+        at = (low + high) // 2
+        body = "".join(s for i, s in enumerate(numbered) if i < head or i in lines or i >= at)
+        if estimate_unit_tokens(preview, body=body) <= limit:
+            high, best = at - 1, body
+        else:
+            low = at + 1
+    return preview.model_copy(update={"body": best}) if best else None
+
+
+def _keep(page: list[CodeUnit], whole: CodeUnit, query: str, keys: set[str]) -> tuple[int, ...]:
+    # A helper can supply a value before the test or inside a template
+    # expression. Masking literals would hide those uses.
+    mentioned = set(re.findall(r"[\w$]+", query + " " + whole.body))
+    return tuple(
+        i
+        for i, u in enumerate(page)
+        if u.body
+        and (
+            u.path == whole.path
+            or u.granularity != "unit"
+            or bare_name(unnumbered(u.symbol)) in mentioned
+            or any(key in u.body for key in keys)
+        )
+    )
 
 
 def fit_continuation(
@@ -116,30 +174,28 @@ def fit_continuation(
     ):
         return None
     keys = _option_names(query)
-    decisions = _option_branch(hit, whole.body, keys)
+    decisions = _option_branch(hit, whole.body, keys, query)
     if not decisions and not re.search(
         rf"(?<![\w$.:\>]){re.escape(bare_name(hit.symbol))}\s*\(", query
     ):
         return None
-    proposed, cost = budget_units([whole, *page[1:]], budget)
-    if len(proposed) != len(page) or proposed[0] != whole:
+    keep = _keep(page, whole, query, keys) if decisions else tuple(range(len(page)))
+    proposed, cost = budget_units([whole, *page[1:]], budget, body_group=keep)
+    if (
+        len(proposed) == len(page)
+        and proposed[0] == whole
+        and all(page[i] == proposed[i] for i in keep if i)
+    ):
+        return proposed, cost
+    if (
+        not decisions
+        or len(keep) < 2
+        or not any(u.body and i not in keep for i, u in enumerate(page))
+    ):
         return None
-    # A helper used in the decision can supply the result even if it
-    # never reads the option itself.
-    mentioned = set(re.findall(r"[\w$]+", " ".join((query, hit.body, decisions))))
-    for before, after in zip(page[1:], proposed[1:], strict=True):
-        if before == after:
-            continue
-        # Keep every independently requested body. A direct call alone
-        # can use spare room, but cannot displace another result.
-        if (
-            not decisions
-            or not before.body
-            or not after.elided
-            or before.path == hit.path
-            or before.granularity != "unit"
-            or bare_name(unnumbered(before.symbol)) in mentioned
-            or any(key in before.body for key in keys)
-        ):
-            return None
-    return proposed, cost
+    cards, _ = budget_units(page, 0, bodies="none")
+    rest = [page[i] if i in keep else cards[i] for i in range(1, len(page))]
+    spent = sum(map(estimate_unit_tokens, rest))
+    if preview := _preview(whole, hit, decisions, budget - spent):
+        return [preview, *rest], spent + estimate_unit_tokens(preview)
+    return None

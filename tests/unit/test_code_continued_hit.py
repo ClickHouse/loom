@@ -118,6 +118,9 @@ async def test_a_repeated_read_and_later_check_keep_both_sides_of_the_split() ->
         "reads option",
         "decides result",
         "used in setup",
+        "used between pieces",
+        "used in template",
+        "another call",
         "shadowed",
         "reassigned",
         "expired",
@@ -160,6 +163,14 @@ async def test_do_not_trade_source_without_an_exact_continuation_and_option(reas
         tail.body = tail.body.replace("records[0]", "count(records)")
     elif reason == "used in setup":
         first.body = first.body.replace("options.mode", "count(options.mode)")
+    elif reason == "used between pieces":
+        tail.body = tail.body.replace("copy(input);", "const total = count(records);", 1).replace(
+            "records[0]", "total"
+        )
+    elif reason == "used in template":
+        tail.body = tail.body.replace("records[0]", "`${count(records)}`")
+    elif reason == "another call":
+        query = _QUERY.replace("api.combine", "api.split")
     elif reason == "shadowed":
         tail.body = tail.body.replace("if (", "return function (options) { if (").replace(
             "records[0]; }", "records[0]; } };"
@@ -226,3 +237,57 @@ async def test_a_direct_call_can_use_spare_budget_without_an_option() -> None:
     assert await _reply(st, page, cap - 1, query) == page
     assert await _reply(st, page, cap, "What does read(rows) return?") == page
     assert await _reply(st, page, cap, "What does other.combine(rows) return?") == page
+
+
+async def test_a_numbered_preview_keeps_the_first_piece_and_a_helper_body() -> None:
+    st, page, whole = _page()
+    first, helper = page
+    (tail,) = st.repeated_units
+    tail.body = tail.body.replace("copy(input);", "const total = count(records);", 1).replace(
+        "if (options.", "if (total && options."
+    )
+    whole.body = first.body + tail.body.removeprefix(_MARKER)
+    other = helper.model_copy(
+        update={
+            "path": "samples/output.js",
+            "symbol": "output::print",
+            "unit_id": "extra",
+            "body": "function print(x) {\n" + "    log(x);\n" * 6 + "}\n",
+            "end_line": 8,
+        }
+    )
+    page.append(other)
+    cap = _cap(whole, other) + estimate_unit_tokens(helper)
+    assert budget_units(page, cap - 1)[0] == page
+    preview, linked, sample = await _reply(st, page, cap - 1)
+    assert linked == helper and sample.elided and sample.unit_id == other.unit_id
+    assert preview.granularity == "preview" and preview.next == f"code.symbol name={first.symbol}"
+    assert (preview.start_line, preview.end_line) == (first.start_line, whole.end_line)
+    actual = {int(n): line for n, line in (row.split("\t", 1) for row in preview.body.splitlines())}
+    rows = dict(enumerate(whole.body.splitlines(), first.start_line))
+    assert actual.items() < rows.items()
+    assert {10, 11, 12, 37, 38, 39} <= actual.keys()
+    assert await _reply(st, page, cap) == [whole, helper, sample]
+
+
+async def test_no_room_for_the_decision_leaves_the_original_page_intact() -> None:
+    st, page, _ = _page()
+    first, helper = page
+    tail = st.repeated_units[0]
+    tail.body = tail.body.replace("if (", "if (count(records) && ").replace(
+        "return full", "consume(" + "x, " * 128 + "value); return full"
+    )
+    page.append(
+        helper.model_copy(
+            update={
+                "unit_id": "extra",
+                "path": "other.js",
+                "symbol": "unrelated",
+                "body": "function unrelated() {}\n",
+                "end_line": 1,
+            }
+        )
+    )
+    cap = _cap(first, page[2]) + estimate_unit_tokens(helper)
+    assert budget_units(page, cap)[0] == page
+    assert await _reply(st, page, cap) == page
