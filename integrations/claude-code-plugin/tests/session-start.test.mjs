@@ -1884,6 +1884,35 @@ test("a lookup waits for another process's answer no longer than its own bound, 
   fs.rmSync(held);
 });
 
+test("a lookup waits for a peer that takes the claim just after the first read misses", async (t) => {
+  const { home, dir } = checkout(t);
+  const claim = askedStatePath("lookup", dir, home, { token: TOKEN });
+  const asked = [];
+  const post = async (op) => {
+    asked.push(op);
+    return op === "code.repos" ? REPOS : { repo: "x/y", git_head: "abc", path_prefixes: [] };
+  };
+  const lookup = () => lookupIndexedRepo(dir, { tmp: home, token: TOKEN, post, timeoutMs: 3000 });
+  const open = fs.openSync;
+  let peer;
+  const reads = t.mock.method(fs, "openSync", (file, ...args) => {
+    try {
+      return open(file, ...args);
+    } catch (error) {
+      if (file === claim && error.code === "ENOENT") {
+        reads.mock.restore();
+        peer = lookup();
+      }
+      throw error;
+    }
+  });
+  const first = await lookup();
+  assert.equal(first.entry.indexed, true);
+  assert.deepEqual(first.entry, (await peer).entry);
+  assert.deepEqual(asked, ["code.repos", "code.index_status"]);
+  assert.ok(!fs.existsSync(claim));
+});
+
 test("a lookup that times out keeps the answer another process wrote meanwhile", async (t) => {
   const { home, dir } = checkout(t);
   const good = { ts: Date.now(), indexed: true, org: "o", namespace: "code-shared", status: null };

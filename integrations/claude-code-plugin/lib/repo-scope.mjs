@@ -719,11 +719,9 @@ function claimPath(key, tmp, asked) {
   return askedStatePath("lookup", key, tmp, asked);
 }
 
-/** Whether the claim at `file` is held: its time has not passed and its
- *  process is still running. */
-function claimHeld(file) {
-  const claim = readJsonFile(file, {});
-  const left = Number(claim.until) - Date.now();
+/** A claim lasts until its deadline or the end of its process. */
+function claimHeld(claim) {
+  const left = Number(claim?.until) - Date.now();
   if (!(left > 0 && left <= CLAIM_MAX_MS)) return false;
   try {
     process.kill(Number(claim.pid), 0);
@@ -758,12 +756,11 @@ export function dropClaim(key, dead, tmp = os.tmpdir(), asked = {}) {
 /** Take the lookup of `key` for `ms`: true when this process holds it. */
 function takeClaim(key, ms, tmp, asked) {
   const file = claimPath(key, tmp, asked);
-  if (claimHeld(file)) return false;
-  // A claim that reads as one and is not held was left by a process that
-  // died: it is replaced. A file that does not read (a claim being written,
-  // a file that is not ours) is left, and the create below fails on it.
-  const dead = readJsonFile(file, null);
-  if (dead) dropClaim(key, dead, tmp, asked);
+  // Test the same claim we might remove. A second read can pick up a live
+  // claim another process took after the first read found nothing.
+  const claim = readJsonFile(file, null);
+  if (claimHeld(claim)) return false;
+  if (claim) dropClaim(key, claim, tmp, asked);
   try {
     // An exclusive create follows no link and replaces no file.
     const until = Date.now() + Math.min(ms, CLAIM_MAX_MS - CLAIM_GRACE_MS) + CLAIM_GRACE_MS;
@@ -785,7 +782,7 @@ async function awaitedEntry(key, { since, deadline, tmp, asked }) {
   for (let waited = false; ; waited = true) {
     const entry = readCache(key, Date.now(), tmp, asked);
     if (entry && !entry.unresolved && entry.ts >= since) return entry;
-    if (Date.now() >= deadline || (waited && !claimHeld(file))) return null;
+    if (Date.now() >= deadline || (waited && !claimHeld(readJsonFile(file, null)))) return null;
     await new Promise((r) => setTimeout(r, CLAIM_POLL_MS));
   }
 }
