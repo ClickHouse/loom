@@ -14,11 +14,11 @@ under ClickHouse alone, a rebuild under the run's lease, a shard lost only when 
 without its tables or copies, whether it connects or queries first, the copy alone under the
 run's lease and the guard's `migrating()`, waiting for another process until it records the
 end or lets the lease go, the copy's end recorded once and final, a run taking steps 8 and 9
-after the copy, a run after the end backing up and leaving step 9 refused on a namespace
-main holds documents of with no verified copy, a rebuild's replay from the copy's end, its
-refusal a day before the batch logs may drop the rows it replays, and a stopped rebuild
-going on while they hold what it replays, step 8's check of the copies after each backup,
-and step 9's refusals."""
+after the copy, a run after the end backing up and leaving step 9 refused on a namespace a
+document head or a sync member of main names with no verified copy, a rebuild's replay from
+the copy's end, its refusal a day before the batch logs may drop the rows it replays, and a
+stopped rebuild going on while they hold what it replays, step 8's check of the copies after
+each backup, and step 9's refusals."""
 
 from __future__ import annotations
 
@@ -1496,10 +1496,11 @@ async def test_a_run_whose_copy_another_process_ended_takes_steps_8_and_9(
 async def test_a_run_after_the_copy_ended_backs_up_and_leaves_step_9_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a run after the copy ended copies a namespace main holds documents of
-    with no verified copy, or stops at the copy on it: a copy from main's tables deletes the
-    rows the deployment served on its shard since, and the shards that serve still need
-    step 8's backups. Step 8 runs, and step 9 refuses, naming the namespace."""
+    """Fails when a run after the copy ended copies a namespace a document head or a sync
+    member of main names with no verified copy, or stops at the copy on it: a copy from
+    main's tables deletes the rows the deployment served on its shard since, and the shards
+    that serve still need step 8's backups. Step 8 runs, and step 9 refuses, naming the
+    namespace."""
     did: list[str] = []
 
     async def record(name: str, key: str = "") -> str:

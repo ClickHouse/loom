@@ -2116,7 +2116,7 @@ class QuotaExceededError(LoomServerError):
             counted: dict[str, Any] = {}
         else:
             message = (
-                f"adding {adding} more to the {usage} it holds would pass this org's limit "
+                f"adding {adding} more to the {usage} this org holds would pass its limit "
                 f"of {limit} {unit}"
             )
             counted = {"usage": usage}
