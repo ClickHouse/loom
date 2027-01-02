@@ -1,0 +1,184 @@
+"""Who may read one memory, and the writes that name them."""
+
+from __future__ import annotations
+
+import pytest
+
+import server.memory.app.memory_readers  # noqa: F401 — installs the principal resolver
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.memory.api.ops_bulk import memory_bulk_set
+from server.memory.api.ops_crud import memory_pin, memory_set
+from server.memory.domain.memory_readers import (
+    MAX_READERS,
+    blocks,
+    caller_principals,
+    can_change,
+    grant_list,
+    kept_caller,
+    normalize_readers,
+    reach_sql,
+    revoke_list,
+)
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
+from server.transport import arg_check
+
+
+def test_normalize_readers_drops_blanks_and_repeats() -> None:
+    assert normalize_readers([" alice ", "bob", "alice", ""]) == ["alice", "bob"]
+
+
+def test_normalize_readers_refuses_a_sentinel_and_a_long_id() -> None:
+    with pytest.raises(ValueError):
+        normalize_readers(["-"])
+    with pytest.raises(ValueError):
+        normalize_readers(["*"])
+    with pytest.raises(ValueError):
+        normalize_readers(["x" * 129])
+    with pytest.raises(ValueError):
+        normalize_readers("alice")
+
+
+def test_blocks_only_a_list_that_omits_the_caller() -> None:
+    assert blocks([], frozenset({"bob"})) is False
+    assert blocks(["alice", "dr_rao"], frozenset({"dr_rao"})) is False
+    assert blocks(["alice"], frozenset({"bob"})) is True
+    assert blocks(["alice"], frozenset()) is True
+
+
+def test_grant_seeds_the_row_user_and_revoke_clears() -> None:
+    granted = grant_list([], "dr_rao", "alice")
+    assert granted == ["alice", "dr_rao"]
+    assert grant_list(granted, "dr_rao", "alice") == granted
+    assert revoke_list(granted, "dr_rao") == ["alice"]
+    assert revoke_list(["alice"], "bob") is None
+    assert revoke_list(["alice"], "alice") == []
+
+
+def test_grant_on_a_shared_row_keeps_the_caller() -> None:
+    assert kept_caller(["sa:bot", "zoe", "agent:clinic", "clinic"]) == "zoe"
+    assert kept_caller(["sa:bot"]) == "sa:bot"
+    assert kept_caller(["user:zoe", "zoe", "agent:clinic", "clinic"]) == "zoe"
+    assert kept_caller(["agent:clinic", "clinic"]) == "agent:clinic"
+    assert kept_caller(["alice"]) == "alice"
+    assert grant_list([], "dr_rao", "-", keep="alice") == ["alice", "dr_rao"]
+
+
+def test_grant_refuses_a_list_past_the_cap() -> None:
+    full = [f"r{i}" for i in range(MAX_READERS)]
+    with pytest.raises(ValueError, match="at most"):
+        grant_list(full, "extra", full[0])
+    assert grant_list(full, full[0], full[0]) == full
+
+
+def test_can_change_an_open_row_only_as_its_user() -> None:
+    assert can_change([], frozenset({"alice"}), "alice") is True
+    assert can_change([], frozenset({"bob"}), "alice") is False
+    assert can_change([], frozenset({"alice"}), "-") is True
+    assert can_change(["alice", "dr_rao"], frozenset({"dr_rao"}), "alice") is True
+    assert can_change(["alice"], frozenset({"bob"}), "alice") is False
+
+
+def test_reach_sql_keeps_an_open_row_and_a_shared_one() -> None:
+    params: dict[str, object] = {}
+    sql = reach_sql("user_id = {uid:String}", params, ["dr_rao"])
+    assert "empty(readers)" in sql and "hasAny(readers" in sql
+    assert params["reader_ids"] == ["dr_rao"]
+    opened = reach_sql(None, params, ["alice"])
+    assert opened.startswith("(empty(readers) OR ")
+
+
+def _auth(**extra: object) -> AuthInfo:
+    return AuthInfo(
+        subject="user:bob",
+        org="o",
+        namespaces=("n",),
+        roles=("writer",),
+        is_service_account=False,
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def test_lite_trusts_the_declared_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    set_current_auth(_auth())
+    assert caller_principals("alice") == frozenset({"alice"})
+    set_current_auth(None)
+
+
+def test_a_required_token_ignores_the_body_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    set_current_auth(
+        AuthInfo(
+            subject="user:alice",
+            org="o",
+            namespaces=("n",),
+            roles=("writer",),
+            is_service_account=False,
+            read_user_id="alice",
+            agent_principal="agent:clinic",
+        )
+    )
+    assert caller_principals("bob") == frozenset({"user:alice", "alice", "agent:clinic", "clinic"})
+    set_current_auth(None)
+
+
+def test_auth_off_trusts_the_declared_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    set_current_auth(_auth())
+    assert caller_principals("dr_rao") == frozenset({"dr_rao"})
+    assert caller_principals("-") == frozenset()
+    set_current_auth(None)
+
+
+def _set_body(**extra: object) -> dict[str, object]:
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "memory_key": "dx2",
+        "value": "a clinic appointment",
+        **extra,
+    }
+
+
+def test_memory_set_refuses_an_unknown_field() -> None:
+    refused = arg_check.named_argument_error(memory_set, _set_body(readres=["alice"]))
+    assert refused is not None
+    detail = refused.error_detail()
+    assert detail["code"] == "UNKNOWN_ARGUMENT"
+    assert "nothing was stored" in detail["message"]
+
+
+def test_await_verdict_is_still_ignored() -> None:
+    assert arg_check.named_argument_error(memory_set, _set_body(await_verdict=True)) is None
+
+
+def test_memory_pin_still_reports_an_unknown_field() -> None:
+    # A distant name is reported, not refused. A near miss of a real field is
+    # still a 422, as every other write refuses one.
+    assert arg_check.named_argument_error(memory_pin, _set_body(not_a_field=True)) is None
+
+
+def test_bulk_set_refuses_an_unknown_entry_field() -> None:
+    body = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "entries": [{"memory_key": "dx2", "value": "a", "readres": ["alice"]}],
+    }
+    refused = arg_check.named_argument_error(memory_bulk_set, body)
+    assert refused is not None
+    assert refused.error_detail()["code"] == "UNKNOWN_ARGUMENT"
+
+
+def test_grant_and_revoke_are_audited_writer_ops() -> None:
+    for name in ("memory.grant", "memory.revoke"):
+        op = OPERATIONS_BY_NAME[name]
+        assert op.audit is True
+        assert op.required_role.name == "WRITER"
+        assert op.audit_subject is not None

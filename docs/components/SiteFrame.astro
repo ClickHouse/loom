@@ -25,9 +25,13 @@ const { title, description, path, home, locale: pageLocale, alternates } = Astro
 const locale = home?.locale ?? pageLocale ?? "en";
 const labels = frameCopy[locale];
 const pageAlternates = home ? homeAlternates : (alternates ?? []);
-const languageMenu = pageAlternates.flatMap(({ language, href }) =>
-  language === "x-default" ? [] : [{ language, href, name: siteLocales[language].name }],
-);
+// One menu row per language. Head links keep every alternate, including two English guides.
+const seenLanguages = new Set<string>();
+const languageMenu = pageAlternates.flatMap(({ language, href }) => {
+  if (language === "x-default" || seenLanguages.has(language)) return [];
+  seenLanguages.add(language);
+  return [{ language, href, name: siteLocales[language].name }];
+});
 const brandHome = siteLocales[locale].href;
 const { href: startHref, hreflang: startLanguage } =
   home?.start ?? documentationLink(locale, "/getting-started/quickstart");

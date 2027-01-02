@@ -3,6 +3,11 @@ title: "Context plane for enterprise AI agents: memory, documents and code on on
 description: ClickHouse Loom is the context plane for coding agents. Memory, code and docs sit on one self-hosted ClickHouse server, and a lesson is flagged when the code it names changes.
 seo:
   title: "Context plane for enterprise AI agents: memory, documents and code on one self-hosted server"
+languageAlternates:
+  - hreflang: tr
+    href: /tr/kurumsal-ajanlar-icin-context-plane
+  - hreflang: id
+    href: /id/context-plane-untuk-agen-ai-perusahaan
 ---
 
 # Context plane for enterprise AI agents: memory, documents and code on one self-hosted server
