@@ -58,15 +58,20 @@ def _shared_rank(values: Sequence[float], *, higher_is_better: bool) -> list[int
 
 
 def _lexical_value(hit: Any) -> float:
-    """Token overlap when the hit records it, else `rank_score`.
+    """Recorded token overlap.
 
-    The fact statement folds confidence and the other priors into `rank_score`,
-    so that field stays positive for a row that matched no token. The overlap
-    is `score_components["lexical"]` on those rows, and 0 is a miss.
+    Fact rows store it as `lexical`, record rows as `record_lexical`. A hit
+    that carries components and neither key matched no token: its `rank_score`
+    is cosine, a parent boost or a prior. A caller that sets no components is
+    naming the overlap with `rank_score`.
     """
     components = getattr(hit, "score_components", None)
-    if isinstance(components, dict) and "lexical" in components:
-        return float(components["lexical"] or 0.0)
+    if isinstance(components, dict):
+        if "lexical" in components:
+            return float(components["lexical"] or 0.0)
+        if "record_lexical" in components:
+            return float(components["record_lexical"] or 0.0)
+        return 0.0
     return float(getattr(hit, "rank_score", 0.0) or 0.0)
 
 
