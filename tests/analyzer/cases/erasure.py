@@ -895,7 +895,8 @@ async def _label_reached_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A label erasure's reads of the turns a capture stored apart in a derived shadow: the
     turns it takes under an org-wide or a scoped plan, without and with its target's
     reach, the taken ids a key it leaves holds too, in the shadow and in the target, the
-    memories a held failure names that stay, and the held failures."""
+    memories a held failure names that stay, the held failures, and the staging and graph
+    vector checks for taken document versions."""
     from server.erasure.store import steps_labels as store
     from server.memory.store import apart_turns
 
@@ -906,6 +907,7 @@ async def _label_reached_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
     for namespace in (shadow, "n"):
         await store.shared_ids(ORG, namespace, [7], entries, admitted, ch=ch)
     await store.staying_ids(ORG, shadow, [7], entries, admitted, ids=[_ID], ch=ch)
+    await store.versions_with_vectors(ORG, "n", {"doc://a": [1]}, ch=ch)
     await apart_turns.held_turns(ORG, [(shadow, "memory_belief_sources_apart")], ch=ch)
 
 

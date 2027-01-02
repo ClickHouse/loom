@@ -1563,6 +1563,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
         clickhouse_local.ddl("chunk_terms"),
         clickhouse_local.view("chunk_terms_mv"),
         clickhouse_local.ddl_less_vector_codec("chunk_ivf"),
+        clickhouse_local.ddl_less_vector_codec("chunk_vectors_staging"),
         *(
             clickhouse_local.ddl_less_vector_codec(t.removeprefix("loom."))
             for t in DOCUMENT_INDEX.tables
@@ -2381,13 +2382,176 @@ async def test_a_taken_versions_vectors_in_a_later_graph_table_note_the_rebuild(
             "acme", "e", "c", {"doc": (1,)}, sleep=versions_taken["sleep"]
         )
     assert due == {"c"}
-    ((sql, params),) = ch.sent
+    (staging_sql, staging_params), (graph_sql, graph_params) = ch.sent
+    assert (
+        "FROM loom.chunk_vectors_staging WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (source_uri, doc_version) IN {pairs:Array(Tuple(String, UInt64))}"
+    ) in staging_sql
+    assert staging_params == {"org": "acme", "ns": "c", "pairs": [("doc", 1)]}
     for table in GRAPH_TABLES:
         assert (
             f"FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
             "AND (source_uri, doc_version) IN {pairs:Array(Tuple(String, UInt64))}"
-        ) in sql
-    assert params == {"org": "acme", "ns": "c", "pairs": [("doc", 1)]}
+        ) in graph_sql
+    assert graph_params == {"org": "acme", "ns": "c", "pairs": [("doc", 1)]}
+
+
+async def test_a_taken_versions_vectors_in_staging_alone_note_the_rebuild(
+    versions_taken: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that finished its fill without swapping holds the taken version's vectors
+    in the staging table only; the first read finds them there and skips the graph tables
+    and the second read."""
+
+    class _Staged:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            self.sent.append(sql)
+            return [{"source_uri": "doc"}] if "FROM loom.chunk_vectors_staging WHERE" in sql else []
+
+    ch = _Staged()
+    monkeypatch.setattr(steps_labels, "versions_with_vectors", _VERSIONS_WITH_VECTORS)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    with hold_waits.index_due() as due:
+        await label_reach._erase_versions(
+            "acme", "e", "c", {"doc": (1,)}, sleep=versions_taken["sleep"]
+        )
+    assert due == {"c"}
+    assert len(ch.sent) == 1 and "FROM loom.chunk_vectors_staging WHERE" in ch.sent[0]
+
+
+@pytest.mark.parametrize("target", ["staging", "graph"])
+async def test_a_fill_that_lands_during_version_erase_notes_the_rebuild(
+    versions_taken: dict[str, Any], monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """When a fill lands between the first read and `_erase_copies`' fill wait, the second
+    sequential read finds the vectors in staging or a graph table and notes the rebuild."""
+    from server.core.ch import sequential_reads_active
+    from server.erasure.store.steps_held import GRAPH_TABLES
+
+    order: list[str] = versions_taken["order"]
+    filled = False
+    seq_flags: list[bool] = []
+    reads: list[str] = []
+    landed_table = "loom.chunk_vectors_staging" if target == "staging" else GRAPH_TABLES[0]
+
+    async def recentre_and_delete(org: str, erased: Any, delete: Any, **kw: Any) -> int:
+        nonlocal filled
+        order.append("copies")
+        filled = True
+        return 1
+
+    class _Raced:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            order.append("vec_read")
+            seq_flags.append(sequential_reads_active())
+            reads.append(sql)
+            return [{"source_uri": "doc"}] if filled and f"FROM {landed_table} WHERE" in sql else []
+
+    monkeypatch.setattr(
+        label_reach.vector_ivf_maintenance, "recentre_and_delete", recentre_and_delete
+    )
+    monkeypatch.setattr(steps_labels, "versions_with_vectors", _VERSIONS_WITH_VECTORS)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: _Raced())
+    with hold_waits.index_due() as due:
+        await label_reach._erase_versions(
+            "acme", "e", "c", {"doc": (1,)}, sleep=versions_taken["sleep"]
+        )
+    assert due == {"c"}
+    assert all(seq_flags)
+    # First pass reads staging + graph (both empty); after "copies", second pass hits target.
+    copies_at = order.index("copies")
+    assert order[:2] == ["vec_read", "vec_read"]
+    assert "vec_read" in order[copies_at + 1 :]
+
+
+async def test_a_fill_that_lands_during_release_version_erase_notes_the_rebuild(
+    versions_taken: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`release_reached` takes partial versions through `_erase_versions` inside its
+    `index_due` block; a fill landing during the release notes the rebuild."""
+    seen_calls = 0
+
+    async def no_holds(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    async def stored(*_a: Any, **_k: Any) -> dict[str, frozenset[int]]:
+        return {"doc": frozenset({1, 2})}
+
+    async def vectors(*_a: Any, **_k: Any) -> bool:
+        nonlocal seen_calls
+        seen_calls += 1
+        return seen_calls > 1
+
+    monkeypatch.setattr(label_reach.legal_holds, "held_documents", no_holds)
+    monkeypatch.setattr(steps_labels, "stored_versions", stored)
+    monkeypatch.setattr(steps_labels, "versions_with_vectors", vectors)
+    rows = [{"source_uri": "doc", "decision_keys": ["version:1"]}]
+    with hold_waits.index_due() as due:
+        await label_reach.release_reached("acme", "c", ["doc"], erasure_id="e", rows=rows)
+    assert due == {"c"}
+    assert seen_calls == 2
+
+
+@pytest.mark.parametrize("fail_at", ["chunks", "copies", "second_read"])
+async def test_version_erase_failure_after_empty_vector_read_notes_the_rebuild(
+    versions_taken: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fail_at: str
+) -> None:
+    """A failure in chunk deletion, copy deletion, or the second vector read after an empty
+    first read propagates and still asks for the rebuild unread."""
+    rebuilds: list[tuple[str, str, bool]] = []
+    calls = 0
+
+    async def vectors(*_a: Any, **_k: Any) -> bool:
+        nonlocal calls
+        calls += 1
+        if fail_at == "second_read" and calls > 1:
+            raise RuntimeError("boom")
+        return False
+
+    async def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("boom")
+
+    async def request_rebuild(org: str, ns: str, *, failed: bool = False) -> None:
+        rebuilds.append((org, ns, failed))
+
+    monkeypatch.setattr(steps_labels, "versions_with_vectors", vectors)
+    monkeypatch.setattr(hold_waits, "request_rebuild", request_rebuild)
+    if fail_at == "chunks":
+        monkeypatch.setattr(steps_labels, "delete_version_chunks", boom)
+    elif fail_at == "copies":
+        monkeypatch.setattr(label_reach.vector_ivf_maintenance, "recentre_and_delete", boom)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        async with label_reach._index_rebuilt("acme", "c"):
+            await label_reach._erase_versions(
+                "acme", "e", "c", {"doc": (1,)}, sleep=versions_taken["sleep"]
+            )
+    assert rebuilds == [("acme", "c", True)]
+
+
+async def test_version_erase_with_no_vectors_before_or_after_skips_rebuild(
+    versions_taken: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When neither read finds a vector copy, `_erase_versions` checks twice and asks for
+    no rebuild."""
+    order: list[str] = versions_taken["order"]
+
+    async def no_vectors(*_a: Any, **_k: Any) -> bool:
+        order.append("vec_read")
+        return False
+
+    monkeypatch.setattr(steps_labels, "versions_with_vectors", no_vectors)
+    with hold_waits.index_due() as due:
+        await label_reach._erase_versions(
+            "acme", "e", "c", {"doc": (1,)}, sleep=versions_taken["sleep"]
+        )
+    assert due == set()
+    assert order.count("vec_read") == 2
+    assert order.index("vec_read") < order.index("chunks")
+    assert order.index("copies") < len(order) - 1 - order[::-1].index("vec_read")
 
 
 async def test_the_revision_purges_take_the_purges_own_address_bound(

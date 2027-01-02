@@ -65,6 +65,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
 from server.erasure.store.predicates import LABEL_SET_USER, MIRROR_NS_EQ, NS_EQ
 from server.erasure.store.steps_held import vector_rows_sql
+from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.marks import EpisodeKey
@@ -921,18 +922,26 @@ def _version_pairs(versions: Mapping[str, Sequence[int]]) -> list[tuple[str, int
 async def versions_with_vectors(
     org: str, namespace: str, versions: Mapping[str, Sequence[int]], *, ch: _CHClient | None = None
 ) -> bool:
-    """Whether a chunk of one of the documents' `versions` has a vector copy in a graph
-    table, whichever one the namespace's index was placed in, which the document index's
-    rebuild drops once its chunks are gone."""
+    """Whether a chunk of one of the documents' `versions` has a vector copy in the
+    document index's build staging table or in a graph table (`CHUNK_COPIES`, read in that
+    order), whichever one the namespace's index was placed in, which the document index's
+    rebuild drops once its chunks are gone. A copy only the staging table holds counts:
+    the build would move it into a graph table. Read with sequential consistency so a fill
+    committed on another replica before the wait returned is seen."""
+    pairs = _version_pairs(versions)
+    if not pairs:
+        return False
     client = ch or _default_client()
     where = f"org = {{org:String}} AND {NS_EQ} AND (source_uri, doc_version) IN {_PAIRS}"
-    for part in chunks(_version_pairs(versions)):
-        rows = await client.query_all(
-            f"SELECT 1 FROM ({vector_rows_sql('source_uri', where)}) LIMIT 1",
-            {"org": org, "ns": namespace, "pairs": list(part)},
-        )
-        if rows:
-            return True
+    with sequential_reads():
+        for tables in CHUNK_COPIES:
+            sql = f"SELECT 1 FROM ({vector_rows_sql('source_uri', where, tables)}) LIMIT 1"
+            for part in chunks(pairs):
+                rows = await client.query_all(
+                    sql, {"org": org, "ns": namespace, "pairs": list(part)}
+                )
+                if rows:
+                    return True
     return False
 
 

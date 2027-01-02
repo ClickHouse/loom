@@ -651,21 +651,32 @@ async def _erase_versions(
     derived shadow's mark episodes go by their own labels: after the step's versions
     (`_erase_episodes`), and before a release's, whose labels a rerun reads from those rows,
     and again after them (`release_reached`). A version that shares its revision with one
-    that stays holds that one's text, which stays. Versions with vector copies note the
-    document index's rebuild first, so a delete that stops part way still has it asked. The
-    number of versions taken, once every delete returned."""
+    that stays holds that one's text, which stays.
+    Both the staging table and the graph tables are checked for vector copies
+    before deleting chunks, and checked again after `_erase_copies` has waited out the
+    fills when the first read found none; a failure in chunk/copy deletion or the second
+    read after an empty first read notes the rebuild unread. The number of versions taken,
+    once every delete returned."""
     # The knowledge writes it loads import the saga's steps, which import this module.
     from server.knowledge.app import speaker_documents
 
     versions = {uri: vs for uri, vs in versions.items() if vs}
     if not versions:
         return 0
-    if await steps_labels.versions_with_vectors(org, n, versions):
+    seen = await steps_labels.versions_with_vectors(org, n, versions)
+    if seen:
         hold_waits.note_index_due(n)
     if originals := await steps_labels.taken_originals(org, n, versions):
         await hold_waits.run_originals(org, n, originals, erasure_id=erasure_id)
-    await steps_labels.delete_version_chunks(org, n, versions)
-    await _erase_copies(org, erasure_id, n, versions, sleep=sleep)
+    try:
+        await steps_labels.delete_version_chunks(org, n, versions)
+        await _erase_copies(org, erasure_id, n, versions, sleep=sleep)
+        if not seen and await steps_labels.versions_with_vectors(org, n, versions):
+            hold_waits.note_index_due(n)
+    except BaseException:
+        if not seen:
+            hold_waits.note_index_due(n)
+        raise
     revisions = await steps_labels.taken_revisions(org, n, versions)
     for page in itertools.batched(revisions, speaker_documents.PURGE_ADDRESSES_MAX):
         await speaker_documents.purge_revisions(
