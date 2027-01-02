@@ -1218,7 +1218,7 @@ async def test_a_hit_shows_the_name_a_read_by_key_serves_beside_a_head_the_windo
     if window:
         monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
     history = (_MINE, _EXPIRED)
-    hidden = _hidden_in(way, at=_EARLIER, first_write=_EARLIER)
+    hidden = _hidden_in(way, at=_EARLIER, created=_EARLIER)
     served = _MINE if window else _EXPIRED
     key = await _read_by_key(clickhouse, history, history, READER, world_time=world_time)
     assert key == ("value", [], served.text)
@@ -1270,7 +1270,7 @@ async def test_a_name_deleted_by_the_time_asked_leaves_the_key_to_the_other_name
         heads = (deleted, _readable(at=_TODAY, text="harbor crane mike, today"))
     key = await _read_by_key(clickhouse, history, heads, READER, world_time=world_time)
     assert (key[0], key[2]) == (verdict, None)
-    hidden = _hidden_in(way, at=_EARLIER, first_write=_EARLIER)
+    hidden = _hidden_in(way, at=_EARLIER, created=_EARLIER)
     answer, counted = await _search(
         clickhouse, (hidden, *history), world_time=world_time, reader=READER, heads=heads
     )
@@ -1287,8 +1287,8 @@ async def test_a_name_deleted_by_the_time_asked_leaves_the_key_to_the_other_name
 # The reader's own versions of `m` in the shadow, of a life first written before the
 # window: one an anonymizing expiry stamped, after the namespace's version, and the
 # shadow's head today above it.
-_ANONYMIZED = replace(_MINE, at=_HALF_A_DAY_IN, first_write=_LONG_AGO, redaction=ANONYMIZED_REASON)
-_SHADOW_HEAD = replace(_MINE, at=_BETWEEN, first_write=_LONG_AGO)
+_ANONYMIZED = replace(_MINE, at=_HALF_A_DAY_IN, created=_LONG_AGO, redaction=ANONYMIZED_REASON)
+_SHADOW_HEAD = replace(_MINE, at=_BETWEEN, created=_LONG_AGO)
 
 
 @pytest.mark.parametrize("window", [True, False], ids=["window", "no-window"])
@@ -1315,7 +1315,7 @@ async def test_a_key_the_other_names_anonymizing_expiry_passes_counts_as_a_read_
     key = await _read_by_key(clickhouse, history, heads, READER, world_time=world_time)
     aged = ("not_retained", ["retention_window"], None)
     assert key == (aged if window else ("value", [], _SHADOW_HEAD.text))
-    hidden = _hidden_in(way, at=_EARLIER, first_write=_EARLIER)
+    hidden = _hidden_in(way, at=_EARLIER, created=_EARLIER)
     answer, counted = await _search(
         clickhouse, (hidden, *history), world_time=world_time, reader=READER, heads=heads
     )
@@ -1362,9 +1362,9 @@ async def test_a_name_whose_head_today_another_person_keeps_is_judged_by_the_hea
 
 # The namespace's versions of `m`: one of a life first written before the window, at
 # the time asked, ended by a delete after it, and the head today, of a later life.
-_AGED = _readable(at=_BETWEEN, first_write=_LONG_AGO)
+_AGED = _readable(at=_BETWEEN, created=_LONG_AGO)
 _AGED_END = replace(_AGED, at=_LATER, deleted=True)
-_LATER_LIFE = _readable(at=_TODAY, first_write=_TODAY, text="harbor crane mike, today")
+_LATER_LIFE = _readable(at=_TODAY, created=_TODAY, text="harbor crane mike, today")
 
 
 @pytest.mark.parametrize("window", [True, False], ids=["window", "no-window"])
@@ -1390,7 +1390,7 @@ async def test_a_name_whose_life_at_the_time_asked_the_window_passed_leaves_the_
     key = await _read_by_key(clickhouse, history, heads, READER, world_time=world_time)
     assert key == ("value", [], served.text)
     life = _LONG_AGO if way == "under-a-removal" else _EARLIER
-    hidden = _hidden_in(way, at=_EARLIER, first_write=life)
+    hidden = _hidden_in(way, at=_EARLIER, created=life)
     answer, counted = await _search(
         clickhouse, (hidden, *history), world_time=world_time, reader=READER, heads=heads
     )
@@ -1433,7 +1433,7 @@ async def test_a_name_whose_version_states_no_start_leaves_the_key_to_the_other_
         clickhouse, history, history, READER, world_time=world_time, stated_dates_only=stated
     )
     assert key == ("value", [], served.text)
-    hidden = _hidden_in(way, at=_EARLIER, first_write=_EARLIER)
+    hidden = _hidden_in(way, at=_EARLIER, created=_EARLIER)
     answer, counted = await _search(
         clickhouse,
         (hidden, *history),
@@ -1539,7 +1539,7 @@ async def test_a_key_deleted_since_whose_later_head_the_history_lacks_counts_as_
     readable = _readable_in(layout)
     delete = replace(readable, at=_LATER, deleted=True)
     text = "harbor crane mike, today"
-    today = _readable_in(layout, at=_TODAY, text=text, first_write=_TODAY)
+    today = _readable_in(layout, at=_TODAY, text=text, created=_TODAY)
     reader, history = _reader(layout), (readable, delete)
     key = await _read_by_key(clickhouse, history, (today,), reader, world_time=world_time)
     assert (key[0], key[2]) == ("pending", None)
