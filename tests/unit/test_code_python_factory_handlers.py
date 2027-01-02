@@ -2533,6 +2533,50 @@ def _factory_loop(worker: str) -> CodeUnit:
     )
 
 
+@pytest.mark.parametrize(
+    ("field", "promoted"),
+    [
+        ("other: dict = field(default_factory=dict)", False),
+        ("other: dict = field(default_factory=dict, kw_only=True)", True),
+        ("other: dict = field(init=False, default_factory=dict)", True),
+        ("other: ClassVar[dict]", True),
+    ],
+)
+async def test_a_generated_base_can_receive_the_first_positional_argument(
+    field: str, promoted: bool
+) -> None:
+    from tests.unit.test_code_python_context_manager import _chunks
+
+    state, rows = _case(callback=True)
+    rows[0] = _loop_entry()
+    rows[0].body = rows[0].body.replace("self.handlers", "self.RULES")
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    @dataclass\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        data: dict = field(default_factory=dict)\n"
+        "        meter: Meter = field(kw_only=True)\n"
+        "    return Runner",
+        5,
+    )
+    rows[6].start_line = rows[6].end_line = 18
+    rows.append(_unit("plans", "", "from cart.api import Job", 2, "other"))
+    chunks = _chunks(
+        "cart/api.py",
+        f"from dataclasses import dataclass, field\n\n@dataclass\nclass Job:\n    {field}\n",
+        6000,
+    )
+    rows.extend(c for c in chunks if c.kind == "class_skeleton")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert ("round_off" in state.body_group) is promoted
+    if not promoted:
+        assert order[:5] == rows[:5]
+
+
 @pytest.mark.parametrize("copy", [True, False])
 @pytest.mark.parametrize("filtered", [True, False])
 @pytest.mark.parametrize(
@@ -3668,6 +3712,36 @@ async def test_a_factory_can_replace_a_qualified_constructor(change: str) -> Non
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await _order(state, rows, query)
     assert (order[2].unit_id == "round_off") is (change == "other = api.Job")
+
+
+@pytest.mark.parametrize("construct", [True, False])
+@pytest.mark.parametrize(
+    ("change", "promoted"),
+    [
+        ("api.Job = alternate.SpecialJob", False),
+        ("if strict: api.Job = alternate.SpecialJob", False),
+        ("setattr(api, 'Job', alternate.SpecialJob)", False),
+        ("other = api.Job", True),
+        ("api.other = alternate.SpecialJob", True),
+    ],
+)
+async def test_a_module_can_replace_a_qualified_receiver(
+    construct: bool, change: str, promoted: bool
+) -> None:
+    state, rows = _inherited_entry("orders", "unrelated")
+    rows.append(_unit("plans", "", "from cart import orders as api, alternate", 2, "other"))
+    rows.append(_unit("plans", "", change, 3, "other"))
+    if construct:
+        rows[3].body = rows[3].body.replace("return Job(", "return api.Job(")
+    else:
+        rows[0].body = "    def apply_rules(self, data): return self.RULES['round'](self, data)\n"
+        rows[3] = _class_factory("self.data = data; self.meter = meter")
+        rows[3].body = rows[3].body.replace("Runner(Job)", "Runner(api.Job)")
+        rows[6].start_line = rows[6].end_line = 18
+    order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}"))
+    assert ("round_off" in state.body_group) is promoted
+    if not promoted:
+        assert order[:5] == rows[:5]
 
 
 @pytest.mark.parametrize(

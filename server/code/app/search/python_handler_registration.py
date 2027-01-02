@@ -23,6 +23,7 @@ from server.code.app.search.python_handler_tables import (
     _TABLE_ROLES,
     _Factory,
     _factory_nodes,
+    _module_alias,
     _mutated,
     _table_aliases,
 )
@@ -469,6 +470,28 @@ def _item_readers(
     )
 
 
+def _module_members_intact(
+    units: list[CodeUnit],
+    registration: CodeUnit,
+    factory: ast.FunctionDef,
+    bindings: dict[str, tuple[str, str]],
+) -> bool:
+    """A module can replace an imported class without rebinding the import itself."""
+    names = {
+        n.attr
+        for n in ast.walk(factory)
+        if isinstance(n, ast.Attribute)
+        and (origin := bindings.get(_module_alias(n.value)))
+        and not origin[1]
+    }
+    if not names:
+        return True
+    statements = _statements(units, registration.path, names, registration)
+    return statements is not None and not writes_attribute(
+        (node for _, tree in statements for node in _binding_nodes(tree)), names
+    )
+
+
 def _registration(
     units: list[CodeUnit], name: str, imports: _CallImports
 ) -> tuple[CodeUnit, ast.Dict, _Factory, ast.FunctionDef] | None:
@@ -506,6 +529,7 @@ def _registration(
                 and (factory := _factory_source(units, unit, builder))
                 and (bindings := imports.bindings(module_scope(unit.path), list(ast.walk(factory))))
                 is not None
+                and _module_members_intact(units, unit, factory, bindings)
                 and (
                     checked := _factory_nodes(
                         units,

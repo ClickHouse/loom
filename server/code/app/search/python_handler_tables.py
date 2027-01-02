@@ -18,7 +18,12 @@ from server.code.app.search.ranked_python import (
     adjacent_source,
     production_source,
 )
-from server.code.app.search.receiver_methods import _base, _overload
+from server.code.app.search.receiver_methods import (
+    _base,
+    _outline_class,
+    _outline_source,
+    _overload,
+)
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.py_member_reads import (
@@ -135,6 +140,12 @@ def _positional_field(cls: ast.ClassDef, fields: set[str]) -> str:
     keyword = _field_flag(cls.decorator_list[0], "kw_only", False)
     if keyword is None:
         return ""
+    name = _first_positional(cls, keyword)
+    return name if name and name in fields else ""
+
+
+def _first_positional(cls: ast.ClassDef, keyword: bool) -> str | None:
+    """An empty string means no positional field. None means its identity is uncertain."""
     for stmt in cls.body:
         match stmt:
             case ast.AnnAssign(target=ast.Name(id=name), annotation=ann, value=value):
@@ -155,7 +166,7 @@ def _positional_field(cls: ast.ClassDef, fields: set[str]) -> str:
         named = _field_flag(value, "kw_only", keyword)
         if init is False or named is True:
             continue
-        return name if init and named is False and name in fields else ""
+        return name if name and init and named is False else None
     return ""
 
 
@@ -505,6 +516,19 @@ def _handoff(
     return {key for key in supplied if bindings.get(key) == key}, owner
 
 
+def _inherited_position(units: list[CodeUnit], job: str) -> bool:
+    # A generated constructor orders inherited fields before local fields.
+    # The outline can omit the decorator, so check potential fields directly.
+    for unit in units:
+        if unit.kind == "class_skeleton" and unnumbered(unit.symbol) == job:
+            if unit.elided or len(unit.body) > MAX_BODY_CHARS:
+                return True
+            parent = _outline_class(_outline_source(unit), bare_name(job))
+            if parent is None or _first_positional(parent, False) != "":
+                return True
+    return False
+
+
 def _class_inputs(
     units: list[CodeUnit], owner: ast.ClassDef, imports: _Bindings
 ) -> tuple[ast.FunctionDef | None, set[str], str] | None:
@@ -536,7 +560,7 @@ def _class_inputs(
             return None
         return initializers[0], set(), job
     forwarded = _generated_fields(owner)
-    if forwarded is None:
+    if forwarded is None or (forwarded and job and _inherited_position(units, job)):
         return None
     return None, forwarded, job
 
