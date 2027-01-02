@@ -579,6 +579,27 @@ def test_a_different_module_can_import_only_the_option_table() -> None:
     assert _first_script_hit([table, writer, reader, imported], query).body == table.body
 
 
+def test_another_modules_reader_can_share_the_local_workers_name() -> None:
+    table, reader, guard = _script_chunks(
+        "export const options = { limit: 1, fast: false };\n"
+        "export function read(opts) { validate(opts); return opts; }\n"
+        "function validate(opts) { if (opts.limit && opts.fast) throw Error(); }\n",
+        "web/options.js",
+    )
+    imported, member, api = _script_chunks(
+        "import { options } from './options.js';\n"
+        "export const api = { read(opts) { return { ...options, ...opts }; } };\n",
+        "web/api.js",
+    )
+    table.score, reader.score, guard.score = 0.030, 0.019, 0.026
+    imported.score, member.score, api.score = 0.009, 0.017, 0.009
+    query = "What does api.read({limit: 3, fast: true}) return?"
+    assert _first_script_hit([table, reader, guard], query).body == guard.body
+    assert (
+        _first_script_hit([table, reader, guard, imported, member, api], query).body == table.body
+    )
+
+
 def test_a_named_member_keeps_its_options_ahead_of_a_separate_writer() -> None:
     table, reader, owner, writer = _script_chunks(
         "export const options = { limit: 1, fast: false, size: 20 };\n"
@@ -647,6 +668,18 @@ def test_a_named_reader_can_check_options_directly_or_through_its_export() -> No
     wrapper.body = "module.exports = function (opts) { validate(opts); return opts; };\n"
     assert _first_script_hit([table, reader, guard, wrapper], query).body == table.body
     assert _first_script_hit([table, reader, guard], query).body == table.body
+
+
+def test_the_named_export_can_bypass_the_default_export() -> None:
+    table, reader, guard, wrapper = _script_chunks(
+        "export const config = { limit: 1, fast: false };\n"
+        "export function read(opts) { return { ...config, ...opts }; }\n"
+        "function write(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+        "export default function(opts) { write(opts); return read(opts); }\n"
+    )
+    table.score, reader.score, guard.score, wrapper.score = 0.030, 0.019, 0.026, 0.014
+    query = "What does read({limit: 3, fast: true}) return?"
+    assert _first_script_hit([table, reader, guard, wrapper], query).body == table.body
 
 
 def test_an_export_can_call_a_worker_in_a_loop_beside_a_callback() -> None:

@@ -170,13 +170,15 @@ def _checks_named_call(
     """A sibling can use the same options for a different operation."""
     scope, _, check = unnumbered(unit.symbol).rpartition("::")
     named, exports = [], []
-    other_module = False
     for other, _ in scored:
         if other.kind != "function" or other is unit:
             continue
         owner, _, name = unnumbered(other.symbol).rpartition("::")
         if other.path != unit.path:
-            other_module |= bare_name(unnumbered(other.symbol)) in requested
+            # A different module may import only the table. A namesake
+            # here does not establish which implementation was called.
+            if bare_name(unnumbered(other.symbol)) in requested:
+                return False
             continue
         if owner != scope:
             if name in requested:
@@ -190,9 +192,7 @@ def _checks_named_call(
         elif name == "default":
             exports.append(other)
     if not named:
-        # A call in another file can import only the table. Its use of a
-        # sibling validator is unknown without the connecting call.
-        return not other_module
+        return True
     # Bind a literal in the only or final argument to the same parameter.
     # Nested calls, multiple invocations and defaults can change that binding.
     targets = {bare_name(unnumbered(u.symbol)) for u in named}
@@ -208,6 +208,9 @@ def _checks_named_call(
     if check in _direct_calls(named, required=check, arity=arity):
         return True
     # A default export can check the options before calling a private worker.
+    first = min(named, key=lambda u: u.start_line)
+    if not (source := _code(first)) or re.match(r"(?:export\b|(?:module\.)?exports\b)", source):
+        return False
     calls = _direct_calls(exports, required=check, arity=arity)
     return check in calls and all(bare_name(unnumbered(u.symbol)) in calls for u in named)
 
