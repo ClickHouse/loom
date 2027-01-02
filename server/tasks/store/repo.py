@@ -225,9 +225,12 @@ async def list_inboxes(
     *,
     namespace: str | None = None,
     owner_agent: str | None = None,
+    after: str | None = None,
     limit: int = 200,
     ch: _CHClient | None = None,
 ) -> list[InboxRow]:
+    """At most `limit` live inboxes of `org` by name, those named after `after` alone when
+    it is given: the next page of a read that filters what it lists."""
     ch = ch or _default_client()
     where = ["org = {org:String}", "is_deleted = 0"]
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
@@ -237,6 +240,9 @@ async def list_inboxes(
     if owner_agent:
         where.append("owner_agent = {agent:String}")
         params["agent"] = owner_agent
+    if after is not None:
+        where.append("inbox > {after:String}")
+        params["after"] = after
     return cast(
         "list[InboxRow]",
         await ch.query_all(

@@ -152,11 +152,13 @@ class FakeRepo:
         row = self.inboxes.get((org, inbox))
         return None if row is None or row.get("is_deleted") else dict(row)
 
-    async def list_inboxes(self, org, *, namespace=None, owner_agent=None, limit=200):
+    async def list_inboxes(self, org, *, namespace=None, owner_agent=None, after=None, limit=200):
         rows = [r for (o, _), r in self.inboxes.items() if o == org and not r.get("is_deleted")]
         if namespace:
             rows = [r for r in rows if r["owner_namespace"] == namespace]
-        return [dict(r) for r in rows][:limit]
+        if after is not None:
+            rows = [r for r in rows if r["inbox"] > after]
+        return [dict(r) for r in sorted(rows, key=lambda r: r["inbox"])][:limit]
 
     async def insert_inbox_version(self, row):
         self.inboxes[(row["org"], row["inbox"])] = dict(row)
@@ -1462,6 +1464,36 @@ async def test_inbox_list_and_policy_list(fake: FakeRepo) -> None:
     assert pol.policies == []
 
 
+@pytest.mark.asyncio
+async def test_inbox_list_everywhere_reads_past_inboxes_the_caller_may_not_post_to(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `mine_everywhere`, `limit` counts the inboxes listed: inboxes the caller may not
+    post to that sort first are read past, a page at a time, so one it may post to is
+    listed however many sort before it. A read the page bound stops short says so in
+    `degraded`."""
+    from server.observability import degradations
+
+    for name in ("a-1", "a-2", "a-3"):
+        await _register(fake, inbox=name)  # owned by "private"
+    await _register(fake, inbox="b-team", owner_ns="team")
+    for row in fake.inboxes.values():
+        row["posters"] = []
+
+    async def _writes_team(org, ns, *, write, hides_answer=True):
+        return ns == "team"
+
+    patch_handlers(monkeypatch, "_in_scope", _writes_team)
+    listing = wire.InboxListInput(**_caller("public", "x"), mine_everywhere=True, limit=2)
+    degradations.begin()
+    assert [i.inbox for i in (await inboxes.handle_inbox_list(listing)).inboxes] == ["b-team"]
+    assert degradations.current() == []
+
+    monkeypatch.setattr(inboxes, "INBOX_PAGES_MAX", 1)
+    assert (await inboxes.handle_inbox_list(listing)).inboxes == []
+    assert degradations.current() == ["inbox: mine_everywhere_cut"]
+
+
 # ------------------------------------------------------------ principals (the poster picker)
 
 
@@ -1521,7 +1553,8 @@ async def test_principals_come_from_the_directory_not_from_typing(fake: FakeRepo
     assert pub.last_seen == datetime(2026, 9, 20, 7, 0) and not pub.can_already_post
     prv = by["sa:private-bot-1a2b"]
     assert prv.can_already_post and prv.namespaces == ["private"]  # ns_roles admin on the owner ns
-    assert by["ghost"].kind == "human" and by["ghost"].last_seen is not None
+    # The ledger names no namespace: it dates the principals shown and adds none.
+    assert "ghost" not in by
     assert by["forgotten@example.com"].listed  # a listed poster the directory forgot still shows
     # a query narrows by subject or label
     narrowed = await inboxes.handle_inbox_principals(
@@ -1539,6 +1572,115 @@ async def test_principals_work_for_an_inbox_not_registered_yet(fake: FakeRepo) -
     )
     assert [p.subject for p in out.principals] == ["alice@example.com"]
     assert out.principals[0].can_already_post and not out.principals[0].listed
+
+
+@pytest.mark.asyncio
+async def test_principals_name_only_the_namespaces_the_caller_reads(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every person administers a namespace of their own, so the picker answers from what
+    its caller reads: a grant or a bot's claim on a namespace it cannot read is left out,
+    a principal known only through them is not listed, and `truncated` counts only the
+    principals shown. A bot whose claim is `*` reads through its creator's grants and is
+    listed where its creator is. A namespace whose reach cannot be read is left out and
+    named in `degraded`."""
+    from server.auth import authz
+    from server.observability import degradations
+
+    await _register(fake)  # owned by "private", posters ["sa:public-bot"]
+    reach = {"private": True, "public": True, "hidden": False, "shaky": None}
+
+    async def _row_reach(org, namespace, required_role=authz.Role.VIEWER):
+        return reach[namespace]  # a `*` claim is never asked about: it names no namespace
+
+    monkeypatch.setattr(authz, "row_reach", _row_reach)
+    bot = {"kind": "service_account", "client": "", "created_at": datetime(2026, 9, 1)}
+    fake.service_accounts = [
+        {
+            **bot,
+            "name": "hidden-bot",
+            "sa_subject": "sa:hidden-bot-1",
+            "namespaces": ["hidden"],
+            "roles": ["writer"],
+            "ns_roles": "{}",
+            "created_by": "alice@example.com",
+        },
+        {
+            **bot,
+            "name": "mixed-bot",
+            "sa_subject": "sa:mixed-bot-2",
+            "namespaces": ["private", "hidden"],
+            "roles": ["admin", "writer"],
+            "ns_roles": '{"private": "writer", "hidden": "admin"}',
+            "created_by": "alice@example.com",
+        },
+        {
+            **bot,
+            "name": "alice-bot",
+            "sa_subject": "sa:alice-bot-3",
+            "namespaces": ["*"],
+            "roles": [],
+            "ns_roles": "{}",
+            "created_by": "Alice@example.com",
+        },
+        {
+            **bot,
+            "name": "carol-bot",
+            "sa_subject": "sa:carol-bot-4",
+            "namespaces": ["*"],
+            "roles": [],
+            "ns_roles": "{}",
+            "created_by": "carol@example.com",
+        },
+    ]
+    fake.grants = [
+        {"subject": "alice@example.com", "namespace": "private", "role": "admin"},
+        {"subject": "alice@example.com", "namespace": "hidden", "role": "viewer"},
+        {"subject": "bob@example.com", "namespace": "public", "role": "writer"},
+        {"subject": "carol@example.com", "namespace": "hidden", "role": "admin"},
+        {"subject": "dave@example.com", "namespace": "shaky", "role": "writer"},
+    ]
+    fake.last_seen = {
+        "bob@example.com": datetime(2026, 9, 20),
+        "carol@example.com": datetime(2026, 9, 21),
+        "ghost@example.com": datetime(2026, 9, 22),
+    }
+
+    async def principals(limit: int = 200) -> Any:
+        return await inboxes.handle_inbox_principals(
+            wire.InboxPrincipalsInput(
+                **_caller("private", "alice"), inbox="private-bot", limit=limit
+            )
+        )
+
+    degradations.begin()
+    out = await principals()
+    by = {p.subject: p for p in out.principals}
+    assert set(by) == {
+        "alice@example.com",
+        "bob@example.com",
+        "sa:mixed-bot-2",
+        "sa:alice-bot-3",
+        "sa:public-bot",
+    }
+    assert (by["alice@example.com"].namespaces, by["alice@example.com"].roles) == (
+        ["private"],
+        ["admin"],
+    )
+    mixed = by["sa:mixed-bot-2"]
+    assert (mixed.namespaces, mixed.roles, mixed.can_already_post) == (
+        ["private"],
+        ["writer"],
+        True,
+    )
+    mine = by["sa:alice-bot-3"]
+    assert (mine.label, mine.namespaces, mine.can_already_post) == ("alice-bot", ["*"], False)
+    assert by["bob@example.com"].last_seen == datetime(2026, 9, 20)
+    assert by["sa:public-bot"].listed and by["sa:public-bot"].namespaces == []
+    assert "identity: principals_unverified" in degradations.current()
+    assert not out.truncated
+    assert not (await principals(limit=len(by))).truncated
+    assert (await principals(limit=len(by) - 1)).truncated
 
 
 @pytest.mark.asyncio

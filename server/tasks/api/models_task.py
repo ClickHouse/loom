@@ -250,8 +250,8 @@ class InboxListInput(_Caller, ReplyResume, PerItemInput, AudienceInput):
     # Also list every org inbox the caller may post to (write on its owner namespace,
     # or listed as a poster); false lists only inboxes owned by `namespace`.
     mine_everywhere: bool = False
-    # At most this many inbox rows are read, 1-500 (with `mine_everywhere`, before
-    # the visibility filter).
+    # At most this many inboxes are listed, 1-500; with `mine_everywhere` the org's inboxes
+    # are read in pages of this many, at most 10, past those the caller may not post to.
     limit: int = Field(default=200, ge=1, le=500)
 
 
@@ -261,8 +261,8 @@ class InboxListOutput(AudienceEcho):
 
 
 class InboxPrincipalsInput(_Caller):
-    """The identities loom already knows in the org — the poster picker's
-    source. ``inbox`` marks who can already post there and who is listed."""
+    """The identities loom already knows in the org on the namespaces the caller reads — the
+    poster picker's source. ``inbox`` marks who can already post there and who is listed."""
 
     # The inbox whose posters are marked `listed`; an unregistered or unreadable name
     # answers against `namespace` with nobody listed.

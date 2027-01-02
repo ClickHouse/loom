@@ -40763,6 +40763,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **The poster picker names only the namespaces its caller reads, and `inbox.list`
+      with `mine_everywhere` counts its `limit` in inboxes listed** (no migration, no
+      setting, no stored form, no wire field; `inboxes._readable_named`,
+      `inboxes._principal_book`, `inboxes._postable_inboxes`). N's `inbox.principals`
+      keeps each grant and each service account's claim to the namespaces the caller may
+      read, lists a `*` service account only where a grant on one shows its creator, lists
+      no subject the ledger alone knows, and counts `truncated` over the principals it
+      shows; a namespace whose reach cannot be read is left out and named in `degraded`
+      as `identity: principals_unverified`. N-1 lists every live grant and service
+      account of the org and every subject of the ledger, with every namespace and role
+      they hold. N's `inbox.list` with `mine_everywhere` reads the org's inboxes in pages
+      of `limit`, at most 10, past those the caller may not post to, and names
+      `inbox: mine_everywhere_cut` in `degraded` when it stops there on a full page; N-1
+      reads one page of `limit` inboxes and filters it, so it can list fewer or none. So
+      the same call can be answered more principals, namespaces and roles, and fewer
+      inboxes, by N-1 than by N. A call is answered by the build of the replica it
+      reaches, so each holds for every call once every replica runs N. Both builds read
+      the same rows and the change stores nothing, so a rollback needs no step.
+      `tests/unit/test_task_inbox.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
