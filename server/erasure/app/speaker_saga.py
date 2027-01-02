@@ -47,7 +47,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from itertools import batched
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from server.auth import aliases, authz, machines
 from server.auth.directory import ClassificationUnavailable
@@ -61,6 +61,7 @@ from server.core.ch import decision_reads, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -71,6 +72,7 @@ from server.erasure.app import hold_waits, speaker_entries, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.added_rows import ADDED_PART
+from server.erasure.domain.held_scope import ADDED_BELOW, ADDED_ERASE, SPEAKER_WAIT
 from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
 from server.erasure.domain.person_hash import (
     hash_prefix,
@@ -141,6 +143,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import (
     LoadedDoc,
     OwedHeadsTooMany,
+    PlannedRewrite,
     Rewritten,
     SpeakerHeadsUnpublished,
 )
@@ -150,6 +153,7 @@ from server.knowledge.domain.discussion import (
     ItemMeta,
     Turn,
     normalize_name,
+    speaker_key,
     turn_mapped_doc,
 )
 from server.knowledge.domain.legal_holds import HeldSet
@@ -163,6 +167,11 @@ from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import KEEP_OUT_MAX_SETTING, settings
 from server.workers import pass_context
+
+if TYPE_CHECKING:
+    from server.core.content_directory import Entry
+    from server.knowledge.app.content_speaker import Freed, ShardDocument
+    from server.knowledge.domain.content_seal import SpeakerKey
 
 log = logging.getLogger(__name__)
 
@@ -220,6 +229,14 @@ _RECORD_GONE = (
 _CONFIRMED_ON_EARLIER_BUILD = (
     "An earlier Loom build confirmed this erasure without the person keys its decisions "
     "step needs. Preview again and confirm."
+)
+_CONFIRMED_WITHOUT_SHARD_KEYS = (
+    "This erasure was confirmed without the keys that find the person's turns in the "
+    "namespaces on content shards. Preview again and confirm."
+)
+_PREVIEW_WITHOUT_SHARD_KEYS = (
+    "This preview was made without the keys that find the person's turns in the namespaces "
+    "on content shards. Preview again; your choices are kept."
 )
 _NO_PREVIEW_ID = (
     "This request carries no preview_id: the client that built it is older than this "
@@ -686,7 +703,8 @@ async def prepare(
     an id the request names or one the record adds, is stored as `person:<hash>`;
     `input` keeps the added ids for its audit row. `report`: the (namespace, report id)
     of the removal request the erasure answers, kept in the stored scope with the person
-    keys the record holds."""
+    keys the record holds, and under the Postgres authority the HMACs content shards keep of
+    the person's speaker keys (`_stored_shard_keys`)."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -748,6 +766,7 @@ async def prepare(
         )
     await refuse_full_namespaces(org, sorted(added.entries))
     await machines.require_fleet(get_client(), PERSON_DECISION_MIGRATION)
+    shard_keys = await _stored_shard_keys(org, scope)
     input._identified = found  # the audit row names them too (request_audit_subject)
     return input.model_copy(
         update={
@@ -762,11 +781,42 @@ async def prepare(
                 added_namespaces=sorted(added.namespaces),
                 added_sha256=added.kept_sha256,
                 person_keys=person_keys,
+                shard_keys=shard_keys,
             ),
             "requester": _stored_requester(input.requester, person),
             "preview_sha256": "",
         }
     )
+
+
+async def _stored_shard_keys(org: str, scope: SpeakerScope) -> list[str] | None:
+    """The HMACs content shards keep of the speaker keys of the request's emails, Slack
+    member ids and upstream ids (`content_speaker.shard_keys`), and of the upstream ids the
+    preview found by the person's stored identity in the scope's namespaces, which the
+    record holds (`speaker_items.PREVIEW_SHARD_KEYS`): the stored scope keeps only hashes of
+    both. None under ClickHouse alone, for an org with no speaker key, which no shard holds
+    a turn of, and for a record a namespace of which holds no such row: written by an
+    earlier build, or before the org's first placement made its key. `preview_stale` for
+    no keys once a namespace of the request is on a shard: the rewrite would refuse the
+    scope (`_shard_keys`) after the earlier steps ran."""
+    if not pg.enabled():
+        return None
+    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
+
+    found = await speaker_items.read_shard_keys(org, scope.preview_id, scope.namespaces)
+    keys = {
+        *(speaker_key("email", e) for e in scope.emails),
+        *(speaker_key("slack_id", x) for x in scope.slack_user_ids),
+        *(speaker_key("uid", u) for u in scope.upstream_ids),
+    }
+    asked = await content_speaker.shard_keys(org, keys - {""})
+    if asked is not None and set(found) == set(scope.namespaces):
+        return sorted({*asked.values(), *(k for ns_keys in found.values() for k in ns_keys)})
+    # The namespaces the saga's run covers; a placement after the confirmation is the
+    # rewrite's to refuse.
+    if await content_erasure.placed(org, (*scope.namespaces, *scope.included_mirrors)):
+        raise _stale_without_record(_PREVIEW_WITHOUT_SHARD_KEYS, scope)
+    return None
 
 
 async def _recorded_person_keys(org: str, preview_id: str) -> list[str] | None:
@@ -1129,9 +1179,9 @@ async def _wait_for_turns(run: SpeakerRun, limited: Iterable[str]) -> None:
 # ============================================================
 
 
-def pages(uris: Sequence[str]) -> list[list[str]]:
-    """`uris` in pages of PAGE addresses, in their order."""
-    return [list(uris[i : i + PAGE]) for i in range(0, len(uris), PAGE)]
+def pages[T](items: Sequence[T]) -> list[list[T]]:
+    """`items`, addresses or document keys, in pages of PAGE, in their order."""
+    return [list(items[i : i + PAGE]) for i in range(0, len(items), PAGE)]
 
 
 async def _owed(run: SpeakerRun, ns: str) -> list[speaker_documents.OwedHead]:
@@ -2059,7 +2109,7 @@ async def _hold_waits(
         run.org,
         ns,
         run.erasure_id,
-        "speaker",
+        SPEAKER_WAIT,
         dict(held),
         reference=run.reference,
         suppression_entry=speaker_entries.entry_id_of(run.erasure_id, home),
@@ -2083,7 +2133,9 @@ async def step_rewrite(run: SpeakerRun) -> int:
     turn removed (`_record_kept`) when its head is the revision just above the one
     recorded, has nothing left to change and holds a turn the record names as removed.
     Page by page: each live page reads the legal holds after its load, each deleted page
-    before it records a removal, and a page's documents are recorded before its writes."""
+    before it records a removal, and a page's documents are recorded before its writes.
+    Last, under the Postgres authority, the same documents' copies on content shards
+    (`_rewrite_shards`)."""
     written = names = 0
     for ns in run.namespaces:
         sel = await run.selection(ns)
@@ -2107,6 +2159,7 @@ async def step_rewrite(run: SpeakerRun) -> int:
         names += await name_only_count(run, ns)
     run.counts["name_only_not_erased"] = min(names, NAME_ONLY_SCAN)
     await run.save()
+    written += await _rewrite_shards(run)
     await _mark_pg_step(run, "speaker.rewrite")
     return written
 
@@ -2125,6 +2178,513 @@ async def _rewrite_versions(run: SpeakerRun, ns: str, sel: Mapping[str, tuple[st
         written += await rewrite_page(run, ns, sel, page, not_live)
         await _remove_deleted(run, ns, sel, sorted(not_live), not_live)
     return written
+
+
+# -- content shards -------------------------------------------------------------------------
+
+# The census key of the documents on content shards the rewrite still changes, which reopens
+# it (`census.CONTENT_SHARD_SUBSTRATES`).
+SHARD_RESIDUE: Final = "content.heads"
+# Which versions of a document on a content shard a step ends, by its stored heads.
+ShardPick = Callable[["ShardDocument"], list[tuple[str, int]]]
+# A page of a record's shard picks: wait scope -> namespace -> address -> pick.
+ShardPicks = dict[str, dict[str, dict[str, ShardPick]]]
+# The scopes whose shard wait names no versions: its release reads the heads as they are
+# then (`released_ends`), as the cell's release of a held added document does.
+_READ_AT_RELEASE: Final = frozenset({ADDED_ERASE, ADDED_BELOW})
+
+
+def _shard_keys(run: SpeakerRun) -> tuple[str, ...]:
+    """The HMACs the stored scope keeps of the person's speaker keys, which a content
+    shard's turn rows are found by (`SpeakerScope.shard_keys`). `preview_stale` for a scope
+    stored without them, unless a restore replays a completed erasure: its shard step reads
+    the listed documents alone."""
+    if run.scope.shard_keys is not None:
+        return run.scope.shard_keys
+    if run.restored:
+        return ()
+    raise PreconditionFailedError(_CONFIRMED_WITHOUT_SHARD_KEYS, reason="preview_stale")
+
+
+async def _speaker_key(org: str) -> SpeakerKey:
+    """The org's speaker key, which a rewrite's turn map is carried under."""
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    key = await content_speaker.speaker_key(org)
+    if key is None:
+        # Made with the org's first placement, before any document of it reaches a shard.
+        raise BackendUnavailableError(
+            "the org holds content namespaces and no speaker key: the erasure runs again"
+        )
+    return key
+
+
+async def _shard_pages(
+    run: SpeakerRun, entry: Entry, sel: Mapping[str, tuple[str, ...]], keys: Sequence[str]
+) -> AsyncIterator[list[str]]:
+    """The addresses of `entry`'s namespace a shard step reads, PAGE at a time: the
+    documents the preview listed that the request erases (none in a mirror, as on the cell),
+    then those past them whose turn maps name the person by `keys`; a document the narrowing
+    leaves out is read in neither."""
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    if not run.mirror(entry.namespace):
+        for page in pages(sorted(u for u, labels in sel.items() if labels)):
+            yield page
+    async for found in content_speaker.found(entry, keys, skip=set(sel)):
+        for page in pages(found):
+            yield page
+
+
+def shard_plan(
+    run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], d: ShardDocument
+) -> tuple[Plan | None, list[tuple[str, int]]]:
+    """What the rewrite does to `d`, a document on a content shard, as the cell's rewrite
+    and purge do together, judged by the shard's own versions alone: (the plan of its head's
+    rewrite, None for none; the versions it ends, after the rewrite when there is one). A
+    live head that holds the person is rewritten and every version read ends; a live head
+    with nothing to change stays, and the versions below it end; a deleted head ends with
+    them, unless it names the person by a name alone past the preview, when it stays; a
+    document with no head ends every version left."""
+    head = d.head
+    if head is None:
+        return None, d.ends()
+    p = plan_document(run, ns, d.loaded, sel) if d.loaded is not None else None
+    if head.state == "live" and p is not None and p.writes():
+        return p, d.ends()
+    if head.state == "live" or (d.loaded is not None and p is None):
+        return None, d.ends(keep=head.content_version)
+    return None, d.ends()
+
+
+async def _rewrite_shards(run: SpeakerRun) -> int:
+    """`speaker.rewrite` on the copies content shards hold of the scope's namespaces and the
+    mirrors included, under the Postgres authority alone: each namespace with a directory
+    row read page by page (`_shard_pages`), each document changed by `shard_plan`, the
+    rewrite through the content writer and the versions ended with `erased` heads, which the
+    masking pass takes with their rows. A document an active legal hold names is left with a
+    `speaker` wait, which the release leg runs (`release_on_shard`). The documents
+    written."""
+    if not pg.enabled():
+        return 0
+    from server.knowledge.app import content_erasure  # Postgres mode only
+
+    entries = await content_erasure.placed(run.org, run.namespaces)
+    if not entries:
+        return 0
+    keys = _shard_keys(run)
+    key = await _speaker_key(run.org)
+    written = 0
+    for entry in entries:
+        sel = await run.selection(entry.namespace)
+        async for page in _shard_pages(run, entry, sel, keys):
+            written += await _rewrite_shard_page(run, entry, key, sel, page)
+    return written
+
+
+async def _rewrite_shard_page(
+    run: SpeakerRun,
+    entry: Entry,
+    key: SpeakerKey,
+    sel: Mapping[str, tuple[str, ...]],
+    page: Sequence[str],
+    *,
+    again: bool = True,
+) -> int:
+    """One page of `_rewrite_shards`, and of the person's items `speaker.added` rewrites in
+    a namespace the preview did not search: the documents written. The holds are read after
+    the page's load, and a held document gets a `speaker` wait per hold naming it in place
+    of its writes; REWRITE_CONCURRENCY rewrites run at once, each audited, and the versions
+    end after the page's rewrites. A rewrite whose head moved or ended since the load is
+    planned again over a fresh load once (`again`), and a second move fails the step, which
+    runs again. A rewrite that would leak a removed turn writes nothing, as on the cell, and
+    the census finds its head again."""
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    ns = entry.namespace
+    work: dict[str, tuple[ShardDocument, Plan | None, list[tuple[str, int]]]] = {}
+    for uri, d in (await content_speaker.load(entry, page)).items():
+        p, ends = shard_plan(run, ns, sel, d)
+        if p is not None or ends:
+            work[uri] = (d, p, ends)
+    held = await content_speaker.held(entry, list(work))
+    await content_speaker.wait(
+        entry,
+        run.erasure_id,
+        SPEAKER_WAIT,
+        [content_speaker.Wait(work[u][0], holds) for u, holds in sorted(held.items())],
+    )
+    rewrites: list[tuple[LoadedDoc, speaker_documents.PlannedRewrite, list[tuple[str, int]]]] = []
+    ended: list[tuple[str, int]] = []
+    kept: set[str] = set()
+    for uri, (d, p, ends) in sorted(work.items()):
+        if uri in held:
+            continue
+        if p is not None:
+            assert d.loaded is not None and d.head is not None  # shard_plan plans these alone
+            planned = speaker_documents.planned_rewrite(
+                d.loaded, p.m, p.retitle_at, erasure_id=run.erasure_id
+            )
+            if planned is not None:
+                rewrites.append((d.loaded, planned, ends))
+                continue
+            ends = d.ends(keep=d.head.content_version)
+        if _head_kept(d, ends):
+            kept.add(uri)
+        ended += ends
+
+    async def rewritten(loaded: LoadedDoc, planned: speaker_documents.PlannedRewrite) -> bool:
+        # Audited as it is written, as on the cell (`speaker_documents.rewrite_document`).
+        if not await content_speaker.rewrite(entry, key, loaded, planned):
+            return False
+        await speaker_documents.audit_rewritten(
+            run.org,
+            ns,
+            loaded,
+            planned.rewrite,
+            cause="erasure",
+            run_id=run.erasure_id,
+            actor=run.actor,
+        )
+        return True
+
+    done = await bounded_gather(
+        REWRITE_CONCURRENCY, [rewritten(loaded, planned) for loaded, planned, _ in rewrites]
+    )
+    moved: list[str] = []
+    for (loaded, _, ends), ok in zip(rewrites, done, strict=True):
+        if ok:
+            kept.add(loaded.source_uri)
+            ended += ends
+        else:
+            moved.append(loaded.source_uri)
+    await content_speaker.end(
+        entry, sorted(ended), kept=kept, erasure_id=run.erasure_id, actor=run.actor
+    )
+    written = len(rewrites) - len(moved)
+    if not moved:
+        return written
+    if not again:
+        raise BackendUnavailableError(
+            "documents on a content shard changed while the erasure rewrote them: the "
+            "erasure runs again",
+            retry_after_s=1,
+        )
+    return written + await _rewrite_shard_page(run, entry, key, sel, moved, again=False)
+
+
+async def end_shard_documents(
+    run: SpeakerRun, scope_type: str, picks: Mapping[str, Mapping[str, ShardPick]]
+) -> set[str]:
+    """Under the Postgres authority, the versions each document of `picks` (namespace ->
+    address -> pick) names ended on its content shard, PAGE documents at a time; a held
+    document gets a `scope_type` wait per hold instead
+    (docs/architecture/speaker-erasure.md#documents-on-content-shards). The namespaces it
+    changed."""
+    if not pg.enabled() or not picks:
+        return set()
+    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
+
+    changed: set[str] = set()
+    for entry in await content_erasure.placed(run.org, sorted(picks)):
+        by_uri = picks[entry.namespace]
+        for page in pages(sorted(by_uri)):
+            docs = await content_speaker.heads(entry, page)
+            ends = {u: e for u, d in docs.items() if (e := by_uri[u](d))}
+            held = await content_speaker.held(entry, ends.keys())
+            waits = [
+                content_speaker.Wait(docs[u], holds, _wait_versions(scope_type, ends[u]))
+                for u, holds in sorted(held.items())
+            ]
+            await content_speaker.wait(entry, run.erasure_id, scope_type, waits)
+            free = sorted(u for u in ends if u not in held)
+            await content_speaker.end(
+                entry,
+                [e for u in free for e in ends[u]],
+                kept={u for u in free if _head_kept(docs[u], ends[u])},
+                erasure_id=run.erasure_id,
+                actor=run.actor,
+            )
+            if free:
+                changed.add(entry.namespace)
+    return changed
+
+
+def _wait_versions(scope_type: str, ends: Sequence[tuple[str, int]]) -> tuple[int, ...]:
+    """The versions a held document's `scope_type` wait names: those its pick ends, or none
+    for a scope whose release reads the heads then (`_READ_AT_RELEASE`)."""
+    return () if scope_type in _READ_AT_RELEASE else tuple(v for _, v in ends)
+
+
+def _head_kept(d: ShardDocument, ends: Collection[tuple[str, int]]) -> bool:
+    """Whether `d` keeps its head past `ends`."""
+    return d.head is not None and (d.source_uri, d.head.content_version) not in ends
+
+
+async def shard_documents_left(
+    run: SpeakerRun, picks: Mapping[str, Mapping[str, ShardPick]]
+) -> int:
+    """Under the Postgres authority, the documents of `picks` whose pick still names a
+    version and that are not left to a hold (`_left_to_holds`): what `end_shard_documents`
+    left, a held document it wrote no wait for among them."""
+    if not pg.enabled() or not picks:
+        return 0
+    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
+
+    n = 0
+    for entry in await content_erasure.placed(run.org, sorted(picks)):
+        by_uri = picks[entry.namespace]
+        for page in pages(sorted(by_uri)):
+            docs = await content_speaker.heads(entry, page)
+            todo = [u for u, d in docs.items() if by_uri[u](d)]
+            n += len(todo) - len(await _left_to_holds(entry, run.erasure_id, todo))
+    return n
+
+
+async def _left_to_holds(entry: Entry, erasure_id: str, uris: Collection[str]) -> set[str]:
+    """Those of `uris` on a content shard that a hold names now and a wait of erasure
+    `erasure_id` names, of any of its steps: a document keeps one wait row per hold and
+    erasure, the newest step's, so a step that counted only its own would run again and
+    replace another's. One whose holds ended before the release leg ran its wait is not
+    left: the step, which reads the holds again, does its own work on it."""
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    waited = await content_speaker.waited(entry, erasure_id, uris)
+    if not waited:
+        return set()
+    return waited & (await content_speaker.held(entry, waited)).keys()
+
+
+async def rewrite_shard_documents(run: SpeakerRun, by_ns: Mapping[str, Sequence[str]]) -> set[str]:
+    """Under the Postgres authority, the documents of `by_ns` (namespace -> addresses) on
+    content shards rewritten as `speaker.rewrite` rewrites those past the preview
+    (`_rewrite_shard_page` with no selection): the person's items `speaker.added` erases in
+    a namespace the preview did not search. The namespaces it reached."""
+    if not pg.enabled() or not by_ns:
+        return set()
+    from server.knowledge.app import content_erasure  # Postgres mode only
+
+    entries = await content_erasure.placed(run.org, sorted(by_ns))
+    if not entries:
+        return set()
+    key = await _speaker_key(run.org)
+    for entry in entries:
+        for page in pages(sorted(by_ns[entry.namespace])):
+            await _rewrite_shard_page(run, entry, key, {}, page)
+    return {entry.namespace for entry in entries}
+
+
+async def shard_rewrites_left(run: SpeakerRun, by_ns: Mapping[str, Sequence[str]]) -> int:
+    """Under the Postgres authority, the documents of `by_ns` on content shards that
+    `rewrite_shard_documents` left (`_shard_page_left`)."""
+    if not pg.enabled() or not by_ns:
+        return 0
+    from server.knowledge.app import content_erasure  # Postgres mode only
+
+    n = 0
+    for entry in await content_erasure.placed(run.org, sorted(by_ns)):
+        for page in pages(sorted(by_ns[entry.namespace])):
+            n += await _shard_page_left(run, entry, {}, page)
+    return n
+
+
+def released_ends(
+    scope_type: str, d: ShardDocument, versions: Collection[int]
+) -> list[tuple[str, int]]:
+    """The versions of `d` the release of its `scope_type` wait naming `versions` ends: an
+    added document's as its rule reads the heads now (every one, or those below the head,
+    live or deleted, as `speaker_added.release_erase` and `release_below` do on the cell),
+    a derived document's those the wait names."""
+    if scope_type == ADDED_ERASE:
+        return d.ends()
+    if scope_type == ADDED_BELOW:
+        return d.ends_below()
+    return d.ends_of(versions)
+
+
+async def release_ends_on_shard(
+    entry: Entry, erasure_id: str, waits: Sequence[tuple[bytes, str, tuple[int, ...]]]
+) -> None:
+    """The release on a content shard of a speaker erasure's waits of its derived and added
+    documents, (doc_key, scope, versions) each, once no hold names them: the versions each
+    release takes (`released_ends`) ended, PAGE documents at a time, and the namespace's
+    cached answers dropped, as the cell's release runners do."""
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    by_doc: dict[bytes, list[tuple[str, tuple[int, ...]]]] = defaultdict(list)
+    for key, scope_type, versions in waits:
+        by_doc[key].append((scope_type, versions))
+    changed = False
+    for page in pages(sorted(by_doc)):
+        docs = await content_speaker.stored(entry, page)
+        ended: list[tuple[str, int]] = []
+        kept: set[str] = set()
+        for key, d in sorted(docs.items()):
+            ends = sorted({e for t, v in by_doc[key] for e in released_ends(t, d, v)})
+            if ends and _head_kept(d, ends):
+                kept.add(d.source_uri)
+            ended += ends
+        await content_speaker.end(
+            entry,
+            ended,
+            kept=kept,
+            erasure_id=erasure_id,
+            actor=speaker_text.SPEAKER_ERASURE_ACTOR,
+        )
+        changed |= bool(ended)
+    if changed:
+        await drop_answer_caches(entry.org, {entry.namespace})
+
+
+def released_shard_plan(
+    se: SuppressionEntry,
+    d: ShardDocument,
+    *,
+    mirror: bool,
+    record: Mapping[str, Any] | None,
+    erasure_id: str,
+) -> tuple[PlannedRewrite | None, list[tuple[str, int]]] | None:
+    """What the release of a `speaker` wait does to `d`, a document on a content shard, as
+    `erase_released` does on the cell, `record` the saga's `erased` record of its address
+    (None for none): (the head's rewrite or None, the versions it ends), or None when the
+    rewrite would leak a removed turn
+    (docs/architecture/speaker-erasure.md#documents-on-content-shards)."""
+    head = d.head
+    if head is None:
+        return None, d.ends()
+    m, retitle_at = _NO_MATCH, None
+    if d.loaded is not None:
+        m, retitle_at = _release_plan(se, d.loaded, mirror=mirror, erased=record is not None)
+    holds = bool(m.turn_ids or m.participants or retitle_at is not None)
+    if head.state == "live" and holds and d.loaded is not None:
+        planned = speaker_documents.planned_rewrite(d.loaded, m, retitle_at, erasure_id=erasure_id)
+        return None if planned is None else (planned, d.ends())
+    if head.state != "live" and (holds or _recorded_deleted(record, d)):
+        return None, d.ends()
+    return None, d.ends_below()
+
+
+def _recorded_deleted(record: Mapping[str, Any] | None, d: ShardDocument) -> bool:
+    """Whether the saga's `erased` record names `d`'s deleted head: the document it recorded
+    deleted, by its doc_id, as `_release_deleted` tells it on the cell. A document written
+    at the address during the hold is another one, and a head whose text no longer opens
+    names no doc_id."""
+    return (
+        record is not None
+        and bool(record.get("deleted"))
+        and d.loaded is not None
+        and str(record.get("doc_id") or "") == d.loaded.row.doc_id
+    )
+
+
+async def release_on_shard(
+    entry: Entry, erasure_id: str, docs: Mapping[bytes, Freed]
+) -> set[bytes]:
+    """The release on a content shard of a speaker erasure's `speaker` waits of `docs`, by
+    key, once no hold names them, as `erase_released` runs on the cell: each document's
+    decisions that quote the person purged first (`_shard_reach` and those its waits
+    record), then the document changed as `released_shard_plan` judges it, PAGE documents
+    at a time. The keys whose waits stay for a later pass: a decision not confirmed purged,
+    a head that moved since its load, or a rewrite that would leak a removed turn."""
+    with decision_reads():
+        return await _release_on_shard(entry, erasure_id, docs)
+
+
+async def _release_on_shard(
+    entry: Entry, erasure_id: str, docs: Mapping[bytes, Freed]
+) -> set[bytes]:
+    from server.knowledge.app import content_speaker  # Postgres mode only
+    from server.knowledge.domain.content_seal import doc_address
+
+    org, ns = entry.org, entry.namespace
+    home = await mirrors.home_of(org, ns)
+    mirror = home != ns
+    se = await speaker_entries.entry(org, home, speaker_entries.entry_id_of(erasure_id, home))
+    left: set[bytes] = set()
+    if se is None:
+        # A namespace erasure removed the entry with the namespace's documents. The keys
+        # the waits record may lie in other namespaces of the entry's reach: they still go.
+        for key, r in sorted(docs.items()):
+            if await _purge_keys(org, ns, _recorded_keys(r), erasure_id=erasure_id):
+                left.add(key)
+        return left
+    actor = speaker_text.SPEAKER_ERASURE_ACTOR
+    sealing: SpeakerKey | None = None  # read once a rewrite is due
+    for page in pages(sorted(docs)):
+        loaded = {
+            doc_address(u): d for u, d in (await content_speaker.load_keys(entry, page)).items()
+        }
+        erased = await speaker_items.values(
+            org, erasure_id, "erased", ns, sorted(d.source_uri for d in loaded.values())
+        )
+        ended: list[tuple[str, int]] = []
+        kept: set[str] = set()
+        for key in page:
+            d = loaded.get(key)
+            recorded = _recorded_keys(docs[key])
+            found = set()
+            if d is not None:
+                found = await _shard_reach(
+                    org, ns, se, d, mirror=mirror, erased=d.source_uri in erased
+                )
+                if found - recorded:
+                    noted = [key_text(k) for k in found | recorded]
+                    await content_speaker.note_decisions(entry, erasure_id, d, docs[key], noted)
+            if await _purge_keys(org, ns, found | recorded, erasure_id=erasure_id):
+                left.add(key)
+                continue
+            if d is None:  # no version left on the shard
+                continue
+            raw = erased.get(d.source_uri)
+            plan = released_shard_plan(
+                se,
+                d,
+                mirror=mirror,
+                record=None if raw is None else json.loads(raw),
+                erasure_id=erasure_id,
+            )
+            if plan is None:
+                left.add(key)
+                continue
+            planned, ends = plan
+            if planned is not None and d.loaded is not None:
+                sealing = sealing or await _speaker_key(org)
+                if not await content_speaker.rewrite(entry, sealing, d.loaded, planned):
+                    left.add(key)
+                    continue
+                await speaker_documents.audit_rewritten(
+                    org,
+                    ns,
+                    d.loaded,
+                    planned.rewrite,
+                    cause="erasure",
+                    run_id=erasure_id,
+                    actor=actor,
+                )
+                kept.add(d.source_uri)
+            elif _head_kept(d, ends):
+                kept.add(d.source_uri)
+            ended += ends
+        await content_speaker.end(entry, ended, kept=kept, erasure_id=erasure_id, actor=actor)
+    return left
+
+
+def _recorded_keys(r: Freed) -> set[MemoryKey]:
+    return {key_of(k) for k in r.decision_keys}
+
+
+async def _shard_reach(
+    org: str, ns: str, se: SuppressionEntry, d: ShardDocument, *, mirror: bool, erased: bool
+) -> set[MemoryKey]:
+    """The decisions mined from `d`, a document on a content shard, that its release purges,
+    as `erase_released` finds them on the cell: from its head (`_in_reach`), or from any
+    version of one the saga recorded `erased` with no head left (`_headless_reach`)."""
+    if d.loaded is not None:
+        m, _ = _release_plan(se, d.loaded, mirror=mirror, erased=erased)
+        return await _in_reach(org, ns, d.loaded, m, se, mirror=mirror)
+    if d.head is None and erased:
+        return await _headless_reach(org, ns, d.source_uri, se, mirror=mirror)
+    return set()
 
 
 def _left_person(p: Plan | None) -> bool:
@@ -3235,7 +3795,39 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
         reach = entity_reach(run.scope)
         for table, n in (await entity_person_residue(run.org, entity_keys, reach)).items():
             _bump(out, table, n)
+    await _shard_residue(run, out)
     return out
+
+
+async def _shard_residue(run: SpeakerRun, out: dict[str, int]) -> None:
+    """Under the Postgres authority, what `_rewrite_shards` left on content shards
+    (`_shard_page_left`), read as it reads them."""
+    if not pg.enabled():
+        return
+    from server.knowledge.app import content_erasure  # Postgres mode only
+
+    entries = await content_erasure.placed(run.org, run.namespaces)
+    if not entries:
+        return
+    keys = _shard_keys(run)
+    for entry in entries:
+        sel = await run.selection(entry.namespace)
+        async for page in _shard_pages(run, entry, sel, keys):
+            _bump(out, SHARD_RESIDUE, await _shard_page_left(run, entry, sel, page))
+
+
+async def _shard_page_left(
+    run: SpeakerRun, entry: Entry, sel: Mapping[str, tuple[str, ...]], page: Sequence[str]
+) -> int:
+    """The documents of `page` on a content shard that `shard_plan` still rewrites or ends a
+    version of and that are not left to a hold (`_left_to_holds`): a held document the step
+    wrote no wait for among them, as the cell's census counts a held address no wait row
+    names."""
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    docs = (await content_speaker.load(entry, page)).values()
+    todo = [d.source_uri for d in docs if shard_plan(run, entry.namespace, sel, d) != (None, [])]
+    return len(todo) - len(await _left_to_holds(entry, run.erasure_id, todo))
 
 
 async def _receipt_residue(run: SpeakerRun, out: dict[str, int]) -> None:
@@ -3435,7 +4027,7 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
                 org,
                 namespace,
                 se.erasure_id,
-                "speaker",
+                SPEAKER_WAIT,
                 {source_uri: hold_ids or ()},
                 reference=se.reference,
                 suppression_entry=se.entry_id,
@@ -4085,6 +4677,6 @@ async def after_abandoned(org: str, erasure_id: str) -> None:
         log.info("erasure %s abandoned: %d removal requests handed back", erasure_id, handed)
 
 
-hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(
+hold_waits.RELEASE_RUNNERS[SPEAKER_WAIT] = hold_waits.ReleaseRunner(
     run=erase_released, finished=removal_requests.after_waits_done
 )

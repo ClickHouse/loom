@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final, cast
 
 from server.auth import namespace_labels
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.ch import decision_reads
 from server.core.error_summary import error_summary
 from server.core.label_scope import RETIRED_ITEM, ItemRef
@@ -71,6 +71,12 @@ from server.erasure.app import speaker_saga as saga
 from server.erasure.app.speaker_saga import Source
 from server.erasure.domain import per_item_rows, scopes
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.held_scope import (
+    DERIVED_ERASE,
+    DERIVED_SCRUB,
+    REVISION_KEY,
+    named_revisions,
+)
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import Basis, DerivedKind
 from server.erasure.store import derived_rows, outside_rows, speaker_items
@@ -100,6 +106,8 @@ BATCH: Final = 200
 # the head judged; a later run takes it up again
 REJUDGE_TRIES: Final = 3
 ITEM: Final = "derived"  # the saga's item kind of each judged row
+# The census key of the documents on content shards the step still ends a version of.
+SHARD_RESIDUE: Final = "derived:content.heads"
 # The key a recorded or judged row's value sets true when the row is per-item, whatever
 # its state, beside its mirror line (`LINE`, '' for none).
 PER_ITEM_MARK: Final = "per_item"
@@ -124,9 +132,6 @@ FROM_COPIES: Final = "from_copies"
 # of a row marked FROM_COPIES does) leaves the requester's added row to be erased whatever
 # lines the confirmation includes.
 NOT_COVERING: Final = (HIDDEN_PER_ITEM, MIRRORED)
-# A wait row's revisions, in its `decision_keys`: the judged head of an erase, or the
-# revisions a scrub deletes.
-REVISION_KEY: Final = "revision:"
 # On a done erase wait row: its document was revised during the hold, so the release
 # deleted only the revisions up to the one judged and the receipt counts it nowhere.
 KEPT_KEY: Final = "kept"
@@ -794,6 +799,7 @@ async def step(run: saga.SpeakerRun) -> int:
             await _judge(run)
             await speaker_outside.note_recorded(run, STEP, sm.DERIVED_KINDS)
         namespaces, waiting = await _apply(run)
+        namespaces |= await _apply_shards(run)
         await saga.drop_answer_caches(run.org, namespaces)
         if waiting:
             raise saga.SpeakerPurgeIncomplete(
@@ -1224,14 +1230,14 @@ async def _apply_documents(
     moved: list[tuple[str, dict[str, Any]]] = []
     changed, left = False, 0
     for scope_type, group in (
-        (waits_store.DERIVED_ERASE, erase),
-        (waits_store.DERIVED_SCRUB, scrub),
+        (DERIVED_ERASE, erase),
+        (DERIVED_SCRUB, scrub),
     ):
         now_held = [(k, v) for k, v in group if not v.get("held") and str(v["uri"]) in on_hold]
         await _wait(run, ns, scope_type, now_held, on_hold)
         await run.record([(ITEM, ns, k, dumps({**v, "held": True})) for k, v in now_held])
         free = [(k, v) for k, v in group if not v.get("held") and str(v["uri"]) not in on_hold]
-        if scope_type == waits_store.DERIVED_ERASE:
+        if scope_type == DERIVED_ERASE:
             revised, left = await _erase_documents(
                 run, ns, {str(v["uri"]): int(v["revision"]) for _k, v in free}, held
             )
@@ -1246,6 +1252,45 @@ async def _apply_documents(
             )
             changed |= bool(free)
     return changed, moved, left
+
+
+def _shard_picks(rows: Iterable[Item]) -> saga.ShardPicks:
+    """What each recorded erase and scrub of a document ends of its copy on a content shard,
+    by wait scope: an erase the versions up to the revision judged, a scrub those at the
+    revisions it deletes, the head kept."""
+    out: saga.ShardPicks = {DERIVED_ERASE: {}, DERIVED_SCRUB: {}}
+    for _k, ns, _key, value in rows:
+        v = loads(value)
+        uri = str(v.get("uri") or "")
+        if v.get("kind") != "document":
+            continue
+        if v.get("action") == "erase":
+            out[DERIVED_ERASE].setdefault(ns, {})[uri] = _through(int(v["revision"]))
+        elif v.get("action") == "scrub":
+            revisions = frozenset(int(r) for r in v.get("revisions") or ())
+            out[DERIVED_SCRUB].setdefault(ns, {})[uri] = _at(revisions)
+    return out
+
+
+def _through(revision: int) -> saga.ShardPick:
+    return lambda d: d.ends_through(revision)
+
+
+def _at(revisions: frozenset[int]) -> saga.ShardPick:
+    return lambda d: d.ends_at(revisions)
+
+
+async def _apply_shards(run: saga.SpeakerRun) -> set[str]:
+    """Under the Postgres authority, every recorded erase and scrub of a document done on
+    its copy on a content shard (`_shard_picks`), whatever main's copy was judged. The
+    namespaces it changed."""
+    if not pg.enabled():
+        return set()
+    changed: set[str] = set()
+    async for rows in run.recorded(ITEM, None, limit=BATCH):
+        for scope_type, picks in _shard_picks(rows).items():
+            changed |= await saga.end_shard_documents(run, scope_type, picks)
+    return changed
 
 
 def _wait_revisions(v: Mapping[str, Any]) -> list[int]:
@@ -1358,8 +1403,9 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
     (`derived_erasure.turns_left`), a scrubbed one's named versions, an erased document's rows
     (`derived_residue`, by the removal that took it) and a scrubbed one's named
     revisions; under the Postgres authority, an erased or scrubbed memory's rows there
-    too (`derived:pg:<table>`). Held documents are skipped: their hold keeps them until
-    its release."""
+    too (`derived:pg:<table>`), and the documents whose copies on content shards
+    `_apply_shards` left (`derived:content.heads`). Held documents are skipped: their hold
+    keeps them until its release."""
     out: dict[str, int] = defaultdict(int)
     async for rows in run.recorded(ITEM, None, limit=BATCH):
         erased_docs: dict[str, list[str]] = defaultdict(list)
@@ -1397,6 +1443,9 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
             found = await docs.derived_residue(run.org, ns, uris, erasure_id=run.erasure_id)
             for table, n in found.items():
                 out[f"derived:{table.removeprefix('versions:')}"] += n
+        if pg.enabled():
+            for picks in _shard_picks(rows).values():
+                out[SHARD_RESIDUE] += await saga.shard_documents_left(run, picks)
         for ns, by_uri in sorted(scrubbed_docs.items()):
             for page in saga.pages(sorted(by_uri)):
                 plan = docs.revision_plan_of(
@@ -1537,15 +1586,8 @@ async def status_fields(
 
 
 def _named_revisions(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[int]]:
-    """address -> the revisions each wait row of `rows` names (`REVISION_KEY`)."""
-    return {
-        str(r["source_uri"]): [
-            int(str(k).removeprefix(REVISION_KEY))
-            for k in r.get("decision_keys") or ()
-            if str(k).startswith(REVISION_KEY)
-        ]
-        for r in rows
-    }
+    """address -> the revisions each wait row of `rows` names (`named_revisions`)."""
+    return {str(r["source_uri"]): named_revisions(r) for r in rows}
 
 
 async def release_erase(
@@ -1620,8 +1662,8 @@ async def release_scrub(
         raise hold_waits.ReleaseLeft(sorted(left))
 
 
-hold_waits.RELEASE_RUNNERS[waits_store.DERIVED_ERASE] = hold_waits.ReleaseRunner(run=release_erase)
-hold_waits.RELEASE_RUNNERS[waits_store.DERIVED_SCRUB] = hold_waits.ReleaseRunner(run=release_scrub)
+hold_waits.RELEASE_RUNNERS[DERIVED_ERASE] = hold_waits.ReleaseRunner(run=release_erase)
+hold_waits.RELEASE_RUNNERS[DERIVED_SCRUB] = hold_waits.ReleaseRunner(run=release_scrub)
 
 
 __all__ = [

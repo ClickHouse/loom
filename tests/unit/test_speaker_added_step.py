@@ -34,7 +34,7 @@ import pytest
 import server.memory.store as memory_repo
 from server.core.datetimes import naive_utc_now
 from server.erasure.app import hold_waits, speaker_added, speaker_saga
-from server.erasure.domain import keep_out, scopes
+from server.erasure.domain import held_scope, keep_out, scopes
 from server.erasure.domain import speaker_match as sm
 from server.erasure.store import derived_rows, speaker_items
 from server.knowledge.app import document_state, legal_holds
@@ -262,7 +262,7 @@ async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_lab
         "redact:1",
     ]
     assert [(w["scope_type"], w["docs"]) for w in world.waits] == [
-        (speaker_added.WAIT, {HELD: (7,)})
+        (held_scope.ADDED_ERASE, {HELD: (7,)})
     ]
     assert erased == 4  # the memory, the upload, the synced document, the clear head
     assert run.counts["added_erased_document"] == 3
@@ -323,7 +323,7 @@ async def test_a_held_item_waits_through_the_rewrite_and_a_deleted_held_document
     assert f"erase:{SYNCED}" in writes
     assert f"below:{CLEAR},{REPO}" in writes
     assert [(w["scope_type"], w["docs"]) for w in world.waits] == [
-        (speaker_added.WAIT, {HELD: (7,), UPLOAD: (7,)})
+        (held_scope.ADDED_ERASE, {HELD: (7,), UPLOAD: (7,)})
     ]
 
 
@@ -400,8 +400,8 @@ async def test_a_hold_placed_before_a_resume_holds_each_recorded_document(
         "redact:1",
     ]
     assert [(w["scope_type"], w["docs"]) for w in world.waits] == [
-        (speaker_added.WAIT, {HELD: (7,), SYNCED: (7,)}),
-        (speaker_added.WAIT_BELOW, {REPO: (7,), CLEAR: (7,)}),
+        (held_scope.ADDED_ERASE, {HELD: (7,), SYNCED: (7,)}),
+        (held_scope.ADDED_BELOW, {REPO: (7,), CLEAR: (7,)}),
     ]
     # The census leaves every held document to its hold, the clear head's versions too.
     asked: list[str] = []

@@ -1394,10 +1394,22 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_holds.py", "kept_source_keys"): "writer",
     ("server/knowledge/app/content_holds.py", "apply_rule"): "writer",
     ("server/knowledge/app/content_holds.py", "_rule_on_source_copy"): "writer",
+    ("server/knowledge/app/content_holds.py", "erasures_waiting"): "writer",
     ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
     ("server/knowledge/app/content_search.py", "held_on"): "search",
     ("server/knowledge/store/shard_segments.py", "_held"): "search",
     ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
+    # A speaker erasure reads the heads, turns and groups its rewrite is checked against on
+    # the writer service, as the writer reads them.
+    ("server/knowledge/app/content_speaker.py", "found"): "writer",
+    ("server/knowledge/app/content_speaker.py", "stored"): "writer",
+    ("server/knowledge/app/content_speaker.py", "_turn_maps"): "writer",
+    ("server/knowledge/app/content_speaker.py", "_access_lists"): "writer",
+    ("server/knowledge/app/content_speaker.py", "held"): "writer",
+    # The waits of its held documents, which its census reads, and the decision keys a wait
+    # written again keeps.
+    ("server/knowledge/app/content_speaker.py", "waited"): "writer",
+    ("server/knowledge/app/content_speaker.py", "_decision_keys"): "writer",
     ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
     ("server/knowledge/app/content_move.py", "_check_target"): "writer",
     # The placement rows of each shard the namespace spans, which the flip moves to the

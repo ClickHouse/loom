@@ -555,6 +555,7 @@ _STORED_KEYS = _REQUEST_KEYS | {
     _MIRROR_VERSIONS,
     _SCOPE_VERSIONS,
     "person_keys",
+    "shard_keys",
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 # The person's upstream ids, `<kind>:<id>` as the source writes the id (a code-host
@@ -616,6 +617,12 @@ class SpeakerScope:
     # owner and decision maker are matched by with the emails' keys; () for none, None for
     # a scope a build before PERSON_DECISION_MIGRATION stored
     person_keys: tuple[str, ...] | None = None
+    # stored: the HMACs, under the org's speaker key, of the speaker keys of the request's
+    # emails, Slack member ids and upstream ids and of the upstream ids the preview found,
+    # which a content shard's turn rows keep (`content_speaker.shard_keys`); None when the
+    # confirmation made none: under ClickHouse alone, for an org with no content namespace
+    # yet, or from an earlier build's preview or scope
+    shard_keys: tuple[str, ...] | None = None
 
     @property
     def included_mirrors(self) -> tuple[str, ...]:
@@ -918,7 +925,17 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         person_keys=(
             _strings(parsed["person_keys"], "person_keys") if "person_keys" in parsed else None
         ),
+        shard_keys=_shard_keys(parsed),
     )
+
+
+def _shard_keys(parsed: Mapping[str, Any]) -> tuple[str, ...] | None:
+    if "shard_keys" not in parsed:
+        return None
+    keys = _strings(parsed["shard_keys"], "shard_keys")
+    if not all(_HASH.match(k) for k in keys):
+        raise ValueError("speaker scope_value: shard_keys holds 64-hex HMACs only")
+    return keys
 
 
 @dataclass(frozen=True, slots=True)
@@ -959,6 +976,7 @@ def hash_speaker_scope(
     added_namespaces: Sequence[str] = (),
     added_sha256: str = "",
     person_keys: Sequence[str] | None = None,
+    shard_keys: Sequence[str] | None = None,
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
     `person_hash`, the title token hashes added; `narrowed` holds name hashes already, and
@@ -968,8 +986,9 @@ def hash_speaker_scope(
     only when there are any, `mirror_versions` only when a mirror is included, and
     `scope_versions` always. The added rows' leave-outs, namespaces and hash only when
     there are any, so a scope with none reads as the build before them stored it.
-    `person_keys`, the upstream ids' person keys the preview recorded, sorted and
-    distinct, whenever given, [] included."""
+    `person_keys`, the upstream ids' person keys the preview recorded, and `shard_keys`, the
+    HMACs a content shard keeps of the person's speaker keys, each sorted and distinct
+    whenever given, [] included."""
     identifiers = hashed_identifiers(org, scope)
     for kind, found in (("slack_user_ids", identified.slack_ids), (_UPSTREAM_IDS, identified.uids)):
         identifiers[kind] = sorted({*identifiers[kind], *found})
@@ -1010,6 +1029,8 @@ def hash_speaker_scope(
         stored["added_sha256"] = added_sha256
     if person_keys is not None:
         stored["person_keys"] = sorted(set(person_keys))
+    if shard_keys is not None:
+        stored["shard_keys"] = sorted(set(shard_keys))
     return json.dumps(stored, sort_keys=True, separators=(",", ":"))
 
 

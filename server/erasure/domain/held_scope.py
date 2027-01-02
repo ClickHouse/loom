@@ -21,12 +21,28 @@ design.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 HELD_PARAMS = 4  # not a setting: a mutation binds at most four 64 KiB lists of a kind
 ERASABLE_PAGE = 10_000  # not a setting: addresses of one held-namespace page
+
+# The wait scopes of a speaker erasure's held documents, in `loom.erasure_hold_waits` and in
+# a content shard's `hold_waits`: the person's own document, whose release judges its head
+# again; a derived document erased, or kept with its quoting revisions deleted; and an added
+# document erased whole, or purged below its head.
+SPEAKER_WAIT: Final = "speaker"
+DERIVED_ERASE: Final = "speaker_derived"
+DERIVED_SCRUB: Final = "speaker_derived_scrub"
+ADDED_ERASE: Final = "speaker_added"
+ADDED_BELOW: Final = "speaker_added_below"
+SPEAKER_SCOPES: Final = frozenset(
+    {SPEAKER_WAIT, DERIVED_ERASE, DERIVED_SCRUB, ADDED_ERASE, ADDED_BELOW}
+)
+# A derived wait row's revisions, in its `decision_keys`: the judged head of an erase, or
+# the revisions a scrub deletes.
+REVISION_KEY: Final = "revision:"
 
 Kind = Literal["doc", "owner_doc", "version", "blob", "pending"]
 Mode = Literal["exclude", "include", "outside"]
@@ -36,6 +52,15 @@ _DOC = "cityHash64(namespace, source_uri)"
 _OWNER_DOC = "cityHash64(namespace, owner_uri)"
 # Cuts a list into lists that each fit one bound parameter (`ch_params.chunks`).
 Chunker = Callable[[Sequence[Any]], Iterable[Sequence[Any]]]
+
+
+def named_revisions(row: Mapping[str, Any]) -> list[int]:
+    """The revisions the derived wait row `row` names (`REVISION_KEY`)."""
+    return [
+        int(str(k).removeprefix(REVISION_KEY))
+        for k in row.get("decision_keys") or ()
+        if str(k).startswith(REVISION_KEY)
+    ]
 
 
 class FilterOverflow(Exception):

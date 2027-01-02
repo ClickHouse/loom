@@ -56,7 +56,7 @@ from typing import Any, Final, Literal, cast
 
 from server.auth import authz, fail_closed, machines
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
-from server.core import ch, label_scope
+from server.core import ch, label_scope, pg
 from server.core.cursors import not_issued
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -81,6 +81,7 @@ from server.erasure.domain import added_rows as ar
 from server.erasure.domain import export_pages
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.added_rows import Outcome
+from server.erasure.domain.held_scope import ADDED_BELOW, ADDED_ERASE
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.person_hash import key_prefix
 from server.erasure.domain.scopes import (
@@ -106,11 +107,9 @@ from server.observability import degradations
 from server.operations.base import Role
 
 ITEM: Final = "added"  # the saga's item of each kept added row, with its outcome
-WAIT: Final = "speaker_added"  # the wait row of a held added document its release erases
-# The wait row of a held repository document whose release purges below its head: the
-# action is the row's own, since the saga's items expire before a hold may end.
-WAIT_BELOW: Final = "speaker_added_below"
 PAGE: Final = 20  # not a setting: documents one read loads, as the saga's pages
+# The census key of the documents on content shards the step still changes.
+SHARD_RESIDUE: Final = "added:content.heads"
 BATCH: Final = 500  # not a setting: recorded added rows one read of the record takes
 # The outcomes of a row the step erased, counted by kind on the receipt.
 _ERASED: Final = frozenset({"erased", "already_removed"})
@@ -1289,6 +1288,7 @@ async def step(run: saga.SpeakerRun) -> int:
                 if memories:
                     await _memories(run, ns, memories, recorded)
                     touched.add(ns)
+        touched |= await _apply_shards(run)
         await saga.drop_answer_caches(run.org, touched)
         counts = await _counts(run)
     if not run.replay:
@@ -1390,10 +1390,10 @@ async def _documents(
     held_items = {
         u for u, (o, v) in plans.items() if o == "held" and v.get("released") == "units_removed"
     }
-    waits: dict[str, dict[str, tuple[int, ...]]] = {WAIT: {}, WAIT_BELOW: {}}
+    waits: dict[str, dict[str, tuple[int, ...]]] = {ADDED_ERASE: {}, ADDED_BELOW: {}}
     for u, (outcome, value) in plans.items():
         if outcome == "held" and u in on_hold and u not in held_items:
-            waits[WAIT_BELOW if _keeps_head(value) else WAIT][u] = on_hold[u]
+            waits[ADDED_BELOW if _keeps_head(value) else ADDED_ERASE][u] = on_hold[u]
     for scope_type, docs_ in waits.items():
         if docs_:
             await hold_waits.record_waits(
@@ -1482,6 +1482,52 @@ async def _settle_heads(
     )
 
 
+def _shard_picks(
+    run: saga.SpeakerRun, rows: Iterable[tuple[str, str, dict[str, Any]]]
+) -> tuple[saga.ShardPicks, dict[str, list[str]]]:
+    """What each recorded added document's outcome, or a held one's at its release, does to
+    its copy on a content shard: (the versions it ends, by wait scope; by namespace, the
+    person's items the shard's rewrite takes in a namespace the preview did not search).
+    One main holds no more (`already_removed`) takes what its label applies to a head."""
+    picks: saga.ShardPicks = {ADDED_ERASE: {}, ADDED_BELOW: {}}
+    units: dict[str, list[str]] = defaultdict(list)
+    for ns, uri, v in rows:
+        if v.get("kind") != "document":
+            continue
+        outcome = v.get("released") if v.get("outcome") == "held" else v.get("outcome")
+        label = str(v.get("label") or "")
+        if outcome == "already_removed":
+            outcome = _applied(label, deleted=False)
+        if outcome == "erased" and label != "head_clear":
+            picks[ADDED_ERASE].setdefault(ns, {})[uri] = _release_pick(ADDED_ERASE)
+        elif outcome in ("erased", "head_kept"):
+            picks[ADDED_BELOW].setdefault(ns, {})[uri] = _release_pick(ADDED_BELOW)
+        elif outcome == "units_removed" and ns not in run.scope.namespaces:
+            units[ns].append(uri)
+    return picks, units
+
+
+def _release_pick(scope_type: str) -> saga.ShardPick:
+    """The versions the release of a `scope_type` wait would end of a document now, which
+    the step ends of one no hold names."""
+    return lambda d: saga.released_ends(scope_type, d, ())
+
+
+async def _apply_shards(run: saga.SpeakerRun) -> set[str]:
+    """Under the Postgres authority, every recorded document's outcome done on its copy on
+    a content shard (`_shard_picks`), whatever main's copy was judged. The namespaces it
+    changed."""
+    if not pg.enabled():
+        return set()
+    changed: set[str] = set()
+    async for rows in _items(run):
+        picks, units = _shard_picks(run, rows)
+        for scope_type, by_ns in picks.items():
+            changed |= await saga.end_shard_documents(run, scope_type, by_ns)
+        changed |= await saga.rewrite_shard_documents(run, units)
+    return changed
+
+
 async def _memories(
     run: saga.SpeakerRun,
     ns: str,
@@ -1567,8 +1613,9 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
     """What the recorded outcomes left, per census key `added:<table>`: an erased
     document's rows (`deleted_residue`), the versions holding text and the live head of a
     memory erased or found already removed, by its id, the versions below a head the step
-    kept (a repository's document, its head clear or not, and the person's item), and
-    the person's units still in an item whose units it removed. A held document waits
+    kept (a repository's document, its head clear or not, and the person's item), the
+    person's units still in an item whose units it removed, and the documents whose copies
+    on content shards `_apply_shards` left (`added:content.heads`). A held document waits
     for its hold and is left out."""
     out: dict[str, int] = defaultdict(int)
     async for rows in _items(run):
@@ -1599,6 +1646,11 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
                 out[f"added:{table}"] += n
         for ns, uris in sorted(units.items()):
             out["added:loom.discussion_turns"] += await _units_left(run, ns, uris)
+        if pg.enabled():
+            picks, rewrites = _shard_picks(run, rows)
+            for by_ns in picks.values():
+                out[SHARD_RESIDUE] += await saga.shard_documents_left(run, by_ns)
+            out[SHARD_RESIDUE] += await saga.shard_rewrites_left(run, rewrites)
     return {k: n for k, n in out.items() if n}
 
 
@@ -1685,7 +1737,7 @@ def _receipt_row(ns: str, key: str, v: Mapping[str, Any], *, released: bool) -> 
 async def _released_erased(org: str, erasure_id: str) -> int:
     """The held added documents a hold's release erased: of the step's wait rows whose
     release ran, those whose recorded row waited to be erased, read by their keys alone."""
-    done = await waits_store.done_addresses(org, erasure_id, (WAIT, WAIT_BELOW))
+    done = await waits_store.done_addresses(org, erasure_id, (ADDED_ERASE, ADDED_BELOW))
     n = 0
     for ns, uris in sorted(done.items()):
         for raw in (await speaker_items.values(org, erasure_id, ITEM, ns, uris)).values():
@@ -1777,15 +1829,13 @@ async def _release_end(org: str, namespace: str, free: Sequence[str], left: set[
         raise hold_waits.ReleaseLeft(sorted(left))
 
 
-hold_waits.RELEASE_RUNNERS[WAIT] = hold_waits.ReleaseRunner(run=release_erase)
-hold_waits.RELEASE_RUNNERS[WAIT_BELOW] = hold_waits.ReleaseRunner(run=release_below)
+hold_waits.RELEASE_RUNNERS[ADDED_ERASE] = hold_waits.ReleaseRunner(run=release_erase)
+hold_waits.RELEASE_RUNNERS[ADDED_BELOW] = hold_waits.ReleaseRunner(run=release_below)
 
 
 __all__ = [
     "COUNT_KEYS",
     "ITEM",
-    "WAIT",
-    "WAIT_BELOW",
     "AddedFields",
     "AddedPlan",
     "Carried",

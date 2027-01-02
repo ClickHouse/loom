@@ -87,10 +87,14 @@ from server.knowledge.store import content_moves, content_postings, shard_holds,
 from server.knowledge.store import content_restores as restore_store
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
-from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
+from tests.integration._content_shards import (
+    Shards,
+    backup_for_restore,
+    refresh_term_stats,
+    writer_shards,
+)
 from tests.integration._resources import unique_org
 from tests.integration.test_content_holds_pg import _finish, _place, _release
-from tests.integration.test_content_restore_pg import _backed_up as _backed_up_shard
 from tests.integration.test_content_restore_pg import _drop as _drop_shard
 from tests.integration.test_content_restore_pg import _erased_on_an_older_build, _no_mark
 from tests.integration.test_vector_leg_pg import _query, _values
@@ -1928,7 +1932,7 @@ async def test_each_shard_a_split_spans_comes_back_from_its_backup_with_its_buck
 
     async def backed_up_first(run: Any, backup: str) -> None:
         if not run.move.past("dropping"):
-            await _backed_up_shard(monkeypatch, a)
+            await backup_for_restore(monkeypatch, a)
         await drop(run, backup)
 
     monkeypatch.setattr(content_move, "_drop_source", backed_up_first)
@@ -1952,7 +1956,7 @@ async def test_each_shard_a_split_spans_comes_back_from_its_backup_with_its_buck
     listed, found = await _served(org, texts)
     assert sorted(listed) == sorted(texts) and sorted(found) == sorted(texts)
 
-    await _backed_up_shard(monkeypatch, c)
+    await backup_for_restore(monkeypatch, c)
     assert (await content_restore.restore_org(c, org)).namespaces == 1
     assert await _held(a, split) == kept and await _held(c, split) == moved
     assert await _blobs(a, split) == kept_blobs and await _blobs(c, split) == moved_blobs
@@ -2057,7 +2061,7 @@ async def test_a_claimed_split_drops_its_source_copy_after_a_whole_restore_of_it
         await content_move.move(org, "docs", buckets=(2, 3))
     assert await _move_row(org) == {"step": "dropping", "target": c, "ended": False}
     monkeypatch.setattr(content_moves, "drop_buckets", drop_buckets)
-    await _backed_up_shard(monkeypatch, c)
+    await backup_for_restore(monkeypatch, c)
 
     report = await content_restore.restore_shard(c)
     try:
