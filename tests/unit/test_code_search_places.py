@@ -592,6 +592,10 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "After `read(x)`, what are the contents of `state.json`?",
         "After `read(x)`, what are the contents of `docs/`?",
         "After `build()`, what are the contents of the `directory`?",
+        "After `scaffold()`, what are the contents of the subdirectory?",
+        "After `build(subfolder)`, what are the contents of the subfolder?",
+        "After `queue.extend(batch)`, what are the contents of the workspace?",
+        "With the call-sites listed, after `cache.update(k, v)`, what are the keys in cache?",
         "Show me `src/config.py`. After `load(input)`, what are the contents of cache?",
         "Show the documentation. After `load(input)`, what are the contents of cache?",
         "I need the directory containing the definition. "

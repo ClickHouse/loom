@@ -574,8 +574,8 @@ _FIELD_QUESTION = re.compile(r"(?i:\bwhat is) `(\w+)(?:\.\w+|\[\d+\])+`(?:, in o
 _CONTENTS = re.compile(
     r"\bwhat (?:is|are) (?:the )?(?:(?:exact|final) )?"
     r"(contents|elements|keys|entries|rows|slices|items|pairs) "
-    r"(?:of|in|under|for) (?:(?:the|my|our) )?(?:\w+|`\w+`)"
-    r"(?: and (?:\w+|`\w+`))?(?: afterwards?)?\?$",
+    r"(of|in|under|for) (?:(?:the|my|our) )?(\w+|`\w+`)"
+    r"(?: and (\w+|`\w+`))?(?: afterwards?)?\?$",
     re.I,
 )
 
@@ -615,11 +615,21 @@ def _collection_result(query: str) -> str:
         lambda m: "value" if re.search(r"[(){}=]", m[0]) else m[0][1:-1], example
     )
     subject = request[0].replace("`", "")
+    # Asking for the contents of an arbitrary noun need not refer to the
+    # operation. Require a named input or the fields of a supplied record.
+    targets = {s.strip("`") for s in request.groups()[2:] if s}
+    if not targets.issubset(re.findall(r"\w+", example)) and not (
+        request[2].lower() == "under"
+        and len(targets) == 2
+        and re.search(r"\bfields\b", prefix, re.I)
+    ):
+        return ""
     if (
         query_names_file(query)
         or extract_code_facets(query)[0]
         or _example_names_path(prefix, example)
-        or _EVIDENCE.search(prefix)
+        or _EVIDENCE.search(prefix.replace("-", " "))
+        or re.search(r"\bsub[- ]?(?:director(?:y|ies)|folders?)\b", prefix + subject, re.I)
         or any(
             re.fullmatch(r"[^(){}\n]*[/\\][^(){}\n]*", quote[0][1:-1])
             for quote in _QUOTED_INPUT.finditer(example)
