@@ -382,26 +382,29 @@ def _helper_names(
             aliases.update(
                 (name, local) for name, local, _ in binding.named if name in names and name != local
             )
-    fields = names | {local for _, local in aliases}
-    reads = {name for method in methods for name in method.reads(fields)}
-    for value in values:
-        for node in chain((value,), named_descendants(value)):
-            if node.type in {
-                "identifier",
-                "property_identifier",
-                "shorthand_property_identifier",
-            } and _runtime_field(node, value):
+    # Parameter defaults execute before the body. A string can supply a
+    # computed key even when the member access uses a local variable.
+    reads: set[str] = set()
+    for scope in [*values, *(method.body.parent for method in methods)]:
+        keys: set[bytes] = set()
+        literals: list[tuple[bytes, str]] = []
+        for node in chain((scope,), named_descendants(scope)):
+            if not _runtime_field(node, scope):
+                continue
+            if node.type in {"identifier", "property_identifier", "shorthand_property_identifier"}:
                 reads.add(node.text.decode())
-    # A quoted key can name the same validator as a dotted property.
-    for body in [*values, *(method.body for method in methods)]:
-        for node in chain((body,), named_descendants(body)):
-            if (
-                node.type == "subscript_expression"
-                and (index := _unwrap(node.child_by_field_name("index")))
-                and index.type in {"string", "template_string"}
-                and _runtime_field(node, body)
-            ):
-                reads.add(index.text[1:-1].decode())
+            elif node.type == "subscript_expression":
+                index = _unwrap(node.child_by_field_name("index"))
+                if index and index.type in {"string", "template_string"}:
+                    reads.add(index.text[1:-1].decode())
+                elif index and index.type == "identifier":
+                    keys.add(index.text)
+            elif node.type == "variable_declarator":
+                name = node.child_by_field_name("name")
+                value = _unwrap(node.child_by_field_name("value"))
+                if name and value and value.type in {"string", "template_string"}:
+                    literals.append((name.text, value.text[1:-1].decode()))
+        reads.update(text for key, text in literals if key in keys)
     return reads | {name for name, local in aliases if local in reads}
 
 

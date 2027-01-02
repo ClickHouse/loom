@@ -501,6 +501,35 @@ async def test_a_validator_in_a_field_value_can_reject_the_option(declaration: s
     assert check in st.result.units[6].body
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "checkedFactor(this.#factor)",
+        "checks[key](this.#factor)",
+    ],
+)
+async def test_an_installer_can_validate_an_omitted_argument(value: str) -> None:
+    validator = _VALIDATOR.replace("validateMeterFactor", "checkedFactor").replace(
+        "\n}\n", "\n  return factor\n}\n"
+    )
+    if "key" in value:
+        source = "import * as checks from './checks'\n" + _SOURCE.replace(
+            "const factor = this.#factor", f"const key = 'checkedFactor'; const factor = {value}"
+        )
+        imported = validator
+    else:
+        source = (
+            _SOURCE.replace(
+                "#install() {\n    const factor = this.#factor", f"#install(factor = {value}) {{"
+            )
+            + validator
+        )
+        imported = ""
+    st, hits = _pool(source, early=("checkedFactor",), split_class=True, imported=imported)
+    ranked = await _order(st, hits, _QUERY)
+    assert "factor too large" in ranked[1].body
+
+
 @pytest.mark.parametrize("header", [False, True])
 async def test_only_runtime_reads_in_an_outline_need_a_helper(header: bool) -> None:
     source = _SOURCE.replace(
