@@ -39746,7 +39746,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1470. **A relation read at a past time counts no link of a version at or below its key's
       newest version an `anonymize` expiry wrote** (no migration, no setting, no stored
-      form, no wire field; `_REDACTED_SQL` in `server/memory/store/graph_support.py`).
+      form, no wire field; `support_sql` in `server/memory/store/graph_support.py`).
       With `as_of`, N's `facts.list`, `facts.related` and a `facts.traverse` with
       `labeled` or `relations` leave out of the support test the links of every version
       of a key at or below the key's newest version whose `redaction_reason` starts with

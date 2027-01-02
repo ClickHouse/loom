@@ -33,7 +33,7 @@ from server.memory.store.fact_relations import (
     related_window_sql,
 )
 from server.memory.store.graph_support import WINDOW
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, view
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -44,7 +44,7 @@ TABLES = [
 ENDED = "2024-06-01 00:00:00"
 STAMPED = "2024-05-20 00:00:00"
 # The entities the fixture's relations from alice reach, each under a relation of its own.
-OBJECTS = ("bob", "cara", "dana", "erin", "frank", "gina", "hana", "ivan", "judy")
+OBJECTS = ("bob", "cara", "dana", "erin", "frank", "gina", "hana", "ivan", "judy", "lena", "mona")
 PARAMS: dict[str, Any] = {
     "org": "o",
     "ns": "eng",
@@ -69,6 +69,8 @@ IDS = {
     ("-", "untimed"): "00000000-0000-0000-0000-000000000005",
     ("-", "again"): "00000000-0000-0000-0000-000000000006",
     ("-", "unsaid"): "00000000-0000-0000-0000-000000000007",
+    ("-", "twice"): "00000000-0000-0000-0000-000000000008",
+    ("-", "long"): "00000000-0000-0000-0000-000000000009",
 }
 
 
@@ -123,7 +125,7 @@ def _stated(key: str, value: str, obj: str, *, user: str = "-", ended: bool = Tr
 
 
 def _rows(reason: str) -> list[str]:
-    """Seven keys, each version that held text stating one relation from alice, named by
+    """Eight keys, each version that held text stating one relation from alice, named by
     its object. `team` holds `cara` below a version stamped with `reason`, `bob` above it
     and `dana` in its head, whose observation has no recorded end. `plain` holds `erin` in
     a version no stamp covers. `scrubbed` holds `frank` in a redacted version, and
@@ -131,7 +133,9 @@ def _rows(reason: str) -> list[str]:
     `gina` below a version stamped with `reason` that is newer than every version of the
     first `team`. `untimed` holds `hana` below a version that carries `reason` and no
     redaction time. `again` holds `ivan` below a version stamped with `reason` and in its
-    head, which holds the same text: one link, one observation with no recorded end."""
+    head, which holds the same text: one link, one observation with no recorded end.
+    `twice` holds `lena` between two versions stamped with `reason` and `mona` above
+    both."""
     return [
         _version("team", 1, "Alice manages Cara"),
         *_stated("team", "Alice manages Cara", "cara"),
@@ -172,6 +176,12 @@ def _rows(reason: str) -> list[str]:
         *_stated("again", "Alice trains Ivan", "ivan", ended=False),
         _stamped("again", 2, reason),
         _version("again", 3, "Alice trains Ivan"),
+        _stamped("twice", 1, reason),
+        _version("twice", 2, "Alice tutors Lena"),
+        *_stated("twice", "Alice tutors Lena", "lena"),
+        _stamped("twice", 3, reason),
+        _version("twice", 4, "Alice tutors Mona"),
+        *_stated("twice", "Alice tutors Mona", "mona"),
     ]
 
 
@@ -247,14 +257,49 @@ def test_a_past_time_read_counts_no_link_of_a_redacted_version_or_up_to_an_anony
     # with or without a redaction time on that version, counts none of a later version
     # or of another key, reads that version across two users' keys of one name, takes a
     # redaction whose reason does not start with the marker for an expiry, counts a link
-    # a version below the expiry's shares with one above it, or counts the link of a
-    # version redacted with or without a reason.
+    # a version below the expiry's shares with one above it, takes a key's oldest
+    # anonymized version for its newest, or counts the link of a version redacted with or
+    # without a reason.
     sql, column = READS[read]
     path, reason = kept
     rows = run([], sql, PARAMS, path=path)
     reached = {str(r[column]) for r in rows if r.get("ok", True) and not r.get("short")}
     # `frank` and `judy` are never served: their versions are redacted, one with a reason
-    # and one with none. `cara`, `gina`, `hana` and `ivan` are served only where the
-    # stamp above them is no expiry's: it then withholds its own text alone.
-    below_a_stamp = {"cara", "gina", "hana", "ivan"}
-    assert reached == {"bob", "dana", "erin"} | (set() if reason in EXPIRED else below_a_stamp)
+    # and one with none. `cara`, `gina`, `hana`, `ivan` and `lena` are served only where
+    # the stamp above them is no expiry's: it then withholds its own text alone.
+    below_a_stamp = {"cara", "gina", "hana", "ivan", "lena"}
+    served = {"bob", "dana", "erin", "mona"}
+    assert reached == served | (set() if reason in EXPIRED else below_a_stamp)
+
+
+# The versions of a linked key that holds no mark, enough to fill several granules.
+LONG = 60_000
+
+
+def _long_rows() -> list[str]:
+    """The key `long`: `LONG` versions, the first of which states `alice olgas olga`."""
+    columns = "org, namespace, agent, user_id, session_id, memory_key, memory_id"
+    columns += ", memory_type, value, content_sha256, status, version"
+    text = "concat('Alice met Olga ', toString(number))"
+    return [
+        f"INSERT INTO loom.memory ({columns}) SELECT 'o', 'eng', 'bot', '-', '-', 'long',"
+        f" '{IDS['-', 'long']}', 'fact', {text}, lower(hex(SHA256({text}))), 'active',"
+        f" number + 1 FROM numbers({LONG})",
+        *_stated("long", "Alice met Olga 0", "olga"),
+    ]
+
+
+def test_the_links_read_of_the_versions_reaches_the_marked_keys_alone(tmp_path: Path) -> None:
+    # Fails when the read of the versions a link names reaches a linked key that holds no
+    # mark: the `IN` over `marked` cuts it to the marked keys' granules without the
+    # server's join runtime filters, so it reads the long key's versions only once an
+    # expiry's stamp marks the key.
+    run([*TABLES, *_rows(ANONYMIZED_REASON), *_long_rows()], "SELECT 1", path=tmp_path)
+    sql, column = READS["list"]
+    plain_join = {"enable_join_runtime_filters": 0}
+    before, unmarked = rows_read(sql, PARAMS, path=tmp_path, settings=plain_join)
+    assert "olga" in {r[column] for r in before}
+    stamp = _stamped("long", LONG + 1, ANONYMIZED_REASON)
+    after, marked = rows_read(sql, PARAMS, path=tmp_path, settings=plain_join, setup=[stamp])
+    assert "olga" not in {r[column] for r in after}
+    assert marked - unmarked > LONG // 2

@@ -155,7 +155,8 @@ def test_a_past_time_read_counts_no_link_of_a_redacted_version_or_up_to_an_anony
         f" INNER JOIN marked AS m USING ({KEY}) WHERE {SCOPE}"
         f" AND ({KEY}) IN ( SELECT {KEY} FROM marked)"
         f" AND ({link}) IN ( SELECT {link} FROM links)"
-        " AND (redacted_at IS NOT NULL OR version <= anonymized_through) ) ) AS redacted_rows,"
+        " AND (v.redacted_at IS NOT NULL OR v.version <= m.anonymized_through)"
+        " ) ) AS redacted_rows,"
     ) in sql
     of_link = ", ".join(f"l.{column}" for column in link.split(", "))
     assert (
