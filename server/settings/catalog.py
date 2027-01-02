@@ -5886,6 +5886,11 @@ class MemorySettings(BaseModel):
     # for text-embedding-3-*; 1.0 disables. Per-namespace override:
     # loom.namespaces.conflict_threshold.
     conflict_threshold: float = 0.85
+    # Active memories that share a write's subject phrase (the words before its
+    # copula or value) join its conflict peers down to this cosine, below
+    # `conflict_threshold`. Correction wording then supersedes the older row; undo
+    # wording restores the superseded value. 0 disables the subject peer read.
+    conflict_subject_floor: float = Field(default=0.45, ge=0.0, le=1.0)
     # Nearest vectors a write's conflict check reads before it reads their rows; it never
     # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
     memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=10, le=1000)
