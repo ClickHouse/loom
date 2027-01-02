@@ -1929,8 +1929,11 @@ async def _delete_suggestion_versions(
     return n
 
 
-# Change requests: a row is one session's request, or one decision on them, so each version
-# of a row names the same memory and asker, and the rows go by predicate.
+# Change requests: a row is the asks of one session or run, or of a principal whose asks
+# name neither or come past the bound on asks, or one decision on them. Each version of a
+# row names the same memory and carries the session it came from in `asked_session`, so
+# the rows go by predicate; an older version of a principal's row from another session,
+# outside the scope, can be read again once the newest is deleted.
 async def delete_change_requests_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

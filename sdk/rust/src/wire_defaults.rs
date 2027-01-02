@@ -2864,7 +2864,7 @@ fn default_admin_users_output_truncated() -> bool {
 fn default_admin_users_output_total_pending_elevations() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_admin_users_output_total_active_last_7d() -> Integer {
+fn default_admin_users_output_total_active_last_7d() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_admin_users_output_org_admin_count() -> Option<Integer> {
@@ -18658,6 +18658,9 @@ fn default_change_requests_output_cards() -> Vec<ChangeRequestCard> {
 }
 fn default_change_requests_output_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_change_requests_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_change_requests_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")

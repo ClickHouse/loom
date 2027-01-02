@@ -4481,6 +4481,42 @@ agent asks again. A reader is shown a change, its count and its history, in
 `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice, only
 when their label scope admits every ask's label as it admits a row of that label in the
 memory's namespace; any other reader is answered as for a change that nobody asked for.
+So is the limit on open changes a new ask meets: it counts those the caller is shown. The
+open changes are read 5,000 a read, the last asked first, and while one comes back full
+the next reads those below its last. A read judges each ask's label by the condition every
+label-scoped read applies (`label_scope.namespaces_sql`), over the ask's label columns
+under the name a row of its label is stored under, so a change with an ask the caller is
+not served takes no place in it; each change it reads is judged again
+(`label_scope.admits`), and one the read let in and the scope does not admit is left out.
+What a read reads still grows with the changes it groups, those the caller is not shown
+among them, and so does the number of its statements: it cuts the namespace's change rows
+by (memory id, fingerprint) into ranges of about 200,000 rows
+(`store.change_requests.OPEN_READ_SLICE`), so a change's rows fall in one range and a
+memory's changes in several, groups each in a statement of its own with no FINAL, each
+row at its newest version by `argMax` of the version, and reads whole only the changes it
+keeps, 50,000 of their rows a statement, each row's key at its newest version read first
+(`store.change_requests._open_sql`). The answer leaves out the store figures of all of
+them. A change stores at most 1,000 asks of a read scope, up to 1,000 more with each move
+of the decision between two stores, and one a principal past them
+(`change_requests.MAX_ASKS`), so a statement holds a bounded share of rows: at most 69 MiB
+over 50,000 to 1,000,000 change rows, of changes asked once or 1,000 times, in 300 to 900
+parts, where a FINAL statement of the whole namespace, which holds a block of each part
+it merges, held 85 MiB over 25 parts and up to 847 MiB over 310, and one statement reading
+1,000 changes of 1,000 asks whole 419 MiB. So the 256 MiB ceiling past which a statement
+is refused (`open_changes_past_ceiling`) catches a fault, or one change of more than
+about a million rows, which the bound on asks keeps a change from reaching. The
+list, the limit and a decision judge every ask's label, one under another copy of the
+memory than the caller's read scope keeps too, and count, date and show a change by its
+asks in that scope, so a change asked only of another copy answers as one nobody asked
+for. An
+ask whose label the agent's own label scope does not admit, as after a grant removed since
+its run read, is refused 422 `label_too_wide` with cause `unheld`, `limit` 0 and no
+namespace: its own list would not show it. That check judges the ask's label as a write
+judges a row it cites (`namespace_labels.citing`), by a scope built apart from the
+request's, which was built before the ask's set was stored: a set this replica's copy of
+the shadow's sets lacks, one another replica stored, is read by its id. Where that read,
+a grant the set names or its items could not be read, or its items are past one check's
+bound, the ask is refused 503 `label_state_unavailable`, which names no lost grant.
 `memory.apply_everywhere`, its undo included, writes the row's tags less or
 plus its scope and adds no text of its own: as `memory.lock` does, it keeps the row's
 label where the row is stored and reads no run. The decision miner's tag writes (a
@@ -7252,20 +7288,42 @@ uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): th
 fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 A count of audit rows counts only those its caller would be served: the proposal
-decisions of `curator.status` (its `proposals` counts and `overridden_30d`) and the restore
-records the `below_precision` gap of a document read or search at a past time counts. The
-statement reads each row's labels as the server judges them (`audit_label.LABELS_SQL`),
-none for a subject without `row_labels`, and the server judges each distinct label once,
-as it judges a row that carries it for `audit.list` (`audit_label.served`), as private work
-that adds nothing to `Server-Timing` (`audit_label.served_labels`). A label that cannot be
-read is counted for no caller, and so is one that holds a per-item item entry, which
-`audit.list` judges by the decision the row's own key names. The retirements that gap
-counts beside the restore records (`loom.chunk_supersessions`, which holds no label
-column) are read under the names the request reads, its target and the shadows it may
-read, and count the same way: one counts only when the first chunk of the ingestion it
-retired passes the request's label condition, in the statement, as the document reads
-judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
-caller.
+decisions of `curator.status` (its `proposals` counts and `overridden_30d`), the restore
+records the `below_precision` gap of a document read or search at a past time counts, the
+rows `/v1/admin/audit.summary` counts for each event type with their first and last
+times, and the last activity `admin.users` and an evidence pack's `grants` file answer
+for each account, with the evidence of a person that a `human:` row gives
+(`admin_users._activity`). The statement reads each row's labels as the server judges them
+(`audit_label.LABELS_SQL`), none for a subject without `row_labels`, and the server judges
+each distinct label once, as it judges a row that carries it for `audit.list`
+(`audit_label.served`), as private work that adds nothing to `Server-Timing`
+(`audit_label.served_labels`). A label that cannot be read is counted for no caller, and
+so is one that holds a per-item item entry, which `audit.list` judges by the decision the
+row's own key names. A statement that reads the distinct labels of its rows reads every
+label that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads
+of per-item decisions, whose labels each name their own item, make one label list and not
+one each. The admin summary and the last activity leave out, as an org-wide `audit.list`
+does, the rows of a restricted namespace the gate refuses the caller, of a namespace whose
+default label the request does not hold and of a collection it cannot read, and an erasure
+row under `-` that names one (`erasure_audit.erasure_rows_shown`, and
+`erasure_rows_shown_by_org` for the summary's orgs at once). Of the rows left each reads
+the label lists first, then counts or dates, in a second statement, only the rows whose
+list is served. Both bound the same unit, the label lists of that first read, at 50,000:
+the summary's pairs of an org and a label list in its window, and the last activity's
+lists of the actors it answers for, a page's in `admin.users` and the org's in the
+evidence pack. Each bound counts every list of the rows read, served or not, so a read
+passes it or not whatever labels the caller is served, and a row of a namespace the caller
+does not read counts toward no bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`,
+`admin.users` answers no last activity and no count of active users and names
+`identity: last_active_unread` in `degraded`, and the evidence pack writes each grant's
+`last_active` null with `last_active_withheld` true. A label state that cannot be read
+answers the summary's 503, and withholds the listing's and the pack's last activity the
+same way. The retirements that gap counts beside the restore records
+(`loom.chunk_supersessions`, which holds no label column) are read under the names the
+request reads, its target and the shadows it may read, and count the same way: one counts
+only when the first chunk of the ingestion it retired passes the request's label
+condition, in the statement, as the document reads judge that ingestion, and one whose
+chunks are gone or stamped by an erasure counts for no caller.
 
 ### Legal hold counts
 

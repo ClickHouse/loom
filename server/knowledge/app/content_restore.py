@@ -40,7 +40,9 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    row the copy deletes.
 2. The rows come back. A whole shard: the shard's backup restored as a new database,
    registered as a new shard; on ClickHouse Cloud the operator restores the service's backup
-   into a new service and the run registers it. Of what the backup holds, the namespaces the
+   into a new service and the run registers it. A shard the content tier's cutover lost
+   before its backup verified comes back as a new database its copy fills from main's
+   tables instead (`Base`). Of what the backup holds, the namespaces the
    directory no longer places on the shard, an erased namespace's old id, a deleted org's,
    or one moved to another shard, and another cell's namespaces, which that cell's directory
    still places on the lost shard, are deleted before anything serves, and so are the rows
@@ -74,12 +76,14 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    one that fails before it serves stays `restoring` while the others go on.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
-of them that started before it ended is restored (`content_restores.restores`). A whole
-shard's run ends by setting the lost shard `replaced`, which no pass, backup or check
-reaches again (`content_directory.serving_shards`), and by dropping its database where
-its service still answers, or only this cell's rows there while another cell's namespaces
-serve from it (`leftover`); `loom doctor` names what is left (`content_backups.findings`),
-and a run on the replaced shard does that last step again.
+of them that started before it ended is restored (`content_restores.restores`), nor one
+that started before the content tier's cutover copy ended, whose rows went through no
+batch (`_check_after_cutover`). A whole shard's run ends by setting the lost shard
+`replaced`, which no pass, backup or check reaches again
+(`content_directory.serving_shards`), and by dropping its database where its service still
+answers, or only this cell's rows there while another cell's namespaces serve from it
+(`leftover`); `loom doctor` names what is left (`content_backups.findings`), and a run on
+the replaced shard does that last step again.
 """
 
 from __future__ import annotations
@@ -130,6 +134,7 @@ from server.knowledge.store import (
     vector_codes,
 )
 from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store import content_vectors as vector_store
@@ -187,14 +192,49 @@ class Report:
 # -- the backup ---------------------------------------------------------------------------
 
 
+# What a whole shard's run from a `Base` records as its backup: no backup is named so.
+BASE_NAME: Final = "cutover"
+
+
+@dataclass(frozen=True)
+class Base:
+    """A whole shard's base that is no backup: the content tier's cutover copy from main's
+    tables, which take no write after it (`content_cutover_run.rebuild`). The run's row
+    names it `BASE_NAME`, the replay reads the batch logs from an hour before `started_at`,
+    and `copy` copies the namespaces restored onto the new shard, whose id it is given."""
+
+    started_at: datetime
+    copy: Callable[[int, Sequence[Entry]], Awaitable[None]]
+
+
+def _check_resumed(run: Run, backup: str, base: Base | None = None) -> None:
+    """ShardRefused when the open run `run` is started again from another source than its
+    own: a `backup` other than the one it restores, a `base` for a run from a backup, or
+    none for a run from a base."""
+    what = f"shard {run.shard}'s open restore run {run.run_id}"
+    if run.backup == BASE_NAME and base is None:
+        raise ShardRefused(
+            f"{what} copies the shard from main's tables: run it again with "
+            "`content_cutover_run.rebuild`"
+        )
+    if run.backup != BASE_NAME and base is not None:
+        raise ShardRefused(f"{what} restores backup {run.backup}: run the restore again")
+    if backup and backup != run.backup:
+        raise ShardRefused(
+            f"{what} restores backup {run.backup}, not {backup}: run it again naming that "
+            "backup or none"
+        )
+
+
 async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
     """The backup a run restores `shard` from, and when it started: on a Cloud warehouse
     the service backup `backup` names, which must be complete; otherwise `backup`, or the
     newest complete backup under the shard's directory. A backup that started before the
     shard's last restore ended is refused: it lacks what that restore wrote back, and a
-    backup taken while a restore ran can lack rows older than the logs it replays. One older
-    than the flip of a move whose drop was claimed is refused as the run's row is written
-    (`content_moves.check_backup`)."""
+    backup taken while a restore ran can lack rows older than the logs it replays. So is one
+    that started before the content tier's cutover copy ended (`_check_after_cutover`). One
+    older than the flip of a move whose drop was claimed is refused as the run's row is
+    written (`content_moves.check_backup`)."""
     ended = (await store.restores()).ended.get(shard.shard)
     warehouse = await content_directory.get_warehouse(shard.warehouse)
     if warehouse.cloud_service:
@@ -205,6 +245,7 @@ async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
             raise ShardRefused(f"backup {backup} is {found.status}, not done")
         if ended is not None and found.started_at < ended:
             raise ShardRefused(f"backup {backup} {_before(shard, ended)}")
+        await _check_after_cutover(found.id, found.started_at)
         return found.id, found.started_at
     dest = content_backups.destination(settings.content_backup_destination)
     path = content_backups.shard_path(settings.cell_number, shard.shard)
@@ -217,7 +258,22 @@ async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
         raise ShardRefused(f"no complete backup {backup or ''} of shard {shard.shard}".strip())
     if ended is not None and chosen[0].started_at < ended:
         raise ShardRefused(f"backup {chosen[0].name} {_before(shard, ended)}")
+    await _check_after_cutover(chosen[0].name, chosen[0].started_at)
     return chosen[0].name, chosen[0].started_at
+
+
+async def _check_after_cutover(name: str, started: datetime) -> None:
+    """ShardRefused for backup `name`, started at `started`, when that is before the content
+    tier's cutover copy ended: the rows the copy wrote went through no batch, so neither the
+    backup nor the batch logs hold them, and the restore would serve their namespaces
+    without them (`content_cutover_run`)."""
+    copied = await cutover_store.record(cutover_store.COPIED)
+    if copied and started < datetime.fromisoformat(copied):
+        raise ShardRefused(
+            f"backup {name} started before the content cutover's copy ended ({copied}), so it "
+            "lacks the rows the copy wrote: restore from a backup taken since, or before step 9 "
+            "rebuild the shard from main's tables (`content_cutover_run.rebuild`)"
+        )
 
 
 def _before(shard: Shard, ended: datetime) -> str:
@@ -256,6 +312,7 @@ async def plan(
             if org:
                 await content_moves.check_no_split(conn, shard_id, org)
     else:
+        _check_resumed(run, backup)
         name, started = run.backup, run.backup_started_at
     moved = [m for m in await content_moves.flipped_onto(shard_id) if not org or m.org == org]
     sole = await _sole_copies(shard_id, org, started)
@@ -1083,33 +1140,42 @@ async def register_warehouse(name: str, writer: str, search: str, cloud_service:
 
 
 async def restore_shard(
-    shard_id: int, warehouse: str = "", *, database: str = "", backup: str = ""
+    shard_id: int,
+    warehouse: str = "",
+    *,
+    database: str = "",
+    backup: str = "",
+    base: Base | None = None,
 ) -> Report:
     """Restore shard `shard_id` whole into database `database` of registered warehouse
     `warehouse`, from backup `backup`, and point its namespaces there. On a Cloud warehouse
     `warehouse` is the new service the operator restored the service backup `backup`
     into, and `database` can only be the lost shard's; otherwise the run restores the
     newest complete backup by default into `<database>_r<shard>` of `warehouse`, the lost
-    shard's own by default. A run started again restores into the shard it registered. On a
-    shard such a run replaced, only that run's last step runs again (`_drop_lost`). Each
-    flipped move off the shard ends with it, `dropped` where its drop was claimed and
-    `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
-    held of such a namespace, which serves from the move's target. Each move onto the shard
-    whose drop was claimed goes on from the shard the run restores into, and the report
-    names its namespace, but one whose namespace an older build's erasure renumbered since
-    the claim ends `dropped` (`content_moves.retarget`)."""
+    shard's own by default. A run started again restores into the shard it registered, from
+    the source it started from (`_check_resumed`). On a shard such a run replaced, only that
+    run's last step runs again (`_drop_lost`). Each flipped move off the shard ends with it,
+    `dropped` where its drop was claimed and `source_lost` where not
+    (`content_moves.end_from`): the restore deletes what the backup held of such a
+    namespace, which serves from the move's target. Each move onto the shard whose drop was
+    claimed goes on from the shard the run restores into, and the report names its
+    namespace, but one whose namespace an older build's erasure renumbered since the claim
+    ends `dropped` (`content_moves.retarget`). With `base`, the new shard is a database of
+    `warehouse` that the base's copy fills, on any warehouse (`_copy_base`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")
     if _end_only(lost, run, warehouse=warehouse, database=database, backup=backup):
         target = (await store.restores()).replaced.get(shard_id, 0)
         return Report("", shard_id, target, left_over=await _drop_lost(lost))
-    warehouse, database = await _target_of(run, lost, warehouse, database)
+    if run is not None:
+        _check_resumed(run, backup, base)
+    warehouse, database = await _target_of(run, lost, warehouse, database, copied=bool(base))
     if run is None or not run.target:
-        await _check_target(lost, warehouse, database)
+        await _check_target(lost, warehouse, database, copied=bool(base))
     if run is None:
         _check_states(await _on(shard_id))
-        name, started = await _backup_of(lost, backup)
+        name, started = (BASE_NAME, base.started_at) if base else await _backup_of(lost, backup)
         run = await store.start_run(shard_id, "", name, started)
     if not run.past("fenced"):
         # Before the namespaces are read: no namespace is placed on the shard after.
@@ -1131,7 +1197,9 @@ async def restore_shard(
             except Exception as e:  # noqa: BLE001 — a lost service takes no write either
                 log.warning("content restore: shard %d not fenced: %s", shard_id, e)
             run = await store.finish(run, "fenced")
-        if not run.past("restored"):
+        if not run.past("restored") and base is not None:
+            run = await _copy_base(run, lost, warehouse, database, base)
+        elif not run.past("restored"):
             run = await _restore_database(run, lost, warehouse, database, report)
         c = await content_directory.writer_client(run.target)
         entries = await _again(entries)
@@ -1287,14 +1355,15 @@ async def _serving_uuids(lost: Shard) -> set[str]:
 
 
 async def _target_of(
-    run: Run | None, lost: Shard, warehouse: str, database: str
+    run: Run | None, lost: Shard, warehouse: str, database: str, *, copied: bool = False
 ) -> tuple[str, str]:
     """The warehouse and database a whole shard's run restores into: those of the shard an
     earlier attempt registered, which a `warehouse` or `database` naming another refuses;
     else those given, by default the lost shard's warehouse and `<database>_r<shard>`. On
     Cloud the restored service holds every database under its old name, so the database is
     the lost shard's and another is refused: the run drops the lost warehouse's other
-    shards' databases there."""
+    shards' databases there. A `copied` run's database is a new one on any warehouse, as
+    off Cloud."""
     if run is not None and run.target:
         target = await content_directory.get_shard(run.target)
         if warehouse not in ("", target.warehouse) or database not in ("", target.database):
@@ -1304,7 +1373,7 @@ async def _target_of(
             )
         return target.warehouse, target.database
     old = await content_directory.get_warehouse(lost.warehouse)
-    if not old.cloud_service:
+    if not old.cloud_service or copied:
         return warehouse or lost.warehouse, database or f"{lost.database}_r{lost.shard}"
     if database not in ("", lost.database):
         raise ShardRefused(
@@ -1314,15 +1383,18 @@ async def _target_of(
     return warehouse or lost.warehouse, lost.database
 
 
-async def _check_target(lost: Shard, warehouse: str, database: str) -> None:
+async def _check_target(
+    lost: Shard, warehouse: str, database: str, *, copied: bool = False
+) -> None:
     """Refuse a whole shard's target before the run takes anything out of service. On
     ClickHouse Cloud, the operator's new service: a warehouse other than the lost one's,
     holding no registered shard, whose restore has brought `database`, the lost shard's
-    (`_target_of`). Elsewhere a registered warehouse that does not hold `database` yet."""
+    (`_target_of`). Elsewhere, or for a `copied` run, a registered warehouse that does not
+    hold `database` yet."""
     old = await content_directory.get_warehouse(lost.warehouse)
     admin = await content_directory.warehouse_client(warehouse)
     held = await store.databases(admin)
-    if not old.cloud_service:
+    if not old.cloud_service or copied:
         if database in held:
             raise ShardRefused(f"warehouse {warehouse} already holds database {database}")
         return
@@ -1410,6 +1482,25 @@ async def _restore_database(
     return await store.finish(run, "restored")
 
 
+async def _copy_base(run: Run, lost: Shard, warehouse: str, database: str, base: Base) -> Run:
+    """Step 2 of a whole shard from a base that is no backup: a new database of `warehouse`
+    registered and migrated, the restored namespaces fenced there as on the lost shard, their
+    orgs' org lists' sets dropped as after a restore, then the namespaces copied onto it by
+    `base.copy`. A copy an earlier attempt left is dropped and made again."""
+    if not run.target:
+        run = await _register(run, lost, warehouse, database)
+    admin = await content_directory.warehouse_client(warehouse)
+    await store.drop_database(admin, database)
+    await content_migrate.apply_shard(run.target)
+    c = await content_directory.writer_client(run.target)
+    restoring = [e for e in await _on(lost.shard) if e.state == "restoring"]
+    await _fence(c, restoring)
+    orgs = {e.org_id: e.org for e in restoring}
+    await org_lists.after_shard_restore(orgs, c, lost.shard, restoring)
+    await base.copy(run.target, restoring)
+    return await store.finish(run, "restored")
+
+
 async def _keep_placed(
     c: ch.ContentShardClient,
     lost: int,
@@ -1484,9 +1575,10 @@ def _scratch_name(shard: Shard, run: Run) -> str:
 async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
     """Restore `org`'s namespaces on shard `shard_id` in place from the shard's backup
     `backup` (the newest complete one by default), every other org's rows serving
-    throughout. The backup goes into a scratch database on the shard's own service, so a
-    warehouse ClickHouse Cloud backs up, whose backups restore only into a new service,
-    is refused here."""
+    throughout; a run started again restores the backup it started from (`_check_resumed`).
+    The backup goes into a scratch database on the shard's own service, so a warehouse
+    ClickHouse Cloud backs up, whose backups restore only into a new service, is refused
+    here."""
     ch.set_query_tag("content_restore")
     shard = await content_directory.get_shard(shard_id)
     warehouse = await content_directory.get_warehouse(shard.warehouse)
@@ -1496,6 +1588,8 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
             "service; restore the whole shard instead"
         )
     run = await store.open_run(shard_id, org)
+    if run is not None:
+        _check_resumed(run, backup)
     if run is None:
         entries = await _on(shard_id, org)
         if not entries:
@@ -1575,6 +1669,8 @@ async def _copy_back(
 
 
 __all__ = [
+    "BASE_NAME",
+    "Base",
     "Logged",
     "Report",
     "ShardRefused",

@@ -196,7 +196,7 @@ type AdminUsersOutput struct {
 	NextCursor               Optional[string]   `json:"next_cursor,omitempty"`
 	Truncated                *bool              `json:"truncated,omitempty"`
 	TotalPendingElevations   *int64             `json:"total_pending_elevations,omitempty"`
-	TotalActiveLast7D        *int64             `json:"total_active_last_7d,omitempty"`
+	TotalActiveLast7D        Optional[int64]    `json:"total_active_last_7d,omitempty"`
 	PlatformAdminsConfigured []string           `json:"platform_admins_configured"`
 	OrgAdminCount            Optional[int64]    `json:"org_admin_count,omitempty"`
 }
@@ -1845,6 +1845,7 @@ type ChangeRequestsOutput struct {
 	Audience    Optional[string]     `json:"audience,omitempty"`
 	Cards       *[]ChangeRequestCard `json:"cards,omitempty"`
 	Total       *int64               `json:"total,omitempty"`
+	Truncated   *bool                `json:"truncated,omitempty"`
 	NextCursor  *string              `json:"next_cursor,omitempty"`
 }
 

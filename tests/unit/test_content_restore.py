@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -46,6 +47,7 @@ from server.knowledge.domain.content_postings import TermCount
 from server.knowledge.domain.content_replay import Batch
 from server.knowledge.store import batch_logs, content_moves, shard_holds, shard_writes
 from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import content_postings as postings_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store.batch_logs import Log
@@ -56,6 +58,20 @@ AT = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SECOND = timedelta(seconds=1)
 SOURCE = uuid.UUID(int=7)
 BOBS_ERASURE = uuid.UUID(int=8)
+
+
+@pytest.fixture(autouse=True)
+def cutover(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """When the content tier's cutover copy ended, as a restore reads it: never, unless a
+    test sets `copied`."""
+    found = {"copied": ""}
+
+    async def record(name: str, key: str = "") -> str:
+        assert name == cutover_store.COPIED
+        return found["copied"]
+
+    monkeypatch.setattr(cutover_store, "record", record)
+    return found
 
 
 def _entry(buckets: int = 2, state: str = "restoring") -> Entry:
@@ -2026,6 +2042,89 @@ async def test_a_backup_taken_before_the_shards_last_restore_ended_is_refused(
         await restore._backup_of(LOST, "bk-1")
     ended[5] = AT
     assert await restore._backup_of(LOST, "bk-1") == ("bk-1", AT)
+
+
+async def test_a_backup_taken_before_the_cutover_copy_ended_is_refused(
+    ended: dict[int, datetime],
+    warehouses: dict[str, Any],
+    cutover: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a restore takes a backup that started before the content tier's cutover
+    copy ended: the copied rows went through no batch, so neither the backup nor the
+    replay holds them, and the restored namespaces would serve without them."""
+    dest = content_backups.destination("https://bkt.s3.eu-west-1.amazonaws.com/loom")
+    early = AT - timedelta(hours=3)
+    listing = [Backup(content_backups.backup_name(early, full=True), early, True, True)]
+
+    async def listed(_dest: Any, _path: str) -> list[Backup]:
+        return listing
+
+    monkeypatch.setattr(backup_store, "listed", listed)
+    monkeypatch.setattr(settings, "content_backup_destination", dest.url)
+    shard = Shard(5, "pooled", "", "other", "shard_5", "active", 1 << 40)
+    cutover["copied"] = (early + SECOND).isoformat()
+    with pytest.raises(ShardRefused) as refused:
+        await restore._backup_of(shard, "")
+    assert str(refused.value).startswith(
+        f"backup {listing[0].name} started before the content cutover's copy ended "
+        f"({cutover['copied']}), so it lacks the rows the copy wrote: "
+    )
+    cutover["copied"] = early.isoformat()
+    assert await restore._backup_of(shard, "") == (listing[0].name, early)
+
+    async def backup(_service: str, backup_id: str) -> clickhouse_cloud.Backup:
+        return clickhouse_cloud.Backup(backup_id, "done", AT)
+
+    monkeypatch.setattr(clickhouse_cloud, "backup", backup)
+    cutover["copied"] = (AT + SECOND).isoformat()
+    with pytest.raises(ShardRefused, match="backup bk-1 started before the content cutover"):
+        await restore._backup_of(LOST, "bk-1")
+    cutover["copied"] = AT.isoformat()
+    assert await restore._backup_of(LOST, "bk-1") == ("bk-1", AT)
+
+
+async def test_a_run_started_again_refuses_another_source_than_its_own(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run started again takes no notice of the source it is given: it would
+    restore its own backup and replay from that backup's start while the operator named
+    another, or restore a rebuild's copy from main's tables as a backup no destination
+    holds. The dry run refuses as the run does."""
+    warehouses["registry"] = _registry([Shard(5, "pooled", "", "other", "shard_5", "closed", 1)])
+    opened = {"run": _run(step="fenced")}
+
+    async def open_run(_shard: int, _org: str) -> store.Run:
+        return opened["run"]
+
+    async def copy(_target: int, _entries: Sequence[Entry]) -> None:
+        raise AssertionError("copied")
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    base = restore.Base(AT, copy)
+    other = f"shard 5's open restore run {uuid.UUID(int=1)} restores backup b1, not b2: "
+    for call in (
+        lambda: restore.restore_shard(5, backup="b2"),
+        lambda: restore.restore_org(5, "acme", backup="b2"),
+        lambda: restore.plan(5, backup="b2"),
+    ):
+        with pytest.raises(ShardRefused, match=re.escape(other)):
+            await call()
+    with pytest.raises(ShardRefused, match="restores backup b1: run the restore again$"):
+        await restore.restore_shard(5, base=base)
+    restore._check_resumed(opened["run"], "b1")
+    restore._check_resumed(opened["run"], "")
+
+    opened["run"] = dataclasses.replace(opened["run"], backup=restore.BASE_NAME)
+    rebuilt = "copies the shard from main's tables: run it again with `content_cutover_run"
+    for call in (
+        lambda: restore.restore_shard(5),
+        lambda: restore.restore_shard(5, backup="b2"),
+        lambda: restore.plan(5),
+    ):
+        with pytest.raises(ShardRefused, match=re.escape(rebuilt)):
+            await call()
+    restore._check_resumed(opened["run"], "", base)
 
 
 async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(

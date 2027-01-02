@@ -52,6 +52,8 @@ export interface ChangeRequestsPage {
   cards?: ChangeRequest[];
   total?: number;
   next_cursor?: string;
+  /** More memories wait than the list holds: it holds the ones asked about last. */
+  truncated?: boolean;
 }
 
 /** The most memories one `memory.change_requests` call lists. */
