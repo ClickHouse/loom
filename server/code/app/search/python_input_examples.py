@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
+from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from server.code.app.search.definitions import _MAX_NAMES
@@ -72,9 +73,9 @@ def _literal(value: ast.expr) -> bool:
     return True
 
 
-def _asserts(
+def _asserting_test(
     unit: CodeUnit, package: str, public: ast.FunctionDef, syntax: tuple[str, str]
-) -> bool:
+) -> ast.FunctionDef | None:
     if (
         not unit.path.endswith(".py")
         or not is_test_unit_path(unit.path)
@@ -82,16 +83,14 @@ def _asserts(
         or not unit.symbol.startswith(module_scope(unit.path) + "::test_")
         or unit.symbol.count("::") != 1
         or not (fn := plain_function(unit, []))
-        or any(isinstance(node, ast.arg) for node in ast.walk(fn.args))
     ):
-        return False
+        return None
     source = "".join(source_lines(unit))
     if unit.body[: -len(source)].strip() not in source:
-        return False
-    statements = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
-    match statements:
-        case [
-            ast.Assert(
+        return None
+    for statement in fn.body:
+        match statement:
+            case ast.Assert(
                 test=ast.Compare(
                     left=ast.Call(
                         func=ast.Attribute(value=ast.Name(id=owner), attr=method),
@@ -101,15 +100,14 @@ def _asserts(
                     ops=[ast.Eq()],
                     comparators=[expected],
                 )
-            )
-        ]:
-            return (
+            ) if (
                 (owner, method) == (package, public.name)
                 and _supplied(public, call, bound=False) is not None
                 and _OPERATOR.findall(text) == [syntax]
                 and _literal(expected)
-            )
-    return False
+            ):
+                return fn
+    return None
 
 
 def _patch_target(call: ast.Call, index: int, key: str) -> str:
@@ -151,17 +149,23 @@ class _TestScope(NamedTuple):
         setters: set[ast.AST] = set()
         for node in self.nodes:
             match node:
-                case ast.Call(
-                    func=ast.Attribute(attr="setattr" | "delattr"),
-                    args=[ast.Constant(value=str(path)), *_],
-                ) if "." in path and len(node.args) <= 2:
-                    # With a dotted target the second argument is the replacement.
-                    if path.rpartition(".")[2] in targets:
+                case ast.Call(func=ast.Attribute(attr=("setattr" | "delattr") as op)):
+                    # With an object target, delattr adds a name and setattr adds
+                    # a value. Otherwise the dotted path names the attribute.
+                    limit, extra = (2, "value") if op == "setattr" else (1, "name")
+                    keywords = {kw.arg for kw in node.keywords}
+                    if None in keywords or any(isinstance(arg, ast.Starred) for arg in node.args):
+                        return True
+                    target = (
+                        _patch_target(node, 0, "target")
+                        if len(node.args) <= limit and extra not in keywords
+                        else _patch_target(node, 1, "name")
+                    )
+                    if not target or target in targets:
                         return True
                     setters.update((node, node.func))
                 case ast.Call(
-                    func=ast.Name(id="setattr" | "delattr")
-                    | ast.Attribute(attr="setattr" | "delattr"),
+                    func=ast.Name(id="setattr" | "delattr"),
                     args=[_, ast.Constant(value=str()), *_],
                 ):
                     setters.add(node.func)
@@ -238,7 +242,11 @@ def _sibling_metadata(
 def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestScope | None:
     """Parse each visible test chunk once for both the call and its supporting method."""
     previous = max(
-        (u.end_line for u in parts if u.symbol and u.end_line < test.start_line),
+        (
+            u.end_line
+            for u in parts
+            if u.path == test.path and u.symbol and u.end_line < test.start_line
+        ),
         default=0,
     )
     bindings: set[str] = set()
@@ -247,12 +255,18 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
     detached: dict[int, ast.expr] = {}
     nodes: list[ast.AST] = []
     for unit in parts:
+        local = unit.path == test.path
         if unit.kind == "function":
             if not (fn := python_function("".join(source_lines(unit)))):
                 return None
-            bindings.add(unnumbered(unit.symbol).partition("::")[2])
-            if unit is not test and fn.name.startswith("test_") and unit.symbol.count("::") == 1:
-                siblings[unit.start_line] = fn
+            if local:
+                bindings.add(unnumbered(unit.symbol).partition("::")[2])
+                if (
+                    unit is not test
+                    and fn.name.startswith("test_")
+                    and unit.symbol.count("::") == 1
+                ):
+                    siblings[unit.start_line] = fn
             nodes.extend(ast.walk(fn))
             continue
         if unit.kind == "class_skeleton":
@@ -270,11 +284,12 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
         if not module and source.startswith("@"):
             # Apply the same undecorated-test requirement as plain_function
             # when the decorator is indexed separately from its declaration.
-            if previous < unit.end_line < test.start_line:
+            if local and previous < unit.end_line < test.start_line:
                 return None
             module = _module(source[1:], unit.path)
             if (
-                module
+                local
+                and module
                 and len(module[0].body) == 1
                 and isinstance(expr := module[0].body[0], ast.Expr)
             ):
@@ -282,6 +297,9 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
         if not module:
             return None
         tree, _, scope = module
+        nodes.extend(ast.walk(tree))
+        if not local:
+            continue
         direct = {
             alias
             for stmt in tree.body
@@ -290,7 +308,6 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
             if alias.name == package and not alias.asname
         }
         bindings.update(binding_counts(n for n in scope if n not in direct))
-        nodes.extend(ast.walk(tree))
     # A local name does not shadow an attribute of the imported package.
     if bindings & {package, "dict", "pytestmark"}:
         return None
@@ -596,7 +613,7 @@ def select_input_example(
         return None
     syntax = operators[0]
     # Escapes and adjacent literals can hide the operator in source. Only
-    # the parsed string in _asserts can distinguish competing examples.
+    # the parsed string can distinguish competing examples.
     candidates = [
         i
         for i, u in enumerate(rows)
@@ -610,22 +627,35 @@ def select_input_example(
     # Keep the same source budget when many short tests call this function.
     if sum(len(rows[i].body) for i in candidates) > _FIRST_PAGE * MAX_BODY_CHARS:
         return None
-    matches = [i for i in candidates if _asserts(rows[i], package, public, syntax)]
-    if len(matches) != 1 or not _FIRST_PAGE <= matches[0] < len(ranked):
+    # A longer test can contradict an example even though it cannot be
+    # promoted as a standalone assertion.
+    matches = [
+        (i, fn) for i in candidates if (fn := _asserting_test(rows[i], package, public, syntax))
+    ]
+    if len(matches) != 1:
         return None
-    test = ranked[matches[0]]
+    index, fn = matches[0]
+    if (
+        not _FIRST_PAGE <= index < len(ranked)
+        or any(isinstance(node, ast.arg) for node in ast.walk(fn.args))
+        or len(fn.body) != (2 if ast.get_docstring(fn) is not None else 1)
+    ):
+        return None
+    test = ranked[index]
     local = module_files(test.path.rpartition("/")[0] + "/" + package)
     if any(
         u.path in local or (u is not test and unnumbered(u.symbol) == test.symbol) for u in rows
     ):
         return None
     parts = [u for u in rows if u.path == test.path]
+    fixtures = {str(parent / "conftest.py") for parent in PurePosixPath(test.path).parents}
+    context = parts + [u for u in rows if u.path in fixtures]
     if (
-        sum(len(u.body) for u in parts) > _FIRST_PAGE * MAX_BODY_CHARS
-        or not (scope := _test_scope(parts, package, test))
+        sum(len(u.body) for u in context) > _FIRST_PAGE * MAX_BODY_CHARS
+        or not (scope := _test_scope(context, package, test))
         or scope.changes({package, name, "dict", "pytestmark", "__code__"})
     ):
         return None
-    selected = (0, matches[0], *_companion(ranked, rows, test, package, public, parts, scope))
+    selected = (0, index, *_companion(ranked, rows, test, package, public, parts, scope))
     ids = tuple(ranked[i].unit_id for i in selected)
     return (subject, selected) if group_subject(subject, ranked[:_FIRST_PAGE], ids) else None

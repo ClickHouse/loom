@@ -929,6 +929,17 @@ def setup_module():
         ("monkeypatch.setattr('tools.read', replacement)", "read"),
         ("monkeypatch.setattr('tools.decode', 'new')", "decode"),
         ("monkeypatch.setattr('tools.other', replacement)", "other"),
+        ("monkeypatch.delattr('tools.read', raising=False)", "read"),
+        ("monkeypatch.delattr('tools.module', 'read')", "read"),
+        ("monkeypatch.delattr('tools.read', 'other')", "other"),
+        ("monkeypatch.delattr('tools.module', 'decode')", "decode"),
+        ("monkeypatch.delattr('tools.module', name='decode')", "decode"),
+        ("monkeypatch.delattr('tools.module', name='read')", "read"),
+        ("monkeypatch.delattr('tools.read', name='other')", "other"),
+        ("monkeypatch.delattr(target='tools.read', raising=False)", "read"),
+        ("monkeypatch.setattr('tools.read', name='new')", "read"),
+        ("monkeypatch.setattr('tools.module', 'read', value='new')", "read"),
+        ("monkeypatch.delattr(tools, 'decode')", "decode"),
     ],
 )
 async def test_an_autouse_fixture_can_replace_the_forwarded_call(
@@ -1024,3 +1035,66 @@ async def test_many_short_assertions_must_still_have_one_match(case: str) -> Non
         rows.append(_unit(f"test_case_{i}", example, 30 + 3 * i, "tests/test_values.py"))
     result = await _two_results(rows, st)
     assert (result[1].unit_id == "test_choice_order") == (case == "unique")
+
+
+@pytest.mark.parametrize(
+    ("path", "target", "example", "method"),
+    [
+        ("tests/conftest.py", "decode", False, False),
+        ("conftest.py", "decode", False, False),
+        ("tests/conftest.py", "read", True, False),
+        ("tests/conftest.py", "unrelated", True, True),
+        ("tests/other/conftest.py", "decode", True, True),
+        ("examples/conftest.py", "decode", True, True),
+    ],
+)
+async def test_only_fixtures_in_the_test_directory_or_its_parents_can_change_the_call(
+    path: str, target: str, example: bool, method: bool
+) -> None:
+    rows, st = _rows()
+    rows.append(_unit("replacement", "", 1, path))
+    source = f"""import pytest
+from unittest.mock import patch as mock_patch
+
+def replacement(*args):
+    return {{'a': 'red'}}
+
+@pytest.fixture(autouse=True)
+def substitute():
+    with mock_patch('tools.{target}', replacement):
+        yield
+"""
+    _extracted_module(rows, rows[-1], source)
+    assert any(u.path == path and "@pytest.fixture" in u.body for u in rows)
+    result = await _two_results(rows, st)
+    assert (result[1].unit_id == "test_choice_order") == example
+    assert bool(st.body_group) == example
+    assert bool(st.supporting_ids) == method
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("same_syntax", [True, False])
+@pytest.mark.parametrize("params", ["", "fixture"])
+async def test_another_direct_assertion_can_compete_inside_a_longer_test(
+    first: bool, same_syntax: bool, params: str
+) -> None:
+    rows, st = _rows()
+    syntax = "=>[" if same_syntax else "|=["
+    statements = [
+        f"assert tools.decode('a: option {syntax}red, blue]') == dict(a='blue')",
+        "assert True",
+    ]
+    if not first:
+        statements.reverse()
+    source = f"""import tools
+
+def test_another({params}):
+    {statements[0]}
+    {statements[1]}
+
+{_EXAMPLE}"""
+    _extracted_module(rows, rows[-1], source)
+    assert any(u.symbol.endswith("::test_another") and u.body.count("assert") == 2 for u in rows)
+    result = await _two_results(rows, st)
+    assert (result[1].unit_id == "test_choice_order") != same_syntax
+    assert bool(st.body_group) != same_syntax
