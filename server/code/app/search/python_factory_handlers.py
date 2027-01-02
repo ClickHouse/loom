@@ -535,14 +535,32 @@ def _competing_exit(
             and expr.func.attr == entry
             and isinstance(expr.func.value, ast.Name)
             and expr.func.value.id == params[0].arg
+            and not any(isinstance(n, ast.Call) and n is not expr for n in ast.walk(expr))
+        )
+
+    def dispatch(expr: ast.expr | None) -> bool:
+        # The table and key have already been checked by _dispatch_receiver.
+        return (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Subscript)
+            and bool(expr.args)
+            and isinstance(expr.args[0], ast.Name)
+            and expr.args[0].id == params[0].arg
         )
 
     final = fn.body[-1]
     for node in nodes:
         match node:
-            case ast.If(body=[ast.Return(value=value)], orelse=[]) if reentry(value):
+            case ast.If(body=[ast.Return(value=value)], orelse=[]) if (
+                reentry(value) and isinstance(final, ast.Return) and dispatch(final.value)
+            ):
                 continue
-            case ast.IfExp(body=value) if reentry(value):
+            case ast.IfExp(body=value, orelse=other) if (
+                reentry(value)
+                and isinstance(final, ast.Return)
+                and final.value is node
+                and dispatch(other)
+            ):
                 continue
             case ast.Return(value=value) if node is not final and not reentry(value):
                 return True

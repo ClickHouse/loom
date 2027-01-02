@@ -40,10 +40,18 @@ class _Factory:
     forwarded: set[str]
     job: str
     constructor: ast.FunctionDef | ast.AsyncFunctionDef | None
+    owner: ast.ClassDef | None
 
     @property
     def field(self) -> str:
         return self.class_field or self.parameter
+
+    @property
+    def methods(self) -> list[ast.FunctionDef]:
+        # A subclass hook can define a namesake for future subclasses.
+        if not self.owner:
+            return []
+        return [m for m in self.owner.body if isinstance(m, ast.FunctionDef)]
 
 
 def _passed(fn: ast.FunctionDef, call: ast.Call, *, bound: bool = False) -> set[str]:
@@ -508,7 +516,7 @@ def _factory_nodes(
                 return None
             if method is constructor:
                 forwarded = supplied
-        return _Factory(nodes, table, field, forwarded, job, constructor)
+        return _Factory(nodes, table, field, forwarded, job, constructor, owner)
     return None
 
 
@@ -629,7 +637,7 @@ def _mutated(nodes: list[ast.AST], target: str) -> bool:
                     and (any(map(table, node.args)) or any(table(k.value) for k in node.keywords))
                 ):
                     return True
-            case ast.Compare():
+            case ast.Compare() | ast.UnaryOp(op=ast.Not()):
                 continue
             case ast.expr() | ast.Return():
                 # A merge, conditional selection or escape can change the eventual dispatch.

@@ -2066,6 +2066,12 @@ async def test_an_initializer_parameter_can_shadow_the_class_table(owner: str) -
         ("", False),
         (" return self._handlers['round'](self, data)", False),
         (" return self.apply_rules(data) if data else self.handlers['round'](self, data)", True),
+        (" return self.apply_rules(self.handlers['round'](self, data)) if data else 7", False),
+        (
+            "\n        if data: return self.apply_rules(self.handlers['round'](self, data))\n"
+            "        return 7",
+            False,
+        ),
     ],
 )
 async def test_a_delegate_can_call_another_visible_method_or_the_entry(
@@ -2518,6 +2524,77 @@ async def test_a_factory_handler_can_dispatch_a_nested_mapping(source: str, mapp
         assert order[:5] == rows[:5]
 
 
+@pytest.mark.parametrize(
+    ("guard", "dispatch"),
+    [
+        ("not parts", True),
+        ("not other", False),
+        ("not settings.enabled()", False),
+        ("not self.enabled()", False),
+        ("not self.enabled(parts)", False),
+    ],
+)
+async def test_a_mapping_guard_can_only_skip_an_empty_input(guard: str, dispatch: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    rows[3] = _factory_loop(
+        "        def process(self, parts):\n"
+        f"            if {guard}: return\n"
+        "            table = self.RULES\n"
+        "            for key, child in parts.items():\n"
+        "                transform = table[key]\n"
+        "                yield transform(self, child)"
+    )
+    rows[9].body = "def bundle(job, bundle): return job.process(bundle)\n"
+    order = await _order(state, rows, _CALLBACK)
+    if dispatch:
+        assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("guard", "dispatch"),
+    [
+        ("job.is_kind(items, 'list')", True),
+        ("job.is_kind(parts, 'list')", False),
+        ("other.is_kind(items, 'list')", False),
+        ("job.enabled()", False),
+    ],
+)
+async def test_only_a_filter_on_the_iterated_argument_can_skip_items(
+    guard: str, dispatch: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    rows[3] = _factory_loop(
+        "        def is_kind(self, items, name): return type(items).__name__ == name\n"
+        "        def copy(self, data): return self.__class__(data, self.meter)\n"
+        "        def execute(self): return list(self.apply_rules([]))"
+    )
+    rows[3].body = rows[3].body.replace("transform(self, value)", "transform(self, value, data)")
+    rows[5].body = "def round_off(job, value, items): return job.meter.add_fee(value)\n"
+    rows[5].start_line = rows[5].end_line = 12
+    rows[9] = _unit(
+        "ops",
+        "bundle",
+        "def bundle(job, parts, items):\n"
+        f"    if not {guard}: return\n"
+        "    nested = job.copy(data=parts)\n"
+        "    for item in items:\n"
+        "        yield nested.execute()",
+        6,
+    )
+    rows[9].via = "both"
+    order = await _order(state, rows, _CALLBACK.replace("apply_rules([])", "apply_rules([1])"))
+    if dispatch:
+        assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("location", ["handler", "worker", "branch", "nested", "unconditional"])
 async def test_reentry_needs_a_call_before_any_competing_result(
@@ -2559,6 +2636,42 @@ async def test_reentry_needs_a_call_before_any_competing_result(
     query = _CALLBACK.replace("'round': 2", "'round': 0")
     order = await _order(state, rows, query)
     if location == "unconditional":
+        assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("source", "valid"),
+    [
+        ("table = other.RULES", False),
+        ("other = Fixed(); table = other.RULES", False),
+        ("other = self.copy(data=parts); table = other.RULES", True),
+        ("other = self.copy(data=parts); other = Fixed(); table = other.RULES", False),
+        ("other = self.copy(data=parts); table = replaced.RULES", False),
+    ],
+)
+async def test_each_assignment_must_read_the_registered_class_table(
+    source: str, valid: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    rows[3] = _factory_loop(
+        "        def __init_subclass__(cls):\n"
+        "            def copy(self, data): return cls(data)\n"
+        "            cls.copy = copy\n"
+        "        def copy(self, data): return self.__class__(data, self.meter)\n"
+        "        def process(self, parts):\n"
+        "            table = self.RULES\n"
+        f"            if 'round' in parts: {source}\n"
+        "            for key, child in parts.items():\n"
+        "                transform = table[key]\n"
+        "                yield transform(self, child)"
+    )
+    rows[9].body = "def bundle(job, bundle): return job.process(bundle)\n"
+    order = await _order(state, rows, _CALLBACK)
+    if valid:
         assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     else:
         assert order[:5] == rows[:5]
@@ -3769,6 +3882,111 @@ async def test_the_job_must_keep_the_leading_closure_argument(
     order = await _order(state, rows, query)
     if matches:
         assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("copied", "location"),
+    [
+        (False, "handler"),
+        (False, "item"),
+        (True, "handler"),
+        (False, "process"),
+        (True, "copy"),
+        (True, "execute"),
+        (True, "copied job"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("change", "matches"),
+    [
+        ("MAPPING['base'] = MAPPING.pop('round')", False),
+        ("alias = MAPPING; alias.clear()", False),
+        ("other = {}; other['base'] = MAPPING.get('round')", True),
+    ],
+)
+async def test_nested_dispatch_must_keep_the_original_mapping(
+    copied: bool, location: str, change: str, matches: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 35
+    rows[6].body = rows[6].body.replace("ops.round_off", "ops.round_off, 'base': ops.fixed_round")
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+
+    def setup(site: str, mapping: str) -> str:
+        return change.replace("MAPPING", mapping) if site == location else "pass"
+
+    if copied:
+        worker = (
+            "        def copy(self, data):\n"
+            f"            {setup('copy', 'data')}\n"
+            "            return self.__class__(data, self.meter)\n"
+            "        def execute(self):\n"
+            f"            {setup('execute', 'self.data')}\n"
+            "            return list(self.apply_rules([]))"
+        )
+        action = (
+            "nested = job.copy(data=parts)\n"
+            f"    {setup('copied job', 'nested.data')}\n"
+            "    return nested.execute()"
+        )
+    else:
+        worker = (
+            "        def process(self, parts):\n"
+            f"            {setup('process', 'parts')}\n"
+            "            table = self.RULES\n"
+            "            for key, child in parts.items():\n"
+            "                transform = table[key]\n"
+            "                yield transform(self, child)"
+        )
+        action = "return job.process(parts)"
+    rows[3] = _factory_loop(worker)
+    query = _CALLBACK
+    body = f"    {setup('handler', 'parts')}\n    {action}"
+    if location == "item":
+        query = query.replace("{'round': 2}", "[{'round': 2}]")
+        body = (
+            "    for index, item in enumerate(parts):\n"
+            f"        {setup('item', 'item')}\n"
+            "        yield from job.process(item)"
+        )
+    rows[9] = _unit("ops", "bundle", f"def bundle(job, parts):\n{body}", 12)
+    rows[9].via = "both"
+    order = await _order(state, rows, query)
+    if matches:
+        assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize("change", ["pass", "selected['base'] = selected.pop('round')"])
+async def test_a_generated_copy_can_change_the_mapping_returned_by_setdefault(change: str) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 35
+    rows[6].body = rows[6].body.replace("ops.round_off", "ops.round_off, 'base': ops.fixed_round")
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[3] = _factory_loop(
+        "        def copy(self, **changes):\n"
+        "            selected = changes.setdefault('data', self.data)\n"
+        f"            {change}\n"
+        "            for attr, name in fields:\n"
+        "                if name not in changes: changes[name] = getattr(self, attr)\n"
+        "            return self.__class__(**changes)\n"
+        "        def execute(self): return list(self.apply_rules([]))"
+    )
+    source = rows[3].body.replace("    class Runner", "    @define\n    class Runner")
+    rows[3].body = source.replace(
+        "def __init__(self, data, meter): self.data = data; self.meter = meter",
+        "data: dict\n        meter: Meter",
+    )
+    rows[3].end_line += 2
+    rows[9].body = "def bundle(job, parts): return job.copy(data=parts).execute()\n"
+    order = await _order(state, rows, _CALLBACK)
+    if change == "pass":
+        assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
     else:
         assert order[:5] == rows[:5]
         assert not state.body_group
