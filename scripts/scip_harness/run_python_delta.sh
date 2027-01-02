@@ -2,12 +2,13 @@
 # Python compiler-tier pass: scip-python over the checkout, converted +
 # uploaded through the same code.scip_ingest path as the C++ tier.
 #
-# A delta with a base indexes the window's changed .py files and the files
-# they import, directly or through other files: a scip-pyrightconfig.json
+# A delta with a base indexes the window's changed .py and .pyi files and the
+# files they import, directly or through other files: a scip-pyrightconfig.json
 # (pyright_window.py) includes only the changed files, and the converter's
 # --changed-files filter bounds the upload to them. A first run (no base)
-# indexes the whole tree. Watermark: scip_commit_py
-# (producer-scoped on apply; never touches the C++ scip_commit).
+# indexes the whole tree, and so does a window that changes the config
+# scip-python reads, whose delta carries the whole index. Watermark:
+# scip_commit_py (producer-scoped on apply; never touches the C++ scip_commit).
 #
 # Usage: run_python_delta.sh <checkout> <loom_url>
 # Env: LOOM_API_KEY (writer), SCIP_PYTHON (bin), PYTHON (venv python),
@@ -143,14 +144,46 @@ fi
 
 cd "$CHECKOUT"
 
+CONFIG_CHANGED=0
 if [[ -n "$BASE" ]]; then
   require_base "$BASE"
-  window_files "$WORK" "$BASE" "$HEAD_SHA" '*.py'
-  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
+  # every suffix compiler_tiers.SUFFIXES gives this tier, in upper or lower case as
+  # owns_path reads one: its watermark vouches for them
+  window_files "$WORK" "$BASE" "$HEAD_SHA" '*.[pP][yY]' '*.[pP][yY][iI]'
+  # The project's config says which files the index holds: a window that changes it can
+  # drop or add any file, changed or not. scip-python reads the first of these at the root
+  # that exists, and the harness writes the second when the tree lacks it (below), so it
+  # never reads a pyproject.toml.
+  mkdir -p "$WORK/config-window"
+  window_files "$WORK/config-window" "$BASE" "$HEAD_SHA" scip-pyrightconfig.json pyrightconfig.json
+  if [[ -s "$WORK/config-window/changed.txt" || -s "$WORK/config-window/deleted.txt" ]]; then
+    CONFIG_CHANGED=1
+  fi
+  # A root config that is a link reads its target, which a window can change anywhere:
+  # while either name is one, at the base or the head, every window counts as a change.
+  for rev in "$BASE" "$HEAD_SHA"; do
+    links=$(git ls-tree --end-of-options "$rev" -- scip-pyrightconfig.json pyrightconfig.json)
+    if [[ "$links" == 120000\ * || "$links" == *$'\n'120000\ * ]]; then
+      CONFIG_CHANGED=1
+    fi
+  done
+  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_CHANGED" == 0 ]]; then
     echo ">> no python changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
   fi
-  CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  # A changed file the index holds no document for (one the project's config excludes,
+  # say) is compiled by no build now, and the delta retires its rows: the fast tier's row
+  # at the head would read them as current. After a config change, any tracked file is:
+  # the pass indexes the whole tree, with no window config, and the delta carries the
+  # whole index and retires each tracked file it holds no document for.
+  CHANGED_ARGS=(--deleted-files "$WORK/deleted.txt")
+  if [[ "$CONFIG_CHANGED" == 1 ]]; then
+    echo ">> the python project config changed in $BASE..$HEAD_SHA, or is a link — converting the whole index"
+    git_paths ls-files -z -- '*.[pP][yY]' '*.[pP][yY][iI]' >"$WORK/rebuilt.txt"
+    CHANGED_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+  else
+    CHANGED_ARGS+=(--changed-files "$WORK/changed.txt" --rebuilt-files "$WORK/changed.txt")
+  fi
 else
   echo ">> no scip_commit_py watermark — full python backfill"
   CHANGED_ARGS=()
@@ -179,12 +212,12 @@ fi
 on_exit '"$PYTHON" "$HARNESS_DIR/pyright_window.py" clear '"$(printf %q "$CHECKOUT")"
 "$PYTHON" "$HARNESS_DIR/pyright_window.py" clear "$CHECKOUT"
 
-if [[ -n "$BASE" && ! -s "$WORK/changed.txt" ]]; then
+if [[ -n "$BASE" && ! -s "$WORK/changed.txt" && "$CONFIG_CHANGED" == 0 ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"
 else
-  if [[ -n "$BASE" ]]; then
+  if [[ -n "$BASE" && "$CONFIG_CHANGED" == 0 ]]; then
     "$PYTHON" "$HARNESS_DIR/pyright_window.py" write "$CHECKOUT" "$WORK/changed.txt"
   fi
   # scip-python's output also goes to a log: out of memory, node prints its message above a

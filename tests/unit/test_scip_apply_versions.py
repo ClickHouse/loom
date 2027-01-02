@@ -2,17 +2,18 @@
 each moving the watermark its producer names, and a version this build does not
 know fails the batch. A delta's indexed_at is the watermark's time: a JVM batch
 without one, or one outside the store's DateTime range, fails the batch before any
-row, and one past the apply time is the apply time."""
+row, and one past the stamp the move would write without it is that stamp."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from server.code.app.index import scip_delta as sd
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
 from server.code.workers import scip_apply as w
 from tests.unit.scip_apply_fakes import FakeApplyRepo, pending_batch
 
@@ -35,6 +36,8 @@ def _applying(monkeypatch, applied: list) -> None:
 # When the fast tier reached the indexed commit: the time a JVM batch must name.
 _REACHED = 1_760_000_000
 _REACHED_AT = datetime.fromtimestamp(_REACHED, tz=UTC).replace(tzinfo=None)
+# The second the move takes its file-rows fence in, a minute after that.
+_FENCED = _REACHED_AT + timedelta(minutes=1)
 
 
 @pytest.mark.asyncio
@@ -44,7 +47,7 @@ _REACHED_AT = datetime.fromtimestamp(_REACHED, tz=UTC).replace(tzinfo=None)
         ("scip-jvm", 3, _REACHED, "scip_commit_jvm", "jvm", _REACHED_AT),
         ("scip-java", 3, _REACHED, "scip_commit_jvm", "jvm", _REACHED_AT),
         ("scip-java", 1, _REACHED, "scip_commit_jvm", "jvm", _REACHED_AT),
-        # no indexed_at: the apply time stands
+        # no indexed_at: the move's own stamp stands, CLOCK_MARGIN before its fence
         ("scip-clang", 1, 0, "scip_commit", "clang", None),
         ("scip-clang", 2, 0, "scip_commit", "clang", None),  # it lists skipped files
         ("scip-python", 1, 0, "scip_commit_py", "python", None),
@@ -59,6 +62,7 @@ async def test_each_delta_version_applies_and_advances_only_its_producer_s_water
     and keys the watermark and the tier by producer."""
     batch = pending_batch("code-x", "b1")
     batch["producer"] = producer
+    monkeypatch.setattr(w, "naive_utc_now_seconds", lambda: _FENCED)
     commit = sha_text(batch["commit_sha"])
     repo = FakeApplyRepo([batch], {"b1": _delta(version, commit, indexed_at=indexed_at)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
@@ -69,7 +73,7 @@ async def test_each_delta_version_applies_and_advances_only_its_producer_s_water
     assert (result.batches_applied, result.errors) == (1, [])
     assert applied == [("code-x", version, commit, tier)]
     assert repo.states == [("code-x", key, commit)]
-    assert repo.states_at == [(key, at)]
+    assert repo.states_at == [(key, at or _FENCED - CLOCK_MARGIN)]
 
 
 @pytest.mark.asyncio
@@ -178,11 +182,13 @@ async def test_an_indexed_at_the_watermark_column_cannot_hold_fails_before_any_r
 
 
 @pytest.mark.asyncio
-async def test_an_indexed_at_past_the_apply_time_writes_the_apply_time(monkeypatch) -> None:
+async def test_an_indexed_at_past_the_apply_time_writes_the_move_s_own_stamp(monkeypatch) -> None:
     """A watermark dated ahead would read every fast-tier write until then as
-    current: a later indexed_at than the apply is the apply time."""
+    current: a later indexed_at than the apply is the stamp the move writes without
+    one, CLOCK_MARGIN before the second it took its file-rows fence in."""
     now = datetime(2026, 6, 1, 12, 0, 0)
     monkeypatch.setattr(w, "naive_utc_now", lambda: now)
+    monkeypatch.setattr(w, "naive_utc_now_seconds", lambda: now)
     batch = pending_batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
     ahead = int(now.replace(tzinfo=UTC).timestamp()) + 3600
@@ -192,4 +198,72 @@ async def test_an_indexed_at_past_the_apply_time_writes_the_apply_time(monkeypat
     result = w.CodeScipApplyResult()
     await w._run(result)
     assert result.batches_applied == 1
-    assert repo.states_at == [("scip_commit_jvm", now)]
+    assert repo.states_at == [("scip_commit_jvm", now - CLOCK_MARGIN)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("producer", "version", "indexed_at", "ties"),
+    [
+        ("scip-clang", 1, 0, [("clang", _FENCED - CLOCK_MARGIN)]),
+        ("scip-clang", 1, _REACHED, [("clang", _REACHED_AT)]),
+        ("scip-jvm", 3, _REACHED, []),
+    ],
+)
+async def test_a_jvm_batch_moves_its_watermark_without_tying_rows(
+    monkeypatch, producer: str, version: int, indexed_at: int, ties: list
+) -> None:
+    """Before a C++ batch moves its watermark it marks the rows the move reads current
+    that hold bytes its commit lacks, up to the stamp it writes (`mark_uncovered`). A
+    JVM batch marks none: its watermark's time is when the fast tier reached the commit,
+    and a row written for a later commit reads stale against it."""
+    batch = pending_batch("code-x", "b1")
+    batch["producer"] = producer
+    monkeypatch.setattr(w, "naive_utc_now_seconds", lambda: _FENCED)
+    repo = FakeApplyRepo([batch], {"b1": _delta(version, "c" * 40, indexed_at=indexed_at)})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    _applying(monkeypatch, [])
+    marked: list = []
+
+    async def mark_uncovered(repo_, org, ns, tier, commit, *, until, **_):
+        marked.append((tier, until))
+
+    monkeypatch.setattr(sd, "mark_uncovered", mark_uncovered)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert (result.batches_applied, result.errors) == (1, [])
+    assert marked == ties
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("producer", "version", "indexed_at", "applied"),
+    [("scip-clang", 1, 0, False), ("scip-jvm", 3, _REACHED, True)],
+)
+async def test_a_held_file_rows_fence_holds_only_a_batch_whose_move_reads_rows(
+    monkeypatch, producer: str, version: int, indexed_at: int, applied: bool
+) -> None:
+    """A C++ batch's move reads the rows its stamp reads current once every insert
+    stamped before it has landed (`file_rows_fence`), so a held fence leaves it pending.
+    A JVM batch's move reads no row, as its stamp reads them all (`INDEXED_AT_TIERS`): a
+    held fence does not hold it."""
+    import contextlib
+
+    from server.code.store.index import base as store_base
+    from server.core.lease_writes import FenceUnavailableError
+
+    @contextlib.asynccontextmanager
+    async def held(*_, **__):
+        raise FenceUnavailableError("an unanswered insert holds the fence", kind="busy")
+        yield
+
+    monkeypatch.setattr(store_base, "file_rows_fence", held)
+    batch = pending_batch("code-x", "b1")
+    batch["producer"] = producer
+    repo = FakeApplyRepo([batch], {"b1": _delta(version, "c" * 40, indexed_at=indexed_at)})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    _applying(monkeypatch, [])
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert (result.batches_applied, result.batches_held) == ((1, 0) if applied else (0, 1))
+    assert bool(repo.states) == applied

@@ -34,6 +34,7 @@ operator's first request.
 LEVEL_WITH_THE_VIEW_SETTING_OFF`, the newest level whose default for a view's deduplication
 is 0. `replica_down_since` skips a case on a ClickHouse that does not list `REPLICA_DOWN`, a
 cluster with a replica that never answers, and gives the time to count its statements from.
+`own_scip_batches` keeps a `code_scip_apply` pass to the uploads one org staged.
 """
 
 from __future__ import annotations
@@ -911,6 +912,25 @@ async def as_caller[T](caller: AuthInfo, call: Callable[[], Awaitable[T]]) -> T:
         return await call()
     finally:
         current_auth_var.reset(token)
+
+
+@contextmanager
+def own_scip_batches(monkeypatch: pytest.MonkeyPatch, org: str) -> Iterator[None]:
+    """A `code_scip_apply` pass run inside takes only the pending batches `org` staged: a
+    pass applies every namespace's, and a test in another worker stages its own in the same
+    ClickHouse, which the pass would apply before that test does."""
+    from server.code.store.index import CodeRepo
+
+    pending = CodeRepo.pending_scip_batches
+
+    async def own(self: CodeRepo, **kw: Any) -> list[Any]:
+        # every namespace's: the pass's cap would count other orgs' batches against `org`
+        everyone = await pending(self, **{**kw, "namespaces": 1_000_000})
+        return [b for b in everyone if b["org"] == org]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "pending_scip_batches", own)
+        yield
 
 
 def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:

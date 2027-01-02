@@ -94,6 +94,10 @@ class _Repo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return {"git_head": "b" * 40, "scip_commit": "a" * 40}.get(key, "")
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        value = await self.get_state(org, ns, key)
+        return {"value": value} if value else None
+
 
 async def _cpp_delta_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
@@ -151,12 +155,29 @@ class _StateRepo:
 
     def __init__(self) -> None:
         self.state: dict[str, str] = {}
+        self.detail: dict[str, str] = {}
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, *, detail: str = "") -> None:
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        if key not in self.state:
+            return None
+        return {"value": self.state[key], "detail": self.detail.get(key, "")}
+
+    async def set_state(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        value: str,
+        *,
+        detail: str = "",
+        updated_at: Any = None,
+        past: int | None = None,
+    ) -> None:
         self.state[key] = value
+        self.detail[key] = detail
 
 
 def _printing_tool(directory: Path, name: str) -> Path:
@@ -517,7 +538,7 @@ def test_a_three_byte_value_is_masked_in_base64_at_every_offset(before: int, aft
 
 # The Go harness's line for a module that would not build, and the values that spell
 # part of its `skip <module>: ... failed` shape.
-_MODULE_LINE = "./svc: go mod download failed: 401 Unauthorized"
+_MODULE_LINE = "svc: go mod download failed: 401 Unauthorized"
 
 
 class _DictRepo(_StateRepo):
@@ -526,6 +547,22 @@ class _DictRepo(_StateRepo):
     def __init__(self, **state: str) -> None:
         super().__init__()
         self.state.update(state)
+
+    async def scip_stale_marks(
+        self, org: str, ns: str, tier: str | None = None, *, value: str = ""
+    ) -> set[str]:
+        prefix = f"scip_stale:{tier}:" if tier else "scip_stale:"
+        return {
+            k.removeprefix(prefix)
+            for k, v in self.state.items()
+            if k.startswith(prefix) and v and (not value or v == value)
+        }
+
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        self.state.update(values)
+
+    async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
+        return set()  # no compiler rows: a module that did not build marks nothing
 
 
 def _go_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, script: str) -> Any:

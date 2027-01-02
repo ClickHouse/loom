@@ -203,6 +203,12 @@ class _Repo:
     async def live_edges_for_paths(self, org, ns, paths, tier):
         return {}
 
+    async def scip_newest_symbol(self, org: str, ns: str) -> int:
+        return 0
+
+    async def scip_last_rows(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        return {}
+
     async def chunk_spans_for_paths(self, org, ns, paths):
         return {}
 
@@ -217,7 +223,7 @@ class _Repo:
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+    async def scip_stale_marks(self, org: str, ns: str, tier: str, **_: Any) -> set[str]:
         return set()
 
 

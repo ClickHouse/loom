@@ -797,8 +797,12 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   fi
   module_sources "$dir" | LC_ALL=C sort -z >"$WORK/module_sources.txt"
   local n_java n_scala
-  n_java=$(grep -zc '\.java$' "$WORK/module_sources.txt" || true)
-  n_scala=$(grep -zc '\.scala$' "$WORK/module_sources.txt" || true)
+  if ! n_java=$(path_count "$WORK/module_sources.txt" '\.java$') \
+    || ! n_scala=$(path_count "$WORK/module_sources.txt" '\.scala$'); then
+    echo "fail $shown: counting its sources failed" >&2
+    FAIL=1
+    return 0
+  fi
   if ((n_java == 0 && n_scala == 0)); then
     echo "skip $shown (no JVM sources)"
     return 0

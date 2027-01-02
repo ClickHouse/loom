@@ -20,13 +20,25 @@ class _Repo:
         self.marked: list[dict[str, Any]] = []
 
     async def pending_scip_batches(self, **_: Any) -> list[dict[str, Any]]:
-        return [{"org": "o", "namespace": "code-r", "batch_id": "b1", "commit_sha": "c" * 40}]
+        batch = {"org": "o", "namespace": "code-r", "batch_id": "b1", "commit_sha": "c" * 40}
+        return [{**batch, "total_parts": 1}]
 
-    async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, Any]]:
+    async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+        return None
+
+    async def scip_parts(
+        self, org: str, ns: str, batch_id: str, total: int
+    ) -> list[dict[str, Any]]:
         raise RuntimeError(_DRIVER_TEXT)
+
+    async def scip_part_hashes(self, batches: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+        return await self.scip_parts(*batches[0], 1)
 
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: Any) -> None:
         self.marked.append(kw)
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""  # no batch began its apply (`applying_key`)
 
 
 async def test_a_failed_scip_batch_records_the_kind_only() -> None:
@@ -44,15 +56,19 @@ async def test_a_rejected_scip_batch_tells_the_uploader_why() -> None:
     from server.code.workers import scip_apply
 
     class _BadParts(_Repo):
-        async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, Any]]:
-            return [{"seq": 3, "payload": "{}", "payload_hash": "0" * 64}]
+        async def scip_parts(
+            self, org: str, ns: str, batch_id: str, total: int
+        ) -> list[dict[str, Any]]:
+            return [{"seq": 0, "payload": "{}", "payload_hash": "0" * 64}]
 
     class _NotADelta(_Repo):
-        async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, Any]]:
+        async def scip_parts(
+            self, org: str, ns: str, batch_id: str, total: int
+        ) -> list[dict[str, Any]]:
             return [{"seq": 0, "payload": '{"delta_version": "x"}', "payload_hash": ""}]
 
     for repo, want in (
-        (_BadParts(), "VALIDATION_FAILED: part 3 hash mismatch"),
+        (_BadParts(), "VALIDATION_FAILED: part 0 hash mismatch"),
         (_NotADelta(), "VALIDATION_FAILED: the batch is not a SCIP delta"),
     ):
         with patch("server.code.store.index.CodeRepo", return_value=repo):

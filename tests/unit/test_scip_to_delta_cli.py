@@ -5,12 +5,14 @@ The workers read the `--dry-run` file, so these tests pin its shape."""
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from google.protobuf.message import DecodeError
@@ -582,6 +584,21 @@ def test_a_full_typescript_conversion_marks_the_full_feature(tmp_path: Path) -> 
     assert "features" not in whole
 
 
+@pytest.mark.parametrize(("producer", "full"), [("scip-typescript", True), ("scip-go", False)])
+def test_a_full_pass_whose_index_holds_no_document_is_full_for_its_typescript_producer(
+    tmp_path: Path, producer: str, full: bool
+) -> None:
+    """A TypeScript rebuild of every member that skipped the last one writes an index
+    with no document, so no symbol names its scheme: the producer the delta goes under
+    does, and the delta stays full, so the worker retires the documents it no longer
+    emits. The Go harness passes --full too, and its empty index claims nothing."""
+    empty = tmp_path / "empty.scip"
+    empty.write_bytes(b"")
+    delta, _ = _convert(tmp_path, empty, "--full", "--producer", producer)
+    assert delta["files"] == [] and delta["deleted_files"] == []
+    assert delta.get("features") == (["full"] if full else None)
+
+
 def _nested_go_fixture(tmp_path: Path, *, project_root: str) -> tuple[Path, Path, Path]:
     """Checkout with a generated and a regular Go file inside services/api, plus a
     non-generated decoy at the repository root sharing the generated file's name."""
@@ -815,3 +832,66 @@ def test_nested_module_direct_source_root_with_repeated_dir_reads_module_root(
     )
     assert proc.returncode == 0, proc.stderr
     assert list(_names(json.loads(out.read_text()))) == ["core/handler.go"]
+
+
+def _converter_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("scip_to_delta_upload", _CONVERTER)
+    assert spec is not None and spec.loader is not None
+    converter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(converter)
+    return converter
+
+
+@pytest.mark.parametrize(
+    ("answers", "waits", "status"),
+    [
+        ([(200, {})], [], 200),
+        # an insert that hangs, one whose connection is reset, and a pod that stops
+        ([(504, {}), (503, {"Retry-After": "46"}), (200, {})], [1, 46], 200),
+        ([(503, {"Retry-After": "1"}), (503, {"Retry-After": "54"}), (200, {})], [1, 54], 200),
+        ([None, (503, {"Retry-After": "54"}), (200, {})], [1, 54], 200),
+        ([(503, {"Retry-After": "900"}), (200, {})], [60], 200),
+        ([(503, {"Retry-After": "2"})] * 3, [2, 2], 503),
+        ([None] * 3, [1, 1], None),
+        ([(422, {"Retry-After": "2"})], [], 422),
+    ],
+)
+def test_a_part_the_server_did_not_store_is_sent_again_after_the_wait_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[tuple[int, dict[str, str]] | None],
+    waits: list[int],
+    status: int | None,
+) -> None:
+    """A part whose insert got no answer keeps its batch to itself for up to a minute: the
+    upload waits it out, each part under the one batch ID, and fails after three sends of
+    one. None: the answer never came."""
+    import httpx
+
+    converter = _converter_module()
+    slept: list[int] = []
+    monkeypatch.setattr(converter, "time", SimpleNamespace(sleep=slept.append))
+    monkeypatch.setattr(converter, "_MAX_PART_BYTES", 1)  # two parts, `answers` the first's
+    sent: list[dict] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/code.scip_status":
+            return httpx.Response(200, json={"status": "applied"})
+        sent.append(json.loads(request.content))
+        given = answers[len(sent) - 1] if len(sent) <= len(answers) else (200, {})
+        if given is None:
+            raise httpx.ReadTimeout("no answer", request=request)
+        return httpx.Response(given[0], headers=given[1], request=request)
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(answer), **kw)
+    )
+    failure = {200: None, None: httpx.ReadTimeout}.get(status, httpx.HTTPStatusError)
+    with pytest.raises(failure) if failure else contextlib.nullcontext() as failed:
+        converter.upload(io.StringIO("{}"), "a" * 40, "", "http://loom", "t", "scip-go")
+    if failure is httpx.HTTPStatusError:
+        assert failed is not None and failed.value.response.status_code == status
+    polls = [5] if status == 200 else []  # for the apply
+    second = [1] if status == 200 else []
+    assert (slept, [body["seq"] for body in sent]) == (waits + polls, [0] * len(answers) + second)
+    assert len({body["batch_id"] for body in sent}) == 1

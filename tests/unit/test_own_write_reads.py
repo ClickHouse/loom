@@ -357,3 +357,26 @@ def test_a_centroid_read_sees_a_generation_written_just_before(read: str) -> Non
     }
     asyncio.run(calls[read]())
     assert ch.seen == [True]
+
+
+# ---- the paths with compiler rows ------------------------------------------------
+
+
+@pytest.mark.parametrize("read", ["scip_rowed_paths", "live_scip_paths", "live_scip_rowed_paths"])
+def test_a_read_of_the_paths_with_compiler_rows_sees_a_row_written_just_before(read: str) -> None:
+    """A compiler-tier pass marks, retires or rebuilds by the paths these reads find, and
+    its move vouches for the rows of the rest: a read that missed a row another pass, a
+    batch or the pass's own earlier run wrote a moment ago would leave it unmarked under
+    the move. Every statement of each read, those of the reads it makes in turn included,
+    runs in the scope."""
+    from server.code.store.index import CodeRepo
+
+    ch = _RecCH(rows=[{"path": "a.go"}])
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    calls = {
+        "scip_rowed_paths": lambda: repo.scip_rowed_paths("o", "n", ["a.go", "b.go"]),
+        "live_scip_paths": lambda: repo.live_scip_paths("o", "n"),
+        "live_scip_rowed_paths": lambda: repo.live_scip_rowed_paths("o", "n"),
+    }
+    asyncio.run(calls[read]())
+    assert ch.seen and all(ch.seen), ch.seen

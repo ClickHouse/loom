@@ -49,13 +49,14 @@ from server.code.api.models_paths import (
 )
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index import erasing, tier_health
-from server.code.app.ingest import JOB_STATUS, lease_ended, shown_batch_error
+from server.code.app.ingest import lease_ended, shown_batch_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
+from server.code.domain.index.scip_jobs import BATCH_STATUS
 from server.code.domain.index.state import (
     SHIPMENT_KEY,
     recorded_settings,
@@ -530,7 +531,7 @@ def _part_check(
                 "start a new batch",
                 code="BATCH_CONFLICT",
             )
-        if (status := JOB_STATUS[found.state]) != "pending":
+        if (status := BATCH_STATUS[found.state]) != "pending":
             raise ValidationError(f"batch {batch_id} is already {status}", code="BATCH_CONFLICT")
         if found.taken or found.state != "ready":
             raise ValidationError(
@@ -700,7 +701,7 @@ async def _shown_job(org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
     found = await pg_paths_jobs.status(org, ns, batch_id, missing_shown=MISSING_PARTS_SHOWN)
     if found is None:
         return None
-    status = JOB_STATUS[found.state]
+    status = BATCH_STATUS[found.state]
     applied_at = ""
     if status == "applied" and found.finished_at is not None:
         applied_at = str(to_naive_utc(found.finished_at).replace(microsecond=0))

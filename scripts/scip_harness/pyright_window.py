@@ -17,7 +17,8 @@ each one it walks into; when every changed file lies in one, it names them in `e
 It writes nothing, and the pass indexes the whole tree, when the checkout has a
 scip-pyrightconfig.json of its own, or a pyrightconfig.json that names an `include` or that
 it cannot read as one plain JSON object. docs/operations/code-index-operations.md ("Python
-deltas") says which changed files keep their old rows and how to start a first run.
+deltas") says which changed files the window leaves out, whose rows the delta retires,
+and how to start a first run.
 """
 
 from __future__ import annotations

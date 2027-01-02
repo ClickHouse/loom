@@ -163,6 +163,12 @@ class _Repo:
     async def live_edges_for_paths(self, *a: Any) -> Any:
         return {}
 
+    async def scip_newest_symbol(self, org: str, ns: str) -> int:
+        return 0
+
+    async def scip_last_rows(self, *a: Any) -> Any:
+        return {}
+
     async def chunk_spans_for_paths(self, *a: Any) -> Any:
         return {}
 
@@ -171,6 +177,12 @@ class _Repo:
 
     async def set_state(self, org: str, ns: str, key: str, value: str, **_: Any) -> None:
         self.state[key] = value
+
+    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
+        self.state.update(rows)  # the deletion's record
+
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         return set()

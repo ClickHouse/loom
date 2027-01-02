@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from server.code.app import read_bundle
 from server.code.domain import bundle
@@ -22,6 +23,7 @@ from server.code.domain.units import reply_chars
 from server.code.store.index import CodeRepo
 from server.code.store.index.rows import build_row
 from server.core.ch import CHClient, query_tag
+from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
@@ -52,6 +54,13 @@ def _files(dirs: int, per_dir: int, functions: int) -> tuple[list[dict], list[di
                     }
                 )
     return files, symbols
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _process_stores(ch_target_required: None) -> AsyncIterator[None]:
+    """A seeded file row takes its fence through the process's own stores (`file_rows_fence`)."""
+    async with stores():
+        yield
 
 
 @asynccontextmanager

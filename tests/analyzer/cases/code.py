@@ -481,6 +481,10 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.outline_for_path(ORG, NS, "src/a.py")
     await repo.class_skeleton_chunk(ORG, NS, "src/a.py", "Klass")
     await repo.scip_covered_paths(ORG, NS, ["src/a.py"])
+    # a revision mark's rows: the symbols, then the edges of the paths they lack
+    await repo.scip_rowed_paths(ORG, NS, ["src/a.py"])
+    # a full compiler run's paths: the symbols' and the edges', those confirmed point by point
+    await repo.live_scip_rowed_paths(ORG, NS)
     # Code.verify_citations file rows + chunk spans per cited path
     await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"], with_declarations=True)
@@ -645,8 +649,12 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.trace_by_run_id(ORG, NS, "run-1")
     await repo.get_scip_batch(ORG, NS, "b1")
     await repo.pending_scip_batches(refused=["held"])
-    await repo.scip_parts(ORG, NS, "b1")
-    await repo.scip_parts_received(ORG, NS, "b1")
+    await repo.scip_parts(ORG, NS, "b1", 2)
+    await repo.scip_parts_received(ORG, NS, "b1", 2)
+    await repo.scip_part_replaced(ORG, NS, "b1", 2)
+    await repo.pending_scip_producers(ORG, NS)
+    await repo.scip_last_rows(ORG, NS, ["src/a.py"])
+    await repo.scip_newest_symbol(ORG, NS)
     # A shipped index's staging: the batch, a namespace's newest, waiting and left batches,
     # an org's waiting bytes, a left batch ended, the parts
     await repo.get_paths_batch(ORG, NS, "b1")

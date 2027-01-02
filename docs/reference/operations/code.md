@@ -2482,7 +2482,7 @@ Accept one part of a SCIP index upload (compiler-tier symbols and references) fo
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `batch_id` | `str` | required | The staging tables key on a UUID column: a malformed id is refused here, not by the insert. |
+| `batch_id` | `str` | required | The UUID every part of one upload is sent under: a part of another commit, base, part count or producer's tier is refused. |
 | `seq` | `int` | required | This part's position in the batch, 0-based (`0 <= seq < total_parts`). |
 | `total_parts` | `int` | required | How many parts the batch has; capped by `code_scip_max_parts`. |
 | `commit_sha` | `str` | `''` | The commit the index was built at; once applied it becomes the producer's tier watermark. |

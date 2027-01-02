@@ -83,8 +83,8 @@ class CodeIngestResult:
     # the next pass starts each phase at the entry this one starved; `resume` shows them
     # all, first cut first.
     cuts: dict[str, str] = field(default_factory=dict)
-    # Every (org, namespace) a cut or a held model call stopped this pass before it was
-    # served in full: its parser tier is not known healthy from this pass.
+    # Every (org, namespace) a cut or a hold (`INGEST_HOLDS`) stopped this pass before it
+    # was served in full: its parser tier is not known healthy from this pass.
     unserved: set[tuple[str, str]] = field(default_factory=set)
     # Every (org, namespace) whose commits did not wait this pass: it landed one, or its
     # watermark was at the fetched head.
@@ -116,7 +116,8 @@ class CodeIngestResult:
         self.tier_failed(cfg, "fetch", why if refused else f"{step} {remote}: {why}")
 
     def held(self, cfg: RepoConfig) -> None:
-        """A held model call stopped the entry this pass: no failure, not served."""
+        """A held model call or file-row write (`INGEST_HOLDS`) stopped the entry this pass: no
+        failure, not served."""
         self.unserved.add((cfg.org, cfg.namespace))
 
     def cut(self, where: str, *, cfg: RepoConfig) -> None:

@@ -3,10 +3,13 @@
 the kind and the namespace (`scip_jobs.job_id`), with a hash row per recorded part
 (`loom.job_part_hashes`). Its payload is small: the batch's fields, where its parts are
 stored (`parts_in`, with the bucket prefix `parts_at`), how many it has recorded
-(`received`, its hash rows) and their bytes, and how often a run handed it back at a pass's
-end (`handed_back`). The parts' bytes go where the upload placed the job when it created
-it: the job's own prefix in the document bucket (`scip_objects`), each hash row naming the
-put that landed, or ClickHouse `loom.code_scip_parts`, as under the ClickHouse authority.
+(`received`, its hash rows) and their bytes, how often an upload recorded one (`sent`), the
+parts a failed one's run found no longer stored (`gone`), and the runs the apply's cap does
+not count (`handed_back`): those handed back at a pass's end or held for its tier's rows or
+fence, and every one before an upload last replaced a part. The parts' bytes go where the
+upload placed the job when it created it: the job's own prefix in the document bucket
+(`scip_objects`), each hash row naming the put that landed, or ClickHouse
+`loom.code_scip_parts`, as under the ClickHouse authority.
 
 Every statement names the kind, so a row of another kind under the id is neither read nor
 written. A job is `ready` and not due (`lease_until` 'infinity') until it has recorded
@@ -18,12 +21,13 @@ it under its token; the upload records parts under a lease of its own, kept in
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.code.domain.index.scip_jobs import KIND, RETENTION_DAYS, job_id
-from server.code.store.index import upload_jobs
+from server.code.domain.index.scip_jobs import KIND, RETENTION_DAYS, job_id, upload_of
+from server.code.store.index import scip_objects, upload_jobs
 from server.core import jobs, pg
 
 _KEEP_S = RETENTION_DAYS * 86400.0
@@ -42,22 +46,18 @@ WHERE j.kind = $3 AND j.namespace = $4 AND j.state <> 'cancelled'
 RETURNING j.payload
 """
 _LOCK = (
-    "SELECT state, payload FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 "
+    "SELECT state, attempts, payload FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 "
     "AND namespace = $4 FOR UPDATE"
 )
-_RECORDED = "SELECT bytes FROM loom.job_part_hashes WHERE org = $1 AND job_id = $2 AND seq = $3"
+_RECORDED = (
+    "SELECT payload_hash, bytes FROM loom.job_part_hashes "
+    "WHERE org = $1 AND job_id = $2 AND seq = $3"
+)
 _RECORD = """
 INSERT INTO loom.job_part_hashes (org, job_id, seq, payload_hash, bytes, put_id)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (org, job_id, seq) DO UPDATE
     SET payload_hash = EXCLUDED.payload_hash, bytes = EXCLUDED.bytes, put_id = EXCLUDED.put_id
-"""
-# The parts a smaller `total_parts` leaves out of the batch.
-_DROP_FROM = """
-WITH gone AS (
-    DELETE FROM loom.job_part_hashes WHERE org = $1 AND job_id = $2 AND seq >= $3
-    RETURNING bytes)
-SELECT count(*) AS parts, coalesce(sum(bytes), 0) AS bytes FROM gone
 """
 # The counts, and for a ready job its due time: at its creation once complete, so the
 # claim keeps the order the batches were created in, else never. A running job's
@@ -102,10 +102,31 @@ _HAND_BACK = """
 UPDATE loom.jobs j SET state = 'ready', last_error = $4, lease_until = '-infinity',
     fenced_until = GREATEST(j.fenced_until, LEAST(j.lease_until, clock_timestamp())),
     payload = jsonb_set(j.payload, '{handed_back}',
-        to_jsonb(coalesce((j.payload->>'handed_back')::int, 0) + $5::int)),
+        to_jsonb(LEAST(j.attempts, coalesce((j.payload->>'handed_back')::int, 0) + $5::int))),
     updated_at = clock_timestamp()
 WHERE j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'
 RETURNING 1
+"""
+
+# A run whose batch waits for its tier's rows or its fence (`scip_apply._apply_held`): still
+# running, so its namespace's later batches stay behind it, and taken again in place once
+# its lease passes, `$5` seconds from now. `handed_back` counts the run, so the wait does
+# not count toward the apply's cap.
+_HOLD = """
+UPDATE loom.jobs j SET last_error = $4,
+    lease_until = clock_timestamp() + make_interval(secs => $5),
+    payload = jsonb_set(j.payload, '{handed_back}',
+        to_jsonb(LEAST(j.attempts, coalesce((j.payload->>'handed_back')::int, 0) + 1))),
+    updated_at = clock_timestamp()
+WHERE j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'
+RETURNING 1
+"""
+# The producers of the namespace's batches no run has ended that hold every part, read
+# through `jobs_due`.
+_WAITING_PRODUCERS = """
+SELECT DISTINCT payload->>'producer' AS producer FROM loom.jobs
+WHERE kind = $1 AND org = $2 AND state IN ('ready', 'running') AND namespace = $3
+  AND (payload->>'received')::int >= (payload->>'total_parts')::int
 """
 
 
@@ -181,6 +202,15 @@ class OverCap(Exception):
     """The part would take its batch past `code_scip_max_batch_bytes`."""
 
 
+class OtherUpload(Exception):
+    """The part is of another upload than its job's (`upload_of`), whose payload this
+    holds."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        super().__init__(payload["batch_id"])
+        self.payload = payload
+
+
 def _id(batch_id: str, namespace: str) -> UUID:
     return job_id(KIND, batch_id, namespace)
 
@@ -191,15 +221,21 @@ async def begin_part(
     """Take a part for the batch's job under an upload lease of `UPLOAD_LEASE_S` from now
     (`upload_jobs`), and return the job's payload; None when an erasure has cancelled it
     (or another kind holds its id). A job created here keeps its parts under the bucket
-    prefix `parts_at`, or in ClickHouse for None, and every later part of it goes there."""
+    prefix `parts_at`, or in ClickHouse for None, and every later part of it goes there.
+    `OtherUpload`, before the part is stored, where the job holds another upload."""
     placed = (
         {"parts_in": "bucket", "parts_at": parts_at} if parts_at else {"parts_in": "clickhouse"}
     )
     new = batch.fields() | placed | {"received": 0, "bytes": 0, "handed_back": 0}
     lease_s = float(upload_jobs.UPLOAD_LEASE_S)
     args = (org, _id(batch.batch_id, namespace), KIND, namespace, new, lease_s)
-    payload = await pg.fetchval(_BEGIN, *args)
-    return None if payload is None else dict(payload)
+    held = await pg.fetchval(_BEGIN, *args)
+    if held is None:
+        return None
+    payload = dict(held)
+    if upload_of(payload) != upload_of(batch.fields()):
+        raise OtherUpload(payload)
+    return payload
 
 
 async def record_part(
@@ -212,40 +248,50 @@ async def record_part(
     *,
     put_id: UUID | None,
     cap: int,
-) -> tuple[int, int] | None:
+) -> int | None:
     """Record a part whose bytes have landed, under the job's row lock: its hash row with
-    the put that stored it in the bucket (None for ClickHouse), and the job's counts.
-    While the job is ready its batch fields follow the upload, as a pending batch's do
-    under the ClickHouse authority, and it falls due once complete; in any other state a
-    part outside its batch is not recorded. Returns the parts received and the batch's
-    part count; None when the job is gone or cancelled. OverCap when the part would take
-    the batch past `cap` bytes."""
+    the put that stored it in the bucket (None for ClickHouse), and the job's counts: a
+    ready job falls due once complete. An ended job is ready again for a part that replaces
+    the one recorded: its run applied, or failed on, other bytes than the part's. Such a
+    part of a job no run has ended starts its runs again: those the apply's cap counts read
+    other bytes. One that repeats the part recorded does neither, except that a job that
+    failed for parts no longer stored (`gone`) is ready again with the last of them. Returns
+    the parts received; None when the job is gone or cancelled. `OtherUpload` where a pod of
+    the release before gave the job to another upload as the part landed, and OverCap when
+    the part would take the batch past `cap` bytes."""
     job = _id(batch.batch_id, namespace)
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, org, job, KIND, namespace)
         if found is None or found["state"] == "cancelled":
             return None
         payload = dict(found["payload"])
-        if found["state"] == "ready":
-            if batch.total_parts < int(payload["total_parts"]):
-                gone = await conn.fetchrow(_DROP_FROM, org, job, batch.total_parts)
-                payload["received"] -= int(gone["parts"])
-                payload["bytes"] -= int(gone["bytes"])
-            payload |= batch.fields()
-        total = int(payload["total_parts"])
-        if seq < total:
-            recorded = await conn.fetchrow(_RECORDED, org, job, seq)
-            before = 0 if recorded is None else int(recorded["bytes"] or 0)
-            size_now = int(payload["bytes"]) - before + size
-            if size_now > cap:
-                raise OverCap
-            await conn.execute(_RECORD, org, job, seq, payload_hash, size, put_id)
-            payload["bytes"] = size_now
-            if recorded is None:
-                payload["received"] += 1
-        complete = int(payload["received"]) >= total
+        if upload_of(payload) != upload_of(batch.fields()):
+            raise OtherUpload(payload)
+        state = found["state"]
+        recorded = await conn.fetchrow(_RECORDED, org, job, seq)
+        replaces = recorded is not None and str(recorded["payload_hash"]) != payload_hash
+        gone = payload.pop("gone", ())
+        if left := [s for s in gone if s != seq]:
+            payload["gone"] = left
+        restored = state == "failed" and bool(gone) and not left
+        if replaces or restored:
+            if state in ("done", "failed"):
+                await conn.execute(_RETRY, org, job, KIND, namespace)
+                payload["handed_back"] = 0
+            else:
+                payload["handed_back"] = int(found["attempts"])
+        payload["sent"] = int(payload.get("sent") or 0) + 1
+        before = 0 if recorded is None else int(recorded["bytes"] or 0)
+        size_now = int(payload["bytes"]) - before + size
+        if size_now > cap:
+            raise OverCap
+        await conn.execute(_RECORD, org, job, seq, payload_hash, size, put_id)
+        payload["bytes"] = size_now
+        if recorded is None:
+            payload["received"] += 1
+        complete = int(payload["received"]) >= batch.total_parts
         await conn.execute(_SAVE, org, job, payload, complete)
-    return int(payload["received"]), total
+    return int(payload["received"])
 
 
 async def status(org: str, namespace: str, batch_id: str) -> Status | None:
@@ -270,6 +316,63 @@ async def recorded_parts(job: jobs.Job) -> dict[int, Recorded]:
     total = int(job.payload["total_parts"])
     rows = await pg.fetch(_PARTS, job.org, job.id, total)
     return {int(r["seq"]): Recorded(str(r["payload_hash"]), r["bytes"], r["put_id"]) for r in rows}
+
+
+async def recorded_hashes(org: str, namespace: str, batch_id: str, total: int) -> dict[int, str]:
+    """The hash of each of the batch's `total` parts its job has recorded, by seq."""
+    rows = await pg.fetch(_PARTS, org, _id(batch_id, namespace), total)
+    return {int(r["seq"]): str(r["payload_hash"]) for r in rows}
+
+
+async def complete(job: jobs.Job, digests: dict[int, str]) -> bool:
+    """End the job done where its batch still holds the parts its run applied, whose hashes
+    `digests` gives by seq; False, the job left running, where an upload has replaced one
+    since. Read under the row lock a part is recorded under (`record_part`). JobLost when
+    the run no longer holds the job."""
+    async with pg.transaction() as conn:
+        await conn.fetchrow(_LOCK, job.org, job.id, KIND, job.namespace)
+        if await _hashes(conn, job) != digests:
+            return False
+        await jobs.complete(job, conn=conn)
+    return True
+
+
+async def fail(
+    job: jobs.Job, error: str, digests: dict[int, str] | None = None, *, gone: Sequence[int] = ()
+) -> bool:
+    """End the job failed with `error`; False, the job left running, where an upload has
+    sent a part since the run's claim, the bytes recorded or others, or the batch holds
+    other parts than those the run read, whose hashes `digests` gives by seq (an upload
+    through a replica of a build that does not count them, `sent`). Read under the row lock,
+    as `complete` reads them. `gone` names the parts the run found no longer stored: the job
+    is ready again once each is sent (`record_part`). JobLost when the run no longer holds
+    the job."""
+    async with pg.transaction() as conn:
+        found = await conn.fetchrow(_LOCK, job.org, job.id, KIND, job.namespace)
+        payload = dict(found["payload"]) if found is not None else {}
+        if found is not None and payload.get("sent") != job.payload.get("sent"):
+            return False
+        if digests is not None and await _hashes(conn, job) != digests:
+            return False
+        await jobs.fail(job, error, conn=conn)
+        if gone or "gone" in payload:
+            await conn.execute(_SAVE, job.org, job.id, payload | {"gone": list(gone)}, False)
+    return True
+
+
+async def _hashes(conn: Any, job: jobs.Job) -> dict[int, str]:
+    """The hash of each part the job's batch has recorded, by seq."""
+    rows = await conn.fetch(_PARTS, job.org, job.id, int(job.payload["total_parts"]))
+    return {int(r["seq"]): str(r["payload_hash"]) for r in rows}
+
+
+async def parts_kept(org: str, namespace: str, batch_id: str, payload: dict[str, Any]) -> int:
+    """How many of the parts a job placed in the bucket recorded, of its batch's
+    `total_parts`, the bucket still holds (`scip_objects.kept`), as `scip_parts_received`
+    counts those `code_scip_parts` holds."""
+    rows = await pg.fetch(_PARTS, org, _id(batch_id, namespace), int(payload["total_parts"]))
+    puts = {int(r["seq"]): r["put_id"] for r in rows if r["put_id"] is not None}
+    return len(await scip_objects.kept(str(payload["parts_at"]), puts))
 
 
 async def carry(conn: Any, batches: list[Carried]) -> int:
@@ -306,6 +409,24 @@ async def hand_back(job: jobs.Job, reason: str, *, spared: bool) -> None:
     args = (job.org, job.id, job.token, reason, int(spared))
     if await pg.fetchval(_HAND_BACK, *args) is None:
         raise jobs.JobLost(f"job {job.id} is no longer held under token {job.token}")
+
+
+async def hold(job: jobs.Job, reason: str, lease_s: float) -> None:
+    """Keep the run's job running under a lease of `lease_s` from now, its namespace's
+    later batches behind it, without counting the run toward the apply's cap. JobLost when
+    the run no longer holds the job."""
+    if await pg.fetchval(_HOLD, job.org, job.id, job.token, reason, float(lease_s)) is None:
+        raise jobs.JobLost(f"job {job.id} is no longer held under token {job.token}")
+
+
+async def waiting_producers(org: str, namespace: str) -> set[str]:
+    """The producers of the namespace's batches ready or running with every part recorded:
+    each may have applied its delta already and wait for its move (`scip_apply._publish`),
+    as `pending_scip_producers` reads them under the ClickHouse authority, but from the
+    parts the job recorded, not the parts stored: one whose parts expired reads waiting
+    until its run fails it."""
+    rows = await pg.fetch(_WAITING_PRODUCERS, KIND, org, namespace)
+    return {str(r["producer"] or "") for r in rows}
 
 
 async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | None]:

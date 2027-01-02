@@ -12,6 +12,8 @@ written before the branch column existed as they read today.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
@@ -228,6 +230,46 @@ def test_missing_commits_reads_cat_file_batch_check(monkeypatch) -> None:
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
     assert asyncio.run(gitrepo.missing_commits("/x.git", [SHA_A, SHA_B])) == [SHA_B]
     assert asyncio.run(gitrepo.missing_commits("/x.git", [])) == []
+
+
+def test_an_abbreviated_commit_is_the_one_commit_the_clone_holds_under_it(tmp_path) -> None:
+    """A full id stands, held or not. An abbreviated one is the one commit it names: '' for
+    one that names none, for one two commits begin with, for a blob's, and for a name a
+    branch of another commit takes."""
+
+    def git(*args: str, stdin: str = "") -> str:
+        done = subprocess.run(
+            ["git", "-C", str(tmp_path), *args], input=stdin.encode(), check=True, stdout=-1
+        )
+        return done.stdout.decode().strip()
+
+    git("init", "-q", "-b", "main")
+    who = "T <t@t> 1700000000 +0000"  # a fixed clock, so the ids are the same in each run
+    git(
+        *("fast-import", "--quiet"),
+        stdin="".join(
+            f"commit refs/heads/main\nauthor {who}\ncommitter {who}\ndata {len(m)}\n{m}\n"
+            for m in map(str, range(1200))
+        ),
+    )
+    commits = git("rev-list", "main").split()
+    shared, _ = Counter(sha[:4] for sha in commits).most_common(1)[0]
+    assert len([sha for sha in commits if sha.startswith(shared)]) > 1
+    tip, blob = commits[0], git("hash-object", "-w", "--stdin", stdin="text\n")
+    git("branch", commits[1][:12], commits[2])
+    asked = {
+        tip.upper(): tip,
+        SHA_A: SHA_A,
+        tip[:12]: tip,
+        f" {commits[3][:12].upper()}": commits[3],
+        "0123456789ab": "",
+        shared: "",
+        blob[:12]: "",
+        commits[1][:12]: "",
+        "main": "",
+        "": "",
+    }
+    assert asyncio.run(gitrepo.spelled_out(str(tmp_path / ".git"), asked)) == asked
 
 
 # ------------------------------------------------------------------ repos config

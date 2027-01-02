@@ -27,6 +27,7 @@ from server.auth.context import caller_in
 from server.code.app.index import erasing, history_bound, shards, tier_lags, twin_purge
 from server.code.app.index.denylist import scope_at
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -325,8 +326,8 @@ async def _plan_entry(cfg: Any, result: CodeIngestResult, budget: PassBudget) ->
             customer.for_org(cfg.org, namespace=cfg.namespace, subject=caller_in(cfg.org)),
         ):
             return await _run_repo(cfg, result, budget)
-    except customer.HOLDS:
-        return None  # a held call is no failure: the repository waits, watermark unmoved
+    except INGEST_HOLDS:
+        return None  # a hold is no failure: the repository waits, watermark unmoved
     except Exception as e:  # The other repositories can still run.
         result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
         logger.exception("code_ingest: repo %s failed", cfg.label)
@@ -462,8 +463,8 @@ async def _run_leg(
                 ),
             ):
                 await run(plan, result, turn)
-        except customer.HOLDS:
-            # a held call is no failure: the leg runs once the org is back
+        except INGEST_HOLDS:
+            # a hold is no failure (`INGEST_HOLDS`): the leg runs again on a later pass
             result.held(plan.cfg)
         except Exception as e:
             result.errors.append(f"{plan.cfg.label}: {leg}: {type(e).__name__}: {e}")
@@ -1317,8 +1318,8 @@ async def _maybe_reconcile(
                 len(refused),
                 still_missing,
             )
-    except customer.HOLDS:
-        raise  # the reconcile re-ingests through the embedder: the repository waits
+    except INGEST_HOLDS:
+        raise  # the reconcile re-ingests through the embedder and writes file rows: it waits
     except Exception as e:
         result.errors.append(f"{cfg.label}: reconcile: {type(e).__name__}: {e}")
         logger.exception("code_ingest: reconcile failed for %s", cfg.label)
@@ -1717,8 +1718,8 @@ async def _maybe_rechunk(
                 len(paths),
                 identical,
             )
-    except customer.HOLDS:
-        raise  # the re-chunk embeds: the repository waits
+    except INGEST_HOLDS:
+        raise  # the re-chunk embeds and writes file rows: the repository waits
     except Exception as e:
         logger.exception("code_ingest: extractor re-chunk failed for %s", cfg.label)
         _ingest_failed(result, cfg, f"rechunk: {caller_text(e)}")

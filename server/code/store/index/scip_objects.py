@@ -60,6 +60,18 @@ async def read(parts_at: str, puts: Mapping[int, UUID]) -> dict[int, str]:
     return found
 
 
+async def kept(parts_at: str, puts: Mapping[int, UUID]) -> set[int]:
+    """The seqs whose named put's object is still under the job's prefix, from one listing
+    of it: a part the bucket's lifecycle rule expired is gone."""
+    placement = object_store.Location.parse(parts_at)
+    keys = set(await object_store.keys_under(placement.bucket, placement.key))
+    return {
+        seq
+        for seq, put_id in puts.items()
+        if object_store.scip_part_location(placement, seq, put_id).key in keys
+    }
+
+
 async def delete_job_parts(placements: Iterable[str]) -> None:
     """Every part under each job's recorded prefix: the parts it recorded, and those of
     uploads it refused or that a re-upload replaced. One listing a prefix."""

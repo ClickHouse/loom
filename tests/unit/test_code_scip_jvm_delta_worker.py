@@ -28,7 +28,7 @@ import pytest
 
 from server.code.app.index import compiler_tier, gitrepo, tier_caches, tier_checkout
 from server.code.app.index import tier_health as tier_health_app
-from server.code.app.index.entry_lock import EntryLockLost
+from server.code.app.index.entry_lock import EntryLockLost, claim_tier_rows
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.app.index.tier_checkout import CHECKOUT_MARKER
@@ -37,7 +37,7 @@ from server.code.domain.index import tier_health
 from server.code.workers import scip_jvm_delta as w
 from server.settings import settings
 from server.workers.pass_context import PassStopped
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import repo_config, store_behind_replica
 
 not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root reads and writes any mode")
 
@@ -51,15 +51,20 @@ NOT_BUILT = "./ (gradle: not built by this Loom version)"
 
 
 class _Repo:
-    """code_index_state over a dict, each row with its value and the time it was
-    written; the live compiler-tier paths for a full run."""
+    """code_index_state over a dict, each row with its value, the time it was written and
+    its version, which a write takes one past the key's newest, or one past `past`; the
+    live compiler-tier paths for a full run, those with a symbol row (`live`) and those
+    with edges alone (`edged`), which only a read with sequential consistency sees, as on
+    a replica behind their writes (`store_behind_replica`)."""
 
     def __init__(self, **state: str) -> None:
         self.state = dict(state)
         self.at = dict.fromkeys(state, T0)
+        self.versions = dict.fromkeys(state, 1)
         self.detail: dict[str, str] = {}
         self.writes: list[tuple[str, str, datetime | None]] = []
         self.live: set[str] = set()
+        self.edged: set[str] = set()
 
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
         return {
@@ -70,16 +75,36 @@ class _Repo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
-    async def set_state(
-        self, org: str, ns: str, key: str, value: str, detail: str = "", at: Any = None
-    ) -> None:
-        self.state[key] = value
-        self.at[key] = at or T1
-        self.detail[key] = detail
-        self.writes.append((key, value, at))
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
+        if key not in self.state:
+            return None
+        return {
+            "value": self.state[key],
+            "detail": self.detail.get(key, ""),
+            "version": self.versions[key],
+        }
 
-    async def live_scip_paths(self, org: str, ns: str) -> set[str]:
-        return set(self.live)
+    async def set_state(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        value: str,
+        detail: str = "",
+        *,
+        updated_at: datetime | None = None,
+        past: int | None = None,
+    ) -> int:
+        version = self.versions.get(key, 0) + 1 if past is None else past + 1
+        self.writes.append((key, value, updated_at))
+        if version > self.versions.get(key, 0):  # under FINAL the highest version wins
+            self.state[key], self.at[key], self.versions[key] = value, updated_at or T1, version
+            self.detail[key] = detail
+        return version
+
+    async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
+        store = store_behind_replica(self.live | self.edged, self.edged)
+        return await store.live_scip_rowed_paths(org, ns)
 
     def record(self) -> tier_health.TierHealth | None:
         return tier_health.parse("jvm", self.state.get("tier_health:jvm", ""))
@@ -201,6 +226,7 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     monkeypatch.setattr(w, "_run_harness", fake_harness)
 
     async def fake_apply(repo: Any, org: str, ns: str, delta: Any, **kw: Any) -> ScipApplyStats:
+        await claim_tier_rows(repo, org, ns)  # as the apply's first round does
         h.applied.append((delta, kw))
         return ScipApplyStats(files=len(delta.paths))
 
@@ -256,16 +282,36 @@ async def test_current_tier_runs_nothing(host: _Host) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_current_tier_claims_an_apply_its_move_did_not_follow(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A current tier builds nothing, and first checks for a pass's apply that its move
+    did not follow, whose claim marks the files it wrote (`claim_unmoved_apply`)."""
+    claim = AsyncMock()
+    monkeypatch.setattr(w, "claim_unmoved_apply", claim)
+    ok = tier_health.recovered("jvm", T0).to_json()
+    repo = _kept(git_head=HEAD, scip_commit_jvm=HEAD, **{"tier_health:jvm": ok})
+    res = await _pass(repo)
+    assert not res.errors and host.harness == []
+    claim.assert_awaited_once_with(repo, "org", "code-jvm", w.WATERMARK)
+
+
+@pytest.mark.asyncio
 async def test_first_run_is_full_and_retires_gone_documents(host: _Host) -> None:
+    """The run retires each JVM document its index does not emit that the tier holds a row
+    for, a symbol or an edge alone: a class of one name in two modules shares one symbol
+    row, which the file applied last holds, and Dup.java keeps its edges alone."""
     _delta_out(host, ["src/main/java/App.java"])
     repo = _Repo(git_head=HEAD)
     repo.live = {"src/main/java/App.java", "src/main/java/Gone.java", "tools/gen.py"}
+    repo.edged = {"src/main/java/Dup.java"}
     res = await _pass(repo)
     assert not res.errors, res.errors
     assert host.harness == [("--full", HEAD)]
     [(delta, kw)] = host.applied
     assert kw == {"tier": "jvm"}
-    assert delta.deleted_files == ["src/main/java/Gone.java"]  # never another tier's .py
+    # never another tier's .py
+    assert delta.deleted_files == ["src/main/java/Dup.java", "src/main/java/Gone.java"]
     assert res.deltas_applied == 1 and repo.state["scip_commit_jvm"] == HEAD
 
 
@@ -281,6 +327,52 @@ async def test_window_moves_watermark_with_reached_at(host: _Host) -> None:
     [(_, value, at)] = [row for row in repo.writes if row[0] == "scip_commit_jvm"]
     assert value == HEAD and at == T0
     w.gc_tier_checkout.assert_awaited_once()  # the tier's own checkout, once it took it
+
+
+@pytest.mark.parametrize("delta", [True, False], ids=["delta", "no JVM change"])
+@pytest.mark.asyncio
+async def test_a_batch_that_publishes_while_the_pass_builds_keeps_its_watermark(
+    host: _Host, delta: bool
+) -> None:
+    """An upload's batch moves scip_commit_jvm while the native pass builds. The pass's
+    claim, at its apply or, with no delta, at its move, finds the row past the one it
+    read: it applies and moves nothing, and the batch's watermark stands for the next
+    pass."""
+    repo = _kept(git_head=HEAD, scip_commit_jvm=BASE)
+
+    def publish(checkout: Path, base: str, head: str, dirs: w.JvmDirs) -> None:
+        if delta:
+            _write_delta(dirs.work / "delta.json", head, ["src/main/java/App.java"])
+        repo.state["scip_commit_jvm"], repo.versions["scip_commit_jvm"] = NEXT, 9
+
+    host.on_harness = publish
+    res = await _pass(repo)
+    assert host.harness == [(BASE, HEAD)] and host.applied == [] and not res.errors
+    [skip] = res.skipped
+    assert "scip_commit_jvm moved while the pass built" in skip
+    assert repo.state["scip_commit_jvm"] == NEXT and res.deltas_applied == 0
+    assert "scip_commit_jvm" not in repo.keys_written()
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_publishes_before_the_watermark_read_gets_one_full_pass(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upload's batch moves scip_commit_jvm from the key's commit to its own after the
+    pass read the state and before it read the watermark: the key names another commit
+    than the one the pass builds from, so the pass runs in full once, as after any writer
+    that keeps no key, and the key follows it."""
+    repo = _kept(git_head=HEAD, scip_commit_jvm=BASE)
+    real_target = w.compiler_target
+
+    async def published(r: Any, cfg: Any) -> str:
+        repo.state["scip_commit_jvm"], repo.versions["scip_commit_jvm"] = NEXT, 9
+        return await real_target(r, cfg)
+
+    monkeypatch.setattr(w, "compiler_target", published)
+    res = await _pass(repo)
+    assert not res.errors and host.harness == [("--full", HEAD)]
+    assert json.loads(repo.state[_KEY])["at"] == HEAD
 
 
 @pytest.mark.asyncio
@@ -1674,13 +1766,18 @@ async def test_note_without_inputs_rebuilds_once(
 async def test_rebuild_dates_the_cleared_watermark(
     host: _Host, key: str | None, at: datetime
 ) -> None:
-    """Beside a key that reads, the cleared watermark keeps the time of the pass that
-    moved it, so a JVM file the fast tier rewrote since still reads as stale. Beside none,
-    a writer that may have skipped sources dated the row, which is dated the first second
-    `scip_stale_paths` takes as a JVM watermark's instead: every JVM file reads as stale."""
+    """The cleared watermark reads as no run on this build (`scip_stale_paths`); its time
+    is for an N-1 replica, which reads it. Beside a key that reads, it keeps the time of
+    the pass that moved it, so N-1 reads a JVM file the fast tier rewrote since as stale.
+    Beside none, a writer that may have skipped sources dated the row, which is dated the
+    first second N-1's `scip_stale_paths` takes as a JVM watermark's instead: N-1 reads
+    every JVM file as stale. The clear lands one version past the row the pass read, and
+    the pass builds from it."""
     repo = _noted(key)
     state = await repo.all_state("org", "code-jvm")
-    await w._rebuild_every_root(repo, _cfg(), state, w._stored_inputs(state))
+    read = repo.versions["scip_commit_jvm"]
+    stored = w._stored_inputs(state, repo.state["scip_commit_jvm"])
+    assert await w._rebuild_every_root(repo, _cfg(), state, stored, read) == read + 1
     assert repo.writes == [("scip_commit_jvm", "", at)]
     assert repo.detail["scip_commit_jvm"] == "note inputs changed"
 

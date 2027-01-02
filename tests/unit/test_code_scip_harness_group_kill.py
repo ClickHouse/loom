@@ -39,6 +39,10 @@ class _Repo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return {"git_head": "b" * 40, "scip_commit": "a" * 40}.get(key, "")
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        value = await self.get_state(org, ns, key)
+        return {"value": value} if value else None
+
 
 def _cpp(tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[Any]]:
     git(tmp, "init", "-q")

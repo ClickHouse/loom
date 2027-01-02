@@ -11,7 +11,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -29,9 +29,12 @@ from server.code.app.index import erasing
 from server.code.app.index.entry_lock import entry_lease_ttl_s
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.scip_jobs import BATCH_STATUS, upload_of
 from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects, upload_jobs
+from server.code.store.index.scip_staging import ScipBatch
 from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.background import TaskSet
+from server.core.ch import own_write_reads
 from server.core.datetimes import to_naive_utc
 from server.core.errors import (
     LoomServerError,
@@ -373,27 +376,119 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
     if pg.enabled():
         return await _ingest_job(repo, org, ns, input, payload_hash, payload_bytes)
-    await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
-    # Upsert the batch bookkeeping row (idempotent re-uploads refresh it).
-    existing = await repo.get_scip_batch(org, ns, input.batch_id)
-    if existing is None or str(existing.get("status")) == "pending":
-        await repo.upsert_scip_batch(
-            org,
-            ns,
-            input.batch_id,
-            commit_sha=input.commit_sha,
-            base_sha=input.base_sha,
-            total_parts=input.total_parts,
-            status="pending",
-            producer=input.producer,
-            created_at=existing.get("created_at") if existing else None,
-        )
-    received = await repo.scip_parts_received(org, ns, input.batch_id)
+    await _store_part(repo, org, ns, input, payload_hash)
+    with own_write_reads():
+        received = await repo.scip_parts_received(org, ns, input.batch_id, input.total_parts)
     return CodeScipIngestOutput(
         batch_id=input.batch_id,
         parts_received=received,
         total_parts=input.total_parts,
         complete=received >= input.total_parts,
+    )
+
+
+def _require_same_upload(input: CodeScipIngestInput, batch: Mapping[str, Any] | None) -> None:
+    """Refuse a part of another upload than its batch's (`upload_of`), None for a batch no
+    upload has created."""
+    if batch is not None and upload_of(batch) != upload_of(_batch_of(input).fields()):
+        raise _other_upload(input, batch)
+
+
+# not a setting: a statement under the claim has 9 s of its 60, for a part of megabytes, as
+# a shipped index's part has (`paths_ingest.PART_LEASE_TTL_S`)
+_PART_CLAIM_TTL_S = 60.0
+_PART_CLAIM_WAIT_S = 5.0  # not a setting: how long a request queues for the batch's others
+
+
+async def _store_part(
+    repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput, payload_hash: str
+) -> None:
+    """Store the part, and its batch's record where it needs one, under a claim on the batch's
+    ID held from the read of the record to the last write: a batch's parts name no upload, so
+    between a check of the record and the part's insert no other upload may take the ID. Every
+    insert ends before the claim's TTL, or the claim keeps its key until then
+    (`settle_writes`), so one held up lands before the next holder reads, or not at all.
+
+    The first part of a batch writes its pending record, naming this upload's producer, before
+    it lands: of two first uploads of one ID the later reads that record and is refused, as a
+    job's row is created under the Postgres authority (`pg_scip_jobs.begin_part`). An ID that
+    holds parts and no record is refused: each part is kept 7 days from its own insert and the
+    record 30 from the first part's, so a part sent late outlives it, and would complete this
+    upload's parts."""
+    name = f"code.scip_batch/{org}/{ns}/{uuid.UUID(input.batch_id)}"
+    async with leases.holding(
+        name, ttl_s=_PART_CLAIM_TTL_S, wait_s=_PART_CLAIM_WAIT_S, settle_writes=True
+    ) as mine:
+        if not mine:
+            raise OverloadedError(
+                "another part of this scip batch is being stored, or was sent and not"
+                " answered; send the part again",
+                retry_after_s=await _claim_retry_s(name),
+            )
+        with own_write_reads():  # a record another replica wrote a moment ago counts
+            batch = await repo.get_scip_batch(org, ns, input.batch_id)
+            left = not batch and await repo.scip_part_hashes([(org, ns, input.batch_id)])
+        if left:
+            raise ValidationError(
+                f"scip batch {input.batch_id} holds {len(left)} part(s) of an upload whose"
+                " record expired; this upload takes a batch_id of its own"
+            )
+        if batch is None:
+            await _record_batch(repo, org, ns, input, None)
+        _require_same_upload(input, batch)
+        await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
+        # The batch is pending again where what an apply has read of it, or reads now, may not
+        # be what the upload sends: a stored copy of the part holds other bytes, the newest or
+        # not. A part whose insert got no answer is sent again, and the batch may have been
+        # settled on the copy before it. Any other part writes no record: one written for a part
+        # sent again, or while the batch applies, would have it applied twice, which takes its
+        # tier's watermark back to its commit. Both are read once the part is stored, as an
+        # apply may have settled the batch meanwhile, or an ingest of the release before, which
+        # takes no claim, given its record to another upload.
+        with own_write_reads():
+            batch = await repo.get_scip_batch(org, ns, input.batch_id)
+        _require_same_upload(input, batch)
+        copies = await repo.stored_scip_part(org, ns, input.batch_id, input.seq)
+        if batch is None or copies.hashes - {payload_hash}:
+            await _record_batch(repo, org, ns, input, batch)
+
+
+async def _claim_retry_s(name: str) -> int:
+    """When to send a part again whose batch's claim stayed held for its wait. A claim older
+    than the wait may be one an unanswered insert keeps, which frees only at its TTL: the time
+    it has left. A younger one is of a part that came after this one began to wait: 1 s."""
+    left = await leases.seconds_left(name)
+    older = left <= _PART_CLAIM_TTL_S - _PART_CLAIM_WAIT_S
+    return max(1, math.ceil(left)) if older else 1
+
+
+async def _record_batch(
+    repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput, held: ScipBatch | None
+) -> None:
+    """The batch's pending record with the part's fields, created when the record it replaces,
+    `held`, was, or now for None."""
+    await repo.upsert_scip_batch(
+        org,
+        ns,
+        input.batch_id,
+        commit_sha=input.commit_sha,
+        base_sha=input.base_sha,
+        total_parts=input.total_parts,
+        status="pending",
+        producer=input.producer,
+        created_at=held.get("created_at") if held else None,
+    )
+
+
+def _other_upload(input: CodeScipIngestInput, batch: Mapping[str, Any]) -> ValidationError:
+    """A part of another upload than the one `batch`, its record or its job's payload,
+    names."""
+    held = upload_of(batch)
+    return ValidationError(
+        f"scip batch {input.batch_id} holds an upload of {batch.get('producer') or 'the C++ tier'}"
+        f" at commit {held.commit[:12] or '(none)'} from base {held.base[:12] or '(none)'} in"
+        f" {held.total_parts} part(s); a part of another producer, commit, base or part count"
+        " takes a batch_id of its own"
     )
 
 
@@ -427,8 +522,7 @@ async def _ingest_job(
     the lease's end and the insert bound deletes its object and is refused, as ClickHouse
     refuses a late insert. A refused upload leaves the job as it is: a concurrent upload's
     lease is on its row. The batch's bytes are checked against the cap when the part is
-    recorded, under the row lock, where a smaller part count has dropped the parts past
-    it."""
+    recorded, under the row lock."""
     batch = _batch_of(input)
     what = "the batch's parts"
     await erasing.refuse_erased(org, ns, what)
@@ -439,7 +533,10 @@ async def _ingest_job(
     if settings.document_object_store == "s3":  # refused here when its keys would not fit
         parts_at = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
     started = time.monotonic()
-    job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
+    try:
+        job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
+    except pg_scip_jobs.OtherUpload as e:
+        raise _other_upload(input, e.payload) from None
     if job is None:
         raise _batch_gone(input.batch_id)
     ends_at = pg_lease.lease_deadline(upload_jobs.UPLOAD_LEASE_S, started)
@@ -459,19 +556,20 @@ async def _ingest_job(
                 org, ns, input.batch_id, input.seq, input.payload, payload_hash
             )
     try:
-        recorded = await pg_scip_jobs.record_part(
+        received = await pg_scip_jobs.record_part(
             org, ns, batch, input.seq, payload_hash, size, put_id=put_id, cap=cap
         )
     except pg_scip_jobs.OverCap:
         raise _over_cap(cap) from None
-    if recorded is None:
+    except pg_scip_jobs.OtherUpload as e:
+        raise _other_upload(input, e.payload) from None
+    if received is None:
         raise _batch_gone(input.batch_id)
-    received, total = recorded
     return CodeScipIngestOutput(
         batch_id=input.batch_id,
         parts_received=received,
-        total_parts=total,
-        complete=received >= total,
+        total_parts=input.total_parts,
+        complete=received >= input.total_parts,
     )
 
 
@@ -502,13 +600,14 @@ async def handle_code_scip_status(input: CodeScipStatusInput) -> CodeScipStatusO
     batch = await repo.get_scip_batch(org, ns, input.batch_id)
     if batch is None:
         raise NotFoundError(f"scip batch not found: {input.batch_id}")
-    received = await repo.scip_parts_received(org, ns, input.batch_id)
+    total = int(batch["total_parts"])
+    received = await repo.scip_parts_received(org, ns, input.batch_id, total)
     set_code_span_attributes(route=str(batch["status"]), results=received)
     return CodeScipStatusOutput(
         batch_id=input.batch_id,
         status=str(batch["status"]),
         parts_received=received,
-        total_parts=int(batch["total_parts"]),
+        total_parts=total,
         # A stored error can carry the driver's text (a statement, an address): the kind.
         error=shown_batch_error(str(batch.get("error") or "")),
         commit_sha=sha_text(batch.get("commit_sha")),
@@ -516,15 +615,11 @@ async def handle_code_scip_status(input: CodeScipStatusInput) -> CodeScipStatusO
     )
 
 
-# A job's state as `code.scip_status` names a batch's.
-JOB_STATUS = {"ready": "pending", "running": "pending", "done": "applied", "failed": "failed"}
-
-
 async def _status_job(org: str, ns: str, batch_id: str) -> CodeScipStatusOutput:
     found = await pg_scip_jobs.status(org, ns, batch_id)
     if found is None:
         raise NotFoundError(f"scip batch not found: {batch_id}")
-    status = JOB_STATUS[found.state]
+    status = BATCH_STATUS[found.state]
     received = int(found.payload["received"])
     set_code_span_attributes(route=status, results=received)
     applied_at = ""

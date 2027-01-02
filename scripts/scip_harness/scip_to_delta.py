@@ -58,6 +58,8 @@ from typing import Any
 _HERE = Path(__file__).resolve().parent
 _VENDOR = _HERE / "vendor"
 _MAX_PART_BYTES = 8 * 1024 * 1024 - 4096  # headroom under the server cap
+_PART_SENDS = 3
+_MAX_RETRY_WAIT_S = 60  # the longest the server keeps a batch to one unanswered part
 
 
 def _ensure_scip_pb2():
@@ -277,16 +279,18 @@ _JVM_DEFS: dict[str, tuple[str, str]] | None = None
 
 def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
     """{package name: repo-relative dir} for the checkout's workspace packages
-    (scip_ts_paths.workspace_packages); the root package maps to ''. A name
-    two package.json files declare maps to the first in path order."""
+    (scip_ts_paths.workspace_packages), each manifest read as scip-typescript reads it to
+    name the package of a file (scip_ts_paths.indexed_manifest), one that is a link passed
+    over as it passes over one; the root package maps to ''. A name two package.json files
+    declare maps to the first in path order."""
     if source_root is None or not source_root.exists():
         return {}
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
-    from scip_ts_paths import workspace_packages
+    from scip_ts_paths import indexed_manifest, workspace_packages
 
     out: dict[str, str] = {}
-    for name, pkg_dir, _data in workspace_packages(source_root):
+    for name, pkg_dir, _data in workspace_packages(source_root, indexed_manifest, linked=False):
         rel = pkg_dir.relative_to(source_root).as_posix()
         out.setdefault(name, "" if rel == "." else rel)
     return out
@@ -1363,12 +1367,15 @@ class _Skips:
     them stale) and counts all of them. With `stop` the failure fails the run instead.
     So does one with no path at all in a run over every document (`whole`): the server
     reads a file such a delta does not name as gone and retires its rows. A document
-    whose path is not UTF-8 is dropped, not skipped (`name`)."""
+    whose path is not UTF-8 is dropped, not skipped (`name`). `paths` are the skipped files
+    whose definitions the index lost; `unindexed` those it lists without reading their
+    definitions as lost (`add`)."""
 
     def __init__(self, stop: bool = False, whole: bool = False) -> None:
         self.stop, self.whole = stop, whole
         self.labels: set[str] = set()
         self.paths: set[str] = set()
+        self.unindexed: set[str] = set()
         self.failures = 0  # every skip, repeats included: a pass can tell it missed one
         self.dropped: set[bytes] = set()
 
@@ -1386,7 +1393,10 @@ class _Skips:
             self.dropped.add(raw)
         return name
 
-    def add(self, path: str, err: Exception, index: int) -> None:
+    def add(self, path: str, err: Exception, index: int, *, lost: bool = True) -> None:
+        """Skip `path`. Without `lost` the file is listed as skipped all the same, but no
+        reader takes its definitions for ones the index lost (`_ts_needs_failed_kind`):
+        no build may ever have indexed it."""
         if self.stop:
             raise err
         self.failures += 1
@@ -1398,13 +1408,24 @@ class _Skips:
             return  # several passes read the index; the warning is printed once
         self.labels.add(label)
         if path:
-            self.paths.add(path)
+            (self.paths if lost else self.unindexed).add(path)
         print(f"{SKIPPED_WARNING} {label!r}: {err!r}", file=sys.stderr)
 
 
 # The line the converter writes to stderr for each skipped document; the server logs it.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 NO_SOURCE_WARNING = "scip_to_delta: warning: documents without call edges"
+
+
+def _document_names(data, skips: _Skips) -> set[str]:
+    """The paths the index holds a document under, each read from its own records as
+    `_indexed_documents` reads it, without parsing the document; a name that is not UTF-8
+    is dropped (`_Skips.name`)."""
+    names: set[str] = set()
+    for field, payload in _top_level_records(data):
+        if field == 2 and (name := skips.name(_document_path_bytes(payload))) is not None:
+            names.add(name)
+    return names
 
 
 def _stream_documents(
@@ -1653,12 +1674,15 @@ def _prepare(
     exclude_generated: bool,
     path_prefix: str,
     skips: _Skips,
+    producer: str = "",
     *,
     source_root_is_checkout: bool = False,
 ) -> _Run:
     """The index-wide passes before the emit: the source root, the scheme's
     context (Go package scopes, TypeScript workspace map and definition
-    kinds), the constructor overloads, the implementation ancestors."""
+    kinds), the constructor overloads, the implementation ancestors. An index
+    with no global symbol to name its scheme, one that holds no document, is
+    TypeScript when `producer` names that tier."""
     if source_root is None:
         src = _SourceLines(_project_root(data, scip_pb2))
     else:
@@ -1667,7 +1691,7 @@ def _prepare(
     global _TS, _GO, _JVM, _JVM_DEFS
     _TS = None
     scheme, manager = _index_head(data, scip_pb2, skips)
-    is_ts = scheme == TS_SCHEME
+    is_ts = scheme == TS_SCHEME or (not scheme and _typescript_producer(producer))
     is_jvm = scheme in JVM_SCHEMES and manager == JVM_MANAGER
     # JVM definitions resolve through a map built index-wide: the qualified
     # name is scoped by the defining document, so a cross-file reference
@@ -2073,7 +2097,16 @@ class DeltaStream:
     `files` (a one-shot iterator, sorted by path), then `tail()` — the
     deleted paths, the skipped ones, the stats, the features and the version,
     complete once `files` is exhausted. A document that fails to parse or convert is skipped
-    (`_Skips`), or fails the run with `stop_on_failed_document`."""
+    (`_Skips`), or fails the run with `stop_on_failed_document`. `rebuilt` names the files
+    of the projects the index rebuilt whole: one it holds no document for, that no failed
+    run owns and that the run did not skip, is no longer compiled by any build, and the
+    delta lists it as deleted, as a full run's apply retires a document its index does not
+    emit (`gone_documents`); a window lists only its own. `failed_unless_indexed` names
+    files a project the indexer skipped may own (a config that did not load, which
+    scip-typescript reports without failing): one the index holds no document for is
+    skipped as one of `failed` is, but no reference into it is read as one into a
+    definition the index lost. `producer`, the name the delta is uploaded under, gives the
+    tier of an index with no global symbol (`_prepare`)."""
 
     def __init__(
         self,
@@ -2092,10 +2125,16 @@ class DeltaStream:
         failed: list[str] | None = None,
         delta_version: int = 1,
         indexed_at: int = 0,
+        rebuilt: list[str] | None = None,
+        failed_unless_indexed: list[str] | None = None,
+        producer: str = "",
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
         self._skips = _Skips(stop_on_failed_document, whole=changed is None)
+        self._rebuilt = set(rebuilt or ())
+        unindexed = set(failed_unless_indexed or ())
+        self._held = _document_names(data, self._skips) if self._rebuilt or unindexed else set()
         # files whose indexer run failed: in no index, their rows stay, marked stale.
         # The delta's own are warned about and counted as skipped documents; the rest
         # tell `_ts_needs_failed_kind` which definitions the index lacks.
@@ -2104,6 +2143,17 @@ class DeltaStream:
         for path in sorted(self._failed):
             if changed is None or path in changed:
                 self._skips.add(path, failure, -1)
+        # files the index lacks once a project's config did not load: their rows stay,
+        # marked stale, the delta's own listed as skipped. Nothing tells the broken
+        # project's from those no build indexes (one an `exclude` drops that an import
+        # still reads, one of a package with no tsconfig), so none of them is read as a
+        # file whose definitions the index lost: a reference into one is held on the
+        # store's kind of its target, as for a member a delta does not index.
+        self._left_out = unindexed - self._held - self._failed
+        unloaded = RuntimeError("the index lacks it and a project's config did not load")
+        for path in sorted(self._left_out):
+            if changed is None or path in changed:
+                self._skips.add(path, unloaded, -1, lost=False)
         self._changed = changed
         self._run = _prepare(
             data,
@@ -2112,6 +2162,7 @@ class DeltaStream:
             exclude_generated,
             path_prefix,
             self._skips,
+            producer,
             source_root_is_checkout=source_root_is_checkout,
         )
         self._deleted = sorted(set(deleted))
@@ -2127,10 +2178,13 @@ class DeltaStream:
         self._claims_ctor_calls = self._full_cxx and self._run.src.available
         # A TypeScript pass sees the whole tier only when the harness says so
         # with --full: the backfill, or a config rebuild that reindexed every
-        # member. The worker retires gone documents on such a delta; a window,
+        # member, or the whole workspace when there is no member list. The
+        # worker retires gone documents on such a delta; a window,
         # or a rebuild of fewer than every member, bounds its claim to itself.
         # The flag, not `changed is None`: a member-only rebuild also converts
-        # with no --changed-files and must not speak for the other members.
+        # with no --changed-files and must not speak for the other members. A
+        # rebuild that skipped every member, its index holding no document, is
+        # TypeScript by its producer (`_prepare`) and speaks for the tier too.
         self._full_ts = full and self._run.is_ts
         self._delta_version = delta_version
         self.head = {"commit": commit, "base": base}
@@ -2161,6 +2215,20 @@ class DeltaStream:
                 entry["path"] = f"{self._prefix}/{entry['path']}"
             yield entry
 
+    def _no_longer_compiled(self) -> set[str]:
+        """The rebuilt files the index holds no document for, that no failed run owns and
+        that the run did not skip, repository-relative; in a window, those it changed: the
+        rows of a file it did not change describe the bytes they did."""
+        if not self._rebuilt:
+            return set()
+        present = self._held | self._skips.paths | self._failed | self._left_out
+        window = self._changed
+        if self._prefix:
+            present = {f"{self._prefix}/{p}" for p in present}
+            window = window and {f"{self._prefix}/{p}" for p in window}
+        gone = self._rebuilt - present
+        return gone if window is None else gone & window
+
     def tail(self) -> dict:
         if self._run.without_source:
             # a root that exists but is not the one the document paths are relative to
@@ -2174,11 +2242,11 @@ class DeltaStream:
         # the window's files only, the server marks them; repository-relative
         skipped = sorted(
             f"{self._prefix}/{p}" if self._prefix else p
-            for p in self._skips.paths
+            for p in self._skips.paths | self._skips.unindexed
             if self._changed is None or p in self._changed
         )
         out: dict = {
-            "deleted_files": self._deleted,
+            "deleted_files": sorted({*self._deleted, *self._no_longer_compiled()}),
             "skipped_files": skipped,
             "stats": {
                 "factory_ctor_edges": self._run.factory_edges,
@@ -2222,6 +2290,8 @@ def convert(
     stop_on_failed_document: bool = False,
     failed: list[str] | None = None,
     delta_version: int = 1,
+    rebuilt: list[str] | None = None,
+    failed_unless_indexed: list[str] | None = None,
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
@@ -2234,7 +2304,9 @@ def convert(
     checkout reads were explicitly disabled. `full`:
     this delta covers the whole namespace (the harness's --full run lists every
     tracked file as changed, so `changed is None` alone cannot tell).
-    `path_prefix`: the module's directory, prefixed onto every emitted path."""
+    `path_prefix`: the module's directory, prefixed onto every emitted path. `rebuilt`:
+    the files of the projects the index rebuilt whole, `failed_unless_indexed` those a
+    project the indexer skipped may own (`DeltaStream`)."""
     stream = DeltaStream(
         index_path,
         changed,
@@ -2249,6 +2321,8 @@ def convert(
         stop_on_failed_document=stop_on_failed_document,
         failed=failed,
         delta_version=delta_version,
+        rebuilt=rebuilt,
+        failed_unless_indexed=failed_unless_indexed,
     )
     files = list(stream.files)
     return {**stream.head, "files": files, **stream.tail()}
@@ -2282,6 +2356,27 @@ def write_delta(stream: DeltaStream, fh) -> dict:
     }
 
 
+def _post_part(client, body: dict):
+    """The answer to one part, sent again where the server fails or its answer is lost, up to
+    `_PART_SENDS` times: a part sent twice counts once. A part whose insert got no answer
+    keeps its batch to itself for up to a minute, and a send refused for it is told how long
+    in `Retry-After`; any other failure waits a second."""
+    import httpx
+
+    for _ in range(_PART_SENDS - 1):
+        try:
+            r = client.post("/v1/code.scip_ingest", json=body)
+            if r.status_code < 500:
+                return r
+            hint, failed = r.headers.get("Retry-After", ""), str(r.status_code)
+        except httpx.TransportError:
+            hint, failed = "", "no answer"
+        wait = min(int(hint), _MAX_RETRY_WAIT_S) if hint.isdigit() else 1
+        print(f"  part {body['seq'] + 1}/{body['total_parts']}: {failed}, sent again in {wait} s")
+        time.sleep(wait)
+    return client.post("/v1/code.scip_ingest", json=body)
+
+
 def upload(
     payload,
     commit: str,
@@ -2305,23 +2400,20 @@ def upload(
     headers = {"Authorization": f"Bearer {token}"}
     with httpx.Client(base_url=loom_url, timeout=60.0, headers=headers) as client:
         for seq, part in enumerate(parts):
-            r = client.post(
-                "/v1/code.scip_ingest",
-                json={
-                    "batch_id": batch_id,
-                    "seq": seq,
-                    "total_parts": len(parts),
-                    "commit_sha": commit,
-                    "base_sha": base,
-                    "producer": producer,
-                    "payload": part,
-                    "org": org,
-                    "namespace": namespace,
-                    # Set by `loom code entry-lock`: refused once its lease moved.
-                    "entry_lease_holder": os.environ.get("LOOM_ENTRY_LEASE_HOLDER", ""),
-                },
-            )
-            r.raise_for_status()
+            body = {
+                "batch_id": batch_id,
+                "seq": seq,
+                "total_parts": len(parts),
+                "commit_sha": commit,
+                "base_sha": base,
+                "producer": producer,
+                "payload": part,
+                "org": org,
+                "namespace": namespace,
+                # Set by `loom code entry-lock`: refused once its lease moved.
+                "entry_lease_holder": os.environ.get("LOOM_ENTRY_LEASE_HOLDER", ""),
+            }
+            _post_part(client, body).raise_for_status()
             print(f"  part {seq + 1}/{len(parts)} uploaded")
         print(f"batch {batch_id}: waiting for apply…")
         for _ in range(120):
@@ -2390,6 +2482,14 @@ def delta_version_for(producer: str) -> int:
     return JVM_DELTA_VERSION if _JVM_PRODUCER_RE.match(producer.lower()) else 1
 
 
+def _typescript_producer(producer: str) -> bool:
+    """Whether an upload under `producer` applies as the TypeScript tier, read as the
+    server's `watermark_key_for` reads it: a name holding `typescript` and not `python`,
+    which it tries first."""
+    low = producer.lower()
+    return "typescript" in low and "python" not in low
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", required=True, help="path to index.scip")
@@ -2403,7 +2503,8 @@ def main() -> int:
         "--producer",
         default="scip_harness",
         help="the producer the upload names; a JVM one (`scip-jvm`, `scip-java`, `jvm`) "
-        "makes the delta version 3",
+        "makes the delta version 3, and a TypeScript one (`scip-typescript`) makes an index "
+        "with no global symbol, one that holds no document, a TypeScript index",
     )
     ap.add_argument("--org", default="", help="override loom org (multi-repo)")
     ap.add_argument("--namespace", default="", help="override loom namespace (multi-repo)")
@@ -2446,6 +2547,20 @@ def main() -> int:
         "--failed-files",
         help="NUL-separated list of files whose indexer run failed (a TypeScript member, "
         "say): listed as skipped, so the server keeps their rows and marks them stale",
+    )
+    ap.add_argument(
+        "--rebuilt-files",
+        help="NUL-separated list of the files the index was rebuilt to hold (a TypeScript "
+        "pass's rebuilt projects, a TypeScript or Python window's changed files): one the "
+        "index holds no document for, and that is neither "
+        "skipped nor failed, is listed as deleted, so the rows an older build wrote for it "
+        "are retired; with --changed-files, only one of those",
+    )
+    ap.add_argument(
+        "--failed-unless-indexed",
+        help="NUL-separated list of files a project the indexer skipped without failing may "
+        "own (a TypeScript config that did not load): one the index holds no document for "
+        "is listed as skipped, as in --failed-files, without its definitions read as lost",
     )
     ap.add_argument(
         "--source-root",
@@ -2491,12 +2606,14 @@ def main() -> int:
         names = _path_list(args.changed_files)
         changed = {_strip_prefix(name, prefix) if prefix else name for name in names}
     deleted = _path_list(args.deleted_files)
+    rebuilt = _path_list(args.rebuilt_files)
     if prefix:
         deleted = [f"{prefix}/{_strip_prefix(d, prefix)}" for d in deleted]
+        rebuilt = [f"{prefix}/{_strip_prefix(r, prefix)}" for r in rebuilt]
     if next(_utf8_names([os.fsencode(prefix)]), None) is None:
         # argv holds a directory that is not UTF-8 surrogate-escaped. No name under it is
         # UTF-8 either, so the delta converts none of the module's files and lists none.
-        changed, deleted = set(), []
+        changed, deleted, rebuilt = set(), [], []
     stream = DeltaStream(
         args.index,
         changed,
@@ -2512,6 +2629,9 @@ def main() -> int:
         failed=_path_list(args.failed_files),
         delta_version=delta_version,
         indexed_at=args.indexed_at,
+        rebuilt=rebuilt,
+        failed_unless_indexed=_path_list(args.failed_unless_indexed),
+        producer=args.producer,
     )
 
     if args.dry_run:

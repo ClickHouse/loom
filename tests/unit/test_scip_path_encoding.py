@@ -348,3 +348,17 @@ def test_a_member_keeps_only_the_documents_of_its_own_raw_name(tmp_path: Path) -
     # The merge keys its documents on raw bytes and returns that key, so a caller
     # compares a path in one spelling: a stray 0xff byte stays 0xff.
     assert kept == {_BAD_DIR + b"/a.ts"}
+
+
+def test_a_path_filter_that_fails_reads_as_a_failure_not_as_no_match(tmp_path: Path) -> None:
+    """`git_paths` returns its filter's failure past grep's 1, which a caller that searches
+    lets pass as no match (`run_delta.sh`'s `matched`): a filter that fails is no empty
+    list."""
+    repo, _head = _repo_at(tmp_path, _VALID_BYTES)
+    stub = tmp_path / "python"
+    stub.write_text("#!/usr/bin/env bash\nexit 1\n")
+    stub.chmod(0o755)
+    script = f'cd "{repo}"\nsource "{_LIB}"\ngit_paths ls-files -z\necho "rc=$?"\n'
+    env = {**os.environ, "PYTHON": str(stub)}
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+    assert proc.stdout.strip().endswith("rc=125"), (proc.stdout, proc.stderr)

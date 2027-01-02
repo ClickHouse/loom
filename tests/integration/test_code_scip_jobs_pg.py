@@ -12,6 +12,7 @@ server/code/workers/scip_apply.py, server/code/workers/pg_retention_sweep.py).""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import threading
@@ -25,9 +26,11 @@ import pytest
 
 from server.code.api.models_ingest import CodeScipIngestInput, CodeScipStatusInput
 from server.code.app import ingest as h
-from server.code.app.index import erasing, scip_delta
+from server.code.app.index import entry_lock, erasing, scip_delta
+from server.code.domain.index.compiler_tiers import named_detail
 from server.code.domain.index.scip_jobs import KIND, job_id
 from server.code.store import index as store_index
+from server.code.store.index import base as store_base
 from server.code.store.index import pg_scip_jobs, upload_jobs
 from server.code.workers import scip_apply
 from server.core import election_fence, jobs, org_registry, pg, rmt_carry
@@ -75,6 +78,10 @@ class _ClickHouse:
         self.arrived: asyncio.Queue[int] = asyncio.Queue()  # each held write's seq
         self.between: Callable[[int], Awaitable[None]] | None = None  # after each phase
         self.decoded_in: list[bool] = []  # whether each decode ran off the main thread
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}  # the state rows by key
+        self.applying: list[tuple[str, str, str]] = []  # the `_applying` key's writes
+        self.marks: dict[str, str] = {}
+        self.written: list[str] = []  # the files with a compiler row since an attempt began
         self.sized: list[dict[int, str]] = []  # the parts each size read named
 
     async def insert_scip_part(
@@ -111,10 +118,41 @@ class _ClickHouse:
         return sum(n for (seq, digest), n in stored.items() if parts.get(seq) == digest)
 
     async def set_state(
-        self, org: str, ns: str, key: str, value: str, detail: str = "", at: Any = None
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        value: str,
+        detail: str = "",
+        *,
+        updated_at: Any = None,
+        past: int | None = None,
     ) -> None:
+        row = {"value": value, "detail": detail, "updated_at": updated_at, "version": 10**18}
+        self.rows[(ns, key)] = row
+        if key.endswith("_applying"):  # the batch's name for its apply (`_apply_held`)
+            self.applying.append((ns, key, value))
+            return
         self.states.append((ns, key, value))
-        self.state_times.append(at)
+        self.state_times.append(updated_at)
+
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
+        return self.rows.get((ns, key))
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return str((self.rows.get((ns, key)) or {}).get("value") or "")
+
+    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
+        self.marks.update(rows)
+
+    async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
+        return len({p["seq"] for p in self.parts if (p["ns"], p["batch_id"]) == (ns, batch_id)})
+
+    async def scip_paths_written_since(self, *a: Any, **kw: Any) -> list[str]:
+        return list(self.written)
+
+    async def scip_marks_written_since(self, *a: Any, **kw: Any) -> list[str]:
+        return []
 
     async def apply_delta(
         self,
@@ -125,6 +163,8 @@ class _ClickHouse:
         *,
         tier: str,
         leased: Callable[[], AbstractAsyncContextManager[Any]],
+        late: bool,
+        late_base: str,
     ) -> scip_delta.ScipApplyStats:
         for n in range(self.phases):
             async with leased():
@@ -132,6 +172,19 @@ class _ClickHouse:
             if self.between is not None:
                 await self.between(n)
         return scip_delta.ScipApplyStats(files=1)
+
+
+@contextlib.asynccontextmanager
+async def _unheld(*a: Any, **kw: Any) -> AsyncIterator[None]:
+    yield
+
+
+async def _epoch(*a: Any) -> datetime:
+    return datetime(1970, 1, 1)
+
+
+async def _no_marks(*a: Any, **kw: Any) -> None:
+    return None
 
 
 @pytest.fixture
@@ -144,11 +197,16 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_ClickHouse]:
         monkeypatch.setattr(h, "CodeRepo", lambda: fake)
         monkeypatch.setattr(store_index, "CodeRepo", lambda: fake)
         monkeypatch.setattr(scip_delta, "apply_delta", fake.apply_delta)
+        # the ClickHouse side of the move: the rows lease, the fence and the marks it reads
+        monkeypatch.setattr(entry_lock, "batch_held", _unheld)
+        monkeypatch.setattr(store_base, "file_rows_fence", _unheld)
+        monkeypatch.setattr(scip_delta, "watermark_stamp", _epoch)
+        monkeypatch.setattr(scip_delta, "mark_uncovered", _no_marks)
         decode = scip_apply._decode
 
-        def _decode(parts: Any, producer: str) -> Any:
+        def _decode(parts: Any, producer: str, commit: str) -> Any:
             fake.decoded_in.append(threading.current_thread() is not threading.main_thread())
-            return decode(parts, producer)
+            return decode(parts, producer, commit)
 
         monkeypatch.setattr(scip_apply, "_decode", _decode)
 
@@ -178,6 +236,7 @@ async def _upload(
     ns: str = NS,
     org: str = ORG,
     commit: str = SHA,
+    base: str = "",
     producer: str = "",
 ) -> Any:
     if payload is None:
@@ -190,6 +249,7 @@ async def _upload(
             seq=seq,
             total_parts=total,
             commit_sha=commit,
+            base_sha=base,
             payload=payload,
             producer=producer,
         )
@@ -317,6 +377,7 @@ async def test_an_upload_is_a_job_due_once_its_last_part_is_recorded(ch: _ClickH
         "received": 1,
         "bytes": len(_parts(2)[0]),
         "handed_back": 0,
+        "sent": 1,
     }
     assert await _claim() == []  # an incomplete batch is not due
 
@@ -328,6 +389,8 @@ async def test_an_upload_is_a_job_due_once_its_last_part_is_recorded(ch: _ClickH
     result = await _apply_pass()
     assert result.batches_applied == 1 and ch.decoded_in == [True]
     assert ch.states == [(NS, "scip_commit", SHA)]
+    # named before its first row, and given up once it moved, before its job ended
+    assert ch.applying == [(NS, "scip_commit_applying", batch), (NS, "scip_commit_applying", "")]
     status = await _status(batch)
     assert (status.status, status.parts_received, status.total_parts) == ("applied", 2, 2)
     assert status.applied_at and status.commit_sha == SHA
@@ -376,7 +439,7 @@ async def test_the_kinds_name_two_jobs_and_another_kinds_row_is_not_touched(
     assert ch.parts == [] and await _hashes(batch) == {}
 
 
-async def test_hash_rows_follow_reuploads_and_the_batchs_part_count(ch: _ClickHouse) -> None:
+async def test_hash_rows_follow_reuploads(ch: _ClickHouse) -> None:
     batch = _batch()
     await _upload(batch, 0, total=3, payload="aa")
     size_one = len(str((await _job(batch))["payload"]))
@@ -387,24 +450,29 @@ async def test_hash_rows_follow_reuploads_and_the_batchs_part_count(ch: _ClickHo
     assert (job["payload"]["received"], job["payload"]["bytes"]) == (2, 6)
     assert len(str(job["payload"])) == size_one  # no map of parts: one size at any count
 
-    # A smaller part count drops the parts past it; a larger one keeps the counts.
-    done = await _upload(batch, 0, total=1, payload="aa")
-    assert (done.parts_received, done.total_parts, done.complete) == (1, 1, True)
-    assert await _hashes(batch) == {0: (_sha("aa"), 2)}
-    assert (await _job(batch))["payload"]["bytes"] == 2
-    # A re-upload with a larger part count takes the due job out of the claim's reach.
-    again = await _upload(batch, 0, total=2, payload="aa")
-    assert (again.parts_received, again.complete) == (1, False)
-    assert await _due(batch) == "infinity"
-    assert await _claim() == []
 
-    # Outside ready, a part past the batch's count is not recorded.
-    await _upload(batch, 1, total=2, payload="dd")
-    (run,) = await _claim()
-    late = await _upload(batch, 2, total=3, payload="ee")
-    assert (late.parts_received, late.total_parts) == (2, 2)
-    assert sorted(await _hashes(batch)) == [0, 1]
-    await jobs.complete(run)
+async def test_a_part_of_another_tier_is_refused_and_leaves_the_job_as_it_is(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job's recorded parts name no producer, so its run reads them as the tier its
+    payload names: a part of another tier under its ID is refused before it is stored, and
+    one whose upload read the job before another tier's part took it is refused when it
+    is recorded, under the job's row lock."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA, producer="scip-typescript")
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        await _upload(batch, 0, total=1, payload="{}", producer="scip-python")
+    assert len(ch.parts) == 1
+    begin = pg_scip_jobs.begin_part
+
+    async def raced(*args: Any, **kw: Any) -> Any:
+        return {**(await begin(*args, **kw)), "producer": "scip-python"}
+
+    monkeypatch.setattr(pg_scip_jobs, "begin_part", raced)
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        await _upload(batch, 0, total=1, payload="{}", producer="scip-python")
+    assert await _hashes(batch) == {0: (_sha(DELTA), len(DELTA))}
+    assert (await _job(batch))["payload"]["producer"] == "scip-typescript"
 
 
 async def test_the_upload_lease_is_reported_in_every_state(ch: _ClickHouse) -> None:
@@ -422,7 +490,7 @@ async def test_the_upload_lease_is_reported_in_every_state(ch: _ClickHouse) -> N
     }
     for batch in (ready, running, done):
         ch.hold, ch.held = asyncio.Event(), asyncio.Event()
-        upload = asyncio.create_task(_upload(batch, 0, total=2))
+        upload = asyncio.create_task(_upload(batch, 0, total=2 if batch == ready else 1))
         await ch.held.wait()
         leases = await _leases()
         ch.hold.set()
@@ -450,7 +518,7 @@ async def test_a_reupload_during_a_run_keeps_the_runs_lease_and_batch(ch: _Click
     _, (run,) = await jobs.claim(KIND, limit=1, lease_s=120)
     before = await _job(batch)
     for payload in ("{}", DELTA):
-        reply = await _upload(batch, 0, total=3, payload=payload)
+        reply = await _upload(batch, 0, total=1, payload=payload)
         assert (reply.parts_received, reply.total_parts) == (1, 1)
         assert (await _hashes(batch))[0][0] == _sha(payload)
     after = await _job(batch)
@@ -473,13 +541,13 @@ async def test_the_byte_cap_holds_before_the_job_and_at_the_record(
         await _upload(alone, 0, total=1, payload="x" * 11)
     assert ch.parts == [] and await _job(alone) is None  # no empty job left behind
 
-    # A re-upload that shrinks the batch is checked against the parts left in it.
-    shrunk = _batch()
+    # A re-upload is checked against the batch without the part it replaces.
+    resent = _batch()
     for seq in (0, 1):
-        await _upload(shrunk, seq, total=2, payload="s" * 5)
-    reply = await _upload(shrunk, 0, total=1, payload="t" * 6)
-    assert (reply.parts_received, reply.complete) == (1, True)
-    assert (await _job(shrunk))["payload"]["bytes"] == 6
+        await _upload(resent, seq, payload="s" * 5)
+    reply = await _upload(resent, 0, payload="t" * 5)
+    assert (reply.parts_received, reply.complete) == (2, True)
+    assert (await _job(resent))["payload"]["bytes"] == 10
 
     batch = _batch()
     ch.hold = asyncio.Event()
@@ -557,6 +625,138 @@ async def _open_gate() -> list[str]:
     return []
 
 
+async def test_a_batch_held_for_its_tiers_rows_keeps_its_job_without_counting_the_run(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A native pass of the batch's tier holds the entry's compiler rows: the run applies
+    nothing and keeps the job running under a lease, the namespace's later batch behind
+    it, and the run counts toward no cap. Once the lease passed, a pass takes it again in
+    place and applies it, then the later batch."""
+    older, newer = _batch(), _batch()
+    await _upload(older, 0, total=1, payload=DELTA)
+    await _upload(newer, 0, total=1, payload=DELTA.replace(SHA, "b" * 40), commit="b" * 40)
+
+    @contextlib.asynccontextmanager
+    async def held(tier: str, org: str, ns: str) -> AsyncIterator[None]:
+        raise entry_lock.EntryLockHeld(org, ns, "scip_rows", what="rows lease")
+        yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(entry_lock, "batch_held", held)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    job = await _job(older)
+    assert (job["state"], job["attempts"], job["payload"]["handed_back"]) == ("running", 1, 1)
+    assert 60 < await _lease_s(older) <= 120
+    assert (await _job(newer))["attempts"] == 0  # behind the held batch
+    assert ch.states == [] and ch.applying == []
+    await pg.execute(
+        "UPDATE loom.jobs SET lease_until = now() - interval '1 second' WHERE id = $1",
+        job_id(KIND, older, NS),
+    )
+    assert (await _apply_pass()).batches_applied == 2
+    assert [commit for _, _, commit in ch.states] == [SHA, "b" * 40]
+    assert (await _job(older))["attempts"] == 2  # one run counted
+
+
+async def test_a_run_that_fails_while_its_tiers_key_names_the_batch_runs_again(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply fails after the batch named itself under its tier's `applying_key`, and
+    the marks that would keep its files stale do not land: the key still names it, so
+    the run backs off as one a store did not answer does, and the job stays running. The
+    run the cap allows last fails the batch, which the key names as expired since."""
+    batch = _batch()
+    delta = {"commit": SHA, "files": [{"path": "src/a.cpp"}]}
+    await _upload(batch, 0, total=1, payload=json.dumps(delta))
+
+    async def fails(*a: Any, **kw: Any) -> None:
+        raise ValidationError("the delta's rows did not apply")
+
+    async def unmarked(*a: Any, **kw: Any) -> None:
+        raise TimeoutError("insert timed out")
+
+    monkeypatch.setattr(scip_delta, "apply_delta", fails)
+    monkeypatch.setattr(ch, "set_states", unmarked)
+    result = await _apply_pass()
+    assert (result.batches_failed, result.batches_applied, len(result.errors)) == (0, 0, 1)
+    assert (await _job(batch))["state"] == "running"
+    assert ch.applying == [(NS, "scip_commit_applying", batch)] and ch.states == []
+    for failed in (0, 1):  # the second run backs off too, and the third is the cap's last
+        await pg.execute(
+            "UPDATE loom.jobs SET lease_until = now() - interval '1 second' WHERE id = $1",
+            job_id(KIND, batch, NS),
+        )
+        assert (await _apply_pass()).batches_failed == failed
+    assert (await _status(batch)).status == "failed"
+    named = await entry_lock.named_batch(ch, ORG, NS, "scip_commit")  # type: ignore[arg-type]
+    assert (named.batch_id, named.owed) == (batch, "expired")
+
+
+async def test_a_move_that_sends_past_its_lease_counts_the_run(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move whose send starts past the job's lease, which bounds the phase as the fence
+    does, runs again as a run a store did not answer does, counted toward the cap, where
+    a hold would count none and the window would overrun the same way every run. The
+    files its delta names are marked first."""
+    from server.core.ch import LateSendError
+
+    batch = _batch()
+    delta = {"commit": SHA, "files": [{"path": "src/a.cpp"}]}
+    await _upload(batch, 0, total=1, payload=json.dumps(delta))
+
+    async def late(*a: Any, **kw: Any) -> None:
+        raise LateSendError("the marks read reached the server too late; retry")
+
+    monkeypatch.setattr(scip_delta, "mark_uncovered", late)
+    result = await _apply_pass()
+    assert (result.batches_held, result.batches_failed, result.batches_applied) == (0, 0, 0)
+    job = await _job(batch)
+    assert (job["state"], job["attempts"], job["payload"]["handed_back"]) == ("running", 1, 0)
+    assert ch.marks == {"scip_stale:clang:src/a.cpp": SHA} and ch.states == []
+
+
+async def test_the_batch_a_tiers_key_names_is_read_from_its_job(ch: _ClickHouse) -> None:
+    """Under the Postgres authority the batch the tier's `applying_key` names is pending
+    while its job is due or running with every part stored, owes nothing once done, and
+    is expired once failed, gone, or with a part no longer stored, and for another tier's
+    key, as its producer is the job's. A restamp reads its
+    producer as waiting to move while it is due or running (`waiting_producers`)."""
+    batch = _batch()
+    await _upload(_batch(), 0, total=2, payload=DELTA, producer="scip-python")  # incomplete
+    await _upload(batch, 0, total=1, payload=DELTA)
+    assert await pg_scip_jobs.waiting_producers(ORG, NS) == {""}
+    detail = named_detail(SHA, None)
+    ch.rows[(NS, "scip_commit_applying")] = {"value": batch, "detail": detail, "version": 1}
+
+    async def owed() -> str:
+        return (await entry_lock.named_batch(ch, ORG, NS, "scip_commit")).owed  # type: ignore[arg-type]
+
+    assert await owed() == "pending"
+    # the TypeScript tier's key naming the ID is another tier's attempt, whose parts the
+    # job's (a C++ upload's) replaced
+    ch.rows[(NS, "scip_commit_ts_applying")] = {"value": batch, "detail": detail, "version": 1}
+    assert (await entry_lock.named_batch(ch, ORG, NS, "scip_commit_ts")).owed == "expired"  # type: ignore[arg-type]
+    del ch.rows[(NS, "scip_commit_ts_applying")]
+    parts = list(ch.parts)
+    ch.parts.clear()
+    assert await owed() == "expired"
+    ch.parts[:] = parts
+    (job,) = await _claim()
+    assert await owed() == "pending"
+    assert await pg_scip_jobs.waiting_producers(ORG, NS) == {""}
+    await jobs.complete(job)
+    assert await owed() == ""
+    assert await pg_scip_jobs.waiting_producers(ORG, NS) == set()
+    await pg_scip_jobs.retry(ORG, NS, batch)
+    (job,) = await _claim()
+    await jobs.fail(job, "VALIDATION_FAILED: x")
+    assert await owed() == "expired"
+    ch.rows[(NS, "scip_commit_applying")]["value"] = _batch()  # no job
+    assert await owed() == "expired"
+
+
 async def test_two_appliers_apply_a_batch_once_and_read_the_recorded_part(
     ch: _ClickHouse,
 ) -> None:
@@ -570,13 +770,441 @@ async def test_two_appliers_apply_a_batch_once_and_read_the_recorded_part(
     assert (await _status(batch)).status == "applied"
 
 
-async def test_a_missing_part_fails_the_batch_naming_it(ch: _ClickHouse) -> None:
+async def test_parts_of_another_commit_than_the_job_names_fail_the_batch_applying_nothing(
+    ch: _ClickHouse,
+) -> None:
+    """A part sent again while the batch's run holds it is recorded, and the job's fields
+    stay the run's: parts that are a delta of another commit than the job names apply
+    nothing, and the run that reaches the cap fails the batch, naming both."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA, commit="b" * 40)
+    for run in range(1, scip_apply._ATTEMPTS + 1):
+        assert (await _apply_pass()).batches_failed == (run == scip_apply._ATTEMPTS)
+        assert ch.states == []
+        await _lease_passed(batch)
+    status = await _status(batch)
+    assert status.status == "failed" and "aaaaaaaaaaaa" in status.error, status.error
+    assert "bbbbbbbbbbbb" in status.error
+
+
+async def test_a_batch_sent_again_in_parts_applies_once_the_last_of_them_is_recorded(
+    ch: _ClickHouse,
+) -> None:
+    """A run between two parts of an upload that sends the batch again reads the first with
+    the last of the upload before it, no delta: it runs again later, with both."""
+    batch, parts = _batch(), _parts(2)
+    for seq, payload in enumerate(parts):
+        await _upload(batch, seq, payload=payload)
+    again = [DELTA[:5], DELTA[5:]]  # the same delta, cut elsewhere
+    await _upload(batch, 0, payload=again[0])
+    first = await _apply_pass()
+    assert (first.batches_failed, first.batches_applied, len(first.errors)) == (0, 0, 1)
+    await _upload(batch, 1, payload=again[1])
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+    assert (await _status(batch)).status == "applied"
+
+
+@pytest.mark.parametrize("ended", ["done", "failed"])
+async def test_an_upload_an_ended_run_read_half_of_is_applied_once_it_is_whole(
+    ch: _ClickHouse, ended: str
+) -> None:
+    """A run read the first new part of an upload that sends the batch again beside the old
+    second one, and ended the job, applied or failed, before the second came. That part
+    replaces what the run read: the job is ready again, and its next run applies the upload
+    whole. The same part sent once more changes nothing."""
+    batch = _batch()
+    for seq, payload in enumerate(_parts(2)):
+        await _upload(batch, seq, payload=payload)
+    newer = DELTA[:-1] + " }"
+    await _upload(batch, 0, payload=newer[:5])
+    (run,) = await _claim()
+    await (jobs.complete(run) if ended == "done" else jobs.fail(run, "VALIDATION_FAILED: x"))
+    reply = await _upload(batch, 1, payload=newer[5:])
+    assert (reply.parts_received, reply.total_parts, reply.complete) == (2, 2, True)
+    job = await _job(batch)
+    assert (job["state"], job["attempts"]) == ("ready", 0)
+    assert (await _apply_pass()).batches_applied == 1
+    assert [commit for _, _, commit in ch.states] == [SHA]
+    await _upload(batch, 1, payload=newer[5:])
+    assert (await _job(batch))["state"] == "done"
+
+
+async def test_a_part_recorded_after_the_run_that_missed_it_ended_makes_the_job_ready(
+    ch: _ClickHouse,
+) -> None:
+    """The upload takes the running job's lease and stores its part, and the run ends the
+    job done before the part is recorded: the part replaces the one the run applied."""
     batch = _batch()
     await _upload(batch, 0, total=1, payload=DELTA)
-    ch.parts.clear()  # past code_scip_parts' TTL
+    (run,) = await _claim()
+    ch.hold, ch.held = asyncio.Event(), asyncio.Event()
+    upload = asyncio.create_task(_upload(batch, 0, total=1, payload=DELTA[:-1] + " }"))
+    await ch.held.wait()
+    assert await pg_scip_jobs.complete(run, {0: _sha(DELTA)})
+    ch.hold.set()
+    assert (await upload).complete
+    ch.hold = None
+    assert (await _job(batch))["state"] == "ready"
+    assert (await _apply_pass()).batches_applied == 1
+
+
+@pytest.mark.parametrize("state", ["ready", "running", "done", "failed"])
+@pytest.mark.parametrize("other", ["commit", "base", "count"])
+async def test_a_part_of_another_upload_is_refused_whatever_the_jobs_state(
+    ch: _ClickHouse, other: str, state: str
+) -> None:
+    """A job's parts name neither their commit nor their base: a part of another upload
+    under its ID would complete with those the first one left. It is refused before it is
+    stored, and the job stays as it is."""
+    batch = _batch()
+    for seq, payload in enumerate(_parts(2)):
+        await _upload(batch, seq, payload=payload)
+    if state != "ready":
+        (run,) = await _claim()
+        if state != "running":
+            await (jobs.complete(run) if state == "done" else jobs.fail(run, "x"))
+    before, hashes, stored = await _job(batch), await _hashes(batch), len(ch.parts)
+    sent = {"commit": {"commit": "b" * 40}, "base": {"base": "b" * 40}, "count": {"total": 3}}
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        await _upload(batch, 0, payload="{}", **sent[other])
+    assert (await _hashes(batch), len(ch.parts)) == (hashes, stored)
+    after = await _job(batch)
+    assert (after["state"], after["payload"]) == (before["state"], before["payload"])
+
+
+async def test_a_part_whose_job_another_upload_took_as_it_landed_is_refused(
+    ch: _ClickHouse,
+) -> None:
+    """A pod of the release before gives the job to another commit's upload once this part
+    is on its way: the part is not recorded as the other upload's."""
+    batch = _batch()
+    await _upload(batch, 0)
+    ch.hold, ch.held = asyncio.Event(), asyncio.Event()
+    upload = asyncio.create_task(_upload(batch, 1))
+    await ch.held.wait()
+    await pg.execute(
+        "UPDATE loom.jobs SET payload = jsonb_set(payload, '{commit_sha}', to_jsonb($1::text))",
+        "b" * 40,
+    )
+    ch.hold.set()
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        await upload
+    ch.hold = None
+    assert sorted(await _hashes(batch)) == [0]
+
+
+@pytest.mark.parametrize("when", ["applied", "landing", "moved"])
+async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_run(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """An upload replaces the batch's part once its run applied the delta, before the move,
+    between the run's last read of the parts and the move, or once the move landed, before
+    the job ends: the job is not done for the part the upload replaced, and its next run
+    reads the new one, and marks the file the run of the old one wrote. A move that landed
+    after the replacement is taken back."""
+    batch, sent = _batch(), DELTA[:-1] + " }"
+    await _upload(batch, 0, total=1, payload=DELTA)
+    complete, publish = pg_scip_jobs.complete, scip_apply._publish
+
+    async def replace(*_: Any) -> None:
+        await _upload(batch, 0, total=1, payload=sent)
+
+    async def completes(job: jobs.Job, digests: dict[int, str]) -> bool:
+        await replace()
+        return await complete(job, digests)
+
+    async def publishes(*args: Any, **kw: Any) -> bool:
+        await replace()
+        return await publish(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        if when == "applied":
+            patch.setattr(ch, "between", replace)
+        elif when == "landing":
+            patch.setattr(scip_apply, "_publish", publishes)
+        else:
+            patch.setattr(pg_scip_jobs, "complete", completes)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    moves = {"applied": [], "landing": [SHA, ""], "moved": [SHA]}
+    assert [value for _, key, value in ch.states if key == "scip_commit"] == moves[when]
+    named = (ch.rows.get((NS, "scip_commit_applying")) or {}).get("value")
+    assert named == ("" if when == "moved" else batch)
+    assert (await _hashes(batch))[0][0] == _sha(sent)
+    await _lease_passed(batch)
+    ch.written, before = ["a.cpp"], dict(ch.marks)
+    assert (await _apply_pass()).batches_applied == 1
+    assert (before, ch.marks) == ({}, {"scip_stale:clang:a.cpp": SHA})
+    assert (await _status(batch)).status == "applied"
+
+
+async def test_a_part_of_an_applied_batch_replaced_as_the_next_one_moves_marks_its_files(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch is applied, and an upload replaces its part once the next batch's run last read
+    the parts, before its move takes the watermark's record of the first. The move is taken
+    back, the record with it, and the run held: the namespace's next run marks the file the
+    first apply wrote, and both batches apply."""
+    first, second = _batch(), _batch()
+    await _upload(first, 0, total=1, payload=DELTA)
+    assert (await _apply_pass()).batches_applied == 1
+    await _upload(second, 0, total=1, payload=DELTA)
+    before, publish = dict(ch.rows[(NS, "scip_commit")]), scip_apply._publish
+
+    async def publishes(*args: Any, **kw: Any) -> bool:
+        await _upload(first, 0, total=1, payload=DELTA[:-1] + " }")
+        return await publish(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", publishes)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    assert ch.rows[(NS, "scip_commit")] == before
+    assert ch.marks == {}
+    await _lease_passed(second)
+    ch.written = ["a.cpp"]
+    assert (await _apply_pass()).batches_applied == 2
+    assert ch.marks == {"scip_stale:clang:a.cpp": SHA}
+    assert [(await _status(b)).status for b in (first, second)] == ["applied", "applied"]
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+async def test_a_run_postgres_does_not_answer_once_it_moved_takes_its_watermark_back(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """Postgres does not answer the read of the parts after the move, as an upload may have
+    replaced one: the watermark goes back, the file the run wrote is marked, and the run
+    counts toward the cap as any a store did not answer. The next one applies the parts
+    recorded then and moves the watermark."""
+    batch, file = _batch(), scip_delta.ScipFile(path="a.cpp")
+    first = scip_delta.ScipDelta(commit=SHA, files=[file]).model_dump_json()
+    sent = first[:-1] + " }"
+    await _upload(batch, 0, total=1, payload=first)
+    recorded_parts = pg_scip_jobs.recorded_parts
+
+    async def reads(job: jobs.Job) -> Any:
+        if ("scip_commit", SHA) in [(key, value) for _, key, value in ch.states]:
+            if replaced:
+                await _upload(batch, 0, total=1, payload=sent)
+            raise pg.PostgresUnavailableError("no answer")
+        return await recorded_parts(job)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pg_scip_jobs, "recorded_parts", reads)
+        result = await _apply_pass()
+    assert (result.batches_applied, result.batches_failed) == (0, 0)
+    assert [value for _, key, value in ch.states if key == "scip_commit"] == [SHA, ""]
+    assert ch.marks == {"scip_stale:clang:a.cpp": SHA}
+    assert (await _status(batch)).status == "pending"
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+    assert await ch.get_state(ORG, NS, "scip_commit") == SHA
+
+
+@pytest.mark.parametrize("when", ["read", "failing", "by-the-previous-build"])
+async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_the_next_run(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """The batch's part is a delta of a version no apply takes, which fails the batch for
+    good. An upload replaces it with a valid one once the run has read the old bytes, or
+    as the run ends the job: the job does not fail for the part the upload replaced, and
+    its next run applies the new one, also where a pod of the previous build recorded it,
+    which counts no part sent. Sent once more, the part changes nothing."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA[:-1] + ', "delta_version": 999}')
+    stored_parts, fail = scip_apply._stored_parts, pg_scip_jobs.fail
+
+    async def reads(*args: Any) -> Any:
+        found = await stored_parts(*args)
+        await _upload(batch, 0, total=1, payload=DELTA)
+        return found
+
+    async def fails(*args: Any, **kw: Any) -> bool:
+        await _upload(batch, 0, total=1, payload=DELTA)
+        if when == "by-the-previous-build":
+            await pg.execute(
+                "UPDATE loom.jobs SET payload = jsonb_set(payload, '{sent}', '1') "
+                "WHERE org = $1 AND id = $2",
+                ORG,
+                job_id(KIND, batch, NS),
+            )
+        return await fail(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        if when == "read":
+            patch.setattr(scip_apply, "_stored_parts", reads)
+        else:
+            patch.setattr(pg_scip_jobs, "fail", fails)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    assert result.errors == []  # the batch waits: nothing failed
+    assert (await _status(batch)).status == "pending"
+    await _upload(batch, 0, total=1, payload=DELTA)
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+    assert (await _status(batch)).status == "applied"
+
+
+@pytest.mark.parametrize("when", ["running", "handed-back", "failing", "before-the-read"])
+async def test_a_part_replaced_in_the_last_run_starts_the_batch_s_runs_again(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """Every run the cap allows stopped before it ended, and an upload replaced the batch's part
+    during the last one, which its pass's end may hand back, or as the next claim fails the
+    job for them: no run has read the new part, so the job is not failed for the runs of the
+    old one. Nor is it where the last one claimed the job before the upload, read the new
+    part's hash after it and then got no answer from ClickHouse: that run was the new part's
+    first."""
+    batch, sent = _batch(), DELTA[:-1] + " }"
+    await _upload(batch, 0, total=1, payload=DELTA)
+    fail, recorded_parts = pg_scip_jobs.fail, pg_scip_jobs.recorded_parts
+
+    async def fails(*args: Any, **kw: Any) -> bool:
+        await _upload(batch, 0, total=1, payload=sent)
+        return await fail(*args, **kw)
+
+    async def records(job: jobs.Job) -> Any:
+        await _upload(batch, 0, total=1, payload=sent)
+        return await recorded_parts(job)
+
+    async def no_answer(*_: Any) -> Any:
+        raise BackendTimeoutError("read past its deadline", statement_class="read", timeout_s=30)
+
+    runs = scip_apply._ATTEMPTS - (when == "before-the-read")
+    for run in range(1, runs + 1):
+        (job,) = await _claim()
+        if when in ("running", "handed-back") and run == scip_apply._ATTEMPTS:
+            await _upload(batch, 0, total=1, payload=sent)
+            if when == "handed-back":
+                await pg_scip_jobs.hand_back(job, "the pass ends", spared=True)
+        await _lease_passed(batch)
+    if when in ("failing", "before-the-read"):
+        with monkeypatch.context() as patch:
+            if when == "failing":
+                patch.setattr(pg_scip_jobs, "fail", fails)
+            else:
+                patch.setattr(pg_scip_jobs, "recorded_parts", records)
+                patch.setattr(ch, "scip_parts_named", no_answer)
+            result = await _apply_pass()
+        assert (result.batches_held, result.batches_failed) == (1, 0)
+        await _lease_passed(batch)
+    (run_again,) = await _claim()
+    assert scip_apply._runs(run_again) == 1
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+
+
+async def test_a_batch_whose_job_names_no_commit_fails_applying_nothing(ch: _ClickHouse) -> None:
+    """An upload may name no commit (`code.scip_ingest` takes an empty `commit_sha`), and
+    the batch's move would then clear its tier's watermark: it fails, naming that."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA, commit="")
+    assert (await _apply_pass()).batches_failed == 1
+    assert ch.states == []
+    status = await _status(batch)
+    assert status.status == "failed" and "names no commit_sha" in status.error, status.error
+
+
+async def test_a_batch_whose_order_cannot_be_read_runs_again_until_the_cap(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of the mirror the batch needs before it applies that fails is not the batch's
+    fault, as a store that does not answer is not: its job runs again later, and the run
+    that reaches the cap fails it."""
+    from server.code.app.index import scip_delta
+    from server.code.app.index.entry_lock import OrderUnread
+
+    async def unread(*_args: Any, **_kw: Any) -> str:
+        raise OrderUnread("no ancestry read for aaaaaaaaaaaa and bbbbbbbbbbbb: timed out")
+
+    monkeypatch.setattr(scip_delta, "watermark_past", unread)
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA)
+    for run in range(1, scip_apply._ATTEMPTS + 1):
+        result = await _apply_pass()
+        assert result.batches_applied == 0 and ch.states == []
+        job = await _job(batch)
+        if run < scip_apply._ATTEMPTS:
+            assert (job["state"], result.batches_failed) == ("running", 0)
+            await _lease_passed(batch)
+    assert (job["state"], result.batches_failed) == ("failed", 1)
+
+
+async def test_a_missing_part_fails_the_batch_naming_it(ch: _ClickHouse) -> None:
+    """The batch is pending again once its uploader has sent each part that failed it, with
+    the bytes they had; one it still holds changes nothing. An operator's retry before then
+    runs the batch on what is stored, and it fails naming the part still missing."""
+    batch, parts = _batch(), _parts(3)
+    for seq, payload in enumerate(parts):
+        await _upload(batch, seq, total=3, payload=payload)
+    ch.parts = [p for p in ch.parts if p["seq"] == 1]  # past code_scip_parts' TTL
     assert (await _apply_pass()).batches_failed == 1
     status = await _status(batch)
     assert status.status == "failed" and "part 0" in status.error
+    for seq in (1, 0):
+        await _upload(batch, seq, total=3, payload=parts[seq])
+        assert (await _status(batch)).status == "failed"
+    await pg_scip_jobs.retry(ORG, NS, batch)
+    assert (await _apply_pass()).batches_failed == 1
+    assert "part 2" in (await _status(batch)).error
+    reply = await _upload(batch, 2, total=3, payload=parts[2])
+    assert (reply.parts_received, reply.complete) == (3, True)
+    assert (await _status(batch)).status == "pending"
+    assert (await _job(batch))["payload"]["bytes"] == len(DELTA)
+    assert (await _apply_pass()).batches_applied == 1
+
+
+async def test_a_part_sent_again_does_not_revive_a_batch_that_failed_for_another_reason(
+    ch: _ClickHouse,
+) -> None:
+    """A batch failed for a lost part, then, run again with every part, for its delta: the
+    part it lacked the first time, sent once more, repeats the one that run read."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload="{}")
+    kept, ch.parts = ch.parts, []
+    assert (await _apply_pass()).batches_failed == 1
+    ch.parts = kept  # stored again, past the upload
+    await pg_scip_jobs.retry(ORG, NS, batch)
+    for _ in range(scip_apply._ATTEMPTS):
+        await _apply_pass()
+        await _lease_passed(batch)
+    assert "part 0" not in (await _status(batch)).error
+    await _upload(batch, 0, total=1, payload="{}")
+    assert (await _status(batch)).status == "failed"
+
+
+@pytest.mark.parametrize("when", ["read", "failing"])
+async def test_a_missing_part_sent_again_during_the_run_is_applied_by_the_next(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """The run finds the batch's second part gone, and its uploader sends the same bytes
+    again once the run has read the parts, or as it ends the job: every part is stored, so
+    the batch does not fail for the one it lacked."""
+    batch, parts = _batch(), _parts(3)
+    for seq, payload in enumerate(parts):
+        await _upload(batch, seq, total=3, payload=payload)
+    ch.parts = [p for p in ch.parts if p["seq"] != 1]
+    stored_parts, fail = scip_apply._stored_parts, pg_scip_jobs.fail
+
+    async def reads(*args: Any) -> Any:
+        found = await stored_parts(*args)
+        await _upload(batch, 1, total=3, payload=parts[1])
+        return found
+
+    async def fails(*args: Any, **kw: Any) -> bool:
+        await _upload(batch, 1, total=3, payload=parts[1])
+        return await fail(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        if when == "read":
+            patch.setattr(scip_apply, "_stored_parts", reads)
+        else:
+            patch.setattr(pg_scip_jobs, "fail", fails)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_failed) == (1, 0)
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
 
 
 async def _lease_s(batch: str) -> float:
@@ -606,8 +1234,8 @@ async def test_a_store_that_does_not_answer_runs_the_batch_again(
     under a lease of its own, so the namespace's newer batch, though due, waits for it, and
     once that lease passes the two apply in the order they were uploaded."""
     older, newer = _batch(), _batch()
-    await _upload(older, 0, total=1, payload=DELTA, commit="1" * 40)
-    await _upload(newer, 0, total=1, payload=DELTA, commit="2" * 40)
+    for batch, commit in ((older, "1" * 40), (newer, "2" * 40)):
+        await _upload(batch, 0, total=1, payload=DELTA.replace(SHA, commit), commit=commit)
     renew, leases = jobs.renew, []
 
     async def busy_once(job: jobs.Job, lease_s: float, **kw: Any) -> jobs.Job:
