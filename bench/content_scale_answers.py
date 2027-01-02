@@ -952,15 +952,18 @@ class Stopped(Exception):
 
 
 def held(path: str, services: Mapping[str, float] | None, answers: Mapping[str, Any]) -> None:
-    """Stopped once the run whose results are at `path` no longer keeps `services`, those it
-    kept when the agents' tasks started, or once its spend with the answers' spend
-    (`content_scale_hosted.metered`) reaches the cap it recorded: the guard drops the
+    """Stopped once the guard recorded that the run whose results are at `path` reached its
+    cap (`reached`, whatever spend files the guard's meter reads), once the run no longer
+    keeps `services`, those it kept when the agents' tasks started, or once its spend with
+    the answers' spend (`content_scale_hosted.metered`) reaches the cap: the guard drops the
     services there, and a task run on what is left would count as a failure."""
     run = json.loads(Path(path).read_text())
+    cap = run["spend_cap"]["usd"]
+    if (reached := run["spend_cap"].get("reached")) is not None:
+        raise Stopped(f"stopped at the spend cap: {hosted.cap_reached(reached, cap)}")
     kept = (run.get("kept") or {}).get("services")
     if not kept or kept != services:
         raise Stopped("a drop took a service they run on")
-    cap = run["spend_cap"]["usd"]
     if (dollars := hosted.metered(run, [answers], time.time())) >= cap:
         raise Stopped(f"stopped at the spend cap: {hosted.cap_reached(dollars, cap)}")
 
@@ -975,11 +978,11 @@ async def h1_agents(
 ) -> None:
     """The agents' tasks, with the shard path's tool served on this process and `today`'s
     knowledge.search relayed by it, their model dollars an entry of the results' spend saved
-    as each reply arrives. A run in which today's server left a call unanswered is broken
-    (`agents.relay_app`), as its task would count as a failure of today's path. No row is
-    written when no agent searched the shard path's tool, or when the tasks stopped at the
-    run's spend cap or at a drop of its services (`held`), read before they start, as each
-    reply arrives and once they end."""
+    as each run ends, and as a run the tasks' stop cancelled is killed. A run in which
+    today's server left a call unanswered is broken (`agents.relay_app`), as its task would
+    count as a failure of today's path. No row is written when no agent searched the shard
+    path's tool, or when the tasks stopped at the run's spend cap or at a drop of its
+    services (`held`), read before they start, as each run ends and once they end."""
     dollars: dict[str, Any] = {
         "what": f"rung H1's answers, run {args.run}: the agents' model calls",
         "hours": 0.0,
@@ -988,9 +991,12 @@ async def h1_agents(
     results["spend"].append(dollars)
     services = (json.loads(Path(args.results).read_text()).get("kept") or {}).get("services")
 
-    def spent(usd: float) -> None:
+    def record(usd: float) -> None:
         dollars["dollars"] += usd
         save(results)
+
+    def spent(usd: float) -> None:
+        record(usd)
         held(args.results, services, results)
 
     token = secrets.token_urlsafe(24)
@@ -1008,10 +1014,9 @@ async def h1_agents(
             }
             try:
                 held(args.results, services, results)
-                row = await agents.paired_runs(tasks, args.agent_tasks, served, args, spent)
-                # A run with no reply calls no `spent`: one after a drop is caught here.
+                row = await agents.paired_runs(tasks, args.agent_tasks, served, args, spent, record)
                 held(args.results, services, results)
-            except agents.Unpriced as e:
+            except (agents.Unpriced, agents.Unread) as e:
                 raise SystemExit(str(e)) from e
             except Stopped as e:
                 raise SystemExit(f"the agents' tasks wrote no row: {e}") from e

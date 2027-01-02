@@ -2809,10 +2809,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     tasks stay within a tenth of those asked; past that no task starts and the verdict stays
     unresolved. No row is written when no agent searched the shard path's tool. The verdict
     passes when the paired bootstrap's lower bound of the shard path's success minus today's
-    stays above -3 points over 300 tasks or more. Each reply's model dollars, priced from
-    its usage, are saved in the results' spend as they arrive, beside the spend an earlier
-    run saved in `--out`; a reply whose usage has no price, or whose usage by model holds
-    fewer tokens than its totals, stops the run.
+    stays above -3 points over 300 tasks or more. Each run's model dollars are saved in the
+    results' spend as it ends, beside the spend an earlier run saved in `--out`: priced from
+    its reply's usage or, for a run that ended with no reply, from the usage file its
+    request names (`usage_file`); the row's `unreplied_runs` counts those runs. A run with
+    no reply and no usage file, usage with no price, or usage by model that holds fewer
+    tokens than its totals stops the run.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -3057,16 +3059,21 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   are kept, `guard --results F` reads the same meter every minute: the results' spend, the
   spend of each `--spend-file` (the answers', whose model dollars are not hourly), and
   each kept service's hours at its price; a spend file not written yet counts as none, and
-  the guard and the suites name it when they start. At the cap the guard drops every kept
-  service, drops one left standing again at the next reading, and exits 1 once they are
-  gone; it exits 0 once a `drop` took them all before the cap. A suite takes the hours it
-  will keep the services (`--hours`, an estimate) and refuses to start when those hours at
-  the kept services' prices pass what the cap leaves of the same meter. The fault gate and
-  the answers take no estimate, as the answers' model dollars are not known before they
-  run, and the guard drops the services under them at the cap. The answers' agents read
-  the meter too, the run's results (`--results`) with their own spend, before their tasks
-  start, as each reply arrives and once they end, and stop without writing their row at
-  the cap or once a drop took a service they run on.
+  the guard and the suites name it when they start. At the cap the guard saves the dollars
+  it reached (`reached`) in the results, then drops every kept service, drops one left
+  standing again at the next reading, and exits 1 once they are gone; it exits 0 once a
+  `drop` took them all before the cap. A suite takes the hours it will keep the services
+  (`--hours`, an estimate) and refuses to start when those hours at the kept services'
+  prices pass what the cap leaves of the same meter. The fault gate and the answers take no
+  estimate, as the answers' model dollars are not known before they run, and the guard drops
+  the services under them at the cap. The answers' agents read the meter too, the run's
+  results (`--results`) with their own spend, before their tasks start, as each run ends and
+  once they end. They stop without writing their row at the cap, as soon as the guard has
+  saved `reached` (whatever spend files either meter reads), or once a drop took a service
+  they run on. The runs in flight when they stop are killed and priced from their usage
+  files, which miss the model call each was in: up to `--agent-concurrency` calls past the
+  cap, so set `--spend-cap-usd` below the hard limit by at least that many calls' dollars. A
+  run killed at `--agent-seconds` misses its call in flight the same way.
 
 #### Rung H2
 
@@ -5197,15 +5204,16 @@ both can be the agent under test: the contract names no agent product and no pro
 
 ### The request
 
-`build_request(task, endpoint, budget)` builds it and raises `ValueError` for a missing
-required key or a budget out of range.
+`build_request(task, endpoint, budget, usage_file=None)` builds it and raises `ValueError`
+for a missing required key or a budget out of range.
 
-| Field      | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `contract` | The integer 1.                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `task`     | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
-| `endpoint` | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
-| `budget`   | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
+| Field        | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `contract`   | The integer 1.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `task`       | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
+| `endpoint`   | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
+| `budget`     | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
+| `usage_file` | Optional: a path on the harness's host. A command that calls a model keeps its usage there as it spends: it rewrites the file whole (a sibling file, then a rename) before its first model call and after each one, holding `{"models", "usage"}` as the reply's fields.                                                                                                                                                       |
 
 ### The reply
 
@@ -5220,6 +5228,10 @@ output is this one document, surrounding whitespace aside.
 | `models`        | Required: the names of the models the command used; empty for a scripted command.                                                                                                                                                               |
 | `configuration` | A flat map whose values are numbers, booleans or strings of at most 200 characters, at most 4 KiB as JSON. A harness prints it in its report. Empty when absent.                                                                                |
 | `usage`         | Required: `calls`, `input_tokens` and `output_tokens` (integers, 0 or more) and an optional `by_model` map from model name to `{"input_tokens", "output_tokens"}`. `calls` is the agent's own count: a harness cannot count a child's requests. |
+
+A reply's `usage` is its run's usage of record, and a usage file prices a run that ended
+without a reply. `read_usage(path)` reads the file as the reply's fields are read: `None`
+when the command wrote none, and `ReplyError` naming the file for anything else.
 
 `bench/fixtures/agent_command/request.json` and `reply.json` hold one sample of each
 document, with made-up names. An implementation of the contract tests against these two
@@ -5261,8 +5273,10 @@ the process group is killed before the call returns, so no process of the group 
 it; a process that left the group is not ended. The result names the program (the base
 name of the first argument, never the arguments), the seconds the run took and, for the
 two failures, why: the detail ends with the last 2,000 characters of standard error, with
-every token replaced by `***`. Process groups and signals are POSIX: the module runs on
-Linux and macOS.
+every token replaced by `***`. A harness prices a run that ends with no reply, a failure or
+a run it cancelled, from its usage file (`usage_file`), which holds the model calls that
+completed: a call the command was in when it was killed is not counted. Process groups and
+signals are POSIX: the module runs on Linux and macOS.
 
 ### The run label
 
