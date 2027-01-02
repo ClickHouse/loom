@@ -1760,19 +1760,31 @@ describe("Health → Sources → Duplicates", () => {
       ),
     ).toBeTruthy();
     expect(within(dialog).getByText(/Your labels may hide copies these registrations count/)).toBeTruthy();
+    expect(within(dialog).queryByText(/read per item/)).toBeNull();
     expect(within(dialog).getByText(/Also opens col-eng\/notes\./)).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
-  it("warns of rows a retirement may leave unserved when they are not counted", async () => {
+  it("gives the steps that finish it by hand when a registration is read per item", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
     const dialog = await openConsolidate(
-      dryRun({ retiring: [retiringRow({ only_here: 1, labelled_rows: null, labelled_rows_truncated: null })] }),
+      dryRun({
+        counts_withheld: true,
+        read_per_item: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+      }),
     );
-    expect(
-      await within(dialog).findByText(
-        "Rows labelled with an item only it holds may be served to nobody after it retires, and listed for deletion.",
-      ),
-    ).toBeTruthy();
+    expect(await within(dialog).findByText(/no signed-in admin can consolidate it here/)).toBeTruthy();
+    const steps = within(dialog).getByText(/To finish by hand/);
+    expect(steps.textContent).toContain("knowledge.source.update with add_items");
+    expect(steps.textContent).toContain("remove the duplicate with its documents (knowledge.source.remove)");
+    expect(steps.textContent).toContain("knowledge.source.update with duplicate_reason");
+    expect(steps.textContent).toContain("grant the readers listed above who lose reach first");
+    expect(steps.textContent).toContain("to a survivor that reads an item list");
+    expect(steps.textContent).toContain("served to nobody and listed label_item_gone");
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("says to retry when the dry run could not read the admin's labels", async () => {
@@ -1791,7 +1803,6 @@ describe("Health → Sources → Duplicates", () => {
       ),
     ).toBeTruthy();
     expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
-    expect(within(dialog).queryByText(/may be served to nobody/)).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 

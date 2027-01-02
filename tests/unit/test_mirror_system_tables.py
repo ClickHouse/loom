@@ -78,6 +78,7 @@ SITES = {
     "server/cli/cell_move_remove.py::_pg_holds": "a Postgres statement",
     "server/cli/cell_move_remove.py::_pg_orgs": "a Postgres statement",
     "server/cli/cell_move_remove.py::audit_days": "audit_log, no mirror",
+    "server/cli/cell_move_remove.py::delete_stamps": "control_state, no mirror",
     "server/cli/cell_move_remove.py::write_move_out": "audit_log, no mirror",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
