@@ -11740,6 +11740,7 @@ class AuditListOutput(TypedDict, total=False):
     document_hmacs: NotRequired[Optional[list[str]]]
     document_sha256s: NotRequired[Optional[list[str]]]
     document_sha256_of: NotRequired[Optional[dict[str, str]]]
+    documents_withheld: NotRequired[Optional[bool]]
 
 
 class AuditListRow(TypedDict, total=False):
