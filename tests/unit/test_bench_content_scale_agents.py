@@ -8,6 +8,7 @@ import json
 import shlex
 import socket
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -295,15 +296,13 @@ def _bearer(token: str) -> dict[str, str]:
 
 
 async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one() -> None:
-    asked: list[tuple[str, str, int]] = []
+    asked: list[tuple[list[str], str, int]] = []
 
-    async def search(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
-        if namespace != "beir-arguana":
-            raise KeyError(namespace)
-        asked.append((namespace, query, top_k))
+    async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        asked.append((list(namespaces), query, top_k))
         return [{"source_uri": "beir:d1", "content": query}]
 
-    app = agents.tool_app(search, "right", "bench")
+    app = agents.tool_app(search, "right", "bench", ["beir-arguana"])
     async with agents.serving(app) as url, httpx.AsyncClient(base_url=f"{url}/7") as client:
 
         async def post(body: Any, token: str = "right") -> httpx.Response:
@@ -325,8 +324,13 @@ async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one()
                 {**body, "org": " bench ", "namespace": " beir-arguana "},
             )
         ]
+        # The op searches a blank query: it checks only the query's length.
+        blank = await post({**body, "query": "   "})
         wrong = await post(body, "wrong")
-        other = await post({**body, "namespace": "beir-fiqa"})
+        # Today's gate refuses a namespace the token does not read before the op checks the
+        # page, and the op checks the page before a named list.
+        other = await post({**body, "namespace": "beir-fiqa", "top_k": most + 1})
+        named = await post({**body, "namespaces": ["beir-fiqa"], "top_k": most + 1})
         elsewhere = await post({**body, "org": "another"})
         refused = [
             await post(b)
@@ -334,25 +338,75 @@ async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one()
                 [body],
                 {**body, "org": None},
                 {**body, "namespace": "-"},
-                {**body, "query": " "},
                 *({**body, "top_k": k} for k in (0, most + 1, 2.5, "ten")),
             )
         ]
         broken = await client.post("/v1/knowledge.search", content=b"{", headers=_bearer("right"))
         unprefixed = await client.post(f"{url}/v1/knowledge.search", json=body)
     assert ok.json() == {"results": [{"source_uri": "beir:d1", "content": "text"}]}
-    assert [r.status_code for r in [*read, *filled]] == [200] * 7
+    assert [r.status_code for r in [*read, *filled, blank]] == [200] * 8
     # The op's default page when the agent sends none, else the one it sends.
     default = KnowledgeSearchInput.model_fields["top_k"].default
-    assert [k for *_, k in asked] == [default, most, 10, 1, 2, default, default, default]
-    assert (wrong.status_code, other.status_code, unprefixed.status_code) == (401, 404, 404)
-    assert elsewhere.status_code == 403
-    assert elsewhere.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
-    assert [r.status_code for r in [*refused, broken]] == [422] * 9
+    assert [k for *_, k in asked] == [default, most, 10, 1, 2, default, default, default, default]
+    assert asked[-1][1] == "   "
+    assert (wrong.status_code, unprefixed.status_code) == (401, 404)
+    assert [(r.status_code, r.json()["detail"]["code"]) for r in (other, elsewhere, named)] == [
+        (403, "AUTH_INSUFFICIENT"),
+        (403, "AUTH_INSUFFICIENT"),
+        (422, "VALIDATION_FAILED"),
+    ]
+    assert "beir-fiqa" in other.json()["detail"]["message"]
+    assert [r.status_code for r in refused] == [422] * 7
+    assert {r.json()["detail"]["code"] for r in refused} == {"VALIDATION_FAILED"}
     assert refused[1].json()["detail"]["errors"][0]["loc"] == ["org"]
     assert refused[2].json()["detail"]["errors"][0]["loc"] == ["namespace"]
-    assert "at most" in refused[5].json()["detail"]["message"]
-    assert app.state.searches == 8
+    assert "at most" in refused[4].json()["detail"]["message"]
+    # Today's transport answers a body that is not JSON before the op reads it.
+    assert broken.status_code == 400
+    assert broken.json() == {
+        "detail": {"code": "VALIDATION_FAILED", "message": "Body is not valid JSON"}
+    }
+    assert app.state.searches == 9
+
+
+async def test_the_tool_searches_the_namespaces_the_calls_scope_reaches_as_the_op_does() -> None:
+    asked: list[list[str]] = []
+
+    async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        asked.append(list(namespaces))
+        return []
+
+    # The set namespaces the agent's token reads on today's server.
+    app = agents.tool_app(search, "right", "bench", ["beir-arguana", "beir-scidocs"])
+    async with agents.serving(app) as url, httpx.AsyncClient(base_url=f"{url}/3") as client:
+
+        async def post(**fields: Any) -> httpx.Response:
+            body = {"org": "bench", "namespace": "beir-arguana", "query": "text", **fields}
+            return await client.post("/v1/knowledge.search", json=body, headers=_bearer("right"))
+
+        got = [
+            await post(namespace_scope="this"),
+            await post(),  # all_mine, the op's default
+            await post(namespace="beir-scidocs", namespace_scope="all_mine"),
+            # A named list reads the addressed namespace and those it names, whatever the
+            # scope says.
+            await post(namespace_scope="this", namespaces=["beir-scidocs"]),
+            await post(namespaces=["beir-arguana"]),
+        ]
+        outside = await post(namespaces=["beir-scidocs", "beir-fiqa"])
+    assert [r.status_code for r in got] == [200] * 5
+    assert asked == [
+        ["beir-arguana"],
+        ["beir-arguana", "beir-scidocs"],
+        ["beir-scidocs", "beir-arguana"],
+        ["beir-arguana", "beir-scidocs"],
+        ["beir-arguana"],
+    ]
+    # A name the token does not read is refused as today's transport refuses it.
+    assert outside.status_code == 403
+    assert outside.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert "beir-fiqa" in outside.json()["detail"]["message"]
+    assert app.state.searches == 5
 
 
 def _today() -> Starlette:
@@ -366,7 +420,16 @@ def _today() -> Starlette:
         q = (await request.json())["q"]
         if q == "slow":
             await asyncio.sleep(0.5)
-        status = {"ok": 200, "slow": 200, "bad": 422, "busy": 429, "crash": 500, "down": 503}[q]
+        status = {
+            "ok": 200,
+            "slow": 200,
+            "bad": 422,
+            "denied": 403,
+            "gone": 404,
+            "busy": 429,
+            "crash": 500,
+            "down": 503,
+        }[q]
         headers = {"X-Run-Seen": request.headers.get("x-loom-run-id", ""), "Retry-After": "2"}
         return JSONResponse({"results": [], "q": q}, status_code=status, headers=headers)
 
@@ -387,6 +450,10 @@ async def test_the_relay_answers_as_today_and_notes_the_runs_it_left_unanswered(
                 for run, q in enumerate(("ok", "bad", "busy", "crash"))
             }
             expired = await c.post("/4/v1/knowledge.search", json={"q": "ok"}, headers=_bearer("x"))
+            refused = [
+                await c.post(f"/{run}/v1/knowledge.search", json={"q": q}, headers=sent)
+                for run, q in ((5, "denied"), (6, "gone"))
+            ]
     assert [r.status_code for r in got.values()] == [200, 422, 429, 500]
     # Today's reply as it came, with its headers and the call's: the run id it carried, and
     # the Retry-After of a 429. The body arrives decoded, so its encoding is not handed on.
@@ -395,7 +462,9 @@ async def test_the_relay_answers_as_today_and_notes_the_runs_it_left_unanswered(
     assert got["busy"].headers["retry-after"] == "2"
     assert "content-encoding" not in got["ok"].headers
     assert expired.status_code == 401
-    # A 429, a server error and a 401 to the run's token leave the run unanswered.
+    # A 429, a server error and a 401 to the run's token leave the run unanswered. A 403 or
+    # a 404 is the op refusing the call, in a scope the probe checked before the tasks.
+    assert [r.status_code for r in refused] == [403, 404]
     assert relay.state.unanswered == agents.Unanswered({2, 3, 4})
 
     async with httpx.AsyncClient(base_url=nowhere) as down:
@@ -476,26 +545,111 @@ async def test_a_run_that_ends_before_today_answers_its_call_is_broken(monkeypat
     assert relay.state.unanswered == agents.Unanswered()
 
 
+def _today_server(
+    search: agents.Search,
+    reads: list[str],
+    *,
+    claimed: list[str] | None = None,
+    reads_org: bool = False,
+) -> Starlette:
+    """Today's server for the token "agent-token" in org "bench", reached under run 0's
+    prefix: its knowledge.search a tool over `search`, and its `/v1/whoami` and
+    `namespace.list_accessible` answering that the token claims `claimed` (`reads` by
+    default), reads `reads`, and the org when `reads_org`. Each answer it gives about the
+    token is counted in `state.introspected`."""
+    claimed = reads if claimed is None else claimed
+    app = agents.tool_app(search, "agent-token", "bench", reads)
+    app.state.introspected = 0
+
+    async def whoami(request: Request) -> JSONResponse:
+        app.state.introspected += 1
+        if request.headers.get("authorization") != "Bearer agent-token":
+            return JSONResponse({"authenticated": False, "reason": "bad token"})
+        me = {"authenticated": True, "org": "bench", "namespaces": claimed, "reads_org": reads_org}
+        return JSONResponse(me)
+
+    async def accessible(request: Request) -> JSONResponse:
+        app.state.introspected += 1
+        if request.headers.get("authorization") != "Bearer agent-token":
+            return JSONResponse({"detail": {"code": "unauthenticated"}}, status_code=401)
+        assert await request.json() == {"org": "bench"}
+        rows = [{"namespace": ns, "role": "viewer"} for ns in reads]
+        return JSONResponse({"rows": rows, "wildcard_role": None})
+
+    app.router.routes += [
+        Route("/0/v1/whoami", whoami),
+        Route("/0/v1/namespace.list_accessible", accessible, methods=["POST"]),
+    ]
+    return app
+
+
 async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_page() -> None:
     pages = {"beir-arguana": [{"source_uri": "beir:d1"}], "beir-scidocs": []}
-    asked: list[tuple[str, str, int]] = []
+    asked: list[tuple[list[str], str, int]] = []
 
-    async def search(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
-        asked.append((namespace, query, top_k))
-        return pages[namespace]
+    async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        asked.append((list(namespaces), query, top_k))
+        return pages[namespaces[0]]
 
-    # A tool stands in for today's server, reached under run 0's prefix.
-    async with agents.serving(agents.tool_app(search, "agent-token", "bench")) as url:
+    sets = {"beir-arguana": "a query", "beir-scidocs": "b query"}
+    # The token claims one set's namespace and reads the other's through a grant.
+    app = _today_server(search, list(sets), claimed=["beir-arguana"])
+    async with agents.serving(app) as url:
         today = agents.Served(f"{url}/0", "agent-token")
-        await agents.today_probe(today, "bench", {"beir-arguana": "a query"})
-        assert asked == [("beir-arguana", "a query", agents.PAGE)]
         with pytest.raises(SystemExit, match="found nothing in beir-scidocs"):
-            await agents.today_probe(today, "bench", {"beir-arguana": "a", "beir-scidocs": "b"})
+            await agents.today_probe(today, "bench", sets)
+        pages["beir-scidocs"] = [{"source_uri": "beir:d2"}]
+        await agents.today_probe(today, "bench", sets)
         another = agents.Served(f"{url}/0", "another")
         with pytest.raises(SystemExit, match="401"):
-            await agents.today_probe(another, "bench", {"beir-arguana": "a"})
+            await agents.today_probe(another, "bench", sets)
+    # Each namespace searched alone, whatever else the token reads.
+    once = [([ns], query, agents.PAGE) for ns, query in sets.items()]
+    assert asked == [*once, *once]
+
+    async with agents.serving(_today_server(search, ["beir-fiqa"])) as url:
+        today = agents.Served(f"{url}/0", "agent-token")
         with pytest.raises(SystemExit, match="in beir-fiqa: .*404"):
             await agents.today_probe(today, "bench", {"beir-fiqa": "a"})
+
+
+@pytest.mark.parametrize(
+    "reads, more, why",
+    [
+        # A grant of the token's subject, which its claim does not name: a flat token for
+        # beir-arguana alone reads it too.
+        (
+            ["beir-arguana", "notes"],
+            {"claimed": ["beir-arguana"]},
+            "reads notes through a grant its subject holds, .*: mint it for a subject with no "
+            "other grants, or scope it to beir-arguana alone with --namespace-role$",
+        ),
+        (
+            ["beir-arguana", "drafts"],
+            {},
+            "claims drafts, outside the sets' namespaces, .*: mint it for beir-arguana alone$",
+        ),
+        (["beir-arguana"], {"reads_org": True}, "reads the whole org"),
+        (["beir-arguana"], {"claimed": ["*"]}, "reads the whole org"),
+    ],
+)
+async def test_a_token_that_reads_past_the_sets_is_refused_before_any_search(
+    reads, more, why
+) -> None:
+    asked: list[list[str]] = []
+
+    async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        asked.append(list(namespaces))
+        return [{"source_uri": "beir:d1"}]
+
+    app = _today_server(search, reads, **more)
+    async with agents.serving(app) as url:
+        today = agents.Served(f"{url}/0", "agent-token")
+        with pytest.raises(SystemExit, match=why):
+            await agents.today_probe(today, "bench", {"beir-arguana": "a query"})
+    # An all_mine search or a named list would reach it on today's path alone.
+    assert asked == []
+    assert app.state.introspected == 2
 
 
 def test_a_reply_is_priced_from_its_usage_and_refused_where_no_price_holds() -> None:
