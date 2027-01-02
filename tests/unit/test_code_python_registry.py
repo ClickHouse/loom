@@ -371,6 +371,64 @@ def test_another_package_function_cannot_stand_in_for_the_named_entry_point() ->
     assert not state.body_group
 
 
+@pytest.mark.parametrize("entry", range(5))
+@pytest.mark.parametrize("method", range(1, 7))
+async def test_a_public_spelling_keeps_the_implementation_visible(entry: int, method: int) -> None:
+    rows = _rows()
+    target = rows.pop(7)
+    public = rows.pop(0)
+    target.body = target.body.replace(
+        "        return self.choose(rows)",
+        "        if not rows:\n            return None\n        return self.choose(rows)",
+    )
+    target.end_line += 2
+    rows.insert(entry, public)
+    rows.insert(method, target)
+    for rank, unit in enumerate(rows, 1):
+        unit.score = 1 / rank
+        unit.vector_rank = rank
+        unit.signature = unit.body.splitlines()[0].strip()
+    st = _state()
+    query = "What does filters.apply('bottom(rows)', data) return?"
+    repo = cast(Any, Mock(spec_set=[]))
+    ranked = await _order_window(
+        repo,
+        "o",
+        "ns",
+        st,
+        rows,
+        query=query,
+        top_k=5,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    ids = [u.unit_id for u in ranked]
+    for named in (public, target):
+        assert ids.index(named.unit_id) <= rows.index(named)
+    for size, cap in ((5, 430), (7, 590), (5, 500), (4, 385)):
+        before, _ = budget_units(rows[:size], cap)
+        await _serve_page(
+            repo,
+            "o",
+            "ns",
+            st,
+            ranked,
+            top_k=size,
+            bodies="auto",
+            token_budget=cap,
+            track_path="",
+            embedder=None,
+            question=query,
+        )
+        direct = {target.unit_id, public.unit_id}
+        assert {u.unit_id for u in before if u.unit_id in direct and u.body} <= {
+            u.unit_id for u in st.result.units if u.body
+        }, (size, cap)
+
+
 @pytest.mark.parametrize("slot", range(2, SEARCH_MAX_RESULTS))
 async def test_a_later_class_used_by_the_public_function_keeps_its_source(slot: int) -> None:
     rows = _rows()

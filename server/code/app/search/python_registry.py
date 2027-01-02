@@ -419,11 +419,17 @@ def place_python_registry(
     # helpers, keeping any other explicitly named results in place.
     if not any(pool[i] is public for i in roots):
         return ranked
-    direct = frozenset(pool[i].unit_id for i in reserved if i < _FIRST_PAGE)
-    reserved = tuple(i for i in reserved if pool[i] is not public)
     # The implementation and its registration belong together. If a
     # named result needs a slot, omit the lowest ranked helper first.
     method_index, *helpers, builder = selected
+    # The public spelling identifies the method even if its stored
+    # name was never typed. Preserve both on every shorter page.
+    if method_index < _FIRST_PAGE:
+        fixed = max(fixed, max(roots) + 1, method_index + 1)
+    direct = frozenset(
+        ranked[i].unit_id for i in (*reserved, method_index) if i < SEARCH_MAX_RESULTS
+    )
+    reserved = tuple(i for i in reserved if pool[i] is not public)
     for count in range(len(helpers), -1, -1):
         chosen = tuple(dict.fromkeys((0, *roots, method_index, *helpers[:count], builder)))
         if not group_subject(query, pool, tuple(ranked[i].unit_id for i in chosen)):
