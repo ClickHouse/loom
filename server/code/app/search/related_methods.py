@@ -28,6 +28,7 @@ from server.code.app.search.python_branches import select_python_branch
 from server.code.app.search.python_local_helpers import select_local_helpers
 from server.code.app.search.python_operations import select_operations
 from server.code.app.search.receiver_methods import select_receiver
+from server.code.app.search.rust_conversion import include_parsed_value
 from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
@@ -437,10 +438,37 @@ async def _place_private(
     return order
 
 
+def _place_example(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    from server.code.app.search.python_input_examples import select_input_example
+
+    budget = st.result.budget
+    if st.definition_rows or (budget is not None and not budget.left_ms()):
+        return ranked
+    example = select_input_example(ranked, query, duplicates)
+    if not example or (budget is not None and not budget.left_ms()):
+        return ranked
+    # The input can itself contain paths and function names. Only the
+    # surrounding prose tells us which results the caller wants to keep.
+    subject, members = example
+    if not _eligible(st, ranked, subject):
+        return ranked
+    pair = members[:2]
+    order = _place(st, ranked, subject, duplicates, members, priority=pair)
+    if order is ranked and members != pair:
+        order = _place(st, ranked, subject, duplicates, pair)
+    if order is not ranked:
+        st.group_question = subject
+    return order
+
+
 def _place_local(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
-    if st.definition_rows or not (local := select_local_helpers(ranked, query, duplicates)):
+    if st.definition_rows:
+        return ranked
+    if not (local := select_local_helpers(ranked, query, duplicates)):
         return ranked
     subject, members = local
     order = _place(st, ranked, query, duplicates, members, entry=0)
@@ -500,6 +528,10 @@ async def place_related(
         order = await _place_go(st, ranked, query, duplicates, allow_callback=allow_callback)
         if order is not ranked:
             return order
+    if allow_callback and ranked[0].path.endswith(".py") and ("```" in query or "~~~" in query):
+        order = _place_example(st, ranked, query, duplicates)
+        if order is not ranked:
+            return order
     # Some selectors reserve enough leading slots for two resolved
     # definitions, such as an outline and its constructor.
     java = ranked[0].path.endswith(".java")
@@ -534,7 +566,7 @@ async def place_related(
             return ranked
         if rust.query:
             st.group_question = rust.query
-        return placed
+        return include_parsed_value(st, placed, rust.duplicates, query)
     if ranked[0].path.endswith(".py") and st.definition_rows:
         defined = {str(row["chunk_id"]) for row in st.definition_rows}
         if branch := select_python_branch(ranked, query, duplicates, defined):
