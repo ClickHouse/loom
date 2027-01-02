@@ -1234,6 +1234,31 @@ def test_growth_refuses_generator_points_of_another_spec_than_the_rigs(
     assert not out.exists()
 
 
+@pytest.mark.parametrize(
+    ("held", "why"),
+    [
+        (None, "No such file or directory"),
+        ("[]", "not a JSON object"),
+        (json.dumps({"generator_check": []}), "names no generator spec: --rig takes the rig's"),
+    ],
+    ids=["missing", "a-list", "no-spec"],
+)
+def test_growth_refuses_a_rig_file_it_cannot_read(tmp_path, capsys, held, why) -> None:
+    points = tmp_path / "points.npz"
+    cli.save_points(points, _points(fits.SELF_HOSTED, (1e5, 1e6), 0.5, "H1"))
+    rig = tmp_path / "rig.json"
+    if held is not None:
+        rig.write_text(held)
+    out = tmp_path / "growth.json"
+
+    argv = ["growth", "--points", str(points), "--rig", str(rig), "--out", str(out)]
+    assert cli.main(argv) == 2
+
+    err = capsys.readouterr().err
+    assert err.startswith("refused: ") and str(rig) in err and why in err
+    assert not out.exists()
+
+
 def test_judge_reads_a_section_whole_from_its_own_file(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
     results = passing_h1()

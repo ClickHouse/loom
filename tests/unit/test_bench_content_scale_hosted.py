@@ -3844,7 +3844,14 @@ async def test_a_failed_drain_pass_is_counted_and_the_next_one_runs(monkeypatch)
     assert passes == [True, True] and failed.value == 1
 
 
-async def test_the_visibility_section_records_the_drains_failed_passes(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("failed", "said"),
+    [(1, "1 drain pass failed"), (2, "2 drain passes failed")],
+    ids=["one", "two"],
+)
+async def test_the_visibility_section_records_the_drains_failed_passes(
+    monkeypatch, capsys, failed, said
+) -> None:
     monkeypatch.setattr(hosted, "VISIBLE_DOCUMENTS", 2)
     run = _run()
     drains: list[hosted.Drain] = []
@@ -3861,7 +3868,7 @@ async def test_the_visibility_section_records_the_drains_failed_passes(monkeypat
 
     @contextlib.asynccontextmanager
     async def draining() -> AsyncIterator[hosted.Drain]:
-        drains.append(_fake_drain(failed=2))
+        drains.append(_fake_drain(failed=failed))
         yield drains[-1]
 
     async def visible_writes(entry, docs, group, found) -> None:
@@ -3885,7 +3892,8 @@ async def test_the_visibility_section_records_the_drains_failed_passes(monkeypat
 
     section = await hosted.visibility_leg(run)
 
-    assert section["drain_failed_passes"] == 2 and section["documents"] == 2
+    assert section["drain_failed_passes"] == failed and section["documents"] == 2
+    assert f"visibility: 2 documents, 0 not seen, {said}, holder " in capsys.readouterr().out
 
 
 class _Started(Exception):

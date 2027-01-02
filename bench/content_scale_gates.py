@@ -42,6 +42,7 @@ import numpy as np
 
 from bench import content_scale_fit as fits
 from bench.content_scale_fit import PlanningLine
+from server.code.domain.dir_scope import counted
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS, KnowledgeSettings
 
 Verdict = Literal["pass", "fail", "recorded", "held"]
@@ -246,6 +247,14 @@ EMBEDDER_REMEDIES = {
 }
 VECTOR_VISIBLE_S = 600.0
 WRITER_STARTING_S = 5.0
+# The visibility gate's remedies (`visibility`).
+DRAIN = "find why the drain's passes failed (the run's stderr) and run the leg again"
+SHARE = "give the embedder a larger share or tune the writer's batch"
+HOLDER = (
+    "find why a write to the killed holder's bucket was not refused as writer_starting "
+    f"within {WRITER_STARTING_S:g} s or taken on retry: the writer's take of a dead holder's "
+    "lease"
+)
 FEED_DRAIN_S = 3600.0
 MASKING_BAND = 0.5
 MERGE_RATE_BAND = 0.5
@@ -652,7 +661,8 @@ def cold(results: Results, model: Model) -> GateResult:
             continue
         if target is None:
             short = sum(int(r.get("unmarked_short", 1)) for r in rows)
-            checks.append(_check(name, short == 0, f"{short} answers short with no coverage note"))
+            detail = f"{counted(short, 'answer', 'answers')} short with no coverage note"
+            checks.append(_check(name, short == 0, detail))
             continue
         p99 = max(float(r["p99_ms"]) for r in rows)
         detail = f"p99 {p99:.0f} ms against {target:.0f}"
@@ -1002,7 +1012,7 @@ def _lexical_recalls(section: Mapping[str, Any]) -> tuple[list[Check], list[str]
             then.append(f"{name}: load more documents, so whole groups can read f")
             continue
         lost = failed.get(share, 0)
-        note = f", {lost:.0f} queries failed" if lost else ""
+        note = f", {counted(int(lost), 'query', 'queries')} failed" if lost else ""
         got = recall.get(share)
         if got is None:
             checks.append(_missing(name))
@@ -1375,7 +1385,10 @@ def hosted_latency(results: Results, model: Model) -> GateResult:
     if partial is None or failed is None:
         checks.append(_missing("timed answers whole"))
     else:
-        detail = f"{partial} answers lost a part, {failed} statements failed"
+        detail = (
+            f"{counted(partial, 'answer', 'answers')} lost a part, "
+            f"{counted(failed, 'statement', 'statements')} failed"
+        )
         checks.append(_check("timed answers whole", not partial and not failed, detail))
         if partial or failed:
             then.append("find why a timed search lost a part and run the leg again")
@@ -1459,20 +1472,6 @@ def _within(got: float | None, line: float | None, band: float, name: str, unit:
 
 def _under(got: float | None, line: float | None) -> bool:
     return got is not None and line is not None and got < line
-
-
-def _remedies(
-    checks: Sequence[Check], explained: Collection[str], cause: str, rest: str
-) -> list[str]:
-    """`cause` when a check named in `explained` failed, and `rest` when any other check
-    failed: a fault's remedy stands only for the fails the fault can explain."""
-    failed = {c.name for c in checks if c.verdict == "fail"}
-    then: list[str] = []
-    if failed & set(explained):
-        then.append(cause)
-    if failed - set(explained):
-        then.append(rest)
-    return then
 
 
 def _rounds(rounds: Sequence[Mapping[str, Any]], then: list[str]) -> list[Check]:
@@ -1622,18 +1621,22 @@ def hosted_embedder(results: Results, model: Model) -> GateResult:
 def visibility(results: Results, model: Model) -> GateResult:
     """A document's vector visible within `VECTOR_VISIBLE_S` at p99, a synchronous write
     within the write p99, and with the writer's holder killed a synchronous write refused
-    as `writer_starting` within `WRITER_STARTING_S`, then taken on retry. Documents left
-    unseen while drain passes failed name the drain for a vector p99 over its line, not the
-    embedder's share."""
+    as `writer_starting` within `WRITER_STARTING_S`, then taken on retry. A vector p99 over
+    its line names the embedder's share (`SHARE`), after the drain (`DRAIN`) when documents
+    went unseen while drain passes failed; a slow write names the share too, and a failed
+    holder check the writer's take of a dead holder's lease (`HOLDER`)."""
     section = results.get("visibility")
     if not section:
         return outcome("visibility", [_missing("visibility")])
     held = section.get("holder_killed") or {}
     refused = f"{held.get('code')} in {held.get('refused_s')} s"
     seen = f"{section['vector_p99_s']:.0f} s against {VECTOR_VISIBLE_S:.0f}"
-    unseen, failed = section.get("unseen", 0), section.get("drain_failed_passes", 0)
-    if unseen and failed:
-        seen += f"; {unseen} documents unseen, {failed} drain passes failed"
+    unseen, passes = section.get("unseen", 0), section.get("drain_failed_passes", 0)
+    if unseen and passes:
+        seen += (
+            f"; {counted(unseen, 'document', 'documents')} unseen, "
+            f"{counted(passes, 'drain pass', 'drain passes')} failed"
+        )
     checks = [
         _check("vector visibility p99", section["vector_p99_s"] <= VECTOR_VISIBLE_S, seen),
         _check(
@@ -1649,14 +1652,16 @@ def visibility(results: Results, model: Model) -> GateResult:
             f"{refused}, taken on retry: {held.get('retried')}",
         ),
     ]
-    # A failed pass leaves documents unembedded: their times are the drain's failure, not
-    # the embedder's pace, and explain a late vector but not a slow write.
-    then = _remedies(
-        checks,
-        {"vector visibility p99"} if unseen and failed else set(),
-        "find why the drain's passes failed (the run's stderr) and run the leg again",
-        "give the embedder a larger share or tune the writer's batch",
-    )
+    failed = {c.name for c in checks if c.verdict == "fail"}
+    late = "vector visibility p99" in failed
+    # A failed pass leaves documents unembedded: their times are the drain's failure and
+    # explain a late vector, not a slow write. A few failed passes need not explain the
+    # whole p99, so the embedder's share stays after the drain.
+    then = [DRAIN] if late and unseen and passes else []
+    if late or "synchronous write p99" in failed:
+        then.append(SHARE)
+    if "a write with the holder killed" in failed:
+        then.append(HOLDER)
     return outcome("visibility", checks, then)
 
 
@@ -1800,7 +1805,11 @@ def peak_latency(results: Results, model: Model) -> GateResult:
     section = results.get("latency") or {}
     parts = section.get("parts")
     name = f"at least {PARTS} parts a partition"
-    checks = [_missing(name) if parts is None else _check(name, parts >= PARTS, f"{parts} parts")]
+    checks = [
+        _missing(name)
+        if parts is None
+        else _check(name, parts >= PARTS, counted(parts, "part", "parts"))
+    ]
     then: list[str] = []
     by = {m["mix"]: m for m in section.get("mixes") or []}
     for name in MIXES:
@@ -2262,24 +2271,28 @@ def _true(name: str, got: bool | None) -> Check:
 def backup(results: Results, model: Model) -> GateResult:
     """A namespace of the rung restored and its batch log replayed within `RECOVERY_HOURS`,
     nothing acknowledged lost and nothing erased back, and a full shard's recovery from the
-    measured copy, postings rebuild and merge rates within the same hours."""
+    measured copy, postings rebuild and merge rates within the same hours. A time over its
+    line names more restore parallelism, and a loss counted above 0 `RESTORE_LOST`, as
+    `restore` names it; a count never measured names no remedy."""
     section = results.get("backup")
     if not section:
         return outcome("backup", [_missing("the restore of a namespace")])
-    checks = [
-        _measured_against(
-            section.get("hours"), RECOVERY_HOURS, "restore and replay", " h", above=False
-        ),
-        *_nothing_lost(section),
-        _measured_against(
-            section.get("shard_recovery_hours"),
-            RECOVERY_HOURS,
-            "a full shard's recovery",
-            " h",
-            above=False,
-        ),
-    ]
-    return outcome("backup", checks, ["more restore parallelism"])
+    hours = _measured_against(
+        section.get("hours"), RECOVERY_HOURS, "restore and replay", " h", above=False
+    )
+    recovery = _measured_against(
+        section.get("shard_recovery_hours"),
+        RECOVERY_HOURS,
+        "a full shard's recovery",
+        " h",
+        above=False,
+    )
+    # More parallelism restores sooner, but brings back no write the restore lost. A count
+    # never measured fails too, yet shows no loss.
+    then = ["more restore parallelism"] if "fail" in (hours.verdict, recovery.verdict) else []
+    if section.get("acknowledged_lost") or section.get("erased_back"):
+        then.append(RESTORE_LOST)
+    return outcome("backup", [hours, *_nothing_lost(section), recovery], then)
 
 
 # --- rung H3 ------------------------------------------------------------------------------

@@ -2851,7 +2851,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     a run that ended with no reply, from the usage file its request names (`usage_file`);
     the row's `unreplied_runs` counts those runs. A run with no reply and no usage file,
     usage with no price, or usage by model that holds fewer tokens than its totals stops the
-    run. The usage files are in a temporary directory, removed once the tasks end or stop.
+    run. The stop names the task, the path and, for a run with no reply, why it ended, with
+    the end of the command's standard error. The usage files are in a temporary directory,
+    removed once the tasks end or stop.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -3043,14 +3045,16 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   as a product write queues them. Each document's time runs from its write's answer until a
   read of the search service finds a code row for each of its chunks (`vector_p99_s`); a
   document still unread 10 minutes after the last answer counts the time waited, and their
-  count is recorded (`unseen`). With documents unseen and a drain pass failed, the gate
-  names the drain as the cause of a vector p99 over its line, not the embedder's share; a
-  slow write or a failed holder check still names the embedder's share and the writer's
-  batch. The writes' batches are timed as rung `L`'s write chain times one (`write_p99_ms`).
-  Then a process of its own takes the lease of a directory namespace bucket by writing to
-  it, and is killed with SIGKILL: a write to that bucket is timed to its first answer,
-  `writer_starting` when the lease still names the dead holder, and sent again until taken
-  (`holder_killed`), for as long as a take of a dead holder's lease runs and a minute more.
+  count is recorded (`unseen`). The writes' batches are timed as rung `L`'s write chain
+  times one (`write_p99_ms`). Then a process of its own takes the lease of a directory
+  namespace bucket by writing to it, and is killed with SIGKILL: a write to that bucket is
+  timed to its first answer, `writer_starting` when the lease still names the dead holder,
+  and sent again until taken (`holder_killed`), for as long as a take of a dead holder's
+  lease runs and a minute more. With documents unseen and a drain pass failed, a vector p99
+  over its line names the drain first and the embedder's share and the writer's batch after
+  it, since a few failed passes need not explain the whole p99. A slow write names the
+  embedder's share and the writer's batch, and a failed holder check names the writer's take
+  of a dead holder's lease.
 - `statements`: rung `L`'s counter on the rung's shard. It runs complete searches of each
   class, gets of documents the load landed in the first namespace and writes to the `ingest`
   namespace, each call under a tag of its own. A call's statements are counted from the
@@ -3365,7 +3369,8 @@ Beside it the gate records, and does not require, the rig's own check and two mo
 the slope check and each hosted checkpoint's rows and bytes by source, size and table, into
 the `generator` section of its output, `h1-growth.json` in rung `H1`'s example; it refuses
 generator points of another spec than the rig's, so the bytes and the slope are of that spec
-too. `run --rung H3` refuses unless it names `--corpus generator`, the rig file whose spec
+too. It refuses, with exit 2, a `--rig` that is missing, holds no JSON object or names no
+spec. `run --rung H3` refuses unless it names `--corpus generator`, the rig file whose spec
 the generator runs at (`--rig`), and that growth file (`--growth`), whose `generator` gate
 passes at the same spec. Its legs, which drive namespace moves and org deletion on content
 shards, are not in this harness yet, so the run refuses; the rung also waits for the content

@@ -591,10 +591,21 @@ def growth(args: argparse.Namespace) -> int:
     over the sizes both were measured at, and each hosted checkpoint's parts a partition;
     and with the rig's results, the generator section rung H3's gate reads: each hosted
     checkpoint's live rows and compressed bytes by table, and beside them the rig's spec,
-    its two checks and that slope check. Refused when a generator point is of another spec
-    than the rig's."""
+    its two checks and that slope check. Refused, with exit 2, when the rig's file is
+    missing, holds no JSON object or names no spec, as `content_scale_run.rig_generator`
+    refuses it, and when a generator point is of another spec than the rig's."""
+    rig_out: dict[str, Any] = {}
+    if args.rig:
+        try:
+            rig_out = gates.read_object(args.rig)
+        except (OSError, ValueError) as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 2
+        if not rig_out.get("spec"):
+            why = f"{args.rig} names no generator spec: --rig takes the rig's output"
+            print(f"refused: {why}", file=sys.stderr)
+            return 2
     found = [pm for path in args.points for pm in load_points(path)]
-    rig_out = json.loads(Path(args.rig).read_text()) if args.rig else {}
     # The rig's checks and the slope check count for the generator at the rig's spec alone.
     if args.rig and any(
         m.get("spec") != rig_out["spec"] for p, m in found if p.source == fits.GENERATOR
