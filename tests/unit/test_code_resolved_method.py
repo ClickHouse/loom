@@ -12,9 +12,14 @@ from server.code.app.search.definitions import _definition_leg
 from server.code.app.search.resolved_method import fit_resolved_method
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
+from server.code.app.search.window import _order_window
+from server.code.domain.deadline import Budget
 from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.extract.lang_rust import parse_rust
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
+from server.code.store.index import CodeRepo
+from server.observability import degradations
 from tests.unit.test_code_related_methods import _state
 
 _ASK = "I use crate::Queue::take_one to inspect a buffer. What value do I get if it is empty?"
@@ -62,11 +67,38 @@ def _example(
     return st, page, budget
 
 
+def _repo(page: list[CodeUnit]) -> Mock:
+    repo = Mock(spec_set=CodeRepo)
+    head = "c" * 40
+    repo.state_with_clock.return_value = ({"ns": {"git_head": {"value": head, "version": 1}}}, 1)
+    repo.file_rows_for_paths.return_value = {
+        u.path: dict(indexed_commit=head, index_error="", loc=1000) for u in page
+    }
+    repo.symbol_spans_by_ids.return_value = [
+        dict(
+            symbol_id=u.unit_id,
+            qualified_name=u.symbol,
+            path=u.path,
+            start_line=u.start_line,
+            end_line=u.end_line,
+            extent_commit=head,
+        )
+        for u in (page[0], page[-1])
+    ]
+    return repo
+
+
 async def _reply(
-    st: _SearchState, page: list[CodeUnit], budget: int, query: str, *, top_k: int = 4
+    st: _SearchState,
+    page: list[CodeUnit],
+    budget: int,
+    query: str,
+    *,
+    top_k: int = 4,
+    repo: Mock | None = None,
 ) -> list[CodeUnit]:
     await _serve_page(
-        cast(Any, Mock(spec_set=[])),
+        cast(Any, repo or (_repo(page) if st.ranked_symbols else Mock(spec_set=[]))),
         "o",
         "ns",
         st,
@@ -297,6 +329,7 @@ def _siblings(python: bool = True) -> tuple[_SearchState, list[CodeUnit], int]:
         }
     )
     page = [first, outline, setup, method]
+    st.ranked_symbols = {u.unit_id: [u.unit_id] for u in page}
     st.result.pool = page
     st.definition_rows = [dict(chunk_id="type", symbol_ids=["owner"])]
     if not python:
@@ -392,13 +425,22 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
     expected = [page[0], cards[1], *page[2:]]
     cap = sum(map(estimate_unit_tokens, expected))
     assert await _reply(st, page, cap, _PAIR) == expected
-    assert await _reply(st, page, cap - 1, _PAIR) == [*page[:3], cards[-1]]
+    repo = _repo(page)
+    assert await _reply(st, page, cap - 1, _PAIR, repo=repo) == [*page[:3], cards[-1]]
+    repo.state_with_clock.assert_not_awaited()
 
 
-async def test_a_pair_does_not_hide_a_requested_default() -> None:
+@pytest.mark.parametrize(
+    "query",
+    [
+        _PAIR + " What is the default capacity?",
+        _PAIR.replace("What does", "Tell me the default capacity. What does"),
+        _PAIR[:-1] + " (and what's the default capacity)?",
+    ],
+)
+async def test_a_pair_does_not_hide_a_requested_default(query: str) -> None:
     st, page, cap = _siblings()
     page[1].body = page[1].body.replace("# An unrelated entry in the outline.", "capacity = 7", 1)
-    query = _PAIR + " What is the default capacity?"
     before, _ = budget_units(page, cap)
     assert "capacity = 7" in before[1].body and before[-1].elided
     assert await _reply(st, page, cap, query) == before
@@ -419,3 +461,135 @@ async def test_a_direct_pair_keeps_a_namesake_on_the_page() -> None:
     assert before[1].body and before[-1].elided
     after = await _reply(st, page, cap, query)
     assert after[1].elided and after[2] == before[2] and after[-1] == page[-1]
+
+
+@pytest.mark.parametrize("visibility", ["pub", "pub(crate)"])
+async def test_a_pair_preserves_the_public_field_type(visibility: str) -> None:
+    st, page, cap = _siblings(False)
+    page[1].body = page[1].body.replace(
+        "// An unrelated entry in the outline.", f"{visibility} capacity: usize,", 1
+    )
+    query = "I use q = Queue::new(). What do q.get() and q.take_one() return? Is capacity a usize?"
+    before, _ = budget_units(page, cap)
+    assert "capacity: usize" in before[1].body and before[-1].elided
+    assert await _reply(st, page, cap, query) == before
+
+
+async def test_a_pair_keeps_both_named_owners() -> None:
+    st, (first, outline, _, second), _ = _siblings()
+    other = outline.model_copy(
+        update={"path": "other.py", "symbol": "other::Queue", "unit_id": "other"}
+    )
+    page = [first, other, outline, second]
+    st.definition_rows.append(dict(chunk_id="other", symbol_ids=["other"]))
+    st.work["named_definitions"] = 2
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*page[:3], cards[-1]]))
+    before, _ = budget_units(page, cap)
+    assert before[:3] == page[:3] and before[-1].elided
+    assert await _reply(st, page, cap, _PAIR) == before
+
+
+@pytest.mark.parametrize("split", [False, True])
+async def test_method_extents_include_unranked_continuations(split: bool) -> None:
+    text = (
+        "class Queue:\n"
+        "    capacity = 7\n"
+        "    def get(self):\n        return self.items[0]\n"
+        "    def take_one(self):\n        total = 0\n"
+        + "        total += self.items[0]  # Accumulate the next item.\n" * (120 if split else 60)
+        + "        return total\n"
+    )
+    parsed = parse_python("stream.py", text.encode())
+    rows = [asdict(c) | {"chunk_id": c.chunk_id("ns")} for c in chunk_file(parsed)]
+    methods = [r for r in rows if r["scope"].endswith("::take_one")]
+    assert len(methods) == (2 if split else 1) and "return total" in methods[-1]["content"]
+    first = next(r for r in rows if r["scope"].endswith("::get"))
+    outline = next(r for r in rows if r["kind"] == "class_skeleton")
+    hits = [first, outline, methods[0]]
+    page = [unit_from_chunk(r) for r in hits]
+    for unit in page:
+        unit.via = "both"
+    repo = _repo(page)
+    repo.symbols_named.return_value = [asdict(s) for s in parsed.symbols]
+    repo.definition_chunks.return_value = [outline]
+    spans = {s.qualified_name: s for s in parsed.symbols}
+    for row in repo.symbol_spans_by_ids.return_value:
+        sym = spans[row["qualified_name"]]
+        row.update(symbol_id=sym.id, start_line=sym.start_line, end_line=sym.end_line)
+    st = _state()
+    st.ranked_symbols = {str(r["chunk_id"]): r["symbol_ids"] for r in hits}
+    st.definition_rows = await _definition_leg(
+        cast(Any, repo),
+        "o",
+        "ns",
+        "m",
+        query=_PAIR,
+        long_report=False,
+        run=True,
+        work=st.work,
+        path_prefix="",
+        scope=None,
+    )
+    ordered = await _order_window(
+        cast(Any, repo),
+        "o",
+        "ns",
+        st,
+        page,
+        query=_PAIR,
+        top_k=3,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+    )
+    assert ordered == page and not st.repeated_units
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [page[0], cards[1], page[2]]))
+    before, _ = budget_units(page, cap)
+    assert before[1].body and before[2].elided
+    assert ("return total" not in page[2].body) is split
+    after = await _reply(st, page, cap, _PAIR, repo=repo)
+    repo.symbol_spans_by_ids.assert_awaited_once_with(
+        "o", "ns", [spans[u.symbol].id for u in (page[0], page[2])], source_only=True
+    )
+    assert after == (before if split else [page[0], cards[1], page[2]])
+
+
+@pytest.mark.parametrize("reason", ["deadline", "timeout", "moved", "stale"])
+async def test_an_unverified_swap_keeps_the_page_out_of_the_memo(reason: str) -> None:
+    st, page, cap = _siblings()
+    repo = _repo(page)
+    if reason == "deadline":
+        st.result.budget = Budget(1)
+    elif reason == "timeout":
+        repo.symbol_spans_by_ids.side_effect = TimeoutError
+    elif reason == "moved":
+        repo.state_with_clock.side_effect = [
+            repo.state_with_clock.return_value,
+            ({"ns": {"git_head": {"value": "d" * 40, "version": 2}}}, 2),
+        ]
+    else:
+        repo.symbol_spans_by_ids.return_value[0]["extent_commit"] = "d" * 40
+    with degradations.scoped():
+        assert await _reply(st, page, cap, _PAIR, repo=repo) == budget_units(page, cap)[0]
+        assert not degradations.keepable()
+    assert st.result.partial is (reason == "deadline")
+    if reason == "deadline":
+        assert "called helpers" in st.result.partial_reason
+        repo.state_with_clock.assert_not_awaited()
+    if reason in ("deadline", "timeout"):
+        assert st.work["called_helpers_deadline"] == 1
+
+
+async def test_argument_labels_do_not_request_a_namesake_method() -> None:
+    st, page, cap = _siblings()
+    page[1].body = page[1].body.replace(
+        "# An unrelated entry in the outline.", "def copy(self): ...", 1
+    )
+    query = "I use q = Queue(). What do q.get(copy=True) and q.take_one(copy=False) return?"
+    before, _ = budget_units(page, cap)
+    assert before[1].body and before[-1].elided
+    after = await _reply(st, page, cap, query)
+    assert after[1].elided and after[-1] == page[-1]

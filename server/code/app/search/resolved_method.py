@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from itertools import chain
 
+from server.code.app.search import connectivity as graph
+from server.code.app.search.called_helpers import note_gap
 from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.emitted_hook import _without_arguments
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -16,8 +18,10 @@ from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.idents import spelled_names
+from server.code.domain.index.state import IndexState
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.units import CodeUnit, budget_units, whole_for_card
+from server.code.store.index import CodeRepo
 
 _TYPE_SUBJECT = re.compile(
     r"\b(?:attributes?|properties|fields?|members?|methods?|functions?|"
@@ -56,7 +60,12 @@ def _requests(query: str) -> str:
 def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     # The outline may be the only source of another member or its default.
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
-    members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", outline.body))
+    members.update(
+        re.findall(
+            r"(?m)(?:^|[{,])[ \t]*(?:pub(?:\([^()\n]+\))?[ \t]+)?(\w+)[ \t]*(?::(?!:)|=(?!=|>))",
+            outline.body,
+        )
+    )
     others = members - targets - {bare_name(outline.symbol)}
     return not others.isdisjoint(re.findall(r"\b\w+\b", subject))
 
@@ -154,7 +163,7 @@ def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) 
         or any(
             not re.search(rf"(?<![\w.:]){obj}(?:\.|::){name} *\(", request) for obj, name in paths
         )
-        or _TYPE_SUBJECT.search(prose)
+        or _TYPE_SUBJECT.search(query)
         or not asks_for_implementation(request)
         or not asks_for_behavior_source(query)
     ):
@@ -184,14 +193,56 @@ def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) 
         ):
             return set()
     names = {p[1] for p in paths}
-    if _other_member(prose, outline, names):
+    # A request can precede the calls or sit in parentheses. Only ignore
+    # keyword argument labels, which can coincide with method names.
+    subject = re.sub(r"(?<=[(,]) *\w+ *=(?!=)", "", query)
+    if _other_member(subject, outline, names):
         return set()
     ids = tuple(u.unit_id for u in page if bare_name(u.symbol) in names)
     return names if group_subject(prose, page, ids) else set()
 
 
-def fit_called_methods(
-    st: _SearchState, ranked: list[CodeUnit], question: str, token_budget: int
+async def _whole_methods(
+    repo: CodeRepo, org: str, ns: str, st: _SearchState, methods: list[CodeUnit]
+) -> bool:
+    # The first chunk carries no continuation marker. The rest may never
+    # have ranked, so compare both hits with their parser extents.
+    keys = [st.ranked_symbols.get(u.unit_id, []) for u in methods]
+    if any(len(key) != 1 for key in keys):
+        return False
+    ids = [key[0] for key in keys]
+
+    async def verify(_pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
+        nodes = await graph._definitions(repo, org, ns, ids, graph._eligible(org, ns, "", ""))
+        if nodes.keys() != set(ids):
+            return methods, frozenset()
+        await graph._decorated_starts(
+            repo, org, ns, st.model, nodes, zip(ids, methods, strict=True)
+        )
+        if any(
+            not graph._owns(nodes[sid], u, first=True) or u.end_line != nodes[sid]["end_line"]
+            for sid, u in zip(ids, methods, strict=True)
+        ):
+            return methods, frozenset()
+        await graph._verify_files(repo, org, ns, nodes)
+        return methods, frozenset(ids)
+
+    try:
+        _, verified = await graph.bounded_walk(repo, org, ns, st, verify, metric="called_helpers")
+    except graph._Gap as exc:
+        note_gap(st, exc)
+        return False
+    return bool(verified)
+
+
+async def fit_called_methods(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    question: str,
+    token_budget: int,
 ) -> tuple[list[CodeUnit], int] | None:
     """The second called method may use its own outline's space, and only that space."""
     page = st.result.units
@@ -202,21 +253,17 @@ def fit_called_methods(
         or not any(u.kind == "function" and u.elided for u in page)
         or not st.definition_rows
         or st.imported_id
+        or st.work.get("called_helpers_reads")
         or any(row.get("ambiguous_scope") for row in st.definition_rows)
     ):
         return None
     named = {str(row.get("chunk_id")) for row in st.definition_rows}
-    outlines = [
-        i
-        for i, u in enumerate(page)
-        if u.kind == "class_skeleton"
-        and 0 < len(u.body) <= MAX_BODY_CHARS
-        and u.path == page[0].path
-        and u.unit_id in named
-    ]
+    outlines = [i for i, u in enumerate(page) if u.kind == "class_skeleton" and u.unit_id in named]
     query = " ".join(question.split())
     if (
         len(outlines) != 1
+        or page[outlines[0]].path != page[0].path
+        or not 0 < len(page[outlines[0]].body) <= MAX_BODY_CHARS
         or not query.endswith("?")
         or len(query) > MAX_BODY_CHARS
         or not _eligible(st, ranked, query, fixed=len(page))
@@ -238,10 +285,7 @@ def fit_called_methods(
     second = pair[1]
     source = whole_for_card(page[second], ranked[second])
     if source is None or any(
-        not source_lines(u)
-        or u.body.startswith(continuation_prefixes())
-        or len(st.ranked_symbols.get(u.unit_id, [])) > 1
-        for u in (page[0], source)
+        not source_lines(u) or u.body.startswith(continuation_prefixes()) for u in (page[0], source)
     ):
         return None
     candidates = page.copy()
@@ -251,6 +295,7 @@ def fit_called_methods(
         len(units) == len(page)
         and units[second].body
         and all(u == candidates[i] for i, u in enumerate(units) if i != outlines[0])
+        and await _whole_methods(repo, org, ns, st, [page[0], source])
     ):
         return units, cost
     return None

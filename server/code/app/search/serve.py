@@ -275,7 +275,7 @@ async def _serve_page(
                 alternative := fit_resolved_method(st, ranked, question, token_budget)
                 or await fit_assignments(st, ranked, question, token_budget)
                 or await fit_declaration(st, ranked, question, token_budget)
-                or fit_called_methods(st, ranked, question, token_budget)
+                or await fit_called_methods(repo, org, ns, st, ranked, question, token_budget)
             ):
                 result.units, result.tokens_returned = alternative
         result.deferred_body = (
