@@ -45,7 +45,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import pg
+from server.core import content_directory, pg
 from server.core.naming import shadow_of
 from server.erasure.app import hold_waits, label_reach
 from server.erasure.store import steps_labels
@@ -714,6 +714,8 @@ def _postgres(
 
     _reach(monkeypatch, reach)
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    # No reached namespace is placed on a content shard.
+    monkeypatch.setattr(content_directory, "org_entries", AsyncMock(return_value=[]))
     monkeypatch.setattr(label_reach.pg_steps, "delete_pg_reached", delete_pg_reached)
     monkeypatch.setattr(label_reach.pg_steps, "count_pg_reached", AsyncMock(return_value={}))
     monkeypatch.setattr(projection_failures.pg_repairs, "held_turns", AsyncMock(return_value=[]))
