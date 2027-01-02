@@ -239,10 +239,17 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
     # Normalise the marker text: gpt-4o-mini-class models write
     # "[#user_task_deadline]" or "[`key`]" for a key shown as "[key]" — most
     # cheap answers carry a "#" prefix, which would read as "cited nothing" and
-    # escalate every one of them.
-    marked = {
-        m.group(1).strip().strip("`").lstrip("#").strip() for m in _CITE_MARKER_RE.finditer(answer)
-    }
+    # escalate every one of them. A space after a colon ("[summary: week-12]")
+    # is the same stored key with the space removed.
+    marked: set[str] = set()
+    for m in _CITE_MARKER_RE.finditer(answer):
+        token = m.group(1).strip().strip("`").lstrip("#").strip()
+        if not token:
+            continue
+        marked.add(token)
+        joined = re.sub(r"\s*:\s*", ":", token)
+        if joined != token:
+            marked.add(joined)
     # "(#key, #key2)" and bare "#key": each comma- or space-separated token
     # inside a parenthesis, and each #-prefixed token anywhere. Only tokens
     # that ARE a window key survive the filter below, so prose in

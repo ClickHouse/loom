@@ -138,6 +138,26 @@ def test_inline_markers_are_one_shape() -> None:
         assert _INLINE_MARK.fullmatch(mark), mark
 
 
+def test_a_spaced_summary_marker_cites_the_stored_key() -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app.ask.result import _keys_cited
+
+    rows = [
+        SimpleNamespace(memory_key="summary:week-12"),
+        SimpleNamespace(memory_key="week-12"),
+        SimpleNamespace(memory_key="chunk:chunk-00089:2"),
+    ]
+    assert _keys_cited("The week is [summary: week-12].", rows) == ["summary:week-12"]
+    assert _keys_cited("The span is [chunk: chunk-00089: 2].", rows) == ["chunk:chunk-00089:2"]
+    out = format_answer_citations(
+        "The week is [summary: week-12] and [week-12].",
+        ["summary:week-12", "week-12"],
+        mode="inline",
+    )
+    assert out == "The week is [summary:week-12] and [week-12]."
+
+
 def test_a_summary_key_keeps_its_prefix() -> None:
     text = "The week is in [summary: week-12]."
     out = format_answer_citations(text, ["summary:week-12"], mode="inline")
