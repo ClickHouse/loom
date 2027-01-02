@@ -247,6 +247,11 @@ async def test_unrelated_or_ambiguous_calls_keep_the_candidate_pool(
         "Alternative decoder = source; ",
         "Other<Frame> decoder = source; ",
         "I have a Parser<?> decoder. ",
+        "I have a decoder of type lib.Parser. ",
+        "I use a decoder of type lib.Parser<Thing>. ",
+        "Parser backup, decoder; ",
+        "lib.Parser<String> backup, first, decoder; ",
+        "I use a RecordDecoder called decoder. Parser backup, decoder; ",
         "I have a `Parser<? extends Frame> decoder`. ",
         "I have a Parser<?> decoder with a fallback. ",
         "I use a Parser named decoder. ",
@@ -281,13 +286,13 @@ async def test_a_declared_receiver_takes_precedence_over_a_similar_name(
 @pytest.mark.parametrize("setup_in_question", [False, True])
 @pytest.mark.parametrize(
     "receiver",
-    ["backup", "this.backup", "other.backup", "this.decoder", "readers[0]", "getBackup()"],
+    ["", "backup", "this.backup", "other.backup", "this.decoder", "readers[0]", "getBackup()"],
 )
 async def test_two_setup_calls_cannot_supply_the_requested_receiver(
     monkeypatch: pytest.MonkeyPatch, receiver: str, setup_in_question: bool
 ) -> None:
     repo, st, rows = _case(monkeypatch)
-    query = _QUERY.replace("decoder.read", receiver + ".read")
+    query = _QUERY.replace("decoder.read", receiver + ".read" if receiver else "read")
     if setup_in_question:
         query = query.replace("return?", "return after decoder.reset()?")
     else:

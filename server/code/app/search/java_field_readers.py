@@ -54,6 +54,18 @@ def _documents(doc: CodeUnit, chain: str) -> bool:
     return False
 
 
+def _same_object(text: str, receiver: str, owner: str) -> bool:
+    # A bare invocation can be the real question. A receiver mentioned
+    # outside a call can have a different type in a longer declaration.
+    rest = _CALLS.sub(" ", text).replace("`", "")
+    rest = re.sub(rf"\b{re.escape(owner)} +(?:(?:named|called) +)?{receiver}\b", "", rest)
+    return (
+        not re.search(rf"[()]|\. *<|\b{receiver}\b", rest)
+        and plain_receiver(text, receiver)
+        and matches_receiver(text, receiver, owner)
+    )
+
+
 def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> _Setting | None:
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
@@ -64,9 +76,7 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
     if (
         not 2 <= len(objects) <= _MAX_NAMES
         or len(set(objects)) != 1
-        or re.search(r"\. *(?:<|[\w$]+ *\()", _CALLS.sub(" ", text))
-        or not plain_receiver(text, objects[0])
-        or not matches_receiver(text, objects[0], owner)
+        or not _same_object(text, objects[0], owner)
         or not asks_for_behavior_source(query)
         or not group_subject(query, page, ())
         or any(u.kind == "function" and u.path.endswith(".java") for u in page)
