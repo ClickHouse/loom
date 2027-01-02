@@ -28,6 +28,7 @@ from server.core.diagnostics import codes_only
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    CursorInvalidError,
     ErasureRunningError,
     NotFoundError,
     OverloadedError,
@@ -844,15 +845,73 @@ async def test_a_claim_reads_on_from_where_the_last_one_stopped(
     world.add(*(_item_row(i, per_item=1) for i in ids))
     order = sorted(ids, key=lambda i: (_place(i, BO), i))
     world.unread[BO] = set(ids) - {order[3], order[6]}
-    # Past three sets Bo cannot read, in its second batch, and it stops at the one taken.
-    assert _claimed(await _call(BO, "claim", count=1)) == ([order[3]], False, order[3])
-    # The four sets ahead of the other readable one are all the bound reads...
-    assert _claimed(await _call(BO, "claim")) == ([], False, order[4])
-    # ...and the cursor reads on to it, then to the last set.
-    assert _claimed(await _call(BO, "claim", cursor=order[4])) == ([order[6]], False, "")
-    assert _claimed(await _call(BO, "claim", cursor=order[4])) == ([], True, "")
-    assert _claimed(await _call(BO, "claim", cursor="gone")) == ([], False, order[4])
+    # Past three sets Bo cannot read, in its second batch, and it stops at the one taken,
+    # with a set Bo reads ahead.
+    first = await _call(BO, "claim", count=1)
+    assert ([i.item_id for i in first.items], first.none_left) == ([order[3]], False)
+    # The cursor reads on past the two sets between, which count toward no bound, to it.
+    after = await _call(BO, "claim", cursor=first.next_cursor)
+    assert _claimed(after) == ([order[6]], False, "")
+    assert _claimed(await _call(BO, "claim", cursor=first.next_cursor)) == ([], True, "")
     assert {r["item_id"] for r in world.of("claim", labeller=BO)} == {order[3], order[6]}
+
+
+async def test_a_claim_stops_at_a_set_the_callers_read_admits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim that took fewer than `count` sets answers a `next_cursor` at a
+    set the caller's read does not admit, whose id the cursor would tell, or counts such
+    sets among those it judges, so that where it stops follows them."""
+    monkeypatch.setattr(app, "CLAIM_BATCH", 2)
+    monkeypatch.setattr(app, "CLAIM_READ", 2)
+    ids = [f"p{n}" for n in range(8)]
+    world.add(*(_item_row(i, per_item=1) for i in ids))
+    order = sorted(ids, key=lambda i: (_place(i, BO), i))
+    world.unread[BO] = {order[1], order[3]}
+    for s in (order[0], order[2]):  # read, but with no live document: never taken
+        del world.live[("policies-mirror", f"doc://{s}#src")]
+    first = await _call(BO, "claim")
+    assert ([i.item_id for i in first.items], first.none_left) == ([], False)
+    assert first.next_cursor not in ("", order[1], order[3])
+    # It stopped at the second set Bo reads, and the next claim reads on past it.
+    second = await _call(BO, "claim", cursor=first.next_cursor)
+    assert [i.item_id for i in second.items] == [order[4], order[5]]
+
+
+async def test_a_claim_tells_nothing_of_the_sets_the_callers_read_refuses(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `none_left` or `next_cursor` changes with the sets the caller's read does
+    not admit: a claim past more of them than it judges would answer that more may
+    follow, and a claim that took the last set Bo reads would answer a cursor."""
+    monkeypatch.setattr(app, "CLAIM_BATCH", 2)
+    monkeypatch.setattr(app, "CLAIM_READ", 4)
+    assert _claimed(await _call(BO, "claim")) == ([], True, "")
+    ids = [f"p{n}" for n in range(8)]
+    world.add(*(_item_row(i, per_item=1) for i in ids))
+    world.unread[BO] = set(ids)
+    assert _claimed(await _call(BO, "claim")) == ([], True, "")
+    order = sorted(ids, key=lambda i: (_place(i, BO), i))
+    world.unread[BO] = set(ids) - {order[0]}
+    assert _claimed(await _call(BO, "claim", count=1)) == ([order[0]], False, "")
+    assert _claimed(await _call(BO, "claim")) == ([], True, "")
+
+
+async def test_a_claims_cursor_reads_on_only_for_its_labeller_and_kind(world: World) -> None:
+    """Fails when a claim reads on from a cursor it did not answer to this labeller for the
+    task's sets of this kind: a set id written as one, another labeller's cursor, or one
+    of the other kind. Each is refused 422 `CURSOR_INVALID`, and the client starts
+    again."""
+    world.add(*(_item_row(f"i{n}") for n in range(4)))
+    cursor = (await _call(ANA, "claim", count=1)).next_cursor
+    assert cursor
+    for who, fields in (
+        (ANA, {"cursor": "i1"}),
+        (BO, {"cursor": cursor}),
+        (ANA, {"cursor": cursor, "item_kind": "precision"}),
+    ):
+        assert await _refused(who, "claim", **fields) == (CursorInvalidError, None)
+    assert len((await _call(ANA, "claim", cursor=cursor, count=1)).items) == 1
 
 
 async def test_a_claim_reads_a_bounded_number_of_sets_whoever_holds_them(
@@ -864,14 +923,15 @@ async def test_a_claim_reads_a_bounded_number_of_sets_whoever_holds_them(
         await _call(who, "claim", count=6)
     monkeypatch.setattr(app, "CLAIM_BATCH", 2)
     monkeypatch.setattr(app, "CLAIM_READ", 4)
-    order = sorted(ids, key=lambda i: (_place(i, CY), i))
     world.statements.clear()
     # Every set is held by two labellers who have not disagreed: no seat for Cy, and each
-    # batch of sets two hold is one read of their rows.
-    assert _claimed(await _call(CY, "claim")) == ([], False, order[3])
+    # batch of sets two hold is one read of their rows. The claim stops at the fourth, and
+    # the next reads the last two in one batch.
+    first = await _call(CY, "claim")
+    assert (first.items, first.none_left) == ([], False)
     assert world.statements.count("set_rows") == 2
     world.statements.clear()
-    assert _claimed(await _call(CY, "claim", cursor=order[3])) == ([], True, "")
+    assert _claimed(await _call(CY, "claim", cursor=first.next_cursor)) == ([], True, "")
     assert world.statements.count("set_rows") == 1
 
 

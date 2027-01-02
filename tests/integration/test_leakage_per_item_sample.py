@@ -199,13 +199,13 @@ async def test_a_draw_takes_the_per_item_decision_the_admins_list_admits_and_no_
     # The refused admins first: a precision item seats one reviewer.
     for who in REFUSED:
         listed = await drawn.listed(who)
-        assert (listed["items"], listed["hidden_items"]) == ([], 1), (who, listed)
+        assert (listed["items"], listed["next_cursor"]) == ([], ""), (who, listed)
+        assert "hidden_items" not in listed, (who, listed)
         claimed = await drawn.claimed(who)
         assert claimed["items"] == [], (who, claimed)
         assert drawn.named([listed, claimed]) == [], who
 
     listed = await drawn.listed("x")
-    assert listed["hidden_items"] == 0, listed
     assert [(i["memory_key"], i["namespace"], i["access"]) for i in listed["items"]] == [
         (drawn.admitted, ENG, "per_item")
     ]

@@ -34765,7 +34765,6 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     drawn_at: NotRequired[Optional[str]]
     origins: NotRequired[dict[str, "OriginProgress"]]
     items: NotRequired[list["SampledItemOut"]]
-    hidden_items: NotRequired[int]
     next_cursor: NotRequired[str]
     figures: NotRequired[dict[str, "OriginFigures"]]
     by_source: NotRequired[dict[str, "SourceFigures"]]

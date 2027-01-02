@@ -6536,7 +6536,7 @@ cursor and counts under no folder prefix. The request holds its store figures ba
 scope and the org first. In an org that holds no labelled row the statement carries no
 such term. A decision sample's item check (`documents.admitted_at`) judges each address as
 `documents.known_uris` does, so an item whose document was moved out of the caller's reach
-is counted in `hidden_items`. The stale list's `stale_since` page takes its addresses from
+is listed to no one, and a page of the task's items reads on past it. The stale list's `stale_since` page takes its addresses from
 open marks (`document_marks.stale_page`), and the marks the moved document held under the
 namespace stay open until the delete's effects close them, which a failed wave leaves to
 the reconcile worker. In an org that may hold a labelled row the page judges those

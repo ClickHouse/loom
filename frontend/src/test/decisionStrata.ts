@@ -60,7 +60,6 @@ export const sample = (over: Partial<DecisionSample> = {}): DecisionSample => ({
   rule_text: "",
   drawn_at: "2026-11-02T09:00:00Z",
   origins: { meeting: progress(), chat: progress({ precision_drawn: 80, labelled_twice: 0, adjudicated: 0 }) },
-  hidden_items: 0,
   figures: {},
   by_source: {},
   below_gate: [],

@@ -130,7 +130,7 @@ async def _items(
     client: httpx.AsyncClient, token: str, org: str, namespace: str
 ) -> list[dict[str, Any]]:
     out = await _ok(client, token, org, namespace, action="get", include_items=True, limit=100)
-    assert out["hidden_items"] == 0 and out["next_cursor"] == ""
+    assert out["next_cursor"] == ""
     items: list[dict[str, Any]] = out["items"]
     return items
 
@@ -325,7 +325,8 @@ async def test_a_decision_purged_while_another_writer_holds_its_key_is_hidden(
     assert other in await memory_rows_by_identity_keys([other], sequential=True)
 
     out = await _ok(client, admin, org, ns, action="get", include_items=True)
-    assert (out["items"], out["hidden_items"]) == ([], 1), out
+    assert (out["items"], out["next_cursor"]) == ([], ""), out
+    assert "hidden_items" not in out, "nothing counts the item the reader is not shown"
     assert out["origins"]["meeting"]["precision_drawn"] == 1
 
 
@@ -479,12 +480,12 @@ def test_a_per_item_document_reads_as_the_namespace_to_the_admin_its_list_names(
         return got
 
     shown = page(listed)
-    assert shown.json()["hidden_items"] == 0
     assert [(i["namespace"], i["access"], i["source_uri"]) for i in shown.json()["items"]] == [
         (probe.namespace, "per_item", probe.address)
     ]
     hidden = page(unlisted)
-    assert (hidden.json()["items"], hidden.json()["hidden_items"]) == ([], 1)
+    assert (hidden.json()["items"], hidden.json()["next_cursor"]) == ([], "")
+    assert "hidden_items" not in hidden.json()
     assert probe.address not in hidden.text
     assert all(mirror not in r.text for r in (drawn, shown, hidden))
 

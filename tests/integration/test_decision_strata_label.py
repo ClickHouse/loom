@@ -380,7 +380,7 @@ async def test_a_mirrored_copy_is_claimed_only_by_a_writer_its_list_names(
         assert _reason(r) == (403, "not_assigned"), r.text[:400]
         assert copy.public_uri not in r.text
     seen = await _post(client, SAMPLE, admin, org, ns, action="get", include_items=True)
-    assert seen.json()["hidden_items"] == 1, seen.text[:600]
+    assert "hidden_items" not in seen.json(), seen.text[:600]
     assert per_item not in {i["item_id"] for i in seen.json()["items"]}
 
     mine = await _ok(client, w1, org, ns, action="claim")

@@ -40942,6 +40942,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1500. **A decision sample's page of items and a claim's cursor tell nothing of the items
+      or sets their caller's read refuses** (no migration, no setting, no stored form;
+      `knowledge.suites.decision_sample` answers no `hidden_items`, and both ops' `cursor`
+      takes up to 4096 characters). On N, `knowledge.suites.decision_sample` with
+      `include_items` reads on past the items the caller's read does not admit until its
+      page holds `limit` of them and another follows, or the items end, and its
+      `next_cursor` stands at the last item it lists, sealed (`cursors.seal_bound`) for
+      the caller and the task. N-1 reads `limit + 1` items, lists those the caller's read
+      admits among the first `limit`, counts the rest in `hidden_items`, and answers the
+      plain id of the last item it read, which can be one the caller's read refuses, so its
+      page can be short, or empty, and still name a next one. On N, a
+      `knowledge.suites.decision_label` claim reads past the sets the caller's read
+      refuses, judges at most 256 of those it admits, and stops at a set it admits, whose
+      place it answers sealed for the caller, the labeller, the task and `item_kind`; its
+      `next_cursor` is `''`, and `none_left` holds when it took nothing, once no set the
+      caller's read admits follows. N-1 stops after 256 sets whoever can read them and
+      answers the plain id of the last it read, which can be one the caller's read
+      refuses. N refuses a cursor N-1 answered, 422 `CURSOR_INVALID`, and N-1 refuses N's,
+      longer than the 64 characters it takes, with a 422: a client, the dashboard's claim
+      loop and `loom suites decisions label --claim` included, starts the list or the
+      claim again without a cursor. A claim N-1 or N wrote before the refusal stands. The
+      cursor of the `list` action is a set id on both builds. N refuses a `draw` sent with
+      a `cursor` (422), which N-1 reads as a position in the task it draws. A client that
+      reads `hidden_items` reads its absence from N. Nothing is stored, so a rollback needs
+      no step. `tests/unit/test_decision_strata_draw.py` and
+      `tests/unit/test_decision_strata_label.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -16740,9 +16740,6 @@ fn default_sampled_item_out_memory_key() -> String {
 fn default_decision_sample_output_items() -> Vec<SampledItemOut> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_decision_sample_output_hidden_items() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
 fn default_decision_sample_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }

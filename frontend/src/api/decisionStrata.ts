@@ -87,7 +87,6 @@ export interface DecisionSample {
   rule_text: string;
   drawn_at: string | null;
   origins: Record<string, OriginProgress>;
-  hidden_items: number;
   figures: Record<string, OriginFigures>;
   by_source: Record<string, SourceFigures>;
   below_gate: string[];

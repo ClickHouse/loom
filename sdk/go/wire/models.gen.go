@@ -8892,7 +8892,6 @@ type DecisionSampleOutput struct {
 	DrawnAt              Optional[string]           `json:"drawn_at,omitempty"`
 	Origins              *map[string]OriginProgress `json:"origins,omitempty"`
 	Items                *[]SampledItemOut          `json:"items,omitempty"`
-	HiddenItems          *int64                     `json:"hidden_items,omitempty"`
 	NextCursor           *string                    `json:"next_cursor,omitempty"`
 	Figures              *map[string]OriginFigures  `json:"figures,omitempty"`
 	BySource             *map[string]SourceFigures  `json:"by_source,omitempty"`
