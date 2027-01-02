@@ -161,14 +161,15 @@ def _versions_sql(reach: Reach, where: str) -> str:
     a head row `reach` reaches, as `where` keeps them, but one an erasure ended, whose rows
     the masking pass takes: an `erased` version, and a `withdrawn` one, whose batch did not
     land, once its newest row keeps no key (an erasure's `cb.ERASED_COLUMNS`). Its address,
-    whether it is `withdrawn`, whether `reach` reaches it (`reached`) and whether its plan
-    takes it (`taken`)."""
+    whether it is `withdrawn` or `taken_back`, whether `reach` reaches it (`reached`) and
+    whether its plan takes it (`taken`)."""
     taken = (
         "reached" if reach.admitted is None else "reached AND set_id IN {admitted:Array(UInt64)}"
     )
     at = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
     return f"""
 SELECT doc_key, content_version, uri, newest = 'withdrawn' AS withdrawn,
+       newest = 'taken_back' AS taken_back,
        {_reached("set_id", "removed")} AS reached, {taken} AS taken
 FROM (
     SELECT doc_key, content_version,
@@ -217,9 +218,10 @@ async def label_reached(
 ) -> list[ReachedDocument]:
     """Up to `limit` documents of `ns_id` on the shard behind `c` with a version `reach`
     takes, in key order past the document `after`, of those the shard owns where `owned`
-    keeps them, each with the versions the erasure ends. A withdrawn version never heads its
-    document, so the latest version that decides between all and the taken ones is the
-    latest other one."""
+    keeps them, each with the versions the erasure ends. The latest version that is neither
+    withdrawn nor taken back decides between all and the taken ones, as in the cell: a
+    withdrawn version never heads its document, and a move's take-back deletes its copy's
+    row there (`move._remove_copy`)."""
     params, where = _reach_params(org_id, ns_id, reach, owned)
     params["limit"] = limit
     if after is not None:
@@ -228,7 +230,8 @@ async def label_reached(
     rows = await c.query_all(
         f"""{LABEL_REACHED}
 SELECT doc_key, argMax(uri, content_version) AS address,
-       if(argMaxIf(taken, content_version, NOT withdrawn), groupArray(content_version),
+       if(argMaxIf(taken, content_version, NOT withdrawn AND NOT taken_back),
+          groupArray(content_version),
           groupArrayIf(content_version, taken)) AS versions
 FROM ({_versions_sql(reach, where)})
 GROUP BY doc_key
