@@ -142,6 +142,7 @@ def test_a_statement_that_creates_or_replaces_the_view_names_it() -> None:
         f"CREATE OR REPLACE VIEW `{NAME}`.`x` AS SELECT 1",
         f"CREATE OR REPLACE VIEW {NAME} . x AS SELECT 1",
         f"{'/* a */ ' * 40}SELECT 1",
+        f"/* a */ x */ CREATE OR REPLACE VIEW loom.{NAME} AS SELECT 1",
         f"CREATE OR REPLACE VIEW loom.daily AS SELECT count() FROM loom.{NAME}",
         f"CREATE MATERIALIZED VIEW loom.{NAME} TO loom.t AS SELECT 1",
     ):
