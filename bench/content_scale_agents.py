@@ -174,19 +174,27 @@ class Unread(ValueError):
     spend could not be counted."""
 
 
-def unreplied_usd(task: Task, path: str, usage_file: str, held: Sequence[str]) -> float:
-    """The model dollars of `task`'s run on `path` that ended with no reply, priced from
-    the usage file it kept (`agent_command.read_usage`, which quotes a file it refuses with
-    the tokens `held` replaced): Unread when it kept none, or one outside the contract,
-    since under the contract every command writes it first, before anything else."""
-    run = f"task {task.set}/{task.query_id}'s run on the {path} path ended with no reply"
+def _run_name(task: Task, path: str) -> str:
+    return f"task {task.set}/{task.query_id}'s run on the {path} path"
+
+
+def unreplied_usd(task: Task, path: str, ended: str, usage_file: str, held: Sequence[str]) -> float:
+    """The model dollars of `task`'s run on `path` that ended with no reply, for the reason
+    `ended`, priced from the usage file it kept (`agent_command.read_usage`, which quotes a
+    file it refuses with the tokens `held` replaced): Unread when it kept none, or one
+    outside the contract, since under the contract every command writes it first, before
+    anything else; Unpriced for one no price prices. Each names the run and `ended`."""
+    run = f"{_run_name(task, path)} ended with no reply ({ended})"
     try:
         usage = agent_command.read_usage(usage_file, held)
     except agent_command.ReplyError as e:
         raise Unread(f"{run}: {e}: its spend cannot be counted") from e
     if usage is None:
         raise Unread(f"{run} and no usage file: its spend cannot be counted")
-    return reply_usd(usage)
+    try:
+        return reply_usd(usage)
+    except Unpriced as e:
+        raise Unpriced(f"{run}: usage file {usage_file}: {e}") from e
 
 
 def _cancelled(
@@ -195,7 +203,7 @@ def _cancelled(
     """The dollars of `task`'s run on `path`, cancelled in flight, handed to `record`; a run
     whose usage file prices nothing is named on stderr, as the tasks are stopping anyway."""
     try:
-        usd = unreplied_usd(task, path, usage_file, held)
+        usd = unreplied_usd(task, path, "cancelled in flight", usage_file, held)
     except ValueError as e:  # Unread or Unpriced
         print(f"model dollars not counted: {e}", file=sys.stderr)
         return
@@ -281,9 +289,10 @@ async def paired_runs(
     and replaced by the next of `tasks`, while the broken ones stay within `BROKEN_MAX` of
     `want`; past it no task starts and the verdict is unresolved. Each run's model dollars
     go to `spent` as it ends: its reply's, else its usage file's (`unreplied_usd`, Unread
-    for a run with neither). A run cancelled in flight, as the others are once one raises,
-    hands its usage file's dollars to `record`, which must not raise. The usage files are in
-    a temporary directory, removed once the tasks end or stop."""
+    for a run with neither), and usage no price prices raises Unpriced; both name the run. A
+    run cancelled in flight, as the others are once one raises, hands its usage file's
+    dollars to `record`, which must not raise. The usage files are in a temporary directory,
+    removed once the tasks end or stop."""
     held = [s.token for s in served.values()]
     outcomes: dict[int, dict[str, bool | None]] = {}
     unreplied = unanswered = 0
@@ -303,9 +312,13 @@ async def paired_runs(
                 raise
             if result.reply is None:
                 unreplied += 1
-                spent(unreplied_usd(tasks[i], path, usage_file, held))
+                spent(unreplied_usd(tasks[i], path, result.detail, usage_file, held))
             else:
-                spent(reply_usd(result.reply))
+                try:
+                    usd = reply_usd(result.reply)
+                except Unpriced as e:
+                    raise Unpriced(f"{_run_name(tasks[i], path)} replied: {e}") from e
+                spent(usd)
             found[path] = cited(result, tasks[i].relevant)
             if i in tool.unanswered:
                 unanswered += 1

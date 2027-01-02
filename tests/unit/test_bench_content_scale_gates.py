@@ -2332,18 +2332,15 @@ def test_visibility_names_the_drain_when_documents_went_unseen_while_its_passes_
     assert vector.verdict == "fail"
     noted = f"{unseen} documents unseen, {failed} drain passes failed"
     assert (noted in vector.detail) == drain
-    # A harness fault, not the embedder's share.
-    assert ("drain's passes failed" in found.then) == drain
-    assert ("embedder a larger share" in found.then) == (not drain)
-
-
-DRAIN = "find why the drain's passes failed (the run's stderr) and run the leg again"
-SHARE = "give the embedder a larger share or tune the writer's batch"
+    # A harness fault first, but a few failed passes need not explain the whole p99, so the
+    # embedder's share follows it.
+    then = [gates.DRAIN, gates.SHARE] if drain else [gates.SHARE]
+    assert found.then == "; ".join(then)
 
 
 @pytest.mark.parametrize(
     ("vector_p99_s", "then"),
-    [(300.0, [SHARE]), (900.0, [DRAIN, SHARE])],
+    [(300.0, [gates.SHARE]), (900.0, [gates.DRAIN, gates.SHARE])],
     ids=["vector-in-time", "vector-late"],
 )
 def test_visibility_names_the_drain_only_for_a_late_vector(vector_p99_s, then) -> None:
@@ -2360,6 +2357,95 @@ def test_visibility_names_the_drain_only_for_a_late_vector(vector_p99_s, then) -
 
     assert found.verdict == "fail"
     assert found.then == "; ".join(then)
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"code": "BACKEND_UNAVAILABLE", "refused_s": 1.0, "retried": True},
+        {"code": "writer_starting", "refused_s": 9.0, "retried": True},
+        {"code": "writer_starting", "refused_s": 2.0, "retried": False},
+    ],
+    ids=["other-code", "refused-late", "not-retried"],
+)
+def test_a_failed_holder_check_names_the_writers_lease_take(held) -> None:
+    # The check times the writer's take of a dead holder's lease, which no embedder share
+    # changes.
+    results = passing_results()
+    results["visibility"]["holder_killed"] = held
+
+    found = _line("visibility", results)
+
+    assert found.verdict == "fail" and found.then == gates.HOLDER
+    results["visibility"]["write_p99_ms"] = 5000.0
+    assert _line("visibility", results).then == f"{gates.SHARE}; {gates.HOLDER}"
+
+
+PARALLELISM = "more restore parallelism"
+
+
+@pytest.mark.parametrize(
+    ("change", "then"),
+    [
+        ({"hours": 30.0}, PARALLELISM),
+        ({"shard_recovery_hours": 25.0}, PARALLELISM),
+        ({"acknowledged_lost": 1}, gates.RESTORE_LOST),
+        ({"erased_back": 2, "hours": 30.0}, f"{PARALLELISM}; {gates.RESTORE_LOST}"),
+        # Never measured: it fails, yet shows no loss for a remedy to answer.
+        ({"acknowledged_lost": None}, ""),
+    ],
+    ids=["hours", "shard-recovery", "lost", "erased-back-and-hours", "lost-not-measured"],
+)
+def test_backup_names_parallelism_for_its_times_and_the_loss_for_a_counted_loss(
+    change, then
+) -> None:
+    results = passing_results()
+    results["backup"] |= change
+
+    found = _line("backup", results)
+
+    assert (found.verdict, found.then) == ("fail", then)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "said"),
+    [
+        (1, 1, ["1 document", "1 drain pass", "1 answer", "1 query", "1 statement", "1 part"]),
+        (
+            2,
+            3,
+            ["2 documents", "3 drain passes", "2 answers", "2 queries", "3 statements", "2 parts"],
+        ),
+    ],
+    ids=["one", "many"],
+)
+def test_a_count_of_one_is_singular(a, b, said) -> None:
+    documents, passes, answers, queries, statements, parts = said
+    results = passing_results()
+    results["visibility"] |= {"vector_p99_s": 900.0, "unseen": a, "drain_failed_passes": b}
+    detail = _line("visibility", results).checks[0].detail
+    assert detail.endswith(f"; {documents} unseen, {passes} failed")
+
+    results = passing_results()
+    for row in results["searches"]:
+        if row["cache"] == "cold" and row["class"] == "org" and row["share"] == 0.01:
+            row["unmarked_short"] = a
+    checks = {c.name: c for c in _line("cold", results).checks}
+    assert checks["cold org"].detail == f"{answers} short with no coverage note"
+
+    results["lexical"]["failed"] = {"0.01": a}
+    checks = {c.name: c for c in _line("lexical", results).checks}
+    assert checks["recall at f=0.01"].detail == f"0.9700, {queries} failed"
+
+    results = passing_h1()
+    results["latency"] |= {"partial_answers": a, "failed_statements": b}
+    checks = {c.name: c for c in _h1_line("latency", results).checks}
+    assert checks["timed answers whole"].detail == f"{answers} lost a part, {statements} failed"
+
+    results = passing_h2()
+    results["latency"]["parts"] = a
+    checks = {c.name: c for c in _h2_line("latency", results).checks}
+    assert checks[f"at least {gates.PARTS} parts a partition"].detail == parts
 
 
 @pytest.mark.parametrize(

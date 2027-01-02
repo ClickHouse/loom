@@ -213,6 +213,7 @@ from bench.content_scale_run import (
     timed_chain,
     timing,
 )
+from server.code.domain.dir_scope import counted
 from server.core import ch, ch_params, content_directory, pg
 from server.embedding import content as content_embedding
 from server.erasure.app import content_compaction, content_masking
@@ -2964,8 +2965,8 @@ async def visibility_leg(run: Run) -> dict[str, Any]:
         raise RuntimeError(f"the visibility leg timed no write: {found.refused} refused")
     failed = drain.failed.value
     print(
-        f"visibility: {len(times)} documents, {unseen} not seen, {failed} drain passes "
-        f"failed, holder {held}",
+        f"visibility: {counted(len(times), 'document', 'documents')}, {unseen} not seen, "
+        f"{counted(failed, 'drain pass', 'drain passes')} failed, holder {held}",
         flush=True,
     )
     return {

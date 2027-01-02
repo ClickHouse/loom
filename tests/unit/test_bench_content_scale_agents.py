@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shlex
 import socket
 import sys
@@ -201,9 +202,45 @@ async def test_a_run_with_no_reply_and_no_usage_file_stops_the_tasks(
     monkeypatch.setattr(agents, "agent_run", agent_run)
     spent: list[float] = []
 
-    run = "task arguana/q0's run on the today path ended with no reply"
+    # The stop says why the run ended with no reply: the command's detail.
+    run = re.escape("task arguana/q0's run on the today path ended with no reply (crashed)")
     with pytest.raises(agents.Unread, match=f"^{run}{why}: its spend cannot be counted$"):
         await agents.paired_runs(_tasks(1), 1, SERVED, ARGS, spent.append, _unrecorded)
+    assert len(spent) == 1  # the shard run's reply
+
+
+@pytest.mark.parametrize("replied", [False, True], ids=["no-reply", "replied"])
+async def test_a_run_whose_usage_prices_nothing_names_its_task_file_and_reason(
+    replied, monkeypatch
+) -> None:
+    unpriced = {"models": ["no-such-model"], "usage": USED}
+    kept: list[str] = []
+
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
+        if served.base_url.startswith("shard"):
+            _used(usage_file)
+            reply = {"relied_on": [], "models": [MODEL], "usage": USED}
+            return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+        _keep(usage_file, json.dumps(unpriced))
+        kept.append(usage_file)
+        if replied:
+            reply = {"relied_on": [], **unpriced}
+            return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+        return agent_command.CommandResult("agent_error", "agent", 0.1, detail="exit status 1")
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    spent: list[float] = []
+
+    with pytest.raises(agents.Unpriced) as raised:
+        await agents.paired_runs(_tasks(1), 1, SERVED, ARGS, spent.append, _unrecorded)
+
+    run = "task arguana/q0's run on the today path"
+    why = "no price for the agent's models ['no-such-model']: its spend cannot be counted"
+    if replied:
+        assert str(raised.value) == f"{run} replied: {why}"
+    else:
+        ended = f"{run} ended with no reply (exit status 1)"
+        assert str(raised.value) == f"{ended}: usage file {kept[0]}: {why}"
     assert len(spent) == 1  # the shard run's reply
 
 
@@ -243,7 +280,8 @@ async def test_the_runs_a_stop_cancels_hand_the_dollars_of_their_usage_files_to_
     two = cost_accumulator.turn_cost_usd(MODEL, input_tokens=20, output_tokens=2)
     assert recorded == pytest.approx([two, two])
     err = capsys.readouterr().err
-    assert "task arguana/q3's run on the shard path ended with no reply and no usage file" in err
+    run = "task arguana/q3's run on the shard path"
+    assert f"{run} ended with no reply (cancelled in flight) and no usage file" in err
 
 
 def _unrecorded(usd: float) -> None:
