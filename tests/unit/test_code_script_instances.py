@@ -258,6 +258,7 @@ async def test_the_private_call_and_method_installation_must_be_direct(
         'Reflect.deleteProperty(this, "total")',
         "this.#adjust = value => value",
         "this.#other()",
+        'if (this.#factor > 2) throw new RangeError("factor too large")',
     ],
 )
 @pytest.mark.parametrize("on_page", [False, True])
@@ -273,6 +274,24 @@ async def test_a_constructor_helper_can_replace_installed_methods(
         hits[2], hits[other] = hits[other], hits[2]
     ranked = await _order(st, hits, _QUERY)
     assert ranked[1] == hits[2]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "Object.keys(options).forEach(key => this.#configure(key))",
+        "const action = (key: string) => this.#configure(key); action('factor')",
+        "(() => this.#configure('factor'))()",
+    ],
+)
+async def test_an_arrow_can_run_while_constructing_the_receiver(step: str) -> None:
+    source = _SOURCE.replace("this.#install()", f"this.#install();\n      {step}").replace(
+        "  #install() {",
+        "  #configure(key: string) { if (key === 'factor') this.record = () => 0 }\n\n  #install() {",
+    )
+    st, hits = _pool(source, split_class=True)
+    assert await _order(st, hits, _QUERY) == [hits[0], *hits[2:-1]]
     assert not st.body_group
 
 

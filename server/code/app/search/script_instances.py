@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 from server.code.app.search.priors import is_generated_file
@@ -254,12 +255,37 @@ def _stable(
     return True
 
 
-def _receiver_calls(body: Any) -> set[str] | None:
-    """Find direct calls on this instance outside callbacks installed for later."""
+def _executed(body: Any, *, installer: bool) -> Iterator[Any]:
+    # An arrow passed to forEach or invoked directly can run during
+    # construction. Only skip a stored implementation in a setup method.
+    pending = list(body.named_children)
+    while pending:
+        node = pending.pop()
+        if node.type == "arrow_function":
+            parent = node.parent
+            while parent.type in {"ternary_expression", "parenthesized_expression"}:
+                parent = parent.parent
+            if installer and parent.type == "variable_declarator":
+                continue
+            if parent.type == "assignment_expression":
+                left = parent.child_by_field_name("left")
+                if (
+                    left.type == "member_expression"
+                    and left.child_by_field_name("object").type == "this"
+                ):
+                    continue
+        yield node
+        pending.extend(node.named_children)
+
+
+def _receiver_calls(body: Any, *, installer: bool = False, helper: bool = False) -> set[str] | None:
+    """Find direct calls on this instance and reject helpers that can abort setup."""
     from server.code.domain.extract.lang_typescript_nodes import _unwrap
 
     calls: set[str] = set()
-    for node in named_descendants(body, stop_at="arrow_function"):
+    for node in _executed(body, installer=installer):
+        if helper and node.type == "throw_statement":
+            return None
         if node.type != "call_expression":
             continue
         fn = _unwrap(node.child_by_field_name("function"))
@@ -299,7 +325,7 @@ def _other_methods(
             or not span[0] < unit.start_line <= unit.end_line <= span[1]
             or not (source := _method([unit]))
             or not (method := _parse(source, st.result.budget))
-            or _receiver_calls(method.body) != set()
+            or _receiver_calls(method.body, helper=True) != set()
         ):
             return None
         methods[symbol] = method
@@ -419,7 +445,7 @@ def _trace(
         or not (ctor := _parse(methods[found["constructor"]], deadline))
         or not _activated(ctor, helper, positive)
         or not (init := _parse(methods[installer], deadline))
-        or _receiver_calls(init.body) != set()
+        or _receiver_calls(init.body, installer=True) != set()
         or _receiver_calls(entry.method.body) != {private}
         or not (body := _parse(methods[worker], deadline))
         or not _parse(methods[found[example.second]], deadline)
