@@ -51,7 +51,7 @@ from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 from server.knowledge.app import content_cutover
 from server.knowledge.domain import content_cutover as cc
-from server.knowledge.domain.content_seal import DIRECT
+from server.knowledge.domain.content_seal import DIRECT, SpeakerKey
 from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import document_text, source_keys
 from server.settings import settings
@@ -1249,6 +1249,7 @@ async def test_a_cutover_that_left_heads_out_names_their_namespace(
         await content_cutover._copy_documents(
             object(),  # type: ignore[arg-type]
             _entry(org),
+            SpeakerKey(bytes(32)),
             content_cutover.Expected(),
         )
     assert str(refused.value) == (
@@ -1284,6 +1285,7 @@ async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
             _entry(org, models=("prefix:4:served",)),
             [_head("doc://a")],
             cc.Sources(),
+            SpeakerKey(bytes(32)),
             content_cutover._Groups(),
             content_cutover.Expected(),
         )
