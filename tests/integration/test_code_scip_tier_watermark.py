@@ -3898,6 +3898,66 @@ async def test_a_full_run_marks_the_files_of_a_replaced_batch_its_index_leaves_o
 
 
 @pytest.mark.asyncio
+async def test_a_part_stored_before_its_record_reads_pending_counts_as_replaced(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`code.scip_ingest` stores a part, then writes its applied batch's record pending again.
+    A writer of the tier that looks between the two marks the file the batch wrote where the
+    part holds other bytes, and none where it is the one applied, sent once more."""
+    from server.code.app.index.entry_lock import claim_tier_rows
+
+    _no_margin(monkeypatch)
+    key, org, ns = "scip_commit_ts", unique_org("scip-ts-stored"), "code-ts-stored"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, "web/b.ts"], _ago(300))
+    first, second = (
+        ScipDelta(commit=C1, files=[_symbol_file(path, "f")]).model_dump_json()
+        for path in (TS, "web/b.ts")
+    )
+    batch = uuid.uuid4().hex
+    await _send(org, ns, batch, C1, [first], 0)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    for payload, stale in ((first, set()), (second, {TS})):
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
+        assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+        async with entry_lock.tier_rows(key, org, ns):
+            await claim_tier_rows(repo, org, ns)
+        assert await repo.scip_stale_paths(org, ns, [TS]) == stale
+
+
+@pytest.mark.asyncio
+async def test_a_batch_applied_with_its_key_left_keeps_its_files_current(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second batch moved over the first, looked at its parts and was recorded applied, and
+    the write that gives its key up failed. An upload then replaces the first batch's part. The
+    key's record of the first batch is settled, so the next writer marks no file of the second,
+    which no pass applies again."""
+    from server.code.app.index.entry_lock import claim_tier_rows
+
+    _no_margin(monkeypatch)
+    key, listed = "scip_commit_ts", "web/c.ts"
+    org, ns = unique_org("scip-ts-key-left"), "code-ts-key-left"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, listed], _ago(300))
+    first = ScipDelta(commit=C1, files=[_symbol_file(TS, "app")])
+    batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    later = ScipDelta(commit=C1, files=[_symbol_file(listed, "c")])
+    await _stage(repo, org, ns, later, producer="scip-typescript")
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_give_key_up", AsyncMock())
+        await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, f"{key}_applying")
+    second = ScipDelta(commit=C1, files=[_symbol_file("web/b.ts", "b")])
+    await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
+    async with entry_lock.tier_rows(key, org, ns):
+        await claim_tier_rows(repo, org, ns)
+    assert await repo.scip_stale_paths(org, ns, [listed]) == set()
+
+
+@pytest.mark.asyncio
 async def test_parts_sent_again_once_an_applied_batch_s_expired_mark_no_file_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

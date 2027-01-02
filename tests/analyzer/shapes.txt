@@ -3159,6 +3159,7 @@
 506b59705bab	DELETE FROM loom.document_facet_items WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND (namespace, field, value, source_uri) IN {keys:Array(Tuple(String,
 506b781fc536	SELECT memory_key, memory_type, content_excerpt, version, source_class, valid_at, created_at, namespace, agent, user_id, session_id, label_set_id, reach_removed, if(valid_at IS NULL AND valid_to < cre
 506f1e4a62ec	SELECT org, namespace, state_key FROM loom.code_index_state FINAL PREWHERE startsWith(state_key, {prefix:String}) WHERE state_value = ? AND (org, namespace, state_key) > ({org:String}, {ns:String}, {k
+5078dc504994	SELECT count() AS n FROM ( SELECT seq FROM loom.code_scip_parts WHERE org = {org:String} AND namespace = {ns:String} AND batch_id = {bid:UUID} AND seq < {total:UInt32} GROUP BY seq HAVING uniqExact(pa
 508094bfb1b4	SELECT toString(r.record_id) AS rid, r.memory_key AS memory_key, ifNull(toString(r.memory_id), ?) AS mid, r.record_json AS record_json, r.status AS status, r.valid_at AS valid_at, r.valid_to AS valid_
 508329adfec8	ALTER TABLE loom.agent_runs UPDATE final_response = ?, summary = ?, item_set_id = ?, kept_person = ? WHERE (org = {org:String} AND has({spellings:Array(String)}, kept_person)) AND ({erasure_mutation_t
 508438d1b914	SELECT count() AS n FROM loom.other_hnsw_staging WHERE org = {org:String} AND namespace IN {ns:Array(String)}

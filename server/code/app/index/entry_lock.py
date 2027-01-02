@@ -358,7 +358,8 @@ class NamedBatch(NamedTuple):
     (`named_since`), and `digest`, the digest of the parts its apply read
     (`scip_jobs.parts_digest`), "" for a key that names none, a native pass's apply, or
     a key a build before this one wrote. `over` is the attempt whose record in the
-    watermark the move of this apply takes (`named_detail`), None for none."""
+    watermark the move of this apply takes (`named_detail`), None for none, and for a
+    batch recorded applied, whose move accounted for it."""
 
     batch_id: str
     commit: str
@@ -657,8 +658,8 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
             moved = await repo.get_state_entry(org, namespace, watermark)
             landed = moved_by(moved, commit, batch_id, digest)
             return NamedBatch(batch_id, commit, "" if landed else "expired", since, digest, over)
-        if status != "pending":
-            return NamedBatch(batch_id, commit, "", since, digest, over)
+        if status != "pending":  # recorded applied once its move accounted for `over`
+            return NamedBatch(batch_id, commit, "", since, digest)
         if payload is not None and payload.get("parts_in") == "bucket":
             received = await pg_scip_jobs.parts_kept(org, namespace, batch_id, payload)
         else:
