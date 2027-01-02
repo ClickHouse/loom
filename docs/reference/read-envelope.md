@@ -314,15 +314,24 @@ keep the states for the next search. A worker turn that verifies its source drop
 states kept for its namespace, so the next search on that replica reads them again.
 
 `mining_queued` counts the source's documents queued for its spent or paused daily
-mining budget; it is left out while none is queued. The count reads every mining row of
-the namespace's sources, and what it counts changes only in the decision mining worker's
-passes, so each server counts apart from the states and no search waits for a count: a
-search lists the count the server holds when it answers, and a states read counts the
-namespace again in the background once its count is two minutes old, or when the server
-holds none. A count is held for 20 minutes after it is taken, and one that cannot be read
-leaves the one before; with none held, as on a server's first search of the namespace,
-the sources are listed with their states and without it. `degraded` does not name it: the
-count is a figure beside the source, not a part of what the search read.
+mining budget; it is left out while none is queued. A mirrored or observed source is
+listed without it and not counted: the count would cover every copy, and each copy is
+read only by the people its own list admits. The count of any other source covers every
+one of its documents, one the caller's labels hide included, so it is listed only to a
+caller whose labels hide no row of the namespace, as `knowledge.source.list` shows a
+source's mining counts
+([counts over every document](../architecture/labels.md#counts-over-every-document)).
+The caller's label scope is read once over the namespaces the search asked whenever one
+holds a counted source, and a scope that cannot be read lists no count and names
+`label_scope_unread` in `degraded`. The count reads every mining row of the counted
+sources, and what it counts changes only in the decision mining worker's passes, so each
+server counts apart from the states and no search waits for a count: a search lists the
+count the server holds when it answers, and a states read counts the namespace again in
+the background once its count is two minutes old, or when the server holds none. A count
+is held for 20 minutes after it is taken, and one that cannot be read leaves the one
+before; with none held, as on a server's first search of the namespace, the sources are
+listed with their states and without it. `degraded` does not name a count that cannot
+be read: the count is a figure beside the source, not a part of what the search read.
 
 ### Withheld and trimmed
 

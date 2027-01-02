@@ -29,6 +29,10 @@ from server.operations.registry import ALL_OPERATIONS
 from tests.fixtures.ledger_rows import event_row, insert_sql, n1_event_row
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
+# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
+pytestmark = pytest.mark.usefixtures("no_mined_source")
+
+
 FROM = date(2026, 9, 1)
 TO = date(2026, 9, 14)
 real_sql = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

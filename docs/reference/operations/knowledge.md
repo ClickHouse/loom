@@ -2012,7 +2012,7 @@ Consolidate registrations of one upstream tenant into one: `survivor` stays and 
 | `offers` | `list[ConsolidateGrantOffer]` | A dry run: the grants that keep `losing_reach` reading, at most 50. |
 | `preview_sha256` | `str` | A dry run: send it back to confirm. |
 | `counts_withheld` | `bool` | True when a registration the consolidation counts is read per item (read_per_item), or your labels may hide a copy in a namespace it counts, or the org's removal entries could not be read or number more than label_removals_max: each… |
-| `read_per_item` | `bool` | True when the counts are withheld because a registration the consolidation counts is read per item, whose copies each item's list admits: only a request with no principal and not narrowed to an audience is answered them or confirms it (422… |
+| `read_per_item` | `bool` | True when the counts are withheld because a registration the consolidation counts is read per item, whose copies each item's list admits: only a request with no principal and not narrowed to an audience is answered them. |
 
 ## `knowledge.source.exclude`
 
@@ -2141,7 +2141,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
 | `mine_decisions` | `bool` | Whether decisions are mined from the source's documents, with mining turned on: a native source, one assigned to a worker (mapped, table and push sources included), and a mirrored or observed source, whose decisions only the people each… |
-| `mining` | `KnowledgeSourceMiningView \| None` | The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. |
+| `mining` | `KnowledgeSourceMiningView \| None` | The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and false to every caller for a source whose copies are in a mirror. |
 | `discover_org_wide` | `bool` | Whether search and listing show the source's org-wide and link-shared copies to every reader their access list admits (`discover_org_wide`); false while they show them only to a reader the list names. |
 | `reads_as` | `dict[str, list[str]] \| None` | The bot identity labels the source maps to principals its lists name (`reads_as`), answered to a namespace administrator alone; None for a source that maps none, and to anyone else. |
 | `reads_as_person` | `list[str] \| None` | The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot: a person is read as only through their own consented delegation. |

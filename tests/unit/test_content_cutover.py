@@ -39,6 +39,7 @@ from typing import Any
 import pytest
 
 from server.core import (
+    ch,
     content_directory,
     content_placement,
     leases,
@@ -51,15 +52,27 @@ from server.core.content_directory import Entry
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
-from server.knowledge.app import content_cutover, content_cutover_run, content_restore
+from server.knowledge.app import (
+    content_cutover,
+    content_cutover_run,
+    content_holds,
+    content_restore,
+)
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_postings, segments
-from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.content_holds import ShardHolds
+from server.knowledge.domain.content_seal import DIRECT, HoldKey, SourceKey, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
 from server.knowledge.store import content_cutover as cutover_store
-from server.knowledge.store import content_restores, shard_writes
+from server.knowledge.store import (
+    content_restores,
+    hold_keys,
+    shard_holds,
+    shard_writes,
+    source_keys,
+)
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -684,7 +697,107 @@ def test_a_row_of_a_document_with_no_copied_head_is_left_out() -> None:
     assert cc.carried_version({"revision": 1}, []) is None
 
 
-# -- the waits, the run, step 8 and step 9 -------------------------------------------------
+# -- the holds, the waits, the run, step 8 and step 9 --------------------------------------
+
+
+async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a step after `_holds` makes the holds' keys again, each make a transaction
+    under the org's content key lock, or when a kept source key is wrapped before its
+    hold's key is made, where the wrap writes nothing. Hold 1 keeps a source key, hold 2 a
+    document, and hold 3 names nothing on the namespace, as a document-only hold does in a
+    mirror: the originals need its key too, so the one make is of every active hold, with
+    the wraps in its transaction, before the read of what lacks a `held_keys` row."""
+    calls: list[tuple[Any, ...]] = []
+    source = uuid.UUID(int=1)
+    made: set[int] = set()
+    wrapped: list[tuple[int, uuid.UUID, int]] = []
+    holds = content_holds.Holds(
+        "team", (1, 2, 3), ShardHolds(tags=(("source:s", 1),), docs=((b"a" * 16, 2),))
+    )
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        calls.append(("begin",))
+        yield "conn"
+        calls.append(("end",))
+
+    @asynccontextmanager
+    async def conn() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def read(_entry: Entry) -> content_holds.Holds:
+        return holds
+
+    async def writer_client(shard_id: int) -> str:
+        return f"shard{shard_id}"
+
+    async def lacking(*_a: Any) -> list[Any]:
+        calls.append(("lacking",))
+        return []
+
+    async def source_keys_read(*_a: Any) -> list[tuple[uuid.UUID, int, int]]:
+        calls.append(("source_keys",))
+        return [(source, 1, 1)]
+
+    async def insert(*_a: Any) -> None:
+        return None
+
+    async def make(_conn: Any, org: str, refs: Any) -> None:
+        calls.append(("make", sorted(refs)))
+        made.update(n for _, n in refs)
+
+    # A wrap and an unwrap join their hold's key, as `_REWRAP` and `_UNWRAPPED` do.
+    async def rewrap(_conn: Any, org: str, kept: Any) -> int:
+        calls.append(("rewrap", sorted(kept)))
+        for _, hold, _, source_id, key_no in kept:
+            if hold in made:
+                wrapped.append((hold, source_id, key_no))
+        return len(wrapped)
+
+    async def unwrapped(_conn: Any, org: str, owner: str, numbers: Any) -> dict[int, HoldKey]:
+        return {n: HoldKey(bytes(32)) for n in numbers if n in made}
+
+    async def kept_keys(*_a: Any) -> list[tuple[int, uuid.UUID, int]]:
+        return wrapped
+
+    async def writer_keys(_conn: Any, org: str, addresses: Any, **_kw: Any) -> dict[Any, Any]:
+        calls.append(("writer_keys",))
+        return {a: (0, SourceKey(bytes(32))) for a in addresses}
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "connection", conn)
+    monkeypatch.setattr(content_holds, "read", read)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(shard_holds, "lacking", lacking)
+    monkeypatch.setattr(shard_holds, "source_keys", source_keys_read)
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(hold_keys, "make", make)
+    monkeypatch.setattr(hold_keys, "rewrap", rewrap)
+    monkeypatch.setattr(hold_keys, "unwrapped", unwrapped)
+    monkeypatch.setattr(hold_keys, "kept_keys", kept_keys)
+    monkeypatch.setattr(source_keys, "writer_keys", writer_keys)
+    entry = _row((RUN_MODEL,))
+    # In `copy_namespace`'s order.
+    read_holds = await content_cutover._holds(None, entry)  # type: ignore[arg-type]
+    _, held = await content_cutover._original_keys(entry, read_holds)
+    await content_cutover._verify_holds(entry, read_holds)
+    assert calls == [
+        ("source_keys",),
+        ("begin",),
+        ("make", [("team", 1), ("team", 2), ("team", 3)]),
+        ("rewrap", [("team", 1, entry.namespace, source, 1)]),
+        ("end",),
+        ("lacking",),
+        ("begin",),
+        ("writer_keys",),
+        ("end",),
+        ("lacking",),
+        ("source_keys",),
+    ]
+    assert wrapped == [(1, source, 1)]
+    assert [n for n, _ in held] == [1, 2, 3]
 
 
 def _wait(scope_type: str) -> dict[str, Any]:
@@ -994,6 +1107,24 @@ async def test_step_9_passes_its_checks_once_every_namespace_verified_and_backed
     with pytest.raises(RuntimeError, match="past the checks"):
         await content_cutover_run.finish()
     assert did == ["class_tables"]
+
+
+async def test_step_9_deletes_a_namespaces_documents_class_rows_through_mutate_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when step 9 sends its delete of the documents class's rows from a cell table
+    without `ch.mutate_org`, which checks the delete against a move of the org."""
+    sent: list[tuple[Any, ...]] = []
+
+    async def mutate_org(orgs: Any, sql: str, params: Any = None, **kwargs: Any) -> int:
+        sent.append((list(orgs), sql.split(" WHERE")[0], params, kwargs))
+        return 0
+
+    monkeypatch.setattr(ch, "mutate_org", mutate_org)
+    await cutover_store.delete_documents_class("loom.vector_centroids", "acme", ["b", "a"])
+    assert sent == [
+        (["acme"], "DELETE FROM loom.vector_centroids", {"org": "acme", "ns": ["a", "b"]}, {})
+    ]
 
 
 def _backups_of(

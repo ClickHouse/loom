@@ -173,8 +173,8 @@ _ORPHANED = (
     "and its keys read again before the mark, for an admin of the collection, never a value"
 )
 _MOVE = (
-    "a decision's move between the stores of its collection, which copies every version, "
-    "record, search document and chunk of its key with its labels, whoever may read them, "
+    "a decision's move between the stores of its collection, which copies a version, "
+    "record, search document or chunk of its key with its labels, whoever may read them, "
     "and serves none"
 )
 _CUTOVER = (
@@ -1322,7 +1322,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.document_drafts:_served",
-            "server.memory.store.graph_support:support_sql",
+            "server.memory.store.graph_support:_marked_sql",
+            "server.memory.store.graph_support:_redacted_sql",
             "server.memory.store.lookups:_high_writers",
             "server.memory.store.pg_memory:high_writers",
             "server.memory.store.pg_memory:newest_version",
@@ -1571,6 +1572,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_moves:chunk_rows",
             "server.memory.store.decision_moves:embedding_rows",
             "server.memory.store.decision_moves:memory_versions",
+            "server.memory.store.record_rewrites:record_states",
             "server.memory.store.record_rewrites:versions",
             "server.memory.store.records:writer_record_ids",
         ),
