@@ -443,6 +443,7 @@ ROUTES: tuple[Route, ...] = (
         (
             "blacklist.add",
             "blacklist.sweep",
+            "decision.purge_orphaned",
             "facts.expire_by_adapter",
             "memory.apply",
             "memory.clear",
