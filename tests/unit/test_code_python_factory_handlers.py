@@ -529,3 +529,158 @@ def test_a_second_entry_definition_leaves_the_callback_unresolved() -> None:
     order = place_factory_handlers(state, rows, _CALLBACK, [other])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert "Meter::add_fee" not in state.body_group
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "handlers['round'] = fixed_round",
+        "handlers.update(round=fixed_round)",
+        "handlers |= {'round': fixed_round}",
+        "del handlers['round']",
+        "alias = handlers; alias['round'] = fixed_round",
+        "alias = handlers; alias.clear()",
+        "alias = dict(handlers); alias |= {'round': fixed_round}",
+        "handlers = {'round': fixed_round}",
+        "ops.round_off = fixed_round",
+    ],
+)
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_factory_can_replace_a_registered_handler(change: str, hidden: bool) -> None:
+    state, rows = _case(callback=True)
+    factory = _unit(
+        "plans",
+        "build",
+        f"def build(handlers):\n    {change}\n    return partial(Job, handlers=handlers)",
+        5,
+    )
+    if hidden:
+        rows.pop(3)
+    else:
+        rows[3] = factory
+    order = place_factory_handlers(state, rows, _CALLBACK, [factory] if hidden else [])
+    assert order is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("field", ["meter", "meter.add_fee", "unrelated"])
+def test_a_factory_closure_can_change_the_callback_without_changing_handlers(field: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    def plan(data, meter):\n"
+        "        job = Job(data, handlers=handlers, meter=meter)\n"
+        f"        job.{field} = replacement\n"
+        "        return job\n"
+        "    return plan",
+        5,
+    )
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is (field == "unrelated")
+
+
+async def test_a_larger_page_keeps_the_other_named_method_body() -> None:
+    state, rows = _case()
+    rows[5] = _unit(
+        "ops",
+        "round_off",
+        "def round_off(job, value):\n"
+        "    amount = int(value)\n"
+        "    fee = 4  # The fee is added once for each part of the order that needs rounding.\n"
+        "    return amount + fee",
+        9,
+    )
+    rows.insert(
+        5,
+        _unit(
+            "api",
+            "ActiveJob::apply_rules",
+            "    def apply_rules(self, data): return data  # Active jobs retain their original data.",
+            15,
+        ),
+    )
+    for rank, row in enumerate(rows, 1):
+        row.score = 1 / rank
+        row.vector_rank = rank
+    baseline, _ = _case()
+    order = place_factory_handlers(state, rows, _QUERY, [])
+    for search, page in ((baseline, rows), (state, order)):
+        await _serve_page(
+            cast(Any, Mock(spec_set=[])),
+            "o",
+            "ns",
+            search,
+            page,
+            top_k=6,
+            token_budget=451,
+            bodies="auto",
+            track_path="",
+            embedder=None,
+            question=_QUERY,
+        )
+        visible = {u.unit_id for u in search.result.units if u.body and not u.elided}
+        assert {"Job::apply_rules", "ActiveJob::apply_rules"} <= visible
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "copy['round'] = changed",
+        "copy.update(round=changed)",
+        "copy |= other",
+        "alias = copy; alias.clear()",
+    ],
+)
+def test_a_factory_can_replace_a_handler_in_a_copy(change: str) -> None:
+    state, rows = _case()
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build(handlers): copy = dict(handlers); {change}; return Job(copy)",
+        5,
+    )
+    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+
+
+def test_a_factory_can_write_to_an_unrelated_mapping() -> None:
+    state, rows = _case()
+    rows[3] = _unit(
+        "plans", "build", "def build(handlers): options['enabled'] = True; return Job(handlers)", 5
+    )
+    order = place_factory_handlers(state, rows, _QUERY, [])
+    assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
+
+
+def test_a_rebound_builder_cannot_prove_the_handler_map() -> None:
+    state, rows = _case()
+    rows.append(_unit("plans", "", "build = other_builder", 9, "other"))
+    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+
+
+def test_the_factory_may_supply_a_different_callback() -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans", "build", "def build(handlers): return Job(handlers=handlers, meter=Fixed())", 5
+    )
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert "Meter::add_fee" not in state.body_group
+
+
+@pytest.mark.parametrize("marker", ["def build(handlers):", "def other(handlers):"])
+def test_a_factory_class_must_continue_the_same_definition(marker: str) -> None:
+    state, rows = _case()
+    rows[3] = _unit("plans", "build", "def build(handlers):", 5)
+    part = _unit(
+        "plans",
+        "build",
+        "    class Runner:\n        RULES = dict(handlers)\n    return Runner",
+        6,
+    )
+    part.body = f"# … continued from {marker}\n" + part.body
+    part.unit_id = "build:6"
+    order = place_factory_handlers(state, rows, _QUERY, [part])
+    assert (order is not rows) is (marker == "def build(handlers):")

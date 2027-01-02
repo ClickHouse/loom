@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 
+from server.code.api.models_search import SEARCH_MAX_RESULTS
 from server.code.app.search.factory_member import _wildcard
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import (
@@ -24,6 +25,7 @@ from server.code.app.search.receiver_methods import _method
 from server.code.app.search.related_methods import _eligible, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.py_member_reads import _binding_nodes
 from server.code.domain.units import CodeUnit
@@ -141,13 +143,13 @@ def _targets(data: ast.expr, table: ast.Dict) -> list[tuple[str, str]]:
     return list(dict.fromkeys(found))
 
 
-def _handler_table(options: list[ast.keyword]) -> ast.Dict | None:
+def _handler_table(options: list[ast.keyword]) -> tuple[str, ast.Dict] | None:
     if any(not k.arg for k in options) or len({k.arg for k in options}) != len(options):
         return None
     dynamic = [k for k in options if not isinstance(k.value, ast.Constant)]
     # Even a lone dictionary can be metadata or defaults for a computed map.
     tables = [k for k in dynamic if k.arg and k.arg.rsplit("_", 1)[-1] in _TABLE_ROLES]
-    if len(tables) != 1 or not isinstance(tables[0].value, ast.Dict):
+    if len(tables) != 1 or not tables[0].arg or not isinstance(tables[0].value, ast.Dict):
         return None
     for option in dynamic:
         if option is tables[0] or isinstance(option.value, ast.Attribute):
@@ -160,10 +162,120 @@ def _handler_table(options: list[ast.keyword]) -> ast.Dict | None:
             and all(isinstance(arg, ast.Constant) for arg in value.args)
         ):
             return None
-    return tables[0].value
+    return tables[0].arg, tables[0].value
 
 
-def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict] | None:
+def _factory_source(
+    units: list[CodeUnit], registration: CodeUnit, name: str
+) -> ast.FunctionDef | None:
+    """A factory defining a class can span several adjacent ranked pieces."""
+    symbol = f"{module_scope(registration.path)}::{name}"
+    parts = sorted(
+        (u for u in units if u.path == registration.path and unnumbered(u.symbol) == symbol),
+        key=lambda u: u.start_line,
+    )
+    if not parts or sum(len(u.body) for u in parts) > 4 * MAX_BODY_CHARS:
+        return None
+    statements = _statements(units, registration.path, {name}, registration)
+    if statements is None or any(binding_counts(_binding_nodes(t))[name] for _, t in statements):
+        return None
+    source: list[str] = []
+    end = 0
+    for u in parts:
+        if (
+            u.symbol != symbol
+            or u.kind != "function"
+            or (end and u.start_line != end + 1)
+            or u.body.startswith(continuation_prefixes()) != bool(end)
+            or not (lines := source_lines(u))
+        ):
+            return None
+        if source:
+            marker, _, content = u.body.partition("\n")
+            headers = {prefix + source[0].strip()[:160] for prefix in continuation_prefixes()}
+            if marker not in headers or not source[-1].endswith("\n") or content != "".join(lines):
+                return None
+        end = u.end_line
+        source.extend(lines)
+    if end >= registration.start_line:
+        return None
+    try:
+        body = ast.parse("".join(source)).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    match body:
+        case [ast.FunctionDef(name=fn, decorator_list=[]) as factory] if fn == name:
+            return factory
+    return None
+
+
+def _factory_nodes(factory: ast.FunctionDef, table: str) -> list[ast.AST] | None:
+    """Require one direct handoff, with no alias or replacement before the job is built."""
+    if table not in {a.arg for a in (*factory.args.args, *factory.args.kwonlyargs)}:
+        return None
+    nodes: list[ast.AST] = list(factory.body)
+    for node in nodes:
+        if isinstance(node, ast.ClassDef):
+            # Class construction can copy the table. Its methods have separate local bindings.
+            nodes.extend(
+                stmt
+                for stmt in node.body
+                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+            )
+        else:
+            nodes.extend(ast.iter_child_nodes(node))
+    refs = [n for n in nodes if isinstance(n, ast.Name) and n.id == table]
+    counts = binding_counts(nodes)
+    if (
+        len(refs) != 1
+        or counts[table]
+        or writes_attribute(nodes, {table})
+        or any(
+            isinstance(n, ast.keyword) and n.arg == table and n.value is not refs[0] for n in nodes
+        )
+    ):
+        return None
+    for stmt in nodes:
+        if not isinstance(stmt, (ast.Return, ast.Assign)) or not isinstance(stmt.value, ast.Call):
+            continue
+        call = stmt.value
+        if refs[0] not in call.args and not any(k.arg == table for k in call.keywords):
+            continue
+        if isinstance(call.func, ast.Name) and call.func.id == "dict" and call.keywords:
+            return None
+        if isinstance(stmt, ast.Assign):
+            match stmt.targets:
+                case [ast.Name(id=target)] if counts[target] == 1 and not _mutated(nodes, target):
+                    pass
+                case _:
+                    return None
+        return nodes
+    return None
+
+
+def _mutated(nodes: list[ast.AST], target: str) -> bool:
+    """A copy of the map can be aliased or changed independently of the parameter."""
+    for node in nodes:
+        match node:
+            case (
+                ast.Assign(value=ast.Name(id=name))
+                | ast.AnnAssign(value=ast.Name(id=name))
+                | ast.NamedExpr(value=ast.Name(id=name))
+            ):
+                if name == target:
+                    return True
+            case ast.Subscript(value=ast.Name(id=name), ctx=ast.Store() | ast.Del()):
+                if name == target:
+                    return True
+            case ast.Attribute(value=ast.Name(id=name), attr=method) if name == target:
+                if method in {"clear", "pop", "popitem", "update", "__setitem__", "__delitem__"}:
+                    return True
+    return False
+
+
+def _registration(
+    units: list[CodeUnit], name: str
+) -> tuple[CodeUnit, ast.Dict, list[ast.AST]] | None:
     package = units[0].path.removeprefix("src/").partition("/")[0]
     assignment = re.compile(rf"(?m)^{re.escape(name)}\s*(?:[:=]|[|+]=)")
     candidates = []
@@ -189,13 +301,16 @@ def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict]
         case [
             ast.Assign(
                 targets=[ast.Name(id=target)],
-                value=ast.Call(func=ast.Name(), args=args, keywords=options),
+                value=ast.Call(func=ast.Name(id=builder), args=args, keywords=options),
             )
         ] if target == name:
-            if all(isinstance(arg, ast.Constant) for arg in args) and (
-                table := _handler_table(options)
+            if (
+                all(isinstance(arg, ast.Constant) for arg in args)
+                and (table := _handler_table(options))
+                and (factory := _factory_source(units, unit, builder))
+                and (nodes := _factory_nodes(factory, table[0]))
             ):
-                return unit, table
+                return unit, table[1], nodes
     return None
 
 
@@ -353,7 +468,16 @@ def _callback(
     if not isinstance(call.func, ast.Attribute):
         return None
     protected = {option, call.func.attr}
-    if writes_attribute(sources, protected) or any(map(namespace_access, sources)):
+    if (
+        writes_attribute(sources, protected)
+        or any(map(namespace_access, sources))
+        or any(
+            isinstance(n, ast.keyword)
+            and n.arg == option
+            and not (isinstance(n.value, ast.Name) and n.value.id == option)
+            for n in sources
+        )
+    ):
         return None
     owners = re.findall(rf"\b(\w+)`? (?:called|named) `?{re.escape(local)}\b", query)
     if len(owners) != 1:
@@ -435,11 +559,11 @@ def _select(
         registration := _registration(units, setup.func.id)
     ):
         return ()
-    unit, table = registration
+    unit, table, factory = registration
     targets = _targets(setup.args[0], table)
     aliases = {alias for alias, _ in targets}
     names = {name for _, name in targets}
-    if len(aliases) != 1 or len(names) >= _FIRST_PAGE:
+    if len(aliases) != 1 or len(names) >= _FIRST_PAGE or writes_attribute(factory, names):
         return ()
     if _rebound(query, module_scope(unit.path), setup.func.id):
         return ()
@@ -479,6 +603,7 @@ def _select(
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
     if callbacks and (sources := _callback_sources(units, hidden, entry, module)):
+        sources.extend(factory)
         for local, call, field in callbacks:
             callback = _callback(rows, hidden, query, local, call, field, sources)
             # A pinned namesake can leave room for the handlers alone.
@@ -525,18 +650,30 @@ def place_factory_handlers(
     words = set(re.findall(r"\b\w+\b", query))
     direct = tuple(
         i
-        for i, u in enumerate(page)
+        for i, u in enumerate(ranked[:SEARCH_MAX_RESULTS])
         if i == 0 or u.unit_id in ids or bare_name(unnumbered(u.symbol)) in words
     )
-    fixed = direct[-1] + 1
+    initial = tuple(i for i in direct if i < _FIRST_PAGE)
+    fixed = initial[-1] + 1
     selected = _select(ranked, hidden, query, *example, fixed)
     if not selected or (budget is not None and not budget.left_ms()):
         return ranked
-    group = tuple(dict.fromkeys((*direct, *selected)))
+    # A cursor can ask for a longer page. A larger helper may then leave no space for a
+    # second directly requested implementation, even when its slot is unchanged.
+    reserved = tuple(i for i in direct if i >= _FIRST_PAGE and i not in selected)
+    inline = set(re.findall(r"\b\w+\b", " ".join(query.split("`")[1::2])))
+    if any(
+        ranked[i].unit_id in ids or bare_name(unnumbered(ranked[i].symbol)) in inline
+        for i in reserved
+    ):
+        return ranked
+    group = tuple(dict.fromkeys((*initial, *selected)))
     if not group_subject(query, page, tuple(ranked[i].unit_id for i in group)):
         return ranked
     # An earlier, costlier card can push the last direct body over a short page's budget.
-    placed = _place(st, ranked, query, hidden, selected, priority=group, fixed=fixed)
+    placed = _place(
+        st, ranked, query, hidden, selected, priority=group, fixed=fixed, reserved=reserved
+    )
     if placed is not ranked:
         st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
     return placed
