@@ -18,19 +18,21 @@ complete without the step.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import re
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.auth import authz, namespace_labels
 from server.auth import context as auth_context
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
-from server.core import instances, label_scope, naming, pg
+from server.core import content_directory, instances, label_scope, naming, pg
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.label_scope import LabelScope
 from server.erasure.api.erasure import ErasureRequestInput
@@ -363,6 +365,10 @@ _DOCS = [
 ]
 
 
+async def _no_entries(org: str, namespaces: Any = None) -> list[content_directory.Entry]:
+    return []
+
+
 @pytest.fixture
 def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The step over fakes: what it deletes, sends to the document steps, keeps for a hold
@@ -460,6 +466,8 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             seen["purged"].append(ns)
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    # Under the Postgres authority: no reached namespace is placed on a content shard.
+    monkeypatch.setattr(content_directory, "org_entries", _no_entries)
     monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
     monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
     monkeypatch.setattr(steps_labels, "_default_client", lambda: seen["keys"])
@@ -547,6 +555,102 @@ async def test_a_scoped_plan_erases_only_what_it_admits_and_counts_the_rest(
     assert {p["ns"] for _sql, p in erased["keys"].sent} == {"c~derived"}
     assert erased["purged"] == erased["chunks_purged"] == ["c~derived"]
     assert detail["label_outside"] == 4
+
+
+PLACED = content_directory.Entry(
+    org="acme",
+    namespace="c~derived",
+    org_id=7,
+    ns_id=11,
+    shards=(content_directory.ShardRange(0, 0, 1),),
+    state="active",
+    generation=1,
+    writer_buckets=1,
+    models=("m",),
+)
+
+
+def _placed(
+    monkeypatch: pytest.MonkeyPatch, seen: dict[str, Any], *names: str
+) -> dict[str, content_directory.Entry]:
+    """The reached namespaces `names` placed on a content shard, the step's shard calls kept
+    in `seen["shards"]` and its reads of the directory in `seen["placed"]`."""
+    from server.knowledge.app import content_erasure
+
+    entries = {n: dataclasses.replace(PLACED, namespace=n) for n in names}
+    seen |= {"shards": [], "placed": []}
+
+    async def placed(org: str, asked: Any) -> dict[str, content_directory.Entry]:
+        seen["placed"].append(list(asked))
+        return {n: e for n, e in entries.items() if n in asked}
+
+    async def erase(entry: Any, sets: Any, entries_: Any, admitted: Any, *, saga: str) -> Any:
+        seen["shards"].append(("erase", entry.namespace, sets, entries_, admitted))
+        seen.setdefault("order", []).append(f"shards:{entry.namespace}")
+        return 2, {b"k" * 16: (5,)}
+
+    async def outside(entry: Any, sets: Any, entries_: Any, admitted: Any, *, held: Any) -> int:
+        seen["shards"].append(("outside", entry.namespace, admitted, dict(held)))
+        return 3
+
+    async def left(entry: Any, sets: Any, entries_: Any, admitted: Any) -> int:
+        seen["shards"].append(("left", entry.namespace, sets, entries_, admitted))
+        return 4
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(content_erasure, "label_reach_placed", placed)
+    monkeypatch.setattr(content_erasure, "end_label_reached_on_shards", erase)
+    monkeypatch.setattr(content_erasure, "outside_on_shards", outside)
+    monkeypatch.setattr(content_erasure, "left_on_shards", left)
+    return entries
+
+
+async def _unplaced(org: str, namespaces: Any = None) -> list[content_directory.Entry]:
+    raise AssertionError("ClickHouse alone has no content shard to read")
+
+
+async def test_under_clickhouse_alone_the_step_reads_no_content_shard(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(content_directory, "org_entries", _unplaced)
+    n, detail = await _step({"c~derived": [7]})
+    assert n and detail["label_outside"] == 4
+
+
+async def test_under_the_postgres_authority_a_placed_namespaces_documents_end_on_its_shards(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails on a step that leaves the documents of a reached namespace placed on a content
+    shard there: each namespace the plan takes has its shard's documents ended after its
+    cell's, with the reach and the plan's sets, and every reached namespace's versions there
+    that the plan leaves are counted outside, less those a held document's wait ends."""
+    from server.erasure.store import steps_pg
+
+    monkeypatch.setattr(steps_pg, "delete_pg_reached", AsyncMock(return_value=0))
+    _placed(monkeypatch, erased, "c~derived", "d")
+    n, detail = await _step({"c~derived": [7], "d": []})
+    assert erased["placed"] == [["c~derived", "d"]]
+    assert erased["shards"] == [
+        ("erase", "c~derived", (7, 8), (), [7]),
+        ("outside", "c~derived", [7], {b"k" * 16: (5,)}),
+        ("outside", "d", [], {}),
+    ]
+    order = erased["order"]
+    assert order.index("shards:c~derived") > order.index("documents")
+    # The cell's count (2 a namespace) and each shard's (3).
+    assert detail["label_outside"] == 2 + 2 + 3 + 3
+    # The versions each shard ended are counted erased.
+    _placed(monkeypatch, erased)
+    assert (await _step({"c~derived": [7], "d": []}))[0] == n - 2
+    # An org-wide plan takes every reached namespace, and leaves nothing outside.
+    _placed(monkeypatch, erased, "c~derived", "d")
+    _n, detail = await _step("org")
+    assert [c[:2] for c in erased["shards"]] == [
+        ("erase", "c~derived"),
+        ("erase", "d"),
+        ("outside", "c~derived"),
+        ("outside", "d"),
+    ]
 
 
 async def test_a_shadows_episodes_go_after_its_documents_and_a_held_addresss_stay_uncounted(
@@ -2492,6 +2596,7 @@ def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {u: list(ids) for u, ids in seen["drafts"].items()}
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(content_directory, "org_entries", _no_entries)
     monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
     monkeypatch.setattr(steps_labels, "count_reached", count_reached)
     monkeypatch.setattr(steps_labels, "reached_documents", documents)
@@ -2609,6 +2714,35 @@ async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
     assert census["drafts_read"] == [("d", [0])]
     # The reached chunks are counted with their table, not again with the turns.
     assert census["reached"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
+
+
+async def test_under_clickhouse_alone_the_census_reads_no_content_shard(
+    census: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(content_directory, "org_entries", _unplaced)
+    census["rows"] = {"c~derived": {"loom.memory": 1}}
+    assert await _residue("org") == {
+        f"{label_reach.REACHED_RESIDUE}loom.memory": 1,
+        f"{label_reach.REACHED_RESIDUE}loom.documents": 2,
+    }
+
+
+async def test_under_the_postgres_authority_the_census_counts_the_versions_left_on_shards(
+    census: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version stored on a content shard after the step read it, at a document no hold
+    names, is counted as the step would take it: the census fails the saga and runs the
+    step again. A namespace the plan admits nothing of is not read."""
+    from server.erasure.store import census as erasure_census
+
+    _placed(monkeypatch, census, "c~derived", "d")
+    key = f"{label_reach.REACHED_RESIDUE}{label_reach.SHARD_VERSIONS}"
+    counts = await _residue({"c~derived": [7], "d": []})
+    assert counts[key] == 4
+    assert census["placed"] == [["c~derived"]]
+    assert census["shards"] == [("left", "c~derived", (7, 8), (), [7])]
+    assert erasure_census.steps_to_reopen(counts, "namespace") == {label_reach.STEP}
+    assert (await _residue("org"))[key] == 8
 
 
 def test_a_reached_residue_runs_the_step_again() -> None:

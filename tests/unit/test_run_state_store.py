@@ -230,9 +230,12 @@ async def test_namespace_states_reads_one_row_past_its_bound(
 
 
 @pytest.mark.asyncio
-async def test_a_repository_in_too_many_namespaces_keeps_the_callers_own(
+async def test_the_namespaces_of_a_repository_are_paged_the_callers_own_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a page of the namespaces a repository's sessions ran in does not list
+    the caller's own first and then by name, past the last key of the page before, at most
+    one past the bound, or reads outside the names a token lists."""
     ch = _kept(tmp_path)
     monkeypatch.setattr(coding_sessions, "get_client", lambda: ch)
     names = [f"n{i:04d}" for i in range(store.REPO_NAMESPACES)]
@@ -242,8 +245,14 @@ async def test_a_repository_in_too_many_namespaces_keeps_the_callers_own(
         {"org": ORG, "names": names},
     )
     asked = (ORG, ["repo"], ["human:ana@x.io"])
-    assert await coding_sessions.repo_run_namespaces(*asked) == (names, False)
+    keys = [(0, ns) for ns in names]
+    assert await coding_sessions.repo_run_namespaces(*asked) == keys
     await store.insert_state(ch, _row("r1", 1, namespace="zz", repo_id="repo"))
     await store.insert_state(ch, _row("r1", 1, namespace="other", repo_id="elsewhere"))
-    kept = (["zz", *names[:-1]], True)
-    assert await coding_sessions.repo_run_namespaces(*asked) == kept
+    listed = await coding_sessions.repo_run_namespaces(*asked)
+    assert listed == [(1, "zz"), *keys]
+    assert await coding_sessions.repo_run_namespaces(*asked, after=(1, "zz")) == keys
+    assert await coding_sessions.repo_run_namespaces(*asked, after=keys[1]) == keys[2:]
+    assert await coding_sessions.repo_run_namespaces(*asked, after=listed[-1]) == []
+    among = await coding_sessions.repo_run_namespaces(*asked, among=["n0001", "zz", "other"])
+    assert among == [(1, "zz"), (0, "n0001")]
