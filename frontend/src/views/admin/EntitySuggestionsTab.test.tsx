@@ -2,7 +2,8 @@
 // preview whose read ran out of time, the dry run a decision opens with and its commit, the
 // kept end of two records, a refusal in words and the list read again when it says the list
 // is stale, a revoke of a decided pair by the decision that holds it or, when none does, by
-// its two addresses, the states and kinds, a Load more the filters outran, and the role.
+// its two addresses, the states and kinds, a Load more the filters outran, and the role; and
+// a re-resolved mention in words, its rules named when only they change.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +14,7 @@ import {
   listEntitySuggestions,
   type AddressDecisionView,
   type DecideAnswer,
+  type ReResolved,
   type SuggestedPair,
   type SuggestionsAnswer,
 } from "../../api/entity";
@@ -34,6 +36,7 @@ import {
   PAIR_CHANGED,
   PREVIEW_UNREAD,
   UNKNOWN,
+  movedLine,
 } from "./EntitySuggestionsTab";
 
 vi.mock("../../api/entity", async (importOriginal) => ({
@@ -456,5 +459,24 @@ describe("EntitySuggestionsPanel", () => {
     vi.mocked(listEntitySuggestions).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     render(<EntitySuggestionsPanel />);
     expect(await screen.findByText(UNKNOWN)).toBeTruthy();
+  });
+});
+
+describe("movedLine", () => {
+  const mention = { item: "kb://docs/a.md", namespace: "docs", address: PAY };
+  const lead = { targets: [BILLING, PAY], strength: "lead", outcome: "tied" };
+
+  it("names each side's rule when only the rule changes", () => {
+    const r: ReResolved = { ...mention, before: { ...lead, rule: "context:region" }, after: lead };
+    expect(movedLine(r)).toBe(`docs: kb://docs/a.md: ${BILLING}, ${PAY} (context:region) → ${BILLING}, ${PAY}`);
+  });
+
+  it("leaves the rules out when the targets move", () => {
+    const r: ReResolved = {
+      ...mention,
+      before: { ...lead, rule: "context:region" },
+      after: { targets: [BILLING], strength: "strong", outcome: "exact", rule: "decision:d1" },
+    };
+    expect(movedLine(r)).toBe(`docs: kb://docs/a.md: ${BILLING}, ${PAY} → ${BILLING}`);
   });
 });

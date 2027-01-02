@@ -70,6 +70,7 @@ from server.memory.app.set_commit import (
     _set_embed,
     _set_merge,
     _set_plain_insert,
+    _set_revert,
     _SetWrite,
     _store_label_state,
     as_said,
@@ -2125,6 +2126,17 @@ async def _set_decided(
 
         if conflict_result.verdict == "merge":
             return await _set_merge(w, ch, _cfg, conflict_result, peers_out)
+        if conflict_result.verdict == "reverts":
+            reverted = await _set_revert(w, ch, conflict_result, peers_out)
+            if reverted is not None:
+                return reverted
+            conflict_result = dataclasses.replace(
+                conflict_result,
+                verdict="clear",
+                peers=[],
+                refined_peers=[],
+                restore_peer=None,
+            )
 
         # duplicate tier: very-high similarity, canonical-form mismatch.
         # Insert proceeds (unlike merge) with status='duplicate' +

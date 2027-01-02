@@ -39,13 +39,6 @@ COPIED: Final = "content_cutover.copied"
 BACKED_UP: Final = "content_cutover.backed_up"
 FINISHED: Final = "content_cutover.finished"
 
-# The namespaces of an org the cutover places beside those its sync state names: the
-# registered ones, and any a document head names.
-_NAMESPACES = """
-SELECT namespace FROM loom.namespaces WHERE org = $1
-UNION SELECT DISTINCT namespace FROM loom.knowledge_heads WHERE org = $1
-ORDER BY 1
-"""
 # The (org, namespace) pairs of main's document heads for the statements that read every
 # org's: a skip scan, one primary key probe a pair, not a read of every head.
 _HEAD_NAMESPACES = """
@@ -58,6 +51,23 @@ heads (org, namespace) AS (
         ORDER BY h.org, h.namespace LIMIT 1
     ) n
 )"""
+# An org's registered namespaces and those its document heads name, beside those its sync
+# state names. The heads are walked as `_HEAD_NAMESPACES` walks every org's, one primary key
+# probe a namespace, so the read grows with the org's namespaces, not its heads.
+_NAMESPACES = """
+WITH RECURSIVE heads (namespace) AS (
+    (SELECT namespace FROM loom.knowledge_heads WHERE org = $1 ORDER BY namespace LIMIT 1)
+    UNION ALL
+    SELECT n.namespace FROM heads p CROSS JOIN LATERAL (
+        SELECT h.namespace FROM loom.knowledge_heads h
+        WHERE h.org = $1 AND h.namespace > p.namespace
+        ORDER BY h.namespace LIMIT 1
+    ) n
+)
+SELECT namespace FROM loom.namespaces WHERE org = $1
+UNION SELECT namespace FROM heads
+ORDER BY 1
+"""
 # A page of a namespace's document heads in address order, deleted ones included: each with
 # its row less its text's size, the version whose chunks it serves where its commit recorded
 # them for its revision (`serving.serves`), and whether a delivery of its version is owed.

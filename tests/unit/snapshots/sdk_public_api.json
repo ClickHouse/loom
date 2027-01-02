@@ -4651,6 +4651,7 @@
           "tags_soft",
           "tag_boost",
           "include_superseded",
+          "citations",
           "timeout_s"
         ],
         "assign_category": [
