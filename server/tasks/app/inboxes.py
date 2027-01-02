@@ -75,9 +75,7 @@ async def handle_inbox_register(input: InboxRegisterInput) -> InboxRegisterOutpu
 
     existing = await repo.fetch_inbox_row(input.org, input.inbox)
     held_here = existing is not None and existing["owner_namespace"] == input.namespace
-    # Judged before the owner: another namespace's question inbox name answers this one
-    # refusal whether or not its first question registered it, so the answer tells
-    # nothing of which namespaces ask questions.
+    # Before the owner check, so a registered and a free question inbox name answer alike.
     if not held_here and reserved_for_questions(input.inbox, input.namespace):
         raise _invalid(
             f"inbox {input.inbox!r}: a name starting with {QUESTION_INBOX_PREFIX!r} is a "

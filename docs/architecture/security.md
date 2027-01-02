@@ -1747,14 +1747,14 @@ inbox's settings or tasks. Per-namespace names would make every poster name the 
 namespace as well, and give one name two inboxes in the org. The reads addressed by an
 inbox name answer an inbox the caller may not read as an unregistered name
 (`common._load_readable_inbox`), and so do a post, a reassignment and a question to it by a
-caller who may not post there (`trust._require_poster`).
+caller who may neither post there nor read its namespace (`trust._require_poster`).
 
 A name that starts with `questions-` spells the namespace whose question inbox it is, and
 that namespace's first question registers it. `inbox.register` refuses such a name, other
 than the caller's namespace's own, with one 422 `VALIDATION_FAILED` whether or not it is
-registered and whoever holds it, so the refusal tells nothing of whether the namespace it
-spells exists or has asked a question. A `questions-` inbox the caller's namespace already
-holds stays its to edit.
+registered and whoever else holds it, so the refusal tells nothing of whether the namespace
+it spells exists or has asked a question. A `questions-` inbox the caller's namespace
+already holds stays its to edit.
 
 ### Presence across namespaces
 
