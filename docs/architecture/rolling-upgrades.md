@@ -40821,10 +40821,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1497. **The ledger row of a call by id filed under the namespace of a labelled row or a
+1498. **The ledger row of a call by id filed under the namespace of a labelled row or a
       per-item decision it reached carries that row's entry, and the readers of the
       ledger's participation columns serve it only to a caller the entry serves** (migration
-      `563_ledger_row_labels.sql`, analyst entity version 17, no setting, no wire field;
+      `564_ledger_row_labels.sql`, analyst entity version 17, no setting, no wire field;
       `audit_label.held_fields`, `ledger.emit_agent_event`, `event_reads.MASKED_EVENTS`).
       The migration adds `row_labels String DEFAULT ''` to `loom.agent_events` and
       `agent_events_private`, and `labelled_ops_state` to `agent_cost_rollup_daily`; it
