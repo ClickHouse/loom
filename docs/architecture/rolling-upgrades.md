@@ -40784,6 +40784,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_entity_kinds.py` and `tests/unit/test_entity_read.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1497. **A mirrored copy whose head records no chunks for its revision serves every live
+      chunk of that revision** (no migration, no setting, no stored form, no wire field;
+      `serving.serves_copy`, `source_access._head_serves`, `source_search_proofs._served`,
+      `source_documents.list_chunk_count`). Under the Postgres authority a head
+      `loom authority migrate` copied records no chunks, and one whose revision an older
+      build numbered records those of an earlier revision. For such a head, N's reads of
+      a mirrored copy's chunks (`knowledge.search` and the reads through it, a parked
+      search page, `knowledge.outline`, `knowledge.synthesize`, `memory.stack`, the
+      `acl_stale` and left-out counts) serve every live chunk of the head's revision, and
+      `knowledge.list` counts them, as the ClickHouse authority serves and counts a copy's
+      chunks; N-1 serves none of them and counts 0. Both builds serve a head that records
+      its revision's chunks alike, the recorded version's alone, serve no chunk of another
+      revision, admit a copy by its head's list, and serve `knowledge.get` of a copy, which
+      reads no chunk, alike. While both serve, the same search can find a migrated copy's
+      passages or not, and the same outline can list its sections or none, by the replica
+      that answers it; a parked page cut by N and read by N-1 answers those hits as changed
+      since the page. Both builds read the same rows and the change writes nothing, so a
+      rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

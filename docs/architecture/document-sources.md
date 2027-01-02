@@ -4222,7 +4222,14 @@ Search discovers chunk keys and scores without returning chunk text. Each leg ch
 candidates in batches of at most 64 until its admitted pool fills or its stream ends;
 denied candidates consume no pool position or fusion rank. Content reads bind the
 exact admitted namespace, address, chunk index, version and revision under the requested
-embedding model. A missing key is omitted without substituting a later version.
+embedding model. A missing key is omitted without substituting a later version. A copy's
+chunks are admitted by its document's revision under both authorities: a chunk of another
+revision holds that revision's text, written with the list it held, and is never served.
+Under the Postgres authority the head says which chunks of its revision it serves, as for
+every document ([knowledge search](storage-authority.md#knowledge-search)): those of the
+version it records while it records that revision's chunks, every live one otherwise (a
+head `loom authority migrate` copied, or one whose revision an older build numbered), as
+the ClickHouse authority serves a copy's. Either way the copy's current list admits them.
 Duplicate or unexpected rows discard all mirrored legs. Permissions are checked again
 after content is fetched. Listing evidence and any group membership relied on must
 still be fresh before the content leaves the checked leg. Independent email, owner, domain or public grants
@@ -5210,8 +5217,9 @@ the current head supplies these fields and computes only the first 220 content b
 in the database, including for encoded text; no full body crosses into the list reader.
 Chunk counts belong to that same storage copy and revision. They count distinct
 embedding-model and section-index pairs, including sections awaiting embeddings. A
-Postgres count also requires the head's recorded chunk version; a current revision
-without recorded chunks counts zero. Permission and serving-state proofs must remain
+Postgres count counts the chunks the head serves: those of its recorded version while it
+records its revision's chunks, every live one of the revision otherwise, as search counts
+them. Permission and serving-state proofs must remain
 current through the list's final read before any count or lookahead is returned.
 Metadata discovery groups complete public address families before a public cursor or
 limit. Postgres reads internal pages of 64 rows, releasing the connection before

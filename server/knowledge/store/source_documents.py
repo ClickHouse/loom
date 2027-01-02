@@ -272,10 +272,11 @@ async def list_chunk_count(
     if pg.enabled():
         if serving is None or serving.deleted or serving.revision != revision:
             raise ValueError("missing current chunk count proof")
-        if serving.chunks_revision != revision or serving.chunks_version is None:
-            return 0
-        params["version"] = serving.chunks_version
-        version_filter = " AND doc_version = {version:UInt64}"
+        # Only while the head records its revision's chunks does it serve one version of
+        # them; otherwise it serves every live chunk of the revision (`serving.serves`).
+        if serving.chunks_revision == revision:
+            params["version"] = serving.chunks_version
+            version_filter = " AND doc_version = {version:UInt64}"
     row = await get_client().query_one(
         "SELECT uniqExact(embedding_model, chunk_idx) AS chunk_count "
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
