@@ -2,10 +2,11 @@
 task run by an agent command under the agent command contract (`bench/agent_command.py`)
 once with its one search tool on each path, and the verdict of the pairs (`paired_runs`).
 The shard path's tool is served by this process (`tool_app`, `serving`). Today's
-`knowledge.search` is asked once before anything is written (`today_probe`), and this
-process relays the agents' calls to it, noting the runs in which it left a call unanswered
-(`relay_app`, `Unanswered`). Each run's model dollars are priced from its reply's usage, or
-from the usage file a run that ended with no reply kept (`reply_usd`, `unreplied_usd`).
+`knowledge.search` is asked once before anything is written, with the namespaces the
+agent's token reads there (`today_probe`), and this process relays the agents' calls to it,
+noting the runs in which it left a call unanswered (`relay_app`, `Unanswered`). Each run's
+model dollars are priced from its reply's usage, or from the usage file a run that ended
+with no reply kept (`reply_usd`, `unreplied_usd`).
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from bench.bootstrap import paired_bootstrap
 from bench.content_scale_gates import ANSWER_MARGIN, ANSWER_QUERIES
 from server.auth.jwt import AuthInfo
 from server.core.numbers import FROM_THE_WIRE
+from server.identity.api.models import NamespaceListAccessibleOutput
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.observability import cost_accumulator
 from server.operations.base import Role
@@ -53,7 +55,9 @@ INSTRUCTION = (
 )
 PATHS = ("shard", "today")
 # Broken tasks are replaced by the next ones while they stay within this share of the tasks
-# asked; past it the agent command is taken as broken and the verdict stays unresolved.
+# asked; past it the verdict stays unresolved. A run today's server left unanswered is
+# broken too (`relay_app`), so reaching the share may mean today's server failed, not the
+# agent command.
 BROKEN_MAX = 0.1
 PROBE_S = 60.0  # the bound of today's probe search
 # Each run reaches its path's tool under a prefix of its own: the run's index in the tasks.
@@ -65,8 +69,9 @@ HOP_HEADERS = frozenset(
 # httpx hands on today's body decoded, and this process's server stamps its own date and
 # server headers.
 REPLY_DROPPED = HOP_HEADERS | {"content-encoding", "date", "server"}
-# A path's search: (namespace, query, top_k) to knowledge.search's results.
-Search = Callable[[str, str, int], Awaitable[list[dict[str, Any]]]]
+# A path's search: (namespaces, query, top_k) to knowledge.search's results, the namespace a
+# call addressed first, then the others it reaches.
+Search = Callable[[Sequence[str], str, int], Awaitable[list[dict[str, Any]]]]
 
 
 @dataclass(frozen=True)
@@ -335,18 +340,26 @@ def refusal(status: int, code: str, message: str, **more: Any) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=status)
 
 
-def tool_app(search: Search, token: str, org: str) -> Starlette:
-    """An agent's search tool in `org`: `POST /{run}/v1/knowledge.search` (`ROUTE`) with
-    `token` as its bearer, answered by `search` in knowledge.search's shape. The body is read
-    as today's HTTP transport reads a call's: the org a token of `org` fills in and the
-    namespace stripped (`gates.with_resolved_org`), then `KnowledgeSearchInput` from the
-    wire, so a `top_k` of "10" is 10 on both paths. Another org and a `top_k` past
-    `search_top_k_max` are refused. The app's `state.searches` counts the searches it
+def tool_app(search: Search, token: str, org: str, reads: Sequence[str]) -> Starlette:
+    """An agent's search tool in `org` at `ROUTE`, with `token` as its bearer, answered by
+    `search` in knowledge.search's shape. It reads the body as today's HTTP transport does
+    (`gates.with_resolved_org`, then `KnowledgeSearchInput` from the wire) and refuses what
+    today's refuses, in its order: another org or an addressed namespace outside `reads`,
+    the ones the agent's token reads on today's server, then a `top_k` past
+    `search_top_k_max`, then a `namespaces` name outside `reads`.
+
+    A call searches the namespaces the op reads for it: the addressed one under
+    `namespace_scope: "this"`, it and `reads` under `all_mine`, and with a `namespaces`
+    list, whatever the scope, it and those named. `state.searches` counts the searches
     answered."""
     op = OPERATIONS_BY_NAME["knowledge.search"]
     agent = AuthInfo(
         subject="agent", org=org, namespaces=(), roles=(Role.VIEWER,), is_service_account=True
     )
+
+    def not_read(namespace: str) -> JSONResponse:
+        message = f"the run's agent does not read namespace {namespace!r}"
+        return refusal(403, gates.ROLE_REFUSAL_CODE, message)
 
     async def knowledge_search(request: Request) -> JSONResponse:
         if request.headers.get("authorization") != f"Bearer {token}":
@@ -354,7 +367,7 @@ def tool_app(search: Search, token: str, org: str) -> Starlette:
         try:
             body = await request.json()
         except ValueError:
-            return refusal(422, "invalid_request", "knowledge.search takes a JSON object")
+            return refusal(400, "VALIDATION_FAILED", "Body is not valid JSON")
         if isinstance(body, dict):
             body = gates.with_resolved_org(op, body, agent, fill_missing=True)
         try:
@@ -365,15 +378,23 @@ def tool_app(search: Search, token: str, org: str) -> Starlette:
         if asked.org != org:
             message = f"the run's agent reads no namespace of org {asked.org!r}"
             return refusal(403, gates.ROLE_REFUSAL_CODE, message)
-        if not asked.query.strip():
-            return refusal(422, "invalid_request", "knowledge.search takes a query")
+        if asked.namespace not in reads:
+            return not_read(asked.namespace)
         if asked.top_k > (most := settings.search_top_k_max):
             message = f"top_k: {asked.top_k} sent, at most {most} (setting search_top_k_max)."
             return refusal(422, "VALIDATION_FAILED", message)
+        if unread := [ns for ns in asked.namespaces if ns not in reads]:
+            return not_read(unread[0])
+        if asked.namespaces:
+            reached = [asked.namespace, *asked.namespaces]
+        elif asked.namespace_scope == "all_mine":
+            reached = [asked.namespace, *reads]
+        else:
+            reached = [asked.namespace]
         try:
-            results = await search(asked.namespace, asked.query, asked.top_k)
-        except KeyError:
-            return refusal(404, "not_found", f"no namespace {asked.namespace!r}")
+            results = await search(list(dict.fromkeys(reached)), asked.query, asked.top_k)
+        except KeyError as e:
+            return refusal(404, "not_found", f"no namespace {e.args[0]!r}")
         app.state.searches += 1
         return JSONResponse({"results": results})
 
@@ -389,7 +410,10 @@ def relay_app(today: httpx.AsyncClient) -> Starlette:
     the runs in which today's server left a call unanswered (`Unanswered`): a call still
     open, no reply, a server error, a 429, or a 401, since the agents send the run's one
     token, which today's probe checked, and a later 401 is that token expiring or revoked.
-    Any other 4xx is the op refusing the call, as the shard path's tool does."""
+    Any other 4xx is the op refusing the call, as the shard path's tool does, and fails the
+    task. A 403 or a 404 among them, in a namespace the probe found the token reads, is a
+    grant revoked or a namespace removed by the operator after the probe, a change to the
+    run's own setup rather than today's server failing, so it is not taken as broken."""
     left = Unanswered()
 
     async def knowledge_search(request: Request) -> Response:
@@ -438,12 +462,54 @@ async def serving(app: Starlette) -> AsyncIterator[str]:
         sock.close()
 
 
+async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str]) -> None:
+    """The agent's token checked on today's server: the namespaces it claims (`/v1/whoami`)
+    and those its subject's grants add for a flat token (`namespace.list_accessible`).
+    SystemExit when they cannot be read, or when they take in the whole org or a namespace
+    outside `asked`, which an `all_mine` search would reach on today's path alone."""
+    try:
+        got = await client.post("/v1/namespace.list_accessible", json={"org": org})
+        got.raise_for_status()
+        listed = NamespaceListAccessibleOutput.model_validate(got.json())
+        got = await client.get("/v1/whoami")
+        got.raise_for_status()
+        me = got.json()
+        claimed = sorted(me["namespaces"])
+        reads_org = me["reads_org"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        raise SystemExit(
+            f"the namespaces the agent's token reads on today's server at {client.base_url}: {e}"
+        ) from e
+    sets = ", ".join(asked)
+    past = "which an all_mine search would reach on today's path alone"
+    if reads_org or "*" in claimed:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} reads the whole org on today's server, past the "
+            f"sets' namespaces: mint it for {sets} alone"
+        )
+    if outside := [ns for ns in claimed if ns not in asked]:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} claims {outside[0]}, outside the sets' namespaces, "
+            f"{past}: mint it for {sets} alone"
+        )
+    # Past the claim, a listed namespace outside the sets is one a grant adds.
+    accessible = [r.namespace for r in listed.rows]
+    if outside := [ns for ns in accessible if ns not in asked]:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} reads {outside[0]} through a grant its subject "
+            f"holds, outside the sets' namespaces, {past}: mint it for a subject with no "
+            f"other grants, or scope it to {sets} alone with --namespace-role"
+        )
+
+
 async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> None:
-    """Today's `knowledge.search` asked once in each namespace of `asked` for its query, as
-    an agent's tool asks it: SystemExit on an error or an empty page, so a path the agents
-    could not search is refused before anything is written."""
+    """Today's path checked before anything is written: the namespaces the agent's token
+    reads there (`token_reads`), then one `knowledge.search` in each set namespace of
+    `asked` for its query, as an agent's tool asks it. Once it passes, the token reads the
+    sets' namespaces and no other. SystemExit on an error or an empty page."""
     headers = {"Authorization": f"Bearer {today.token}"}
     async with httpx.AsyncClient(base_url=today.base_url, headers=headers, timeout=PROBE_S) as c:
+        await token_reads(c, org, list(asked))
         for namespace, query in asked.items():
             body = {
                 "org": org,
