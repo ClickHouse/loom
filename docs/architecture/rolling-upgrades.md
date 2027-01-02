@@ -40763,6 +40763,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **A tie the entity tie rule breaks none of lists only the records the rule keeps as
+      leads** (no migration, no setting, no stored form, no wire field; `tie_break` in
+      `server/memory/domain/entity_kinds.py`, `entity_read._break_ties`). Where a kind's
+      tie rule picks none of the records one address reaches in one namespace, N lists as
+      leads those whose context attribute equals the mentioning item's value, when at
+      least one does, then, of those, the ones no more than the rule's `window_s` older
+      than the newest of them, and sets the resolution's `rule` to the rules that removed
+      a record, comma-separated (`context:<attribute>,recency:<seconds>`); N-1 lists every
+      tied record, up to 10, with no `rule`. The rule never leaves one lead, so a two-way
+      tie and every tie the rule breaks answer alike on both builds, and so do ties across
+      namespaces and ties under a kind with no spec. A tie of three or more records can be
+      answered fewer leads and a `rule` by N than by N-1, in a links read's `entity` edges
+      and in the before and after of an `entity.decide` dry run, and a tie of more than 10
+      records that N narrows to 10 or fewer is noted `entity_targets_capped` by N-1 alone.
+      A read is answered by the build of the replica it reaches, so while both builds
+      serve the same link can list either set of leads; a dry run resolves its before and
+      after on one replica, so the builds differing lists no link as changed. Both builds
+      read the same rows and the change stores nothing, so a rollback needs no step.
+      `tests/unit/test_entity_kinds.py` and `tests/unit/test_entity_read.py` check N's
+      side; the mixed-version gate does not check this rule.
+
 1496. **The ledger row of a call by id filed under the namespace of a labelled row or a
       per-item decision it reached carries that row's entry, and the readers of the
       ledger's participation columns serve it only to a caller the entry serves** (migration

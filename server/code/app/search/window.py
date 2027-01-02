@@ -25,6 +25,7 @@ from server.code.app.search.python_behavior import place_python_behavior
 from server.code.app.search.python_callback import place_python_callback
 from server.code.app.search.python_protocols import place_python_protocols
 from server.code.app.search.python_registry import place_python_registry
+from server.code.app.search.python_views import place_python_views
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import (
@@ -365,7 +366,12 @@ async def _focus_window(
                 and not st.result.path_prefix
                 and calls[0].path.endswith(".py")
             ):
-                return await place_python_protocols(repo, org, ns, st, calls, query, duplicates)
+                protocols = await place_python_protocols(
+                    repo, org, ns, st, calls, query, duplicates
+                )
+                if protocols is calls:
+                    return place_python_views(st, calls, query, duplicates)
+                return protocols
             return calls
         if related[0].path.endswith(".go"):
             return await place_go_effect(repo, org, ns, st, related, query, duplicates)

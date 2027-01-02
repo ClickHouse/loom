@@ -147,7 +147,8 @@ class HttpCall(_Model):
     read_post: bool = False
     graphql: bool = False
     # How the answer is read: as JSON, or as text in the character set it declares. Left
-    # out, a `text` call's request reads text (`_read_as_call`) and another's JSON.
+    # out, a `text` or `feed` call's request reads text (`_read_as_call`) and another's
+    # JSON.
     result: Literal["json", "text"] = "json"
 
     @model_validator(mode="after")
@@ -176,28 +177,31 @@ class ToolCall(_Model):
 Call = ToolCall | HttpCall
 
 
-# How an HTTP request reads the answer of a call with each result: a `text` one's body as
-# text in the character set it declares, a `structured` one's as JSON. A `json_text`
-# call reads its one text either way. A request that names another is refused.
+# How an HTTP request reads the answer of a call with each result: a `text` or `feed`
+# one's body as text in the character set it declares, a `structured` one's as JSON. A
+# `json_text` call reads its one text either way. A request that names another is
+# refused.
 _HTTP_RESULTS: Final[abc.Mapping[str, str]] = MappingProxyType(
-    {"structured": "json", "text": "text"}
+    {"structured": "json", "text": "text", "feed": "text"}
 )
 
 
 def _read_as_call[M: BaseModel](owner: M, key: str, result: str) -> M:
     """`owner`, a call whose result is `result`, with its HTTP request at `key` reading the
-    answer as text when that result is `text` and the request names no `result` of its
-    own. A request whose `result` contradicts the call's (`_HTTP_RESULTS`) is refused by
-    each owner, so a live operation loaded alone refuses it as a mapping's does."""
+    answer as text when that result is read from text (`text`, `feed`) and the request
+    names no `result` of its own. A request whose `result` contradicts the call's
+    (`_HTTP_RESULTS`) is refused by each owner, so a live operation loaded alone refuses
+    it as a mapping's does."""
     request = getattr(owner, key)
     if not isinstance(request, HttpCall):
         return owner
-    if result == "text" and "result" not in request.model_fields_set:
+    if _HTTP_RESULTS.get(result) == "text" and "result" not in request.model_fields_set:
         request = request.model_copy(update={"result": "text"})
         owner = owner.model_copy(update={key: request})
     if _HTTP_RESULTS.get(result, request.result) != request.result:
         raise ValueError(
-            "an HTTP request's result is text for a text call, json for a structured one"
+            "an HTTP request's result is text for a text call or a feed one, "
+            "json for a structured one"
         )
     return owner
 
@@ -447,6 +451,8 @@ class LiveOp(_Model):
 
     `kind` says what the call answers: rows (`query`), the one row of an exact `id`
     (`get`), the state of a system (`status`) or items that match a `query` (`search`).
+    `result` says how its answer is read: structured, as JSON text, as text, or as an
+    RSS or Atom feed whose entries are the result's elements (`feed.entries`).
     `credential_mode` is whose credential the call is sent with, and `columns` how
     each result element becomes a row: none is one `value` column holding the
     element's JSON. `max_rows` and `max_result_bytes` bound what one call answers."""
@@ -455,7 +461,7 @@ class LiveOp(_Model):
     description: Annotated[str, StringConstraints(min_length=1, max_length=300)]
     call: ToolCall | HttpCall
     parameters: dict[str, Any]
-    result: Literal["structured", "json_text", "text"] = "structured"
+    result: Literal["structured", "json_text", "text", "feed"] = "structured"
     result_path: PathSpec | None = None
     result_schema: dict[str, Any] | None = None
     golden: dict[str, Any]
@@ -484,8 +490,8 @@ class LiveOp(_Model):
             and not self.call.read_post
         ):
             raise ValueError("a live operation's POST is marked a read")
-        if self.result == "text" and self.result_path is not None:
-            raise ValueError("a text result has no paths")
+        if self.result in ("text", "feed") and self.result_path is not None:
+            raise ValueError(f"a {self.result} result has no paths")
         columns = {column.name for column in self.columns}
         if len(columns) != len(self.columns):
             raise ValueError("a column is named once")
