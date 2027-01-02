@@ -58,7 +58,7 @@ from server.auth import namespace_labels
 from server.core import audit_label, label_scope, leases, naming, pg, request_work, shielded
 from server.core.background import TaskSet
 from server.core.ch import decision_reads, op_named
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -1219,6 +1219,13 @@ def _marked(row: store.MemoryRow) -> bool:
     return row.redaction_reason.startswith(ANONYMIZED_REASON)
 
 
+def _stamp(row: store.MemoryRow) -> int:
+    """The stamp of the expiry that wrote the marker `row` carries, as the history reads it
+    (`store.Anonymized`): `redacted_at` in epoch seconds, 0 for none."""
+    at = as_aware_utc(row.redacted_at)
+    return 0 if at is None else int(at.timestamp())
+
+
 def _anonymized_since(historical: store.MemoryRow, head: store.MemoryRow) -> bool:
     """Whether `head` is a version above `historical` that carries an `anonymize` expiry's
     marker: the plan names that version as its key's version then
@@ -1237,12 +1244,15 @@ async def _covered_since(
     each key is read under both of its names (`store.anonymized_through`), as the plan
     read it, since a value written over an expiry's version hides that version from a
     read of the head: a key is covered by a live version that carries the marker above
-    the historical row under its own name, and a live version without the marker by one
-    at or above it under the key's other name.
+    the historical row under its own name, and a live version without the marker by a
+    version an expiry wrote at or above it under the key's other name
+    (`store.Anonymized`). A copy of such a version counts as the version it copies, so a
+    version this rollback put back under the other name covers nothing more.
     Under Postgres that read is of ClickHouse's history, from a replica that has what was
     published (`_history_reads`), so the head of the key's other name is read at the
     authority too, as the key's own head is: an expiry's version committed there is that
-    name's head before it is published. These reads run as private work (`_unseen`): one
+    name's head before it is published, and a head whose stamp the history holds no
+    version of is such a version. These reads run as private work (`_unseen`): one
     of a key's two names is the shadow, whose versions they read whatever their label,
     so no statement the request counts reads them. The answer does count a key left
     here, whoever the caller is (`Applied.reinstate_moved`): a planned reinstate that does
@@ -1267,16 +1277,19 @@ async def _covered_since(
     covered: set[store.IdentityKey] = set()
     for h in historical:
         key = store.identity_key(h)
-        # The live versions that carry the marker under the key's other name.
-        elsewhere: list[int] = []
+        own = marked.get(key[1:])
+        # The versions expiries wrote under the key's other name, by their stamp.
+        wrote: dict[int, int] = {}
         if key in texts:
+            there = marked.get(other_name(key)[1:])
+            wrote = dict(there.wrote) if there is not None else {}
             head = heads.get(other_name(key))
             if head is not None and head.tombstoned_at is None and _marked(head):
-                elsewhere.append(head.version)
-            if (version := marked.get(other_name(key)[1:])) is not None:
-                elsewhere.append(version)
-        own = marked.get(key[1:])
-        if own is not None and own > h.version or any(v >= h.version for v in elsewhere):
+                # A copy of a version the history holds counts as that version.
+                wrote.setdefault(_stamp(head), head.version)
+        if (own is not None and own.newest > h.version) or any(
+            version >= h.version for version in wrote.values()
+        ):
             covered.add(key)
     return covered
 

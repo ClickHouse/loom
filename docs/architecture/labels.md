@@ -5657,53 +5657,60 @@ the row it anonymizes alone, and a read of the past folds the newest such versio
 names whose head its request reads (`past_time._key_wide`), so it withholds the versions at
 or below it under either name from a reader of both. The rollback counts more of those
 versions than that read, and not the deletes among them: the plan reads, for each stored
-key, the newest live version that carries the marker under the key's other name
-(`marked_other` in `history._change_statement`), every such version, whoever it is kept for,
-whatever its label and whoever reads that name's head, since the version put back is read by
-everyone its name admits. A delete that carries the marker is not counted, where the read of
-the past counts it: it is a copy of the version it removed, stored above text the expiry
-never held, as the delete that name takes when the key is next written under the name
-planned is. A live copy of an expiry's version, a pin of it or that version put back, counts
-as the expiry's own does, so text stored under the name planned below such a copy is not put
-back either. A key whose version then is live, carries no marker and is at or below it has
-no version then under the name planned (`withheld_then`): it is planned as a key created
-since the instant is, so its head is removed, a value written since with it, and takes its
-place in the bound, and a head that is a delete counts under `skipped_already_gone`; a head
-only a person may change stays counted under `skipped_protected`. A head above the version
-then that holds that version's state, a copy an earlier rollback wrote, is removed too: the
-change read leaves out a head that holds its version then only where a plan puts that
-version back. The version then itself, a head unchanged since the instant, is no change and
-stays. Under its other name the key is planned by that name's own history, as any key is, so
+key, the newest version an expiry wrote under the key's other name (`marked_other` in
+`history._change_statement`), whoever it is kept for, whatever its label and whoever reads
+that name's head, since the version put back is read by everyone its name admits. The
+version an expiry wrote is the oldest live version that carries the marker and the expiry's
+stamp (`redacted_at`), which every copy of it keeps. A live copy, a pin of that version or
+that version put back, counts as the version it copies and covers nothing above it, so a
+version a rollback puts back under one name changes nothing of what the other name's plan
+puts back. A delete that carries the marker is such a copy and is not counted, where the
+read of the past counts both by their own versions: it is stored above text the expiry never
+held, as the delete that name takes when the key is next written under the name planned is.
+A key whose version then is live, carries no marker and is at or below it has no version
+then under the name planned (`withheld_then`): it is planned as a key created since the
+instant is, so its head is removed, a value written since with it, and takes its place in
+the bound, and a head that is a delete counts under `skipped_already_gone`; a head only a
+person may change stays counted under `skipped_protected`. A head above the version then
+that holds that version's state, such as a copy an earlier rollback wrote, is removed too:
+the change read leaves out a head that holds its version then only where a plan puts that
+version back, and such a head only a person may change is left and not counted. The version
+then itself, a head unchanged since the instant, is no change and stays. The cover is by
+version: a version stored above the newest one an expiry wrote is not covered, whatever it
+holds. Under its other name the key is planned by that name's own history, as any key is, so
 its row there may be written or removed. A caller who reads the key's version then under the
-name planned can tell that the key's other name holds such a version, and nothing else of
-it. Where it reads the head too, the plan, a dry run as an applied call, removes the key, or
-counts its deleted head under `skipped_already_gone`, where it puts another back; where it
-reads the version then alone, the key it was told comes into its reads does not, once the
-pass has run. No count adds to either. The change read of a namespace the caller reads whole
-is counted, and it reads the shadow's versions that carry the marker, whose rows no caller
-reads whole. So the request, a dry run too, holds its store figures back before that read
-where the org may hold a labelled row (`request_work.withhold_store_parts_in`): neither
-`Server-Timing` nor the ledger row's statement figures tell a shadow that holds such
-versions from one that holds none. In the caller's plan of a name it may not read whole the
-change read marks the key where the caller reads its head, and the call removes that head. A
-key whose version then alone the caller reads counts as coming into its reads, as any such
-key does, whatever the key's other name holds, and the pass, whose read marks it, removes
-its head. The apply leaves a key that an expiry covers once the plan read it, and counts it
-under `skipped_already_gone` as it counts a key whose head an expiry wrote, whoever the
-caller is, since a planned reinstate that does not land falls in one of the answer's
-counters: one that holds a live version with the marker above the version planned under its
-own name or at or above it under the other, read from `loom.memory_versions` for every key
-of a batch as the plan read it, since a value written over an expiry's version hides it from
-a read of the head, and one whose other name's head is live and carries the marker at or
-above the version planned, read at the authority (`namespace_rollback._covered_since`,
-`history.anonymized_through`). The rollback sent again plans such a key as the plan does.
-Those reads run as private work, whoever the caller is: one of the key's two names is the
-shadow, whose versions they read whatever their label. An expiry under the other name that
-lands after the apply's reads of a batch is not seen, on either authority, as the batch's
-write does not check that name again: the planned version is written, and the rollback sent
-again removes it. Under the Postgres authority the plan, and the apply's read of
-`loom.memory_versions`, take a key's versions as ClickHouse holds them, and the call waits
-for the publication of the revisions its caller reads alone
+name planned can tell that the key's other name holds such a version at or above the version
+then of each instant it asks, and nothing of its text, label or writer. Where it reads the
+head too, the plan, a dry run as an applied call, removes the key, or counts its deleted
+head under `skipped_already_gone`, where it puts another back or leaves out one whose head
+already holds its version then; where it reads the version then alone, the key it was told
+comes into its reads does not, once the pass has run. No count adds to either. The change
+read of a namespace the caller reads whole is counted, and it reads the shadow's versions
+that carry the marker, whose rows no caller reads whole. So the request, a dry run too,
+holds its store figures back before that read where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`): neither `Server-Timing` nor the ledger row's
+statement figures tell a shadow that holds such versions from one that holds none. In the
+caller's plan of a name it may not read whole the change read marks the key where the caller
+reads its head, and the call removes that head. A key whose version then alone the caller
+reads counts as coming into its reads, as any such key does, whatever the key's other name
+holds, and the pass, whose read marks it, removes its head. The apply leaves a key that an
+expiry covers once the plan read it, and counts it under `skipped_already_gone` as it counts
+a key whose head an expiry wrote, whoever the caller is, since a planned reinstate that does
+not land falls in one of the answer's counters: one that holds a live version with the
+marker above the version planned under its own name, or a version an expiry wrote at or
+above it under the other, read from `loom.memory_versions` for every key of a batch as the
+plan read it, since a value written over an expiry's version hides it from a read of the
+head, and one whose other name's head, read at the authority, is live at or above the
+version planned and carries the marker with a stamp that history does not hold
+(`namespace_rollback._covered_since`, `history.anonymized_through`). The rollback sent again
+plans such a key as the plan does. Those reads run as private work, whoever the caller is:
+one of the key's two names is the shadow, whose versions they read whatever their label. An
+expiry under the other name that lands after the apply's reads of a batch is not seen, on
+either authority, as the batch's write does not check that name again, and on ClickHouse
+alone neither is one that the replica read does not hold yet: the planned version is
+written, and the rollback sent again removes it. Under the Postgres authority the plan, and
+the apply's read of `loom.memory_versions`, take a key's versions as ClickHouse holds them,
+and the call waits for the publication of the revisions its caller reads alone
 (`namespace_rollback.wait_published`): a version with the marker that either name committed
 and ClickHouse does not hold yet is seen only while it is that name's head, which the apply
 reads at the authority.

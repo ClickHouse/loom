@@ -943,7 +943,7 @@ def _rollback(
     async def marks(*a: Any, **kw: Any) -> dict[Any, Any]:
         return {}
 
-    async def expiries(*a: Any, **kw: Any) -> dict[Any, int]:
+    async def expiries(*a: Any, **kw: Any) -> dict[Any, Any]:
         # No `anonymize` expiry wrote a version of these keys, under either name.
         return {}
 

@@ -1484,10 +1484,10 @@ To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#e
 (below), and tombstones keys created after it. It tombstones a key whose version at
 `as_of` such an expiry covers under the key's other name too (below). The rollback is
 itself new versions, so it can be undone the same way, except for a key it set back to an
-anonymized version. A version it reinstates carries the `actor` of the version it
-reinstates, the tombstone of a key it removes carries that of the version it was written
-over, and the rollback's audit row names who rolled back
-([who removed a memory](#who-removed-a-memory)).
+anonymized version and for a key it tombstoned whose value such an expiry covers. A
+version it reinstates carries the `actor` of the version it reinstates, the tombstone of a
+key it removes carries that of the version it was written over, and the rollback's audit
+row names who rolled back ([who removed a memory](#who-removed-a-memory)).
 
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`
   applies it.
@@ -1530,30 +1530,34 @@ over, and the rollback's audit row names who rolled back
   it anonymizes alone, while a read of the past answers every version of the key at or
   below that one as its redaction marker under either name, for a reader of both names. So
   a key's version at `as_of` is not put back under one name where it holds text and the
-  key's other name holds a live version that carries the expiry's `redaction_reason` at or
-  above it, at any `as_of`. A delete that carries it is a copy of the version it removed,
-  and is not counted. Under that name the key is set back as a key created after `as_of`
-  is: its live row is tombstoned and counts under `remove`, so no value written since
-  `as_of` stays, nor a copy of the version at `as_of` that an earlier rollback wrote over
-  one; a live row that is a delete already counts under `skipped_already_gone`, and the
-  version at `as_of` itself, a live row unchanged since, is no change and stays. Under its
+  key's other name holds the version such an expiry wrote at or above it, at any `as_of`.
+  A later copy of that version, a pin of it or that version put back by a rollback,
+  carries the expiry's `redaction_reason` too and counts as the version it copies, so it
+  covers nothing above that version, and a delete of it is not counted. Under that name
+  the key is set back as a key created after `as_of` is: its live row is tombstoned and
+  counts under `remove`, so no value written since `as_of` stays, nor a live row that
+  holds the version at `as_of` again, such as a copy an earlier rollback wrote; a live row
+  that is a delete already counts under `skipped_already_gone`, and the version at `as_of`
+  itself, a live row unchanged since, is no change and stays. The expiry covers by
+  version: a version stored above its own is not covered, whatever it holds. Under its
   other name the key is set back by that name's own history, as any key is. Every such
   version of the other name counts, whoever it is kept for, whatever its label and whoever
   reads it: a read of the past counts those under the names whose live row its reader
   reads, and the rollback counts every one, as the version put back would be read by every
   reader of its name. A version at `as_of` that is an anonymized version or a delete is
   written as any other, and a live row a person protected counts under
-  `skipped_protected`. Where the caller reads one row of such a key (below), a key whose
-  live row alone it reads is deleted as a key created after `as_of` is, and one whose
-  version at `as_of` alone it reads counts as coming into its reads, as any such key does,
-  and its live row is tombstoned after the call. A key to reinstate that an expiry covers
-  after the plan read it is left as it is and counts under `skipped_already_gone`, whoever
-  the caller is: one that holds a live version with the expiry's `redaction_reason` above
-  the version planned under its own name, or at or above it under its other name, whether
-  or not a value was written over that version since. The same rollback sent again sets
-  such a key back as above. An expiry under the key's other name that lands after a batch
-  read the key and before its insert is not seen, and the planned version is written: the
-  same rollback sent again tombstones it.
+  `skipped_protected`, or, where it holds the version at `as_of` again, is left and not
+  counted. Where the caller reads one row of such a key (below), a key whose live row
+  alone it reads is deleted as a key created after `as_of` is, and one whose version at
+  `as_of` alone it reads counts as coming into its reads, as any such key does, and its
+  live row is tombstoned after the call. A key to reinstate that an expiry covers after
+  the plan read it is left as it is and counts under `skipped_already_gone`, whoever the
+  caller is: one that holds a live version with the expiry's `redaction_reason` above the
+  version planned under its own name, or the version an expiry wrote at or above it under
+  its other name, whether or not a value was written over that version since. The same
+  rollback sent again sets such a key back as above. An expiry under the key's other name
+  that lands after a batch read the key and before its insert is not seen, and the planned
+  version is written: the same rollback sent again tombstones it.
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers

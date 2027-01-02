@@ -1,8 +1,9 @@
 """The instant of `namespace.rollback`, against a live Loom + ClickHouse. It is inclusive
 to the microsecond: a rollback to the recorded time of a version keeps that version. A key
 an `anonymize` expiry rewrote after it goes back to the version the expiry wrote, and a key
-whose version then such an expiry covers under the key's other name is not put back: its
-head written since is removed, and a head that is a delete stays."""
+whose version then such an expiry covers under the key's other name is not put back. In
+these cases its head under the name planned is the delete a labelled write left, which
+stays, and the head removed is the other name's, of a key created there since."""
 
 from __future__ import annotations
 

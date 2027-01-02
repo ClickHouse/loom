@@ -111,7 +111,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         seen["retired"].extend(items)
         return len(items)
 
-    async def _no_expiry(org: str, ns: str, keys: list[Any], **_: Any) -> dict[Any, int]:
+    async def _no_expiry(org: str, ns: str, keys: list[Any], **_: Any) -> dict[Any, Any]:
         # no key holds a version an `anonymize` expiry wrote, under either of its names
         return {}
 

@@ -1438,19 +1438,20 @@ class NamespaceRollbackOutput(BaseModel):
     version_at: int
     # Keys whose head was (or would be) replaced by an older version.
     reinstate: int
-    # Keys that were (or would be) tombstoned: those created after as_of, those whose text at
-    # as_of an `anonymize` expiry covers under the key's other name, and those whose head the
-    # caller reads over a version at as_of it does not read. The key's other name is the
-    # namespace or its derived shadow, and a head that holds the covered text again, a copy
-    # of that version written since, is tombstoned as any other is.
+    # Keys tombstoned (or to be): those created after as_of, those whose head was written over
+    # text at as_of that an `anonymize` expiry covers under the key's other name, and those
+    # whose head the caller reads over a version at as_of it does not. The key's other name is
+    # the namespace or its derived shadow. A head that holds the covered text again, such as a
+    # copy an earlier rollback wrote, is tombstoned as any other is; a head unchanged since
+    # as_of stays.
     remove: int
     # Keys with history at as_of but no live row (hard-deleted): left alone.
     skipped_no_head: int = 0
-    # Keys `remove` would count that are already tombstoned, and keys to reinstate that an
-    # `anonymize` expiry covered after the plan read them. The expiry covers such a key by a
-    # version it wrote above the version planned or by one under the key's other name. Where
-    # the caller may not read every row, also keys whose head deletes a hidden version or was
-    # written since.
+    # Keys already tombstoned that `remove` would count, keys to reinstate that an `anonymize`
+    # expiry covered after the plan read them and, where the caller may not read every row,
+    # keys whose head deletes a hidden version or was written since. The expiry covers such a
+    # key by a version it wrote above the version planned, or by one at or above it under the
+    # key's other name.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.

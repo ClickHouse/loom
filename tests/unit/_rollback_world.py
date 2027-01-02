@@ -366,18 +366,24 @@ class World:
 
         async def _marked_through(
             org: str, namespace: str, keys: Iterable[Any], **_k: object
-        ) -> dict[tuple[str, ...], int]:
-            # The apply's history read: the newest live version that carries the marker
-            # of an `anonymize` expiry, of each key asked, under each of its two names.
+        ) -> dict[tuple[str, ...], store.Anonymized]:
+            # The apply's history read: the live versions that carry the marker of an
+            # `anonymize` expiry, of each key asked, under each of its two names: the
+            # newest, and the oldest of each stamp.
             asked = {key[-1] for key in keys}
-            found: dict[tuple[str, ...], int] = {}
+            found: dict[tuple[str, ...], store.Anonymized] = {}
             for name in naming.key_names(namespace):
                 note("expiries", name)
                 marked = self._marked_under(name, asked.__contains__)
                 summary(marked)
                 for r in marked:
                     at = (name, r.agent, r.user_id, r.session_id, r.memory_key)
-                    found[at] = max(found.get(at, 0), r.version)
+                    held = found.get(at, store.Anonymized(0, {}))
+                    stamp = memory_rollback._stamp(r)
+                    wrote = min(held.wrote.get(stamp, r.version), r.version)
+                    found[at] = store.Anonymized(
+                        max(held.newest, r.version), held.wrote | {stamp: wrote}
+                    )
             return found
 
         async def _cover(org: str, namespace: str, *, ch: object) -> suite_holds.Cover:
@@ -497,7 +503,12 @@ class World:
         if was is None or was.tombstoned_at or _marked(was):
             return False
         covers = self._marked_under(naming.other_key_name(namespace), lambda k: k == key)
-        return any(r.version >= was.version for r in covers)
+        # The version each expiry wrote: the oldest that carries its stamp.
+        wrote: dict[int, int] = {}
+        for r in covers:
+            stamp = memory_rollback._stamp(r)
+            wrote[stamp] = min(wrote.get(stamp, r.version), r.version)
+        return any(version >= was.version for version in wrote.values())
 
     def _marked_under(self, namespace: str, asked: Callable[[str], bool]) -> list[Any]:
         """Each live version stored under `namespace`, of a key `asked` admits, that
@@ -708,8 +719,8 @@ class ApplyWorld:
     shadow, as the store reads them, with the rows it inserts and the pattern hits it
     counts. `apply` applies a plan of the shadow, or of `name`. A head of `under` is held
     under the name it is keyed by, and every other read of a key of that name finds none;
-    `marked` holds the newest live version of a key that carries the marker of an
-    `anonymize` expiry in the history of a name."""
+    `marked` holds the version an `anonymize` expiry wrote of a key in the history of a
+    name, under the stamp `stamp`, and `copies` the newest live copy of it there."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
@@ -721,6 +732,8 @@ class ApplyWorld:
         # By (name, key).
         self.under: dict[tuple[str, str], Any] = {}
         self.marked: dict[tuple[str, str], int] = {}
+        self.copies: dict[tuple[str, str], int] = {}
+        self.stamp = 0
         self.inserted: list[dict[str, Any]] = []
         self.hits = AsyncMock()
         test = self
@@ -747,7 +760,7 @@ class ApplyWorld:
         class _CH:
             async def query_all(self, sql: str, params: dict | None = None, **_: object) -> list:
                 if "ids" in (params or {}):
-                    # The history's newest marked version of each key asked, by name.
+                    # The history's marked versions of each key asked, by name and stamp.
                     asked = {(name, i[-1]) for name in params["names"] for i in params["ids"]}
                     return [
                         {
@@ -756,7 +769,9 @@ class ApplyWorld:
                             "user_id": "-",
                             "session_id": "-",
                             "memory_key": key,
-                            "marked": version,
+                            "stamp": test.stamp,
+                            "wrote": version,
+                            "newest": test.copies.get((name, key), version),
                         }
                         for (name, key), version in test.marked.items()
                         if (name, key) in asked

@@ -41103,13 +41103,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `_covered_since` in `server/memory/app/namespace_rollback.py`). A key is held under
       two names, its namespace and the namespace's derived shadow. N's
       `namespace.rollback` reads, beside the history of the name it plans, the newest
-      live version of each key under the key's other name whose `redaction_reason` starts
-      with `expired:anonymize`; a delete that carries the reason is not counted. A key
-      whose version at `as_of` holds text at or below that version is planned under the
-      name planned as a key created after `as_of` is, in the call's plan and in the pass
-      that writes after the call: its live row is tombstoned and counts under `remove`, a
-      live row that holds the version at `as_of` again, a copy an earlier rollback wrote,
-      among them; a live row that is a delete already counts under
+      version an `anonymize` expiry wrote of each key under the key's other name: of the
+      live versions whose `redaction_reason` starts with `expired:anonymize`, the oldest
+      of each `redacted_at`, so a copy of such a version, as a rollback puts one back,
+      counts as the version it copies, and a delete that carries the reason is not
+      counted. A key whose version at `as_of` holds text at or below that version is
+      planned under the name planned as a key created after `as_of` is, in the call's
+      plan and in the pass that writes after the call: its live row is tombstoned and
+      counts under `remove`, a live row that holds the version at `as_of` again, such as
+      a copy an earlier rollback wrote, among them, while a live row unchanged since
+      `as_of` stays; a live row that is a delete already counts under
       `skipped_already_gone`, and its other name is planned by that name's own history.
       Before it writes, N's apply reads, for each key it is about to put back, the head
       under the key's other name and the live versions that carry the reason under both
@@ -41118,8 +41121,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       under the other name that lands after those reads, and writes the planned version,
       which the rollback sent again tombstones. N-1 plans each name by its own history
       while it serves, so during the upgrade a rollback's plan, its writes and its counts
-      are those of the build that answers it, and a version N-1 put back that such an
-      expiry covers is tombstoned by the same rollback sent to N. N's change statement
+      are those of the build that answers it, and a live row N-1 wrote that holds such a
+      version again is tombstoned by the same rollback sent to N. N's change statement
       reads `loom.memory_versions` once more, under the other name within the same key
       filter and page, and binds one more parameter. Where it plans a namespace the
       caller reads whole, in an org that may hold a labelled row, N's request holds its
