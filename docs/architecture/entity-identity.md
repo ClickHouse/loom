@@ -154,17 +154,17 @@ register that omits `entity` keeps the stored spec, and `null` clears it. The sp
 (`EntitySpec` in `server/memory/domain/entity_kinds.py`) holds patterns and field names, never a
 value:
 
-| Field                 | Meaning                                                                                                            |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `key_pattern`         | The RE2 pattern every key of the kind matches in full.                                                             |
-| `names`               | The record fields that hold display names.                                                                         |
-| `match_keys`          | The verified keys records are joined by, each `name` and `contact`; a contact key is an email-like identifier.     |
-| `context`             | The attributes a tie between records is broken by.                                                                 |
-| `identity_attributes` | The other attributes that identify a record. A record stores these and `context`, nothing else.                    |
-| `tie_rule`            | `context`, one of the context attributes, and `window_s`, the lead in seconds the newest tied record needs to win. |
-| `suggest_min_score`   | The lowest name score a suggestion is made at, 0.5 to 1.                                                           |
-| `person`              | The kind's records are people.                                                                                     |
-| `live`                | `registration`, `operation` and `key_param`: the live operation a read of a record carries as the call to make.    |
+| Field                 | Meaning                                                                                                                                                                                                                                                                                                  |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key_pattern`         | The RE2 pattern every key of the kind matches in full.                                                                                                                                                                                                                                                   |
+| `names`               | The record fields that hold display names.                                                                                                                                                                                                                                                               |
+| `match_keys`          | The verified keys records are joined by, each `name` and `contact`; a contact key is an email-like identifier.                                                                                                                                                                                           |
+| `context`             | The attributes a tie between records is broken by.                                                                                                                                                                                                                                                       |
+| `identity_attributes` | The other attributes that identify a record. A record stores these and `context`, nothing else.                                                                                                                                                                                                          |
+| `tie_rule`            | `context`, one of the context attributes, and `window_s`, the lead in seconds the newest tied record needs to win. With no pick they also decide the leads: the records matching the item's context, when any does, then those at most `window_s` older than the newest; a `window_s` of 0 does neither. |
+| `suggest_min_score`   | The lowest name score a suggestion is made at, 0.5 to 1.                                                                                                                                                                                                                                                 |
+| `person`              | The kind's records are people.                                                                                                                                                                                                                                                                           |
+| `live`                | `registration`, `operation` and `key_param`: the live operation a read of a record carries as the call to make.                                                                                                                                                                                          |
 
 A register checks the whole spec and answers 422 with the first refusal's `reason` and `field`
 and every refusal in `refusals`: `key_pattern_invalid`, `field_name_invalid`, `duplicate_name` (a

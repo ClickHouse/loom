@@ -116,10 +116,21 @@ export function evidenceLine(p: SuggestedPair): string {
   return parts.join("; ");
 }
 
-const targets = (r: ReResolved["before"]) => (r.targets.length ? r.targets.join(", ") : "unresolved");
+type Resolved = ReResolved["before"];
 
-/** A re-resolved mention in words: the item, then what it resolves to now and after. */
-export const movedLine = (r: ReResolved) => `${r.namespace}: ${r.item}: ${targets(r.before)} → ${targets(r.after)}`;
+const targets = (r: Resolved) => (r.targets.length ? r.targets.join(", ") : "unresolved");
+
+const withRule = (r: Resolved) => (r.rule ? `${targets(r)} (${r.rule})` : targets(r));
+
+const sameTargets = (a: Resolved, b: Resolved) =>
+  a.targets.length === b.targets.length && a.targets.every((t, i) => t === b.targets[i]);
+
+/** A re-resolved mention in words: the item, then what it resolves to now and after. When
+ *  both name the same targets, each names its rule too, so a change of rule alone shows. */
+export const movedLine = (r: ReResolved) => {
+  const shown = sameTargets(r.before, r.after) ? withRule : targets;
+  return `${r.namespace}: ${r.item}: ${shown(r.before)} → ${shown(r.after)}`;
+};
 
 const pairKey = (p: SuggestedPair) => `${p.kind}/${p.left}/${p.right}`;
 

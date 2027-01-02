@@ -107,10 +107,11 @@ class MatchKeySpec(ClosedModel):
 
 class TieRule(ClosedModel):
     # A context attribute: among tied records, the one whose value equals the mentioning
-    # item's field of that name wins.
+    # item's field of that name wins; with no pick, the leads are kept among the records
+    # whose value equals it, when any does.
     context: str | None = Field(default=None, pattern=_FIELD)
-    # Seconds by which the newest tied record must be newer than every other to win; 0
-    # breaks no tie by recency.
+    # Seconds by which the newest tied record must be newer than every other to win, and
+    # the most a lead may be older than the newest; 0 does neither.
     window_s: int = Field(default=0, ge=0, le=86_400)
 
 
