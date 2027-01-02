@@ -40,9 +40,11 @@ _OPTION = """func (r *Reader) trimSpaces(target any) {
 def _page() -> list[CodeUnit]:
     helper = (
         _SETUP
-        + "    if target.Kind() == reflect.Slice {\n"
-        + "        add(target)\n" * 120
-        + "    }\n}\n"
+        + "    t := target.Type()\n"
+        + "    if t.Kind() == reflect.Slice {\n"
+        + "        items := reflect.MakeSlice(t, 0, 1)\n"
+        + "        items = reflect.Append(items, next())\n" * 50
+        + "        target.Set(items)\n    }\n}\n"
     )
     return [
         _unit("Reader::read", helper, 10),
@@ -105,21 +107,24 @@ async def test_option_handling_fits_with_a_complete_setup_range() -> None:
         "11\t    if !target.Valid() {\n"
         "12\t        target.Init()\n"
         "13\t    }\n"
-        "14\t    if target.Kind() == reflect.Slice {\n"
-        "135\t    }\n"
-        "136\t}\n"
+        "14\t    t := target.Type()\n"
+        "15\t    if t.Kind() == reflect.Slice {\n"
+        "16\t        items := reflect.MakeSlice(t, 0, 1)\n"
+        "67\t        target.Set(items)\n"
+        "68\t    }\n"
+        "69\t}\n"
     )
     assert got[0].unit_id == page[0].unit_id
     assert got[0].granularity == "preview"
     assert got[0].next == "code.symbol name=/.pack::Reader::read"
-    assert (got[0].start_line, got[0].end_line) == (10, 136)
+    assert (got[0].start_line, got[0].end_line) == (10, 69)
     assert got[0].signature == got[0].description == ""
 
 
 @pytest.mark.parametrize(
     ("i", "token", "replacement"),
     [
-        (0, "add(target)", "add(target.trim)"),
+        (0, "next()", "next(target.trim)"),
         (0, "target.Valid()", "shouldRun("),
         (0, "func (r *Reader)", "func (r *Writer)"),
         (2, "r.read(target)", "other.read(target)"),
@@ -192,10 +197,10 @@ async def test_the_end_of_the_private_method_can_determine_the_answer(reason: st
         source = source.rsplit("}", 1)[0] + '    target.Name = "after"\n}\n'
     elif reason == "another option":
         query = query.replace(",trim", ",trim,upper")
-        source = source.replace("add(target)", "if target.upper { up(target) }", 1)
+        source = source.replace("next()", "next(target.upper)", 1)
     elif reason == "short circuit":
         source = source.replace(
-            "target.Kind() == reflect.Slice", "target.Kind() == reflect.Slice || target.trim"
+            "t.Kind() == reflect.Slice", "t.Kind() == reflect.Slice || target.trim"
         )
     else:
         source = source.rsplit("}", 1)[0] + "    return process(target)\n}\n"
@@ -209,14 +214,14 @@ async def test_the_end_of_the_private_method_can_determine_the_answer(reason: st
     [
         "target.IsList()",
         "target.IsString()",
-        "target.Kind() == reflect.String",
-        "target.Kind() == reflect.Slice || flag",
-        "!(target.Kind() == reflect.Slice)",
+        "t.Kind() == reflect.String",
+        "t.Kind() == reflect.Slice || flag",
+        "!(t.Kind() == reflect.Slice)",
     ],
 )
 async def test_an_unverified_branch_does_not_hide_the_scalar_write(condition: str) -> None:
     page = _page()
-    source = page[0].body.replace("target.Kind() == reflect.Slice", condition)
+    source = page[0].body.replace("t.Kind() == reflect.Slice", condition)
     source = source.replace(
         "    }\n}\n", '    } else {\n        target.Name = "default"\n    }\n}\n'
     )
@@ -245,8 +250,8 @@ async def test_a_slice_condition_preserves_the_scalar_alternative_and_line_numbe
     page[0] = _unit("Reader::read", source, 10)
     got = await _reply(page, _budget(page))
     assert got[0].granularity == "preview"
-    assert '136\t        target.Name = "default"\n' in got[0].body
-    assert "add(target)" not in got[0].body
+    assert '69\t        target.Name = "default"\n' in got[0].body
+    assert "next()" not in got[0].body
     for line in got[0].body.splitlines(keepends=True):
         n, _, text = line.partition("\t")
         assert text == source.splitlines(keepends=True)[int(n) - page[0].start_line]
@@ -256,13 +261,16 @@ async def test_two_previews_keep_pointer_and_scalar_writes_and_exact_line_number
     page = _page()
     handler = (
         "func (r *Reader) trimSpaces(target any) {\n"
+        "    t := target.Type()\n"
         "    if target.trim {\n"
-        "        if target.Kind() == reflect.Struct {\n"
+        "        if t.Kind() == reflect.Struct {\n"
         '            name.SetString("trimmed")\n'
-        "        } else if target.Kind() == reflect.Slice {\n"
-        + "            add(target)\n"
-        * 135
-        + "        } else if target.Kind() == reflect.Ptr {\n"
+        "        } else if t.Kind() == reflect.Slice {\n"
+        "            items := reflect.MakeSlice(t, 0, 1)\n"
+        + "            items = reflect.Append(items, next())\n"
+        * 65
+        + "            target.Set(items)\n"
+        "        } else if t.Kind() == reflect.Ptr {\n"
         "            *target.Text = strip(*target.Text)\n"
         "        } else {\n"
         "            // check the scalar\n"
@@ -286,7 +294,7 @@ async def test_two_previews_keep_pointer_and_scalar_writes_and_exact_line_number
     assert "target.Text = strip(target.Text)" in got[3].body
     assert "// inside the string" in got[3].body
     assert "check the scalar" not in got[3].body
-    assert "add(target)" not in got[3].body
+    assert "next()" not in got[3].body
     for line in got[3].body.splitlines(keepends=True):
         n, _, text = line.partition("\t")
         assert text == handler.splitlines(keepends=True)[int(n) - page[3].start_line]
@@ -302,13 +310,42 @@ async def test_two_previews_keep_pointer_and_scalar_writes_and_exact_line_number
 )
 async def test_a_slice_input_can_still_write_a_scalar_destination(write: str) -> None:
     page = _page()
-    source = page[0].body.replace("target.Kind()", "src.Kind()")
-    source = source.replace("add(target)", write, 1)
+    source = page[0].body.replace("t.Kind()", "src.Kind()")
+    source = source.replace("items = reflect.Append(items, next())", write, 1)
     page[0] = _unit("Reader::read", source, 10)
     budget = _budget(page)
     got = await _reply(page, budget)
     assert got == budget_units(page, budget)[0]
     assert write in got[0].body
+
+
+@pytest.mark.parametrize("binding", ["r.setName", "func(src reflect.Value) { r.setName(src) }"])
+async def test_a_single_input_can_reach_the_record_through_a_bound_call(binding: str) -> None:
+    page = _page()
+    data = (
+        "func (r *Reader) read(src reflect.Value) {\n"
+        f"    setName := {binding}\n"
+        "    if src.Kind() == reflect.Slice {\n" + "        setName(src)\n" * 90 + "    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert "setName(src)" in got[0].body
+
+
+async def test_a_conversion_closure_can_change_the_record_before_the_option_runs() -> None:
+    page = _page()
+    source = page[0].body.replace(
+        "t := target.Type()",
+        "next := func() reflect.Value { r.row.Count++; return reflect.ValueOf(raw) }\n"
+        "    t := target.Type()",
+    )
+    page[0] = _unit("Reader::read", source, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert "reflect.Append(items, next())" in got[0].body
 
 
 @pytest.mark.parametrize(
@@ -677,8 +714,9 @@ async def test_ambiguous_or_already_selected_sources_stay_put(other: str) -> Non
     if other == "file":
         page[2].path = "other.go"
     elif other == "overlap":
-        page[2].start_line -= 100
-        page[2].end_line -= 100
+        shift = page[2].start_line - page[0].end_line
+        page[2].start_line -= shift
+        page[2].end_line -= shift
     elif other == "test":
         for unit in page:
             unit.path = "part_test.go"

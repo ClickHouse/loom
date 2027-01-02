@@ -226,7 +226,9 @@ def _bound_calls(method: _Function, block: Any) -> set[str]:
         for value in _parts(step, "value" if step.type == "var_spec" else "right"):
             while value and value.type == "parenthesized_expression":
                 value = _one(value)
-            if value and (value.type == "selector_expression" or _text(value) in bound):
+            if value and (
+                value.type in {"selector_expression", "func_literal"} or _text(value) in bound
+            ):
                 bound.add(_text(left))
     return bound
 
@@ -372,29 +374,14 @@ def _slice_gap(
     if not field or not steps:
         return []
     start, end = block.start_point[0] + 1, block.end_point[0]
-    param = _one(method.node, "parameters")
-    if _text(param, "name") == field and len(_parts(param)) == 2:
-        # An operation on the only parameter can still write to a receiver.
-        for step in steps:
-            call = _one(step)
-            if (
-                step.type != "expression_statement"
-                or not call
-                or call.type != "call_expression"
-                or _field(call, "function").type != "identifier"
-                or _text(_one(call, "arguments")) != field
-            ):
-                return []
-    else:
-        destination = _slice_destination(method, branch, field, owners or set())
-        if (
-            not destination
-            or not (kept := _slice_writes(block, steps, field, destination))
-            or _passes_outer_value(method, block, field, destination, kept)
-        ):
-            return []
-        return [unit.start_line + i for i in range(start, end) if i not in kept]
-    return [unit.start_line + i for i in range(start, end)]
+    destination = _slice_destination(method, branch, field, owners or set())
+    if (
+        not destination
+        or not (kept := _slice_writes(block, steps, field, destination))
+        or _passes_outer_value(method, block, field, destination, kept)
+    ):
+        return []
+    return [unit.start_line + i for i in range(start, end) if i not in kept]
 
 
 def _comments(unit: CodeUnit, method: _Function) -> list[int]:
