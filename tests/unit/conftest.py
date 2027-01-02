@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from server.clients.upstream_draw import DrawScope
+    from tests.unit._served_item import Judged
     from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
     from tests.unit.upstream_budget_fake import FakeBudgets
@@ -3892,3 +3893,16 @@ def ts_compiler(monkeypatch: pytest.MonkeyPatch) -> str:
             monkeypatch.setenv("SCIP_TS_ORACLE_TYPESCRIPT", str(candidate))
             return str(candidate)
     pytest.skip("the typescript package is absent")
+
+
+@pytest.fixture
+def item_judged() -> Iterator[Judged]:
+    """The judgment of the one item an op answers from its receipts (`run.served_item`),
+    with the judges of each kind faked (`tests.unit._served_item.Judged`): every key is
+    served but those the test hides."""
+    from server.tasks.app import run
+    from tests.unit._served_item import Judged
+
+    made = Judged()
+    with unittest.mock.patch.dict(run._JUDGES, {kind: made.judge(kind) for kind in run._JUDGES}):
+        yield made

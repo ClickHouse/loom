@@ -7149,10 +7149,15 @@ read reach neither `Server-Timing`, the request's statement count nor its ledger
 same judgment (`run.served_item`), with the same wait and budget, before they read its
 receipts or its problem reports. An item the caller is not served, or whose judgment does
 not run, answers `found: false` as a key nothing is stored at: no revision, first or last
-served time, read, reader or run count, report count or compared side, and `degraded`
-names `stored_keys_unread` when the judgment does not run. The judgment runs as private
-work inside it, and the reads that follow run only for an item served, which a read of the
-item tells the caller too.
+served time, read, reader or run count, report count or compared side. Where the judgment
+does not run, `degraded` names `stored_keys_unread`, as `run.list` names it: a failed
+wait, a judgment past its time, a key read past its ceiling, and a memory key while the
+caller's labels may hide a row of the namespace, with the reason `labels may hide a row`.
+That last note follows the caller's scope alone, never the key, so a hidden key and one
+nothing is stored at still answer alike; it stands where `run.list` lists its
+`access_unchecked` gap, which these ops have no `coverage` block for. The judgment runs as
+private work inside it, and the reads that follow run only for an item served, which a
+read of the item tells the caller too.
 
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes

@@ -29,11 +29,14 @@ from server.tasks.api.models_revision import (
 )
 from server.tasks.domain import revision_comparison as rc
 from server.tasks.domain.revision_outcomes import PAIR_CAP
+from tests.unit._served_item import Judged, budget_spent
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_run_ledger import _FakeCH
-from tests.unit.test_run_revision_runs import (
-    Judged,
-    judged,  # noqa: F401 — the fixture `env` takes
+
+# The sentence every answer that finds no revision ends its versions' sentences with.
+ALIKE = (
+    " An item that was never served, one that does not exist and one the caller is not"
+    " served answer alike."
 )
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -765,6 +768,7 @@ def test_the_statement_says_each_count_and_names_no_winner() -> None:
     assert rc.missing_statement([7, 9], cut=True) == (
         "The read record holds no read of version 7 of this item in this window."
         " The read record holds no read of version 9 of this item in this window."
+        f"{ALIKE}"
         " The oldest served versions in this window were cut from the read; a shorter"
         " window may hold the version."
     )
@@ -865,11 +869,11 @@ H2 = "b" * 64
 
 
 @pytest.fixture
-def env(judged: Judged):  # noqa: F811 — `test_run_revision_runs`'s fixture, imported above
+def env(item_judged: Judged):
     from server.tasks.app import revision_compare as h
 
     fake = _FakeCH()
-    # The item is served (`judged`), and the caller of these tests is no administrator:
+    # The item is served (`item_judged`), and the caller of these tests is no administrator:
     # the result sets answer None.
     with (
         patch.object(h, "get_client", return_value=fake),
@@ -1259,7 +1263,7 @@ def test_a_version_the_record_does_not_hold_is_missing_and_reads_no_run(env) -> 
     assert (out.found, out.missing, out.truncated) == (False, ["compared"], False)
     assert out.baseline is None and out.compared is None
     assert out.statement == (
-        f"The read record holds no read of version {V2} of this item in this window."
+        f"The read record holds no read of version {V2} of this item in this window.{ALIKE}"
     )
     # An item never served answers the same sentences as one that does not exist.
     fake.all.append([])
@@ -1267,14 +1271,14 @@ def test_a_version_the_record_does_not_hold_is_missing_and_reads_no_run(env) -> 
     assert nothing.missing == ["baseline", "compared"]
     assert nothing.statement == (
         f"The read record holds no read of version {V1} of this item in this window."
-        f" The read record holds no read of version {V2} of this item in this window."
+        f" The read record holds no read of version {V2} of this item in this window.{ALIKE}"
     )
 
 
 @pytest.mark.parametrize("kind", [MEMORY, DOCUMENT, "skill"])
 def test_an_item_the_caller_is_not_served_misses_both_versions_as_one_nothing_is_stored_at(
     env,
-    judged: Judged,  # noqa: F811 — `test_run_revision_runs`'s fixture, imported above
+    item_judged: Judged,
     kind: str,
 ) -> None:
     """The record holds reads of both versions of an item whose rows the caller is not
@@ -1282,7 +1286,7 @@ def test_an_item_the_caller_is_not_served_misses_both_versions_as_one_nothing_is
     the record, the run rows or the result sets, or differs in any field but the key from
     the answer for a key nothing is stored at."""
     fake, h = env
-    judged.hidden = {KEY, "no/such-key"}
+    item_judged.hidden = {KEY, "no/such-key"}
     fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
     fake.all.append([_revision(1, runs=0), _revision(2, runs=0)])
 
@@ -1290,7 +1294,7 @@ def test_an_item_the_caller_is_not_served_misses_both_versions_as_one_nothing_is
     missing = _call(h, kind=kind, key="no/such-key")
 
     assert fake.calls == [] and h.sets_for_contents.await_count == 0
-    assert judged.asked == [(kind, "n", {KEY}), (kind, "n", {"no/such-key"})]
+    assert item_judged.asked == [(kind, "n", {KEY}), (kind, "n", {"no/such-key"})]
     assert hidden.model_dump() == {**missing.model_dump(), "key": KEY}
     assert (hidden.found, hidden.missing, hidden.truncated) == (
         False,
@@ -1298,6 +1302,83 @@ def test_an_item_the_caller_is_not_served_misses_both_versions_as_one_nothing_is
         False,
     )
     assert hidden.baseline is None and hidden.compared is None and hidden.suites is None
+
+
+def _noted(h: Any, **fields: Any) -> tuple[RunCompareRevisionsOutput, list[str]]:
+    """What `_call` answers, and the notes its `degraded` lists."""
+    from server.observability import degradations
+
+    async def call() -> tuple[RunCompareRevisionsOutput, list[str]]:
+        degradations.begin()
+        body = {"org": "o", "namespace": "n", "key": KEY, "baseline": str(V1), **fields}
+        out = await h.handle_run_compare_revisions(
+            RunCompareRevisionsInput(**{"compared": str(V2), **body})
+        )
+        return out, degradations.current()
+
+    return asyncio.run(call())
+
+
+def _both_versions_read(fake: _FakeCH) -> None:
+    """The record holds reads of both versions of the item the call names, under no run:
+    what a comparison of them would read."""
+    fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
+    fake.all.append([_revision(1, runs=0), _revision(2, runs=0)])
+
+
+def test_a_memory_key_misses_both_versions_where_the_callers_labels_may_hide_a_row(
+    env, item_judged: Judged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller whose labels may hide a row of the namespace is served no memory key, as
+    run.revision_runs and run.list serve none: both versions are missing, nothing is judged
+    or read, and `degraded` says the labels left the key unread. Fails when such a caller
+    is compared a memory's runs, when the note is missing or differs between a key the
+    record holds reads of and one it holds none of, or when a document, judged by the rule
+    a read of one takes, is not compared."""
+    from tests.unit.test_run_stored_keys import _may_hide
+
+    fake, h = env
+    _may_hide(monkeypatch)
+    _both_versions_read(fake)
+
+    hidden, notes = _noted(h)
+    missing, missing_notes = _noted(h, key="no/such-key")
+
+    assert (fake.calls, item_judged.asked, h.sets_for_contents.await_count) == ([], [], 0)
+    assert hidden.model_dump() == {**missing.model_dump(), "key": KEY}
+    assert (hidden.found, hidden.missing) == (False, ["baseline", "compared"])
+    assert (
+        notes
+        == missing_notes
+        == ["run.compare_revisions: stored_keys_unread (labels may hide a row)"]
+    )
+    out, notes = _noted(h, kind=DOCUMENT, key="docs://guide")
+    assert (out.found, len(fake.calls), notes) == (True, 2, [])
+    assert item_judged.asked == [(DOCUMENT, "n", {"docs://guide"})]
+
+
+@pytest.mark.parametrize("kind", [MEMORY, DOCUMENT, "skill"])
+def test_an_item_whose_judgment_runs_past_its_time_misses_both_versions(
+    env, item_judged: Judged, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The op's judged budget is spent, and the judgment runs until its deadline cuts it.
+    Fails when the two versions are compared or the record is read: the item is never
+    served unjudged. Both versions are missing, `degraded` names `stored_keys_unread`, and
+    the time given is what is left of run.compare_revisions' own budget."""
+    from server.settings.catalog import OP_BUDGETS_P99_MS
+
+    fake, h = env
+    asked = budget_spent(monkeypatch)
+    item_judged.unread = True
+    _both_versions_read(fake)
+
+    out, notes = _noted(h, kind=kind)
+
+    assert (out.found, out.missing, fake.calls) == (False, ["baseline", "compared"], [])
+    assert out.baseline is None and out.compared is None
+    assert notes == ["run.compare_revisions: stored_keys_unread (TimeoutError)"]
+    budget = ("run.compare_revisions", OP_BUDGETS_P99_MS["run.compare_revisions"])
+    assert asked and set(asked) == {budget}
 
 
 def test_a_version_past_the_pair_cap_is_missing_and_says_truncated(env) -> None:

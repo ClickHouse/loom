@@ -1516,13 +1516,17 @@ of each takes; after the request's one wait for Postgres for a memory key or a d
 within what is left of the op's judged budget. An item the caller is not served, or whose
 judgment does not run, reads neither the record nor the item's problem reports and
 answers `found: false` with no revision and null report counts, as a key nothing is
-stored at; a judgment that does not run names `stored_keys_unread` in `degraded`. Every
-figure of an answer therefore counts receipts of an item whose every row the caller is
-served: the reads, readers, runs and first and last served times of each revision, and
-for `run.compare_revisions` each side's grades, durations and cost. Whether the
-statements run follows the judgment alone, and the judgment answers a hidden item as it
-answers a key nothing is stored at, so their count and time in `Server-Timing` tell the
-caller only what a read of the item does.
+stored at. A judgment that does not run names `stored_keys_unread` in `degraded`, and so
+does a memory key while the caller's labels may hide a row of the namespace (`labels may
+hide a row`), a note that follows the caller's scope, never the key. Every figure of an
+answer therefore counts receipts of an item no row of which the caller's labels and
+removal entries hide: the reads, readers, runs and first and last served times of each
+revision, and for `run.compare_revisions` each side's grades, durations and cost. The
+judgment does not read a memory's `readers` list (`memory.grant`), which `run.list` and
+`run.reliance` do not read either. Whether the statements run follows the judgment
+alone, and the judgment answers a hidden item as it answers a key nothing is stored at,
+so their count and time in `Server-Timing` tell the caller only what a read of the item
+does.
 
 The pairs the record holds, most recently served first (`revision_pairs`):
 

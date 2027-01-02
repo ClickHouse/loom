@@ -2030,14 +2030,15 @@ answer's `since` and `until` are the window that was read.
 The item is judged before its receipts are read, as `run.list` judges a `served_key`
 ([the runs an item was served to](#the-runs-an-item-was-served-to)): a receipt names
 the item whoever read it, and what is stored there may be hidden from you. A memory key
-counts only while a row, live or deleted, is stored at it and you read every row stored
-there, and never while your labels may hide a row of the namespace; a document while you
-are served a head stored at its address; a skill by the rule of a read of its revisions.
-An item you are not served answers `found: false` with no revision, as a key nothing is
-stored at, and its problem reports are not counted. So does an item whose judgment does
-not run: when the wait for Postgres fails, the judgment does not end in time or a memory
-key's label read answers more rows than its ceiling, `degraded` names
-`stored_keys_unread`.
+counts only while a row, live or deleted, is stored at it and no row stored there is
+hidden from you by a label or a removal entry; a document while you are served a head
+stored at its address; a skill by the rule of a read of its revisions. An item you are
+not served answers `found: false` with no revision, as a key nothing is stored at, and
+its problem reports are not counted. So does an item whose judgment does not run, and
+`degraded` names `stored_keys_unread`: when the wait for Postgres fails, the judgment
+does not end in time or a memory key's label read answers more rows than its ceiling,
+and for every memory key while your labels may hide a row of the namespace, with the
+reason `labels may hide a row`, which depends on your labels alone, never on the key.
 
 A revision is one content: versions that hold the same content are one revision, by the
 rule `run.reliance` groups a run's revisions with. A past revision is never rebuilt from
@@ -2173,10 +2174,11 @@ A revision's statement counts every report it resolved among the reports read;
 For a caller who is not an admin of the namespace, and for an item the caller is not
 served, `reports` and `resolved_reports` are null on every revision,
 `reports_on_other_revisions` is null, `reports_truncated` is false and no flag or
-sentence mentions a report, so the answer does not say whether a report exists. The fields are null for every caller on a skill, which no report names,
-and on the entry whose revision was not recorded. The answer holds a report's id, state
-and version numbers, never its words. A harm label (`memory.outcome`) is counted
-against a memory key with no version: it is in none of these counts and sets no flag.
+sentence mentions a report, so the answer does not say whether a report exists. The
+fields are null for every caller on a skill, which no report names, and on the entry
+whose revision was not recorded. The answer holds a report's id, state and version
+numbers, never its words. A harm label (`memory.outcome`) is counted against a memory
+key with no version: it is in none of these counts and sets no flag.
 
 A call can name a report in place of the item: send `report_id` with no `key` and no
 `kind` (both together are refused with 422). The report is read under the rule of
@@ -2187,8 +2189,8 @@ none) and `resolution_revision` (the version that resolved it, empty while unres
 A reporter who is not an admin reads `report` and the revisions, with null report
 counts. `found` is false when the record holds no read of the item in the window, or
 the caller is not served the item, which the answer then treats as a key nothing is
-stored at, with `report` still set. A report that opens no item answers `found: false` with no revision, empty `kind` and
-`key`, and a `reason`:
+stored at, with `report` still set. A report that opens no item answers `found: false`
+with no revision, empty `kind` and `key`, and a `reason`:
 
 | `reason`                       | Meaning                                                                                                                                                                                          |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2289,10 +2291,12 @@ alone, so one that a procedure's ledger also records counts once.
 `found: false` with null sides and `missing` naming `baseline`, `compared` or both,
 whether or not the item exists. The item is judged first, as `run.revision_runs` judges
 it: one you are not served, or whose judgment does not run, names both missing with
-nothing else read, as a key nothing is stored at. `truncated` is true when the item has more than 512
-served pairs of version and content in the window: the oldest are not read, so a shorter
-window may hold a version that is missing. Two versions of one content are refused with
-422, and so is a version that two revisions hold: name another version of the revision.
+nothing else read, as a key nothing is stored at, and `degraded` names
+`stored_keys_unread` as it does there. `truncated` is true when the item has more than
+512 served pairs of version and content in the window: the oldest are not read, so a
+shorter window may hold a version that is missing. Two versions of one content are
+refused with 422, and so is a version that two revisions hold: name another version of
+the revision.
 A named namespace the caller may not read refuses the whole call. The reads run under
 the caller-shaped caps: a record read past one answers 422 and says to send a shorter
 window, the read of the run rows 422 and says to name fewer run namespaces or send a

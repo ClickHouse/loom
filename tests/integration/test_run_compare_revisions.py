@@ -498,13 +498,17 @@ def test_a_version_the_record_does_not_hold_is_named_missing(team: _Team, ch_cli
 
     assert (answer["found"], answer["missing"], answer["truncated"]) == (False, ["compared"], False)
     assert answer["baseline"] is None and answer["compared"] is None
+    alike = (
+        " An item that was never served, one that does not exist and one the caller is not"
+        " served answer alike."
+    )
     assert answer["statement"] == (
-        "The read record holds no read of version 9 of this item in this window."
+        f"The read record holds no read of version 9 of this item in this window.{alike}"
     )
     assert (absent["found"], absent["missing"]) == (False, ["baseline", "compared"])
     assert absent["statement"] == (
         "The read record holds no read of version 5 of this item in this window."
-        " The read record holds no read of version 9 of this item in this window."
+        f" The read record holds no read of version 9 of this item in this window.{alike}"
     )
     for refused in (
         {"baseline": 5, "compared": "9"},

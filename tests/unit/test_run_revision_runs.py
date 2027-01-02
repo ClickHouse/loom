@@ -12,7 +12,6 @@ reader.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -25,6 +24,7 @@ from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.tasks.api.models_revision import RunRevisionRunsInput, RunRevisionRunsOutput
 from server.tasks.domain.revision_outcomes import PAIR_CAP, RUNS_LISTED
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
+from tests.unit._served_item import Judged, budget_spent
 from tests.unit.test_run_ledger import _FakeCH
 
 NOW = datetime(2026, 6, 1, 9, 30, 15)
@@ -35,37 +35,8 @@ H1 = "a" * 64
 H2 = "b" * 64
 
 
-class Judged:
-    """The judgment of the item (`run.served_item`) at the judges of each kind it asks
-    (`run._JUDGES`): every key is served but those of `hidden`, or the judgment runs past
-    its time when `unread`. Each (kind, namespace, keys) asked is kept."""
-
-    def __init__(self) -> None:
-        self.hidden: set[str] = set()
-        self.unread = False
-        self.asked: list[tuple[str, str, set[str]]] = []
-
-    def judge(self, kind: str) -> Any:
-        async def read(org: str, namespace: str, keys: Any) -> set[str]:
-            self.asked.append((kind, namespace, set(keys)))
-            if self.unread:
-                raise TimeoutError
-            return set(keys) - self.hidden
-
-        return read
-
-
 @pytest.fixture
-def judged() -> Iterator[Judged]:
-    from server.tasks.app import run
-
-    made = Judged()
-    with patch.dict(run._JUDGES, {kind: made.judge(kind) for kind in run._JUDGES}):
-        yield made
-
-
-@pytest.fixture
-def env(judged: Judged):
+def env(item_judged: Judged):
     from server.tasks.app import revision_runs as h
 
     fake = _FakeCH()
@@ -453,14 +424,14 @@ def test_no_served_pair_reads_once_and_is_not_found(env) -> None:
 
 
 def _noted(h: Any, **fields: Any) -> tuple[RunRevisionRunsOutput, list[str]]:
-    """What `_call` answers, and the notes its `degraded` lists, without their reasons."""
+    """What `_call` answers, and the notes its `degraded` lists."""
     from server.observability import degradations
 
     async def call() -> tuple[RunRevisionRunsOutput, list[str]]:
         degradations.begin()
         body = {"org": "o", "namespace": "n", "key": "metric/active-users", **fields}
         out = await h.handle_run_revision_runs(RunRevisionRunsInput(**body))
-        return out, [note.split(" (")[0] for note in degradations.current()]
+        return out, degradations.current()
 
     return asyncio.run(call())
 
@@ -474,21 +445,21 @@ def _hidden_receipts(fake: _FakeCH) -> None:
 
 @pytest.mark.parametrize("kind", ["memory", "document", "skill"])
 def test_an_item_the_caller_is_not_served_answers_as_a_key_nothing_is_stored_at(
-    env, judged: Judged, kind: str
+    env, item_judged: Judged, kind: str
 ) -> None:
     """The record holds reads of an item whose rows the caller is not served: labelled, or
     carrying a removal entry it does not hold. Fails when the answer finds it, tells when
     it was first or last served or how often, reads its receipts or its problem reports,
     or differs in any field but the key from the answer for a key nothing is stored at."""
     fake, h = env
-    judged.hidden = {"hidden/item", "no/such-key"}
+    item_judged.hidden = {"hidden/item", "no/such-key"}
     _hidden_receipts(fake)
 
     hidden, notes = _noted(h, kind=kind, key="hidden/item")
     missing, _ = _noted(h, kind=kind, key="no/such-key")
 
     assert (fake.calls, notes, h.reports_app.reports_on_item.await_count) == ([], [], 0)
-    assert judged.asked == [(kind, "n", {"hidden/item"}), (kind, "n", {"no/such-key"})]
+    assert item_judged.asked == [(kind, "n", {"hidden/item"}), (kind, "n", {"no/such-key"})]
     assert hidden.model_dump() == {**missing.model_dump(), "key": "hidden/item"}
     assert (hidden.found, hidden.revisions, hidden.revisions_total) == (False, [], 0)
     assert (hidden.truncated, hidden.reports_on_other_revisions) == (False, None)
@@ -500,13 +471,14 @@ def test_an_item_the_caller_is_not_served_answers_as_a_key_nothing_is_stored_at(
 
 
 def test_a_memory_key_answers_as_never_served_where_the_callers_labels_may_hide_a_row(
-    env, judged: Judged, monkeypatch: pytest.MonkeyPatch
+    env, item_judged: Judged, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The key names no row, so the rows stored at it cannot tell the caller whether a read
     served one it reads: a caller whose labels may hide a row of the namespace is served no
-    memory key, whatever is stored there, and its judgment reads nothing. Fails when such a
-    caller is answered a memory's reads, or when a document, judged by the rule a read of
-    one takes, is not."""
+    memory key, whatever is stored there, its judgment reads nothing, and `degraded` says
+    the labels left it unread. Fails when such a caller is answered a memory's reads, when
+    the note is missing or differs between a key the record holds reads of and one it holds
+    none of, or when a document, judged by the rule a read of one takes, is not served."""
     from tests.unit.test_run_stored_keys import _may_hide
 
     fake, h = env
@@ -514,37 +486,43 @@ def test_a_memory_key_answers_as_never_served_where_the_callers_labels_may_hide_
     _hidden_receipts(fake)
 
     hidden, notes = _noted(h)
+    missing, missing_notes = _noted(h, key="no/such-key")
 
-    assert (hidden.found, hidden.revisions, fake.calls, judged.asked, notes) == (
-        False,
-        [],
-        [],
-        [],
-        [],
+    assert (hidden.found, hidden.revisions, fake.calls, item_judged.asked) == (False, [], [], [])
+    assert hidden.model_dump() == {**missing.model_dump(), "key": "metric/active-users"}
+    assert (
+        notes == missing_notes == ["run.revision_runs: stored_keys_unread (labels may hide a row)"]
     )
-    out = _call(h, kind="document", key="docs://guide")
+    out, notes = _noted(h, kind="document", key="docs://guide")
+    assert notes == []
     assert out.found is True and len(fake.calls) == 2
-    assert judged.asked == [("document", "n", {"docs://guide"})]
+    assert item_judged.asked == [("document", "n", {"docs://guide"})]
 
 
 def test_an_item_whose_judgment_runs_past_its_time_answers_as_never_served(
-    env, judged: Judged
+    env, item_judged: Judged, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an item whose judgment cannot end is answered, or has its receipts read:
-    it is never served unjudged. It answers as a key nobody read, and `degraded` names
-    `stored_keys_unread`."""
+    """The op's judged budget is spent, and the judgment runs until its deadline cuts it.
+    Fails when the item is answered or has its receipts read: it is never served unjudged.
+    It answers as a key nobody read, `degraded` names `stored_keys_unread`, and the time
+    given is what is left of run.revision_runs' own budget."""
+    from server.settings.catalog import OP_BUDGETS_P99_MS
+
     fake, h = env
-    judged.unread = True
+    asked = budget_spent(monkeypatch)
+    item_judged.unread = True
     _hidden_receipts(fake)
 
     out, notes = _noted(h)
 
     assert (out.found, out.revisions, out.revisions_total, fake.calls) == (False, [], 0, [])
-    assert notes == ["run.revision_runs: stored_keys_unread"]
+    assert notes == ["run.revision_runs: stored_keys_unread (TimeoutError)"]
+    budget = ("run.revision_runs", OP_BUDGETS_P99_MS["run.revision_runs"])
+    assert asked and set(asked) == {budget}
 
 
 def test_a_report_about_an_item_the_caller_is_not_served_opens_no_revision(
-    env, judged: Judged
+    env, item_judged: Judged
 ) -> None:
     """The caller reads the report, and the memory key it is about holds rows it is not
     served. Fails when the answer lists the item's revisions or counts its reports, or
@@ -552,7 +530,7 @@ def test_a_report_about_an_item_the_caller_is_not_served_opens_no_revision(
     from types import SimpleNamespace
 
     fake, h = env
-    judged.hidden = {"hidden/item"}
+    item_judged.hidden = {"hidden/item"}
     _hidden_receipts(fake)
     row = {
         "report_id": "r-1",

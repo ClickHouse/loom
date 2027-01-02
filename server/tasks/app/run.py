@@ -724,7 +724,9 @@ async def _runs_served(input: RunListInput, published: bool) -> tuple[list[str],
     that read runs follows the judgment, which follows rows hidden from the caller, so it
     counts in neither the request's statements nor its `Server-Timing`."""
     kind, key, ns = input.served_kind, input.served_key, input.namespace
-    served = await _item_served("run.list", input.org, ns, kind, key, published)
+    # The label scope first, on the request, whatever the kind.
+    judged_in = bool(await _keys_judged_in(input.org, [ns]))
+    served = await _item_served("run.list", input.org, ns, kind, key, published, judged_in)
     if served is None:
         return [], False, True
     if not served:
@@ -735,35 +737,40 @@ async def _runs_served(input: RunListInput, published: bool) -> tuple[list[str],
 
 
 async def _item_served(
-    op: str, org: str, ns: str, kind: str, key: str, published: bool
+    op: str, org: str, ns: str, kind: str, key: str, published: bool, judged_in: bool
 ) -> bool | None:
     """Whether the caller of `op` is served the item of `kind` at `key` in `ns`
-    (`_keys_served`), the request's wait for Postgres having `published` or not; None when
+    (`_keys_served`), the request's wait for Postgres having `published` or not, and the
+    caller's labels hiding no row of `ns` (`judged_in`, `_keys_judged_in`) or not; None when
     it is not judged: a memory key or a document after a failed wait, a memory key while
-    the caller's labels may hide a row (`_keys_judged_in`), and a judgment that answers
-    unread."""
-    # The label scope first, on the request, whatever the kind.
-    judged_in = await _keys_judged_in(org, [ns])
+    the caller's labels may hide a row, and a judgment that answers unread."""
     if (kind != SKILL and not published) or (kind == MEMORY and not judged_in):
         return None
     served = await _keys_served(op, org, {(kind, ns): {key}})
     return None if served is None else key in served[(kind, ns)]
 
 
-async def served_item(op: str, org: str, namespace: str, kind: str, key: str) -> bool | None:
+async def served_item(op: str, org: str, namespace: str, kind: str, key: str) -> bool:
     """Whether the caller of `op` is served the one item of `kind` (`memory`, `document` or
     `skill`) at `key` in `namespace`, by the judgment run.list gives its `served_key`
     (`_item_served`), after one wait for Postgres for a memory key or a document
-    (`_stored_keys_published`), held until the item is judged; None when it is not judged,
-    and `degraded` then names `stored_keys_unread` unless the caller's labels may hide a row
-    of the namespace. A receipt names an item whoever read it, and what is stored there may
-    be hidden from the caller, so an op that answers from an item's receipts judges the item
-    here first. A failure of a read fails the op."""
+    (`_stored_keys_published`), held until the item is judged. A receipt names an item
+    whoever read it, and what is stored there may be hidden from the caller, so an op that
+    answers from an item's receipts judges the item here first. An item not judged is not
+    served, and `degraded` names `stored_keys_unread`: after a failed wait, which names it
+    whatever the caller's labels; for a memory key while the caller's labels may hide a
+    row of the namespace, a note that follows the scope alone, never the key; and when the
+    judgment answers unread. A failure of a read fails the op."""
     async with AsyncExitStack() as held:
         published = True
         if kind != SKILL:
             published, _ = await _stored_keys_published(op, org, [namespace], held)
-        return await _item_served(op, org, namespace, kind, key, published)
+        # The label scope after the wait, whatever the kind.
+        judged_in = bool(await _keys_judged_in(org, [namespace]))
+        if published and kind == MEMORY and not judged_in:
+            degradations.partial(op, "stored_keys_unread", "labels may hide a row")
+        served = await _item_served(op, org, namespace, kind, key, published, judged_in)
+        return served is True
 
 
 async def _stored_keys_unserved(input: RunListInput, published: bool) -> bool:

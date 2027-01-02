@@ -401,13 +401,18 @@ def comparison(
 
 def missing_statement(versions: Sequence[int], cut: bool) -> str:
     """The sentences of an answer that found no revision for `versions`, the versions
-    named that the record does not hold; `cut` says the item's oldest served pairs were
-    left out of the read. An item that was never served and one that does not exist
-    read alike."""
+    named that the record does not hold, or every version of an item the caller is not
+    served (`run.served_item`); `cut` says the item's oldest served pairs were left out of
+    the read. An item that was never served, one that does not exist and one the caller
+    is not served read alike."""
     parts = [
         f"The read record holds no read of version {version} of this item in this window."
         for version in versions
     ]
+    parts.append(
+        "An item that was never served, one that does not exist and one the caller is not"
+        " served answer alike."
+    )
     if cut:
         parts.append(
             "The oldest served versions in this window were cut from the read; a shorter"

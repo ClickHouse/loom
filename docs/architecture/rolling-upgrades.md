@@ -41032,7 +41032,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the rule a read of each takes. An item not served, or whose judgment does not run,
       answers `found: false`, with no revision, null report counts and, for a comparison,
       both versions missing; `degraded` names `stored_keys_unread` when the judgment does
-      not run. N-1 judges nothing and answers the item's revisions, their first and last
+      not run, and for a memory key while the caller's labels may hide a row of the
+      namespace. N-1 judges nothing and answers the item's revisions, their first and last
       served times and counts, its report counts and the compared sides' grades and
       durations to any viewer of the namespace. During the upgrade an answer is that of the
       build of the replica that serves it, so N-1 can still answer a hidden item, or one no
