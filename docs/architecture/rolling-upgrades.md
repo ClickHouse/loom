@@ -40133,7 +40133,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`test_an_erasure_that_keeps_the_row_there_writes_its_edges_deleted`) check N's side;
       the mixed-version gate does not check this rule.
 
-1473. **A search at a past time ranks a key by the name a read by key serves, and counts a
+1481. **A search at a past time ranks a key by the name a read by key serves, and counts a
       key deleted since as its head today answers** (no migration, no setting, no stored
       form, no wire field). For a caller who reads the namespace's shadow, N's as-of set
       (`past_time_search._by_name`) ranks a key first by its version under a name whose
