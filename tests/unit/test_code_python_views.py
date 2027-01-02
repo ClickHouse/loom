@@ -146,7 +146,7 @@ def test_two_slices_must_refer_to_one_unambiguous_result(query: str) -> None:
     rows = _rows()
     st = _named()
     assert place_python_views(st, rows, query, []) is rows
-    assert not st.body_group and not st.direct_sources and not st.go_result_windows
+    assert not st.body_group and not st.direct_sources and not st.result_windows
 
 
 @pytest.mark.parametrize(
