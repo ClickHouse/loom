@@ -401,6 +401,8 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         "I assign `rows := load(input)`. What is `rows[0].id`?",
         "I call `queue.extend(batch)`. What are the contents of the queue afterward?",
         "I call `append(q, row)`. What are the contents of `q` afterward?",
+        # Asking for the output already requests source without a container binding.
+        "After `queue.update() // output`, what are the contents of output?",
         "I use tools/cache with data. After `cache.Update(x)`, what are the keys in data?",
         "I create b, call `b.reset()`, and run `b.store(data)`. What are the contents of b afterward?",
         "I use `result = decode(data)`. What are the exact entries in result afterwards?",
@@ -595,6 +597,9 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "After `scaffold()`, what are the contents of the subdirectory?",
         "After `build(subfolder)`, what are the contents of the subfolder?",
         "After `queue.extend(batch)`, what are the contents of the workspace?",
+        'After `copytree("src", "build/dist")`, what are the contents of `dist`?',
+        "After `copytree('src', 'build')`, what are the contents of build?",
+        "After `queue.update() // dist`, what are the contents of dist?",
         "With the call-sites listed, after `cache.update(k, v)`, what are the keys in cache?",
         "Show me `src/config.py`. After `load(input)`, what are the contents of cache?",
         "Show the documentation. After `load(input)`, what are the contents of cache?",

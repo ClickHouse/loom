@@ -618,7 +618,15 @@ def _collection_result(query: str) -> str:
     # Asking for the contents of an arbitrary noun need not refer to the
     # operation. Require a named input or the fields of a supplied record.
     targets = {s.strip("`") for s in request.groups()[2:] if s}
-    if not targets.issubset(re.findall(r"\w+", example)) and not (
+    snippets = [
+        _NON_CODE.sub(" ", snippet).partition("#")[0]
+        for snippet in re.findall(r"`([^`\n]+)`", example)
+    ]
+    if not any(re.search(r"\b\w+\s*\(.*\)", code) for code in snippets):
+        return ""
+    # String contents and comments do not name program variables.
+    variables = " ".join([_QUOTED_INPUT.sub(" ", example), *snippets])
+    if not targets.issubset(re.findall(r"\w+", variables)) and not (
         request[2].lower() == "under"
         and len(targets) == 2
         and re.search(r"\bfields\b", prefix, re.I)
@@ -653,11 +661,6 @@ def _collection_result(query: str) -> str:
         return ""
     if "?" in setup or not (
         re.search(r"\bafter it,?\s*$", setup, re.I) or re.search(r"\bafterwards?\?$", query, re.I)
-    ):
-        return ""
-    if not any(
-        re.search(r"\b\w+\s*\(.*\)", _NON_CODE.sub(" ", snippet).partition("#")[0])
-        for snippet in re.findall(r"`([^`\n]+)`", example)
     ):
         return ""
     # Only change the observation word. A request for the contents of
