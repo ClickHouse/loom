@@ -767,13 +767,14 @@ and the value, with the type, tags, entities, confidence, sensitivity and validi
 row the drawer shows. When that row's expiry removes its text (`on_expire` `anonymize`),
 the proposal carries the expiry and its reason, as a copy does: the seconds left are
 counted on the browser's clock. The dashboard reads the memory again when you send the
-proposal and proposes only the version the drawer shows: a memory written since, or one
-that reads as gone because its expiry has passed, is not proposed. Its source is the
-memory it was proposed from, `memory:<namespace>/<key>`, not that row's own conversation
-or document, which belongs to its own namespace and which the review of the other one
-could not read. The review shows it as "A memory of another namespace:
-team-a/deploy-window" to a reviewer who reads that namespace while the key is live there,
-and as a source that cannot be read to anyone else.
+proposal and proposes the row it read, only when that is the row the drawer shows: a
+memory written or redacted since, or one that reads as gone because its expiry has
+passed, is not proposed. The proposal's source is the memory it was proposed from,
+`memory:<namespace>/<key>`, not that row's own conversation or document, which belongs to
+its own namespace and which the review of the other one could not read. The review shows
+it as "A memory of another namespace: team-a/deploy-window" to a reviewer who reads that
+namespace while the key is live there, and as a source that cannot be read to anyone
+else.
 A proposal from a restricted namespace, or one whose classification could not be read,
 states no source, so no reader of the other namespace learns its name.
 The proposal is the namespace's (agent, user and session `-`) and is declared `imported`,

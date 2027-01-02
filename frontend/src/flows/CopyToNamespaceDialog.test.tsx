@@ -61,7 +61,7 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
         searchable
-        anonymizes={false}
+        textExpires={false}
       />,
     );
     const select = await screen.findByLabelText(/Destination namespace/);
@@ -89,7 +89,7 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="billing/howto/retry"
         searchable
-        anonymizes={false}
+        textExpires={false}
       />,
     );
     await userEvent.click(await screen.findByLabelText(/Destination namespace/));
@@ -113,7 +113,7 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
         searchable
-        anonymizes={false}
+        textExpires={false}
       />,
     );
     expect(screen.getByRole("dialog", { name: "Copy live to namespace" })).toHaveTextContent(
@@ -133,7 +133,7 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
         searchable={false}
-        anonymizes={false}
+        textExpires={false}
       />,
     );
     const dialog = screen.getByRole("dialog", { name: "Copy live to namespace" });
@@ -146,7 +146,7 @@ describe("CopyToNamespaceDialog", () => {
   // it of any other memory.
   it("says the copy's text goes with its source's when the source's expiry removes its text", async () => {
     const said = "The copy's text is removed when this memory's expiry passes.";
-    const dialog = (anonymizes: boolean) => (
+    const dialog = (textExpires: boolean) => (
       <CopyToNamespaceDialog
         open
         onOpenChange={() => {}}
@@ -154,7 +154,7 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
         searchable
-        anonymizes={anonymizes}
+        textExpires={textExpires}
       />
     );
     const plain = render(dialog(false));

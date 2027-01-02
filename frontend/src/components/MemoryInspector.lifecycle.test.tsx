@@ -57,6 +57,9 @@ vi.mock("../api", async (importOriginal) => {
     getProvenance: vi.fn(async () => ({ found: false })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
+    // The namespace's row is not read here: it answers as one the reader cannot see.
+    getNamespace: vi.fn(async () => null),
+    proposeMemoryTo: vi.fn(async () => ({ version: 1, status: "proposed" })),
   };
 });
 // The cases of a held edit are read only when an administrator opens them.
@@ -810,6 +813,26 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(items.indexOf("Propose to namespace…")).toBe(items.indexOf("Copy live to namespace…") + 1);
     await userEvent.click(screen.getByRole("menuitem", { name: "Propose to namespace…" }));
     expect(await screen.findByRole("dialog", { name: "Propose to namespace" })).toBeInTheDocument();
+  });
+
+  // Fails when a tag written from the drawer leaves it holding the version before the
+  // write: the dialog reads a newer row and refuses the proposal.
+  it("proposes the memory after a tag is added from the drawer", async () => {
+    const tagged: MemoryDetail = { ...LIVE, version: 4, tags: ["coffee", "ops"] };
+    vi.mocked(api.setMemory).mockResolvedValue({ version: 4, pinned: false });
+    await open("writer");
+    useStore.setState({ myNamespaces: [grant("writer"), { ...grant("writer"), namespace: "ops" }] });
+    const reads = vi.mocked(api.getMemory).mock.calls.length;
+    vi.mocked(api.getMemory).mockResolvedValue(tagged);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(vi.mocked(api.getMemory).mock.calls.length).toBe(reads + 1));
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Propose to namespace…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Propose to namespace" });
+    await userEvent.click(within(dialog).getByLabelText(/Destination namespace/));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText(/^ops ·/));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Propose memory" }));
+    await waitFor(() => expect(api.proposeMemoryTo).toHaveBeenCalledWith("dev", null, "ops", "coffee_pref", tagged));
   });
 
   it("names the lock holder and when it lapses in the lock's tip", async () => {

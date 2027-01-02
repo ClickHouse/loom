@@ -24,7 +24,7 @@ interface Props {
    *  no search document either. */
   searchable: boolean;
   /** The memory's expiry removes its text: a live copy and a proposal both carry it. */
-  anonymizes: boolean;
+  textExpires: boolean;
 }
 
 export function CopyToNamespaceDialog({
@@ -34,7 +34,7 @@ export function CopyToNamespaceDialog({
   source,
   memoryKey,
   searchable,
-  anonymizes,
+  textExpires,
 }: Props) {
   // The same namespaces Propose to namespace offers.
   const whoami = useStore((s) => s.whoami);
@@ -109,7 +109,7 @@ export function CopyToNamespaceDialog({
                 admin review first, choose Propose to namespace.
               </>
             )}
-            {anonymizes && <> {COPY_TEXT_EXPIRES}</>}
+            {textExpires && <> {COPY_TEXT_EXPIRES}</>}
           </p>
           <Select
             id="copy-target-namespace"

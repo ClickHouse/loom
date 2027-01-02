@@ -42,6 +42,13 @@ export const MEMORY_CHANGED =
 /** A row's version as text: the number is rounded past 2^53. */
 const versionOf = (row: MemoryDetail) => row.version_text ?? String(row.version ?? "");
 
+/** Whether a second read answers the row the drawer shows: its id, its version and its
+ *  value, which a scrub in place changes under the same version. */
+const sameRow = (now: MemoryDetail, row: MemoryDetail) =>
+  now.memory_id === row.memory_id &&
+  versionOf(now) === versionOf(row) &&
+  JSON.stringify(now.value) === JSON.stringify(row.value);
+
 /** The namespaces a memory of `source` may be proposed or copied to, each with the caller's
  *  role there: another memory namespace the caller may write (`callReason`), not a request to
  *  join. A repository, a tracker and a collection take no memory from another namespace. */
@@ -78,18 +85,16 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row, dest
     setBusy(true);
     setError(null);
     try {
-      // The proposal holds the version the drawer shows, with the expiry the server holds
-      // now: a memory written since (a new expiry, a redaction) or one that reads as gone
-      // is not proposed.
-      const now = await getMemory(source, memoryKey);
-      if (!now.found || now.memory_id !== row.memory_id || versionOf(now) !== versionOf(row)) {
-        throw new Error(MEMORY_CHANGED);
-      }
       // A restricted namespace reads as missing to whoever holds no grant on it, so the
       // proposal names its source only when the source reads as standard.
       const from = await getNamespace(source).catch(() => null);
       const named = from?.classification === "standard" ? source.namespace : null;
-      const r = await proposeMemoryTo(source.org, named, target, memoryKey, row);
+      // The proposal is the row the server serves now, and only when that is the row the
+      // drawer shows: a memory written or scrubbed since, or one that reads as gone, is
+      // not proposed.
+      const now = await getMemory(source, memoryKey);
+      if (!now.found || !sameRow(now, row)) throw new Error(MEMORY_CHANGED);
+      const r = await proposeMemoryTo(source.org, named, target, memoryKey, now);
       confirmMemoryWrite(source.org, target, memoryKey, r, "propose");
     } catch (e) {
       // Stored, with only the lists behind: the dialog closes as after a success.

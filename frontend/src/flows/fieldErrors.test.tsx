@@ -81,7 +81,7 @@ describe("a field with an error is invalid and described by it", () => {
         source={identity}
         memoryKey="user_coffee"
         searchable
-        anonymizes={false}
+        textExpires={false}
       />,
     );
     const key = screen.getByRole("textbox", { name: /^Key in destination/ });

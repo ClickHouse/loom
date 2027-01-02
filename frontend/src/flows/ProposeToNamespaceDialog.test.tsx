@@ -185,11 +185,12 @@ describe("ProposeToNamespaceDialog", () => {
   });
 
   // Fails when the dialog proposes the row its drawer read earlier without reading the
-  // memory again: a write since, such as a new expiry or a redaction, is another version,
-  // and a memory past its expiry reads as gone.
+  // memory again: a write since is another version, a scrub in place keeps the version
+  // and changes the value, and a memory past its expiry reads as gone.
   it.each<[string, MemoryDetail]>([
     ["written since the drawer read it", { ...ROW, version: 4 }],
     ["saved again under another id", { ...ROW, memory_id: "m9" }],
+    ["scrubbed under the same version", { ...ROW, value: "[REDACTED]" }],
     ["that reads as gone", { found: false } as MemoryDetail],
   ])("proposes nothing of a memory %s", async (_case, now) => {
     vi.mocked(getMemory).mockResolvedValueOnce(now);
@@ -199,6 +200,17 @@ describe("ProposeToNamespaceDialog", () => {
     expect(await screen.findByText(MEMORY_CHANGED)).toBeInTheDocument();
     expect(proposeMemoryTo).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // Fails when the proposal is built from the drawer's earlier read: the row the server
+  // serves now holds the expiry the proposal carries.
+  it("proposes the row it read again, not the drawer's", async () => {
+    const now = { ...ROW, expires_at: "2099-01-01T00:00:00Z", on_expire: "anonymize" };
+    vi.mocked(getMemory).mockResolvedValueOnce(now);
+    open();
+    await pick("ops");
+    await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
+    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "team", "ops", "deploy/freeze", now));
   });
 
   // Fails when a read that did not answer lets the drawer's earlier row through.

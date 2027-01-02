@@ -40993,8 +40993,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       keys selects `redacted_at` too. A proposal N's dashboard makes through `memory.set`
       of a memory whose expiry anonymizes it sends the seconds left on the browser's clock
       as `ttl_seconds`, `on_expire` and the `expire_reason`; N's dashboard reads the
-      memory again before it proposes and proposes only the version its drawer shows, so
-      nothing of a memory `memory.get` no longer serves. A build one version older does
+      memory again before it proposes and proposes the row it read, only when that is the
+      row its drawer shows, so nothing of a memory `memory.get` no longer serves. A build one version older does
       none of this: a copy it writes carries no expiry, and nothing stamps one later.
       While both builds serve, a copy's expiry and a hand copy's answer are those of the
       build that serves the call, and the `copy_rule_runs` worker of either build writes

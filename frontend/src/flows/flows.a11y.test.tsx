@@ -339,7 +339,7 @@ describe("dialogs: every control is labelled and axe is clean", () => {
         source={identity}
         memoryKey="user_coffee"
         searchable
-        anonymizes
+        textExpires
       />,
     );
     // The destination Select leaves its loading state once the writable namespaces arrive.

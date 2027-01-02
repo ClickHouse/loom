@@ -776,7 +776,7 @@ async def handle_memory_copy_to(
         identity,
         input.memory_key,
         fresh=True,
-        include_expired=False,  # a row past its expiry reads as gone, as memory.get reads it
+        include_expired=False,  # a row past its expiry reads as gone here, as to memory.get
         scope=request_scope(),
     )
     if src is None:

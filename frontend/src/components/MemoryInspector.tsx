@@ -1660,10 +1660,9 @@ export function MemoryInspector({
         return;
       }
     }
-    // The stage and kept_tags follow the tags: read them again before a pin or an edit
-    // writes the kept tags.
-    if (detail.stage) await reread();
-    else onChanged();
+    // The write is a new version, and the stage and kept_tags follow the tags: read the row
+    // again before a pin, an edit or a proposal goes by what the drawer holds.
+    await reread();
   };
 
   const onRemoveTag = (t: string) => {
@@ -3396,7 +3395,7 @@ export function MemoryInspector({
             memoryKey={memoryKey}
             // No search returns a 'high' or episodic row; loom_search's profile leg finds a profile one.
             searchable={detail?.memory_type !== "episodic" && detail?.sensitivity !== "high"}
-            anonymizes={textExpires}
+            textExpires={textExpires}
           />
           {proposing && (
             <ProposeToNamespaceDialog
