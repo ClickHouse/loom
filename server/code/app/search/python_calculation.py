@@ -18,6 +18,8 @@ from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
 
 _CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\s*\(")
+# not a setting: a bound on the source one query reads of a calling method, in characters,
+# the same on every deployment
 CALLER_LIMIT = 4096
 
 

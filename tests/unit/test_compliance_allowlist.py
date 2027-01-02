@@ -372,7 +372,11 @@ def test_the_access_allowlists_follow_the_reads_they_copy() -> None:
         return frozenset(n for m in models for n in m.model_fields)
 
     allow = sections.ALLOWLIST
-    assert allow["grants"] <= fields(_GrantEntry) | {"namespace", "last_active"}
+    assert allow["grants"] <= fields(_GrantEntry) | {
+        "namespace",
+        "last_active",
+        "last_active_withheld",
+    }
     assert allow["credentials"] <= fields(CredentialEntry)
     assert allow["credentials.holder"] <= fields(CredentialHolder)
     assert allow["credentials.reference"] <= fields(WorkerReference) - {"profile_digest"}

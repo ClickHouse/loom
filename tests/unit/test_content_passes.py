@@ -22,9 +22,10 @@ from __future__ import annotations
 import contextlib
 import itertools
 import json
+import random
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -67,8 +68,10 @@ from server.settings import settings
 from server.settings.catalog import KnowledgeSettings
 from server.workers import pass_context
 from server.workers.registry import pass_deadline_seconds, worker_spec
+from tests.unit import clickhouse_local
 
 ROOT = Path(__file__).resolve().parents[2]
+needs_ch = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse")
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 NONCE = uuid.UUID("44444444-4444-4444-8444-444444444444")
 TEAM = Entry(
@@ -272,22 +275,29 @@ async def test_a_page_of_a_run_ends_a_page_of_keys_on_past_the_last_one_deleted(
 ) -> None:
     """Fails when a run's next page starts anywhere but past the last key a step recorded
     for it, ends past a page of keys, ends short of the run's last key with none past it,
-    or counts a key of another run or of a state the step leaves."""
+    counts a key of another run or of a state the step leaves, or takes the rest of the run
+    when a page of keys lies past its start and the read of its end finds none."""
     monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 3)
     read: list[tuple[str, dict[str, Any]]] = []
     inserted: list[dict[str, Any]] = []
     key = (7, 11, bytes(range(16)), 9)
     row = {"org_id": 7, "ns_id": 11, "doc_key_hex": bytes(range(16)).hex(), "content_version": 9}
-    past = {**row, "content_version": 10}
-    answers: list[Any] = [None, [row, past], [row]]
+    # The recorded end; a page's namespace and its last key; no namespace past the key; and
+    # a page's namespace whose end read finds no key.
+    namespace = {"org_id": 7, "ns_id": 11}
+    answers: list[Any] = [None, [namespace], [row], [], [namespace], []]
 
     class _Client:
         async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
             read.append((sql, params))
             return answers.pop(0)
 
-        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], settings: dict[str, Any]
+        ) -> list[dict[str, Any]]:
             read.append((sql, params))
+            # A granule a block, no read-ahead: a read in key order stops near its limit.
+            assert settings == {"max_block_size": 8192, "read_in_order_use_buffering": 0}
             return answers.pop(0)
 
         async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -297,27 +307,168 @@ async def test_a_page_of_a_run_ends_a_page_of_keys_on_past_the_last_one_deleted(
     client: Any = _Client()
     assert await store.paged_to(client, 42) == store.FIRST_KEY
     assert await store.page_end(client, 42, store.FIRST_KEY) == key
-    # The page's last key with none past it: the page takes the rest.
+    # No namespace holds a key a page past the page's last key: the page takes the rest.
     assert await store.page_end(client, 42, key) is None
-    paged, first, last = read
+    fault = f"^handed run 42: no page end in namespace 7/11 past key 0/0/{'00' * 16}/0$"
+    with pytest.raises(RuntimeError, match=fault):
+        await store.page_end(client, 42, store.FIRST_KEY)
+    paged, found, end, last = read[:4]
     assert "kind = 'paged'" in paged[0] and paged[1] == {"run": 42}
     assert "ORDER BY org_id DESC, ns_id DESC, doc_key DESC, content_version DESC" in paged[0]
-    assert "LIMIT 2 OFFSET {skip:UInt64}" in first[0] and "run = {run:UInt64}" in first[0]
-    assert "kind IN {states:Array(String)}" in first[0]
-    assert first[1] == {
-        "run": 42,
-        "states": ["deleted", "erased", "superseded", "withdrawn"],
-        "skip": 2,
-        "after_org": 0,
-        "after_ns": 0,
-        "after_doc": "00" * 16,
-        "after_version": 0,
-    }
+    assert "ORDER BY org_id, ns_id LIMIT 1 OFFSET {page:UInt64}" in found[0]
+    assert "run = {run:UInt64} AND kind IN {states:Array(String)}" in found[0]
+    after = {"after_org": 0, "after_ns": 0, "after_doc": "00" * 16, "after_version": 0}
+    states = ["deleted", "erased", "superseded", "withdrawn"]
+    bound = {f"state_{i}": state for i, state in enumerate(states)}
+    assert found[1] == {"run": 42, "states": states, **bound, "page": 3, "skip": 2, **after}
+    assert "LIMIT 1 OFFSET {skip:UInt64}" in end[0]
+    assert end[0].count("ORDER BY doc_key, content_version LIMIT {page:UInt64}") == len(states)
+    assert end[1] == {**found[1], "org": 7, "ns": 11}
     assert (last[1]["after_doc"], last[1]["after_version"]) == (bytes(range(16)).hex(), 9)
     await store.mark_paged(client, 42, key)
     [mark] = inserted
     assert (mark["run"], mark["kind"], mark["org_id"], mark["ns_id"]) == (42, "paged", 7, 11)
     assert (mark["doc_key"], mark["content_version"]) == (bytes(range(16)), 9)
+
+
+class _LocalPassSets:
+    """A content shard's `pass_sets` on clickhouse-local kept under `path`, as the shard's
+    client: a read runs under the settings it is sent with, and is kept."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        schema = (ROOT / "schemas" / "content_schema.sql").read_text()
+        table = schema.split("\nCREATE TABLE pass_sets\n", 1)[1].split(";", 1)[0]
+        ddl = "CREATE TABLE pass_sets\n" + table.replace("{free_entries_to_lower_merges}", "0")
+        clickhouse_local.run(["USE loom", ddl], "SELECT 1", path=path)
+
+    def stage(self, run: int, rows: Iterable[tuple[str, store.Key]]) -> None:
+        """Run `run`'s rows of each (kind, key) of `rows`, in one part."""
+        values = ", ".join(
+            f"({o}, {n}, {run}, '{kind}', unhex('{d.hex()}'), {v}, '', '')"
+            for kind, (o, n, d, v) in rows
+        )
+        insert = (
+            "INSERT INTO pass_sets (org_id, ns_id, run, kind, doc_key, content_version, org, "
+            f"namespace) VALUES {values}"
+        )
+        clickhouse_local.run(["USE loom", insert], "SELECT 1", path=self.path)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any], settings: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        self.sent.append((sql, params))
+        return clickhouse_local.run(["USE loom"], sql, params, path=self.path, settings=settings)
+
+
+@needs_ch
+async def test_a_run_of_a_page_of_keys_or_fewer_has_no_page_end_and_each_state_is_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run with no key of the states the step takes, with fewer keys than a
+    page or with a page of them has a page end, when a run of one key more ends its page
+    anywhere but at the page's last key, the last of its namespace when the next key starts
+    another, when a namespace whose keys are all of one state ends its page short of a page
+    of them, or when a statement splices a state into its text rather than binding it."""
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 3)
+    shard = _LocalPassSets(tmp_path)
+    # Another run's keys, and keys of the kinds the step leaves in the run's partition.
+    shard.stage(41, [("erased", _key(n)) for n in range(1, 9)])
+    shard.stage(42, [(store.HEAD, _key(1)), (store.PAGED, _key(2)), (store.DROPPING, _key(3))])
+    assert await store.page_end(shard, 42, store.FIRST_KEY) is None
+    shard.stage(42, [("erased", _key(1)), ("deleted", _key(2))])
+    assert await store.page_end(shard, 42, store.FIRST_KEY) is None
+    shard.stage(42, [("withdrawn", _key(3))])
+    assert await store.page_end(shard, 42, store.FIRST_KEY) is None
+    shard.stage(42, [("superseded", _key(4))])
+    assert await store.page_end(shard, 42, store.FIRST_KEY) == _key(3)
+    assert await store.page_end(shard, 42, _key(3)) is None
+    # The key after the page starts the next namespace.
+    shard.stage(43, [("erased", _key(n)) for n in (1, 2, 3)] + [("erased", (7, 12, bytes(16), 1))])
+    assert await store.page_end(shard, 43, store.FIRST_KEY) == _key(3)
+    # A namespace of more than a page of keys, all of one state: the state's read takes a
+    # whole page.
+    shard.stage(44, [("erased", _key(n)) for n in range(1, 5)])
+    assert await store.page_end(shard, 44, store.FIRST_KEY) == _key(3)
+    assert await store.page_end(shard, 44, _key(3)) is None
+    states = sorted(store.DAILY_STATES)
+    assert [p["run"] for _, p in shard.sent] == [42] * 6 + [43] * 2 + [44] * 3
+    for sql, params in shard.sent:
+        assert not [s for s in states if s in sql], sql
+        assert params["states"] == states and (params["page"], params["skip"]) == (3, 2)
+        assert [params[f"state_{i}"] for i in range(len(states))] == states
+
+
+# The reference each page end is checked against: one read of every state's keys sorted by
+# key, which reads a namespace of more keys than a page to its end.
+_ONE_READ = f"""SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM pass_sets
+WHERE run = {{run:UInt64}} AND kind IN {{states:Array(String)}} AND {store._key_bound("after", ">")}
+ORDER BY org_id, ns_id, doc_key, content_version LIMIT 2 OFFSET {{skip:UInt64}}"""
+
+
+@needs_ch
+async def test_each_page_of_a_run_ends_where_one_read_of_every_state_ended_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page of a run ends anywhere but where one read of every state's keys
+    past the last page's end ended it: over random keys of several namespaces in several
+    parts, with a key staged under two states, one staged twice in its state, as a retried
+    restage stages it, and a page's last key staged again under another state, so the key
+    after the page's end is the same key; or when the pages' deletes would leave a staged
+    key out or name one twice."""
+    page = 7
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", page)
+    states = sorted(store.DAILY_STATES)
+    rng = random.Random(10770)
+    rows = [
+        (rng.choice(states), (rng.choice((3, 7)), rng.choice((5, 11)), rng.randbytes(16), v))
+        for v in rng.sample(range(1, 2**63), 80)
+    ]
+    rows += [(next(s for s in states if s != rows[0][0]), rows[0][1]), rows[1]]
+    # The first page's last key, under another state too: the tie at its end.
+    last = sorted(k for _, k in rows)[page - 1]
+    staged = {kind for kind, k in rows if k == last}
+    rows.append((next(s for s in states if s not in staged), last))
+    keys = sorted(k for _, k in rows)
+    shard = _LocalPassSets(tmp_path)
+    for part in (rows[0::3], rows[1::3], rows[2::3]):
+        shard.stage(42, part)
+    shard.stage(43, rows[:10])
+    shard.stage(42, [(store.HEAD, k) for _, k in rows[:10]])
+
+    async def one_read(after: store.Key) -> store.Key | None:
+        params = {
+            "run": 42,
+            "states": states,
+            "skip": page - 1,
+            **store._key_params("after", after),
+        }
+        found = await shard.query_all(_ONE_READ, params)
+        return store._key(found[0]) if len(found) == 2 else None
+
+    ends: list[store.Key] = []
+    after = store.FIRST_KEY
+    while (end := await store.page_end(shard, 42, after)) is not None:
+        assert end == await one_read(after)
+        ends.append(end)
+        after = end
+    assert await one_read(after) is None
+    assert ends[0] == last and len(ends) > 5
+    # What each page's deletes name of the run's keys: every staged one, once.
+    bounds = [store.FIRST_KEY, *ends, store.LAST_KEY]
+    pages = list(itertools.pairwise(bounds))
+    named = []
+    for lo, hi in pages:
+        params = {**store.page_params(store.HandedPage((42,), lo, hi)), "states": states}
+        sql = (
+            "SELECT count() AS n FROM pass_sets WHERE "
+            f"{store.PAGE} AND kind IN {{states:Array(String)}}"
+        )
+        [counted] = await shard.query_all(sql, params)
+        named.append(int(counted["n"]))
+    assert named == [sum(lo < k <= hi for k in keys) for lo, hi in pages]
+    assert sum(named) == len(rows) and named[0] > page, named
 
 
 async def test_a_restage_records_its_start_and_each_namespace_it_staged_in_its_run() -> None:

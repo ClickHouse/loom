@@ -308,15 +308,17 @@ async def writer_keys(
     made by Postgres where the address has none, in the transaction `conn` holds. An
     address whose namespace takes no writes or whose source is not live is left out, and
     gets no key; with `registered` (the content tier's cutover) a source the registry holds
-    inactive or being deleted gets its key too. Its caller holds the writer leases an
-    erasure takes before it deletes keys, so no delete of these keys is in flight."""
+    inactive or being deleted gets its key too, and so does a namespace the cutover's
+    rebuild of a lost shard restores. Its caller holds the writer leases an erasure takes
+    before it deletes keys, so no delete of these keys is in flight."""
     columns = _addresses(addresses)
     if not columns[0]:
         return {}
     make, sealing = (_MAKE_REGISTERED, _SEALING_REGISTERED) if registered else (_MAKE, _SEALING)
+    states = [*WRITABLE, "restoring"] if registered else list(WRITABLE)
     await lock_for_keys(conn, [org])
-    await conn.execute(make, org, *columns, list(WRITABLE))
-    rows = await conn.fetch(sealing, org, *columns, list(WRITABLE))
+    await conn.execute(make, org, *columns, states)
+    rows = await conn.fetch(sealing, org, *columns, states)
     return {
         (str(r["namespace"]), r["source_id"]): (int(r["key_no"]), SourceKey(_unwrapped(org, r)))
         for r in rows

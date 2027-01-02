@@ -583,6 +583,23 @@ MECHANISMS: tuple[Mechanism, ...] = (
         workers=("content_backups",),
         owner="content-backup-restore",
     ),
+    # The content tier's cutover, whose case (cases.PLAN: a shard lost before its base backup
+    # verifies) lands with it.
+    Mechanism(
+        name="content tier cutover",
+        protects=(
+            "every Postgres-mode org's documents copied onto content shards and verified, and"
+            " main's tables dropped only once each shard holding copies has a verified backup"
+        ),
+        code=(
+            "server/knowledge/app/content_cutover.py",
+            "server/knowledge/app/content_cutover_run.py",
+        ),
+        tests=(),
+        cases={},
+        leases=("content-cutover",),
+        owner="content-tier-cutover",
+    ),
 )
 
 _UNLOGGED = re.compile(r"CREATE\s+UNLOGGED\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(loom\.\w+)", re.I)

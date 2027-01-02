@@ -104,11 +104,13 @@ async def copies_served(
     org: str, namespaces: Iterable[str], *, op: str, refuse_unread: bool = False
 ) -> frozenset[str]:
     """Those of `namespaces` whose every stored copy of a source the request's caller is
-    served, for an op that counts the copies of several namespaces and whose audit row
-    records no count (`knowledge.source.consolidate`). A source keeps its copies in their
-    home namespace, never in a derived shadow, so a copy carries no label set and is hidden
-    from a reader only by a removal entry whose rule lapsed: a namespace is kept where the
-    caller's label scope leaves out no row of the namespace itself (`LabelScope.leaves_out`:
+    served, for an op that counts the collection-wide copies of several namespaces and
+    whose audit row records no count (`knowledge.source.consolidate`, which answers a
+    caller no count over copies read per item before it asks). A source read
+    collection-wide keeps its copies in their home namespace, never in a derived shadow, so
+    a copy carries no label set and is hidden from a reader only by a removal entry whose
+    rule lapsed: a namespace is kept where the caller's label scope leaves out no row of
+    the namespace itself (`LabelScope.leaves_out`:
     no lapsed entry of it the caller does not hold). The shadow's label sets decide nothing
     here. Decided from the label state alone, before any count is read, the scope taken
     inside `request_work.uncollected()`. Where the removals cannot be judged, none is
@@ -330,18 +332,16 @@ def _named(org: str, namespace: str, scope: LabelScope) -> list[str] | None:
     return sorted({label_hmac(org, namespace, entry) for entry in lapsed})
 
 
-async def held_back(org: str) -> bool:
+async def held_back(org: str) -> None:
     """Before an op's first statement: where the org may hold a labelled row
     (`label_scope.may_hold_labelled_rows`, a yes when its label state cannot be read),
     hold the request's store figures back (`request_work.withhold_store_parts`), since its
     reads take every row of the namespace whatever the caller reads, and let nothing a
-    change finds decide whether it waits its hour (`plan_decides`). Answers whether it
-    may."""
+    change finds decide whether it waits its hour (`plan_decides`)."""
     labelled = await label_scope.may_hold_labelled_rows(org)
     if labelled:
         request_work.withhold_store_parts()
     _unlabelled.set(not labelled)
-    return labelled
 
 
 def plan_decides() -> bool:
