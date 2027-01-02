@@ -657,6 +657,12 @@ def _cut_wired(
     monkeypatch.setattr(_ch, "get_client", lambda: ch)
 
 
+def _served_first(first: Sequence[str]) -> session_receipt._Firsts:
+    """The first pages of a session served from `first`, one whose calls were made in
+    none."""
+    return session_receipt._Firsts(served=list(first))
+
+
 def _first_rows(own: str) -> SessionRows:
     """The rows of the session the servings read: those of the first page, administered."""
     return SessionRows(
@@ -719,14 +725,16 @@ def test_the_cut_past_the_first_page_follows_only_receipts_the_caller_is_served(
 
     monkeypatch.setattr(ch, "query_all", query_all)
     rows = _first_rows(own)
-    assert asyncio.run(session_receipt._served_past(rows, list(FIRST), math.inf)) is cut
+    assert asyncio.run(session_receipt._past_cap(rows, _served_first(FIRST), math.inf)) is cut
     assert ch.sent == 0
     assert [p["after"] for sql, p in sent if "ORDER BY ns" in sql] == [FIRST[-1]]
     checks = [p["ns"] for sql, p in sent if "SELECT 1 AS served" in sql]
     assert checks == ([sorted(readable)] if readable else [])
     # A first page with no namespace past it reads nothing more.
     sent.clear()
-    assert asyncio.run(session_receipt._served_past(rows, list(FIRST[:-1]), math.inf)) is False
+    assert (
+        asyncio.run(session_receipt._past_cap(rows, _served_first(FIRST[:-1]), math.inf)) is False
+    )
     assert sent == []
 
 
@@ -751,7 +759,7 @@ def test_under_postgres_the_cut_waits_for_the_namespaces_judged(
 
     async def one() -> tuple[bool, list[str]]:
         degradations.begin()
-        cut = await session_receipt._served_past(_first_rows("ana"), list(FIRST), math.inf)
+        cut = await session_receipt._past_cap(_first_rows("ana"), _served_first(FIRST), math.inf)
         return cut, degradations.current()
 
     answer, notes = asyncio.run(one())

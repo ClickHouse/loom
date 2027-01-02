@@ -52,6 +52,7 @@ CALL_FACTS = "max(trig) AS trigger_v"
 RECEIPT_NAMES = "SELECT DISTINCT ns"
 SERVINGS = "groupUniqArray(4)(run)"
 SERVED_ANY = "SELECT 1 AS served"
+OWN_CALL = "SELECT 1 AS own_call"
 TURNS = "FROM loom.agent_turn_usage"
 HEADS = "FROM loom.memory\n"
 SIGNALS = "FROM loom.memory_usage_events"
@@ -694,14 +695,77 @@ def test_the_cut_reads_each_page_past_the_first_and_judges_as_the_servings_do(
     assert truncated() is True and checks()[-1] == (["zz"], ["zz"])
 
 
+def _paged_calls(names: list[str]) -> Any:
+    """The namespaces a session's calls were made in, as the read of them lists them: in
+    name order past `after`, one past the bound."""
+
+    def page(sql: str, params: Any) -> list[dict[str, Any]]:
+        after = params.get("after", "")
+        return [{"ns": ns, "conn_of": []} for ns in sorted(names) if ns > after][:513]
+
+    return page
+
+
+def test_calls_past_the_first_page_mark_the_cut_only_where_the_caller_is_shown_one(
+    session: Session,
+) -> None:
+    """Fails when the namespaces a session's calls were made in mark the cut by how many
+    there are: more than one read lists, those past the first page all hidden from the
+    caller, must answer not truncated, and the calls of the first page are all read. A
+    namespace past the page that it reads marks the cut where it is shown a call there: a
+    request of its own, or any call of one it administers, with no statement. Another
+    person's request where it only views marks none."""
+    first = [f"a{i:03d}" for i in range(513)]
+    hidden = [f"h{i:03d}" for i in range(600)]
+    session.answers(LEDGER_NAMES, _paged_calls([*first, *hidden, "zz"]))
+    own_in: set[str] = set()
+    session.ch.on(
+        OWN_CALL, lambda sql, p: [{"own_call": 1}] if own_in.intersection(p["ns"]) else []
+    )
+    costed: list[list[str]] = []
+
+    def cost(sql: str, params: Any) -> list[dict[str, Any]]:
+        costed.append(params["ns"])
+        return session.ledger
+
+    session.answers(LEDGER_COST, cost)
+    session.ledger = [ledger_row("a000", "request", "1")]
+    session.readable = set(first)
+
+    def truncated() -> bool:
+        app._RECEIPTS.clear()
+        session.ch.calls.clear()
+        costed.clear()
+        out, noted = ask()
+        assert out.coverage is not None and noted == []
+        return out.coverage.truncated
+
+    def pages() -> list[str]:
+        return [s.params["after"] for s in session.ch.statements(LEDGER_NAMES)]
+
+    def checks() -> list[list[str]]:
+        return [s.params["ns"] for s in session.ch.statements(OWN_CALL)]
+
+    assert truncated() is False and pages() == ["", "a512", "h512"] and checks() == []
+    # The cost half reads every namespace of the first page the caller reads.
+    assert costed == [first]
+    session.readable = {*first, "zz"}
+    assert truncated() is False and checks() == [["zz"]]
+    own_in.add("zz")
+    assert truncated() is True and checks() == [["zz"]]
+    own_in.clear()
+    session.admin = {"zz"}
+    assert truncated() is True and checks() == []
+
+
 def test_a_cut_that_cannot_be_read_leaves_the_receipt_degraded(
-    session: Session, caplog: pytest.LogCaptureFixture
+    session: Session, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a failed check of the namespaces past the first page fails the receipt,
     or runs outside the halves' latency budget: the check is read beside the halves, under
     the same statement timeout, and when it fails the receipt answers with no cut marked
     and notes `cut_unread`. A program's own error there is logged with its traceback, a
-    store's is not. Where the calls are already cut, no page past the first is read."""
+    store's is not. Where the runs are already cut, no page past the first is read."""
     found = [f"n{i:03d}" for i in range(513)]
     bounds: dict[str, float] = {}
     failure: list[Exception] = [BackendTimeoutError("late")]
@@ -738,14 +802,17 @@ def test_a_cut_that_cannot_be_read_leaves_the_receipt_degraded(
     [logged] = caplog.records
     assert logged.exc_info is not None and logged.exc_info[0] is TypeError
 
-    # More calls' namespaces than one read lists: cut, and no page past the first is read.
-    session.answers(LEDGER_NAMES, [{"ns": ns, "conn_of": []} for ns in found])
+    # More runs than one read lists: cut, and no page past the first is read.
+    session.answers(LEDGER_NAMES, _paged_calls([*found, "zz"]))
+    monkeypatch.setattr(app, "runs_of_session", AsyncMock(return_value=([], True)))
     app._RECEIPTS.clear()
     session.ch.calls.clear()
     out, noted = ask()
     assert out.coverage is not None and out.coverage.truncated is True
     assert [s.params["after"] for s in session.ch.statements(RECEIPT_NAMES)] == [""]
-    assert session.ch.statements(SERVED_ANY) == [] and not noted
+    assert [s.params["after"] for s in session.ch.statements(LEDGER_NAMES)] == [""]
+    assert session.ch.statements(SERVED_ANY) == session.ch.statements(OWN_CALL) == []
+    assert not noted
 
 
 def test_pages_past_the_halves_budget_fail_the_cut(
@@ -757,8 +824,9 @@ def test_pages_past_the_halves_budget_fail_the_cut(
     monkeypatch.setattr(app, "_MIN_HALF_S", -1.0)
     rows = SessionRows("o", "s", (), ("team",), (), ("ana",), NOW, NOW)
     found = [f"n{i:03d}" for i in range(513)]
-    with pytest.raises(BackendTimeoutError):
-        asyncio.run(app._served_past(rows, found, -1.0))
+    for firsts in (app._Firsts(called=found), app._Firsts(served=found)):
+        with pytest.raises(BackendTimeoutError):
+            asyncio.run(app._past_cap(rows, firsts, -1.0))
     assert session.ch.calls == []
 
 

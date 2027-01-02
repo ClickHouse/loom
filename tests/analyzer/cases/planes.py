@@ -2074,10 +2074,11 @@ async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
-    run alone; the memories served, and whether namespaces past the first page of those
-    served from hold one, to a caller every row is served and to one whose labels may hide
-    a row of a namespace; and the checks of the derived shadows' label sets that tell those
-    apart."""
+    run alone; whether namespaces past the first page of those the calls were made in hold
+    a request of the caller's own; the memories served, and whether namespaces past the
+    first page of those served from hold one, to a caller every row is served and to one
+    whose labels may hide a row of a namespace; and the checks of the derived shadows'
+    label sets that tell those apart."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -2091,6 +2092,7 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.still_in_session(ch, ORG, "s1", [(NS, "r1")])
     await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
     await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
+    await session_cost.holds_own_call(rows, ch=ch)
     await session_cost.shared_connections(rows, ["c1"], ch=ch)
     await session_cost.ledger_cost(rows, connections, [], ch=ch)
     await session_cost.turn_cost(rows, ch=ch)

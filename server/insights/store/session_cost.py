@@ -17,7 +17,8 @@ from server.insights.domain.session_receipt import CallFacts, LedgerSum, TurnSum
 from server.observability.run_context import RUN_ID_NAMES_RUN_READ
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 
-# The namespaces one session is looked for in; past it the read says it is cut.
+# The namespaces a session's calls were made in that one read lists; one past it says there
+# are more.
 NAMESPACES_MAX = 512  # not a setting: what one parameter of names carries
 # A call about a session or one of its runs, to look at it, to list by it or to judge it later,
 # names it too and is no part of it: counted, a look at an id that does not exist would make
@@ -57,14 +58,17 @@ async def ledger_namespaces(
     *,
     since: datetime,
     until: datetime,
+    after: str = "",
     ch: _CHClient | None = None,
 ) -> list[LedgerNamespace]:
-    """The namespaces the session's calls were made in, at most NAMESPACES_MAX + 1. In every
-    namespace of the org, since where a session worked is the question: the caller checks
-    each."""
+    """The namespaces the session's calls were made in whose names sort after `after`, in
+    name order, at most NAMESPACES_MAX + 1: one past the bound says the next page starts
+    after the last. In every namespace of the org, since where a session worked is the
+    question: the caller checks each."""
     head = (
         "SELECT namespace AS ns, run_id AS run, lowerUTF8(subject) AS caller"
-        f" FROM loom.agent_events WHERE org = {{org:String}} AND {WINDOW} AND {_NOT_A_LOOK}"
+        " FROM loom.agent_events WHERE org = {org:String} AND namespace > {after:String}"
+        f" AND {WINDOW} AND {_NOT_A_LOOK}"
     )
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -72,6 +76,7 @@ async def ledger_namespaces(
                    AS conn_of
         FROM ({head} AND {BY_SESSION} UNION ALL {head} AND {BY_RUN})
         GROUP BY ns
+        ORDER BY ns
         LIMIT {NAMESPACES_MAX + 1}
         """,
         params={
@@ -80,6 +85,7 @@ async def ledger_namespaces(
             "runs": list(runs),
             "since": since,
             "until": until,
+            "after": after,
             "session_form": SESSION_RUN_ID_SQL,
         },
     )
@@ -87,6 +93,18 @@ async def ledger_namespaces(
         LedgerNamespace(str(r["ns"]), tuple((str(run), str(sub)) for run, sub in r["conn_of"]))
         for r in rows
     ]
+
+
+async def holds_own_call(rows: SessionRows, *, ch: _CHClient | None = None) -> bool:
+    """Whether one of `rows.namespaces` holds a call of the session the caller made: a
+    request of its own, as `ledger_cost` counts it."""
+    inner = labelled(
+        "1 AS one", "loom.agent_events", f"kind != 'worker' AND {own('subject')} AND {_NOT_A_LOOK}"
+    )
+    found = await (ch or _default_client()).query_all(
+        f"SELECT 1 AS own_call FROM ({inner}) LIMIT 1", params=rows.params()
+    )
+    return bool(found)
 
 
 async def shared_connections(

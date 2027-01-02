@@ -1788,13 +1788,18 @@ The handler is `server/insights/app/session_receipt.py`.
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
   caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
-  `branch` are empty and `client` is the one the turns name. The namespaces served are read
-  in name order, 513 to a page, and the servings read those of the first page the caller reads.
-  When that page is full, the check of the namespaces past it (`_served_past`) is read beside
-  the halves too, under the same statement timeout: it marks the receipt `truncated` where the
-  caller reads one of them and is served a receipt there; when it fails, it marks no cut and
-  `degraded` notes `session: cut_unread`. The whole receipt is cached for 30 seconds per
-  caller, reach, label scope, session and window; a later page checks the reach again.
+  `branch` are empty and `client` is the one the turns name. The namespaces the session's
+  calls were made in, and those it was served from, are each read in name order, 513 to a
+  page, and the halves read those of each first page the caller reads. When a first page is
+  full, the check of the namespaces past it (`_past_cap`) is read beside the halves too, under
+  the same statement timeout, one page at a time as private work: it marks the receipt
+  `truncated` where the caller reads one of them and is shown a call there (any call of a
+  namespace it administers, a request of its own elsewhere, `holds_own_call`) or is served a
+  receipt there (`serves_any`). A namespace it does not read, or where it is shown nothing,
+  marks no cut however many there are. When the check fails, or a page is not started within
+  the seconds the halves are given, it marks no cut and `degraded` notes
+  `session: cut_unread`. The whole receipt is cached for 30 seconds per caller, reach, label
+  scope, session and window; a later page checks the reach again.
 
 `session.list` counts a page's servings with `served_counts`, by the session's id alone, and
 counts again, as private work, each namespace where the caller's labels may hide a row, a

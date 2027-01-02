@@ -40240,8 +40240,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1484. **What a coding session was served, the per-namespace figures no caller is known for
       and an org's row of `fleet.cost` follow only rows the caller may read** (no migration,
       no setting, no wire field; `session_memory.judged_counts`, `session_memory.servings`,
-      `session_memory.served_past_cap`, `session_receipt._receipt`,
-      `namespace_health._compute`, `history_policy._count_rows`, `admin_fleet_cost`). Where
+      `session_receipt._receipt`, `namespace_health._compute`, `history_policy._count_rows`,
+      `admin_fleet_cost`). Where
       the caller's label scope may hide a row of a namespace, or the shadow holds a row of a
       label set the scope was not built with, N counts a receipt toward `memories_served`
       (`session.list`, `code.agent_sessions`) and lists it in `session.receipt` only where
@@ -40632,34 +40632,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_graph_expansion_hops.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1493. **`session.receipt` marks the cut past the first page of the namespaces a session was
-      served from only for a namespace the caller reads and is served a memory in, and the
-      judged reads of what a session was served wait for every memory row Postgres
-      committed** (no migration, no setting, no stored form, no wire field;
-      `session_receipt._served_past`, `session_memory.serves_any`,
-      `session_memory._every_row_published`, `receipt_reads.receipt_namespaces`). N reads
-      the namespaces a session was served from in name order, 513 to a page. Its servings
-      read every namespace of the first page the caller reads, and when that page is full N
-      reads each page past it as private work, with one private statement for each page
-      that holds a namespace the caller reads, and marks `coverage.truncated` only where
-      such a namespace holds a receipt the caller is served. N-1 reads at most 513 in no
-      order and marks the cut only where the caller reads each of them and is served a
-      receipt in each, with one private count statement. So for a session served from more
-      than 512 namespaces, the cut and which namespaces' servings are listed can differ by
-      the replica that serves it: N-1 marks no cut where the namespaces it found hold one
-      the caller does not read, even when one it did not find holds a memory the caller is
-      served, and marks one where the caller is served a memory in each of the 513 it
-      found, which N marks only for a namespace past its first page. Under the Postgres
-      memory authority, where the caller's labels may hide a row of a namespace,
-      `session.list`, `code.agent_sessions` and `session.receipt` on N wait, as private
-      work, for ClickHouse to hold every memory row committed in the namespace and its
-      shadow, whoever reads it, and withhold the namespace while a delivery owing one is
-      parked; N-1 waits for the revisions the caller's label scope admits alone. So while
-      a row the caller does not read is in flight, N-1 counts and lists the receipts of its
-      key, where N leaves them out, and N withholds the namespace and notes
-      `session: servings_unpublished` when that wait fails, a backlog or a parked delivery
-      of revisions the caller does not read included. Neither build stores anything, so a
-      rollback needs no step. `tests/unit/test_session_served_labels_local_ch.py` and
+1493. **`session.receipt` marks the cut past the first page of the namespaces a session's
+      calls were made in, or of those it was served from, only for a namespace the caller
+      reads and is shown a call or served a memory in, and the judged reads of what a
+      session was served wait for every memory row Postgres committed** (no migration, no
+      setting, no stored form, no wire field; `session_receipt._past_cap`,
+      `session_cost.ledger_namespaces`, `session_cost.holds_own_call`,
+      `session_memory.serves_any`, `session_memory._every_row_published`,
+      `receipt_reads.receipt_namespaces`). N reads the namespaces a session's calls were
+      made in, and those it was served from, each in name order, 513 to a page. Its halves
+      read every namespace of each first page the caller reads, and when a first page is
+      full N reads each page past it as private work, with at most one private statement
+      for each page that holds a namespace the caller reads, and marks
+      `coverage.truncated` only where such a namespace holds a call the caller is shown
+      (any call of one it administers, a request of its own elsewhere) or a receipt it is
+      served. N-1 reads at most 513 of each in no order, marks the cut whenever it finds
+      513 namespaces of calls, whoever reads them, and leaves the 513th out of its reads,
+      and past 512 namespaces served marks the cut only where the caller reads each of the
+      513 and is served a receipt in each, with one private count statement. So for a
+      session whose calls were made in, or that was served from, more than 512 namespaces,
+      the cut and which namespaces' calls and servings are listed can differ by the replica
+      that serves it: N-1 marks the cut for more than 512 namespaces of calls that the
+      caller does not read, where N marks none; past 512 namespaces served N-1 marks no cut
+      where the namespaces it found hold one the caller does not read, even when one it
+      did not find holds a memory the caller is served, and marks one where the caller is
+      served a memory in each of the 513 it found, which N marks only for a namespace past
+      its first page. Under the Postgres memory authority, where the caller's labels may
+      hide a row of a namespace, `session.list`, `code.agent_sessions` and
+      `session.receipt` on N wait, as private work, for ClickHouse to hold every memory row
+      committed in the namespace and its shadow, whoever reads it, and withhold the
+      namespace while a delivery owing one is parked; N-1 waits for the revisions the
+      caller's label scope admits alone. So while a row the caller does not read is in
+      flight, N-1 counts and lists the receipts of its key, where N leaves them out, and N
+      withholds the namespace and notes `session: servings_unpublished` when that wait
+      fails, a backlog or a parked delivery of revisions the caller does not read included.
+      Neither build stores anything, so a rollback needs no step.
+      `tests/unit/test_session_calls_cut_local_ch.py`,
+      `tests/unit/test_session_served_labels_local_ch.py` and
       `tests/unit/test_session_receipt.py` check N's side; the mixed-version gate does not
       check this rule.
 

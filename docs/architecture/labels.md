@@ -7219,7 +7219,7 @@ statement, the count and the list alike.
   read every namespace of the first page the caller reads. When the first page is full,
   the receipt is marked `truncated` only where a namespace past it, which the servings do
   not read, holds a receipt the caller sees, kept as its servings are kept
-  (`session_receipt._served_past`, read beside the receipt's halves). Each page past the
+  (`session_receipt._past_cap`, read beside the receipt's halves). Each page past the
   first is checked for reach, and the namespaces of it the caller reads are checked in one
   statement (`session_memory.serves_any`, through `receipt_reads.serves_any`), until one
   holds such a receipt or the pages end. A namespace it does not read, one where it sees
@@ -7228,7 +7228,10 @@ statement, the count and the list alike.
   sorts. The pages and their checks run as private work, since whether there is a page
   past the first follows namespaces hidden from the caller. A check that fails, or a page
   not started within the seconds the halves are given, marks no cut and notes
-  `session: cut_unread`.
+  `session: cut_unread`. The namespaces the session's calls were made in are paged and
+  checked the same way, in the same seconds: one past their first page marks the cut only
+  where the caller reads it and is shown a call there, any call of a namespace it
+  administers or a request of its own elsewhere (`session_cost.holds_own_call`).
 - The count of a page of sessions reads every receipt of the page first and counts again,
   as private work, only the namespaces it judges (`receipt_reads.judged_served_counts`):
   whether that second statement runs follows the receipts of the page, those of memories

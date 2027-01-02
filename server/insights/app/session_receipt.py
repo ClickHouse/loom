@@ -8,9 +8,10 @@ namespace the caller administers or has a row of its own in. A session the calle
 nothing of answers as one that does not exist, never with a 403 that confirms it.
 
 The cost and the reads are read side by side, each inside what is left of the op's latency
-budget, and one that fails or is late leaves the other; whether the caller is served a
-memory from a namespace past the first page of those the session was served from is read
-beside them, and a read of it that fails marks no cut. The whole receipt is cached for 30 s
+budget, and one that fails or is late leaves the other; whether the caller is shown a call
+or served a memory in a namespace past the first page of those the session's calls were
+made in or it was served from is read beside them, and a read of it that fails marks no
+cut. The whole receipt is cached for 30 s
 per caller, reach, label scope, session and window: a later page checks the reach again and
 is cut from it."""
 
@@ -19,7 +20,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -108,9 +109,21 @@ class _Halves:
     reads: _Reads | None
     states: Sequence[Mapping[str, Any]]  # of the session's runs; none when unread
     failed: Exception | None  # the error of the half that is None
-    # Whether the caller is served a memory from a namespace past the first page of those
-    # the session was served from (`_served_past`); False when unread.
+    # Whether the caller is shown a call or served a memory in a namespace past the first
+    # page of those the session's calls were made in or it was served from (`_past_cap`);
+    # False when unread.
     past_cap: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Firsts:
+    """The first page, in name order, of the namespaces the session's calls were made in
+    (`session_cost.ledger_namespaces`) and of those it was served from
+    (`session_memory.served_namespaces`), unchecked; none where no check past them is
+    read."""
+
+    called: Sequence[str] = ()
+    served: Sequence[str] = ()
 
 
 async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOutput:
@@ -162,8 +175,7 @@ async def _whole(
     since = max(until - _LONGEST, min(asked, began - _HOUR) if began else asked)
     run_ids = tuple(sorted({run.run_id for run in runs}))
     called, served, own = await gather_or_cancel(*_found(org, sid, run_ids, since, until))
-    calls = called[: store.NAMESPACES_MAX]
-    named = {*(c.namespace for c in calls), *(run.namespace for run in runs)}
+    named = {*(c.namespace for c in called), *(run.namespace for run in runs)}
     reach = await session_reach(org, {*named, *served})
     if not reach.readable:
         if reach.unverified:
@@ -198,12 +210,11 @@ async def _whole(
     # background work it caused names that run and no session.
     connections = {
         run
-        for c in calls
+        for c in called
         if c.namespace in reach.readable
         for run, subject in c.connections
         if c.namespace in reach.admin or subject in own.subjects
     }
-    cut = runs_cut or len(called) > store.NAMESPACES_MAX
     whole = await _receipt(
         input,
         rows,
@@ -212,9 +223,10 @@ async def _whole(
         named=named,
         own_actors=own.actors,
         widened=since < asked,
-        cut=cut,
-        # Runs or calls already cut: no check of the namespaces served changes the answer.
-        found=() if cut else served,
+        cut=runs_cut,
+        # Runs already cut: no check of the namespaces past the first pages changes the
+        # answer.
+        firsts=_Firsts() if runs_cut else _Firsts(tuple(c.namespace for c in called), served),
         unverified=reach.unverified,
     )
     if degradations.keepable():
@@ -225,8 +237,8 @@ async def _whole(
 def _found(
     org: str, sid: str, runs: tuple[str, ...], since: datetime, until: datetime
 ) -> tuple[Awaitable[Any], ...]:
-    """Where the session's rows lie, by its calls and by what it was served, and whose rows
-    are the caller's."""
+    """Where the session's rows lie, by its calls and by what it was served, the first page
+    of each, and whose rows are the caller's."""
     return (
         store.ledger_namespaces(org, sid, runs, since=since, until=until),
         session_memory.served_namespaces(org, sid, runs, since=since, until=until),
@@ -253,7 +265,7 @@ async def _receipt(
     own_actors: Sequence[str],
     widened: bool,
     cut: bool,
-    found: Sequence[str],
+    firsts: _Firsts,
     unverified: bool,
 ) -> SessionReceiptOutput:
     """The receipt of `rows`. A namespace the caller administers shows the session where
@@ -262,11 +274,10 @@ async def _receipt(
     caller is served (the judged servings): a receipt of a memory hidden from the caller
     shows nothing, and a session seen only through such receipts answers as one that does
     not exist. Where nothing shows while a half failed, or while a failed wait for
-    publication withheld servings, that error is raised instead. `found` is the first page
-    of the namespaces the session was served from, unchecked
-    (`session_memory.served_namespaces`), for the cut past it; `cut` is the cut of its runs
-    and calls."""
-    halves = await _halves(rows, runs, connections, steps="reads" in input.include, found=found)
+    publication withheld servings, that error is raised instead. `firsts` are the first
+    pages of the namespaces the session's calls were made in and it was served from, for
+    the cut past them; `cut` is the cut of its runs."""
+    halves = await _halves(rows, runs, connections, steps="reads" in input.include, firsts=firsts)
     cost, reads = halves.cost, halves.reads
     ledger, turns = (cost.ledger, cost.turns) if cost else ([], [])
     served = reads.served if reads else []
@@ -343,13 +354,13 @@ async def _halves(
     connections: Sequence[str],
     *,
     steps: bool,
-    found: Sequence[str],
+    firsts: _Firsts,
 ) -> _Halves:
-    """The cost and the reads, the live state of `runs`, and whether the caller is served a
-    memory from a namespace past `found` (`_served_past`). One that fails or runs out of
-    time is noted and left out, a cut that is unread marking none; the first half's error
-    is raised when neither half came. Both halves are read whichever was asked for, since
-    each tells where the caller has rows of its own."""
+    """The cost and the reads, the live state of `runs`, and whether the caller is shown a
+    call or served a memory in a namespace past `firsts` (`_past_cap`). One that fails or
+    runs out of time is noted and left out, a cut that is unread marking none; the first
+    half's error is raised when neither half came. Both halves are read whichever was asked
+    for, since each tells where the caller has rows of its own."""
     left_s = request_time_left_s(OP)
     bound = nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_HALF_S, left_s))
     with bound, stops_when_cut():
@@ -357,7 +368,7 @@ async def _halves(
             _tried(_cost(rows, connections), "cost_unread"),
             _tried(_reads(rows, steps=steps), "reads_unread"),
             _tried(states_of_runs(rows.org, runs), "runs_unread"),
-            _tried(_served_past(rows, found, left_s), "cut_unread"),
+            _tried(_past_cap(rows, firsts, left_s), "cut_unread"),
         )
     failed = [half for half in (cost, reads) if isinstance(half, Exception)]
     if len(failed) == 2:
@@ -371,40 +382,75 @@ async def _halves(
     )
 
 
-async def _served_past(rows: SessionRows, found: Sequence[str], left_s: float) -> bool:
-    """Whether the caller is served a memory of the session from a namespace its servings
-    do not read: one past `found`, the first page of the namespaces the session was served
-    from (`session_memory.served_namespaces`, in name order), that is not among
-    `rows.namespaces`. Each page past it is checked for reach (`session_reach`), and the
-    namespaces of the page the caller reads for a receipt it is served
-    (`session_memory.serves_any`), until one holds such a receipt or the pages end. So a
-    namespace it does not read, or where it is served none of the receipts it sees, marks
-    no cut however many there are, and one where it is served a memory marks the cut
-    wherever it sorts. The pages are read as private work: whether there is a page past the
-    first, and how many, follows namespaces hidden from the caller. A page not started
-    within `left_s`, the seconds the halves are given, fails the check."""
-    if len(found) <= session_memory.NAMESPACES_MAX:
-        return False
+async def _past_cap(rows: SessionRows, firsts: _Firsts, left_s: float) -> bool:
+    """Whether the caller is shown a call of the session, or served a memory of it, in a
+    namespace past one of `firsts` that the receipt does not read (`_shown_past`): a call
+    of a namespace it administers, or a request of its own (`_calls_shown`), and a receipt
+    it is served (`session_memory.serves_any`). The pages of both share `left_s`, the
+    seconds the halves are given."""
     deadline = time.monotonic() + max(_MIN_HALF_S, left_s)
+
+    async def called_after(after: str) -> list[str]:
+        page = await store.ledger_namespaces(
+            rows.org, rows.session_id, rows.runs, since=rows.since, until=rows.until, after=after
+        )
+        return [c.namespace for c in page]
+
+    async def served_after(after: str) -> list[str]:
+        return await session_memory.served_namespaces(
+            rows.org, rows.session_id, rows.runs, since=rows.since, until=rows.until, after=after
+        )
+
+    return await _shown_past(
+        rows, firsts.called, store.NAMESPACES_MAX, called_after, _calls_shown, deadline
+    ) or await _shown_past(
+        rows,
+        firsts.served,
+        session_memory.NAMESPACES_MAX,
+        served_after,
+        session_memory.serves_any,
+        deadline,
+    )
+
+
+async def _calls_shown(rows: SessionRows) -> bool:
+    """Whether the receipt shows the caller a call of the session in one of
+    `rows.namespaces`, each of which holds one: every call of a namespace it administers,
+    else a request of its own (`session_cost.holds_own_call`)."""
+    return bool(rows.admin) or await store.holds_own_call(rows)
+
+
+async def _shown_past(
+    rows: SessionRows,
+    first: Sequence[str],
+    cap: int,
+    page_after: Callable[[str], Awaitable[list[str]]],
+    shown: Callable[[SessionRows], Awaitable[bool]],
+    deadline: float,
+) -> bool:
+    """Whether a namespace past `first`, a first page of namespaces in name order that holds
+    more than `cap` when more follow, that the receipt does not read (`rows.namespaces`)
+    shows the caller a row (`shown`). Each page past it (`page_after`, the names after a
+    name) is checked for reach (`session_reach`), and the namespaces of the page the caller
+    reads for a row it is shown, until one holds such a row or the pages end. So a namespace
+    it does not read, or where it is shown nothing, marks no cut however many there are,
+    and one where it is shown a row marks the cut wherever it sorts. The pages are read as
+    private work: whether there is a page past the first, and how many, follows namespaces
+    hidden from the caller. A page not started by `deadline` fails the check."""
+    if len(first) <= cap:
+        return False
     read = set(rows.namespaces)
-    after = max(found)
+    after = max(first)
     with private_work(logs_after=True), op_named():
         while True:
             if time.monotonic() > deadline:
                 raise BackendTimeoutError("the namespaces past the first page took too long")
-            page = await session_memory.served_namespaces(
-                rows.org,
-                rows.session_id,
-                rows.runs,
-                since=rows.since,
-                until=rows.until,
-                after=after,
-            )
+            page = await page_after(after)
             reach = await session_reach(rows.org, [ns for ns in page if ns not in read])
             past = replace(rows, namespaces=reach.readable, admin=reach.admin)
-            if reach.readable and await session_memory.serves_any(past):
+            if reach.readable and await shown(past):
                 return True
-            if len(page) <= session_memory.NAMESPACES_MAX:
+            if len(page) <= cap:
                 return False
             after = page[-1]
 
