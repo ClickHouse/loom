@@ -63,7 +63,10 @@ def _table_fields(unit: CodeUnit) -> set[str]:
     # documentation and string literals can also contain example keys.
     if unit.elided or not 0 < len(unit.body) <= _MAX_BODY:
         return set()
-    code = _NON_CODE.sub(" ", unit.body)
+    code = _NON_CODE.sub(
+        lambda m: m[0] if m[0][0] in "'\"" and m[0][1:-1].isidentifier() else " ",
+        unit.body,
+    )
     return _option_names(code) if _OPTIONS_TABLE.match(code) else set()
 
 
@@ -93,7 +96,7 @@ def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
     )
 
 
-def _direct_calls(pieces: list[CodeUnit]) -> set[str]:
+def _direct_calls(pieces: list[CodeUnit], *, required: str = "") -> set[str]:
     if not pieces or len({u.symbol for u in pieces}) != 1:
         return set()
     first, *rest = sorted(pieces, key=lambda u: u.start_line)
@@ -118,6 +121,15 @@ def _direct_calls(pieces: list[CodeUnit]) -> set[str]:
     # Only simple branches and loops share the caller's scope. A returned
     # object or callback can contain calls that run later.
     body = body[1:-1]
+    if required:
+        # A shared export can dispatch to mutually exclusive operations.
+        # Require the check on the straight path into the function, before
+        # any condition can send control away from it.
+        straight = re.split(
+            r"\b(?:if|else|switch|try|for|while|do|throw)\b|[?{}]|&&|\|\||=>", body, maxsplit=1
+        )[0]
+        if required not in _DIRECT_CALL.findall(straight):
+            return set()
     for _ in range(8):
         body, count = _INNER_BLOCK.subn(lambda m: f";{m[2]};" if m[1] else " ", body)
         if not count:
@@ -154,7 +166,7 @@ def _checks_named_call(
     if check in _direct_calls(named):
         return True
     # A default export can check the options before calling a private worker.
-    calls = _direct_calls(exports)
+    calls = _direct_calls(exports, required=check)
     return check in calls and all(bare_name(unnumbered(u.symbol)) in calls for u in named)
 
 
@@ -196,7 +208,9 @@ def prefer_option_checks(
     mentioned = Counter(re.findall(r"[a-zA-Z_$][\w$]*", request))
     # A follow-up can set another field outside the object literal.
     supplied = names.union(re.findall(r"\b([a-z]\w*)\s*:", request))
-    targets = called_names(request) or mentioned.keys() - supplied
+    # A call inside an option supplies the value, not the requested operation.
+    outside = re.sub(r"\{[^{}]*\}", " ", request)
+    targets = called_names(outside) or set(re.findall(r"[a-zA-Z_$][\w$]*", outside)) - supplied
     choices: dict[str, list[int]] = {}
     tables: dict[str, set[str]] = {}
     reads = 0

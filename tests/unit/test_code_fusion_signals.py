@@ -471,8 +471,43 @@ def test_a_named_reader_keeps_its_options_ahead_of_a_separate_writer(use: str) -
         "What does read({limit: 3, fast: true}) return?",
         "What does api.read({limit: 3, fast: true}) return?",
         "I call read with {limit: 3, fast: true}. What does it return?",
+        "I call read with {limit: getLimit(), fast: true}. What does it return?",
     ):
         assert _first_script_hit([table, reader, writer], query).body == table.body
+
+
+@pytest.mark.parametrize(
+    "dispatch",
+    [
+        "if (opts.save) return write(opts); return read(opts);",
+        "if (opts.save) { return write(opts); } else { return read(opts); }",
+        "return opts.save ? write(opts) : read(opts);",
+    ],
+)
+def test_an_export_can_dispatch_to_different_operations(dispatch: str) -> None:
+    table, reader, writer, wrapper = _script_chunks(
+        "const options = {\n    limit: 1, fast: false\n};\n"
+        "function read(opts) { return opts.limit; }\n"
+        "function write(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+        f"module.exports = function (opts) {{ {dispatch} }};\n"
+    )
+    table.score, reader.score, writer.score, wrapper.score = 0.030, 0.019, 0.026, 0.014
+    query = "What does read({limit: 3, fast: true}) return?"
+    assert _first_script_hit([table, reader, writer, wrapper], query).body == table.body
+    wrapper.body = "module.exports = function (opts) { write(opts); return read(opts); };\n"
+    assert _first_script_hit([table, reader, writer, wrapper], query).body == writer.body
+
+
+@pytest.mark.parametrize("key", ["'truncate'", '"truncate"'])
+def test_a_quoted_option_can_supply_the_requested_default(key: str) -> None:
+    table, guard = _script_chunks(
+        f"export const options = {{ limit: 1, fast: false, {key}: true }};\n"
+        "function validate(o) { if (o.limit && o.fast) throw Error(); }\n"
+    )
+    table.score, guard.score = 0.030, 0.026
+    query = "What does read({limit: 3, fast: false}) return if I omit truncate?"
+    assert _first_script_hit([table, guard], query).body == table.body
+    assert _first_script_hit([table, guard], query.split(" if")[0] + "?").body == guard.body
 
 
 def test_a_named_member_keeps_its_options_ahead_of_a_separate_writer() -> None:
