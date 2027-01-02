@@ -325,8 +325,11 @@ def _variable_type(text: str, variable: str, *, implied: str = "") -> str:
         matches.add(implied)
     # Strip one nesting level at a time so that two generic declarations
     # cannot become one type followed by the second variable's name.
+    generic = r"\b([A-Z]\w*) *<[^;=()<>]*>"
     for _ in range(8):
-        text, count = re.subn(r"\b([A-Z]\w*) *<[^;=()<>]*>", r"\1", text)
+        # Type arguments distinguish a declaration like MAP<?> from prose.
+        matches.update(re.findall(rf"{generic}`? +`?{variable}\b", text))
+        text, count = re.subn(generic, r"\1", text)
         if not count:
             break
     if re.search(r"\b[A-Z]\w* *<", text):

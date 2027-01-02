@@ -33,6 +33,7 @@ class _Setting(NamedTuple):
     setter: CodeUnit
     doc: CodeUnit
     field: str
+    parameter: str
 
 
 def _examples(text: str) -> list[str]:
@@ -104,7 +105,7 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
                 return None
             # Only a direct copy or a conversion of the single supplied argument.
             stored = re.search(
-                rf"(?:^|;|}}) *(?:this\.)?([a-z]\w*) *= *(?:{declaration[1]}|"
+                rf"(?:^|;|}}) *((?:this\.)?[a-z]\w*) *= *(?:{declaration[1]}|"
                 rf"[A-Z]\w*\.[a-z]\w* *\( *{declaration[1]} *\)) *; *return this *; *}}$",
                 method.body,
             )
@@ -116,8 +117,19 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
                     and doc.end_line + 1 == u.start_line
                     and _documents(doc, chain)
                 ):
-                    found.append(_Setting(u, doc, stored[1]))
+                    found.append(_Setting(u, doc, stored[1].removeprefix("this."), declaration[1]))
     return found[0] if len(found) == 1 else None
+
+
+def _is_write(target: Any) -> bool:
+    while target.parent.type in {"parenthesized_expression", "field_access"}:
+        target = target.parent
+    parent = target.parent
+    if parent.type == "assignment_expression":
+        return bool(parent.child_by_field_name("left") == target)
+    if parent.type == "variable_declarator":
+        return bool(parent.child_by_field_name("name") == target)
+    return bool(parent.type == "update_expression")
 
 
 def _uses(node: Any, source: bytes, field: str) -> bool:
@@ -146,12 +158,15 @@ def _uses(node: Any, source: bytes, field: str) -> bool:
             ):
                 return False
             target = access
+        if _is_write(target):
+            return False
         parent = target.parent
         if parent.type == "method_invocation":
             if parent.child_by_field_name("object") != target:
                 return False
         elif parent.type not in {
             "argument_list",
+            "assignment_expression",
             "parenthesized_expression",
             "binary_expression",
             "unary_expression",
@@ -173,19 +188,22 @@ def _uses(node: Any, source: bytes, field: str) -> bool:
     return read
 
 
-def _stored(node: Any, source: bytes, field: str) -> bool:
-    # A local can shadow a field. Check the assignment in the declaring class.
-    writes = []
+def _stored(node: Any, source: bytes, setting: _Setting) -> bool:
+    """A bare parameter can supply this.field, but must still hold the input."""
+    writes = 0
     for part in named_descendants(node):
-        if part.type == "identifier" and node_text(part, source) == field:
-            target = part.parent if part.parent.type == "field_access" else part
-            if (
-                target.parent.type != "assignment_expression"
-                or target.parent.child_by_field_name("left") != target
-            ):
+        if part.type != "identifier":
+            continue
+        name = node_text(part, source)
+        if name == setting.parameter and part.parent.type != "field_access":
+            if _is_write(part):
                 return False
-            writes.append(target)
-    return len(writes) == 1
+        elif name == setting.field:
+            target = part.parent if part.parent.type == "field_access" else part
+            if target.parent.type != "assignment_expression" or not _is_write(target):
+                return False
+            writes += 1
+    return writes == 1
 
 
 def _readers(setting: _Setting, source: bytes) -> list[Symbol]:
@@ -223,7 +241,7 @@ def _readers(setting: _Setting, source: bytes) -> list[Symbol]:
         if node.type != "method_declaration":
             continue
         if node.start_point[0] + 1 == root.start_line and node.end_point[0] + 1 == root.end_line:
-            stored = _stored(node, source, field)
+            stored = _stored(node, source, setting)
         elif _uses(node, source, field):
             lines.add(node.start_point[0] + 1)
     counts = Counter(s.qualified_name for s in parsed.symbols)

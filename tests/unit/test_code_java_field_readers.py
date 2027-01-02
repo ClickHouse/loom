@@ -255,6 +255,9 @@ async def test_unrelated_or_ambiguous_calls_keep_the_candidate_pool(
         "I use a Parser<?> as my decoder. ",
         "I use a Parser<String> as my decoder. ",
         "I use a `MAP<?> decoder` with a fallback. ",
+        "I use a MAP<?> decoder with a fallback. ",
+        "I use a `MAP<?>` decoder with a fallback. ",
+        "I use a MAP<List<Frame>> decoder with a fallback. ",
         "I use a RecordDecoder<String> primary and a Parser<?> named decoder. ",
         "I use a RecordDecoder<?> primary and a Parser<Foo<Bar>> decoder. ",
         "I use a RecordDecoder<Foo<Bar>> primary and a MAP<?> decoder; ",
@@ -360,6 +363,9 @@ async def test_a_shared_prefix_is_not_the_whole_configuration(
         ("clean(replacement)", "compute(() -> clean(replacement))"),
         ("public String current()", "public String apply()"),
         ("replacement = String", "String replacement; replacement = String"),
+        ("replacement = String", "ch = 'a'; replacement = String"),
+        ("replacement = String", "ch++; replacement = String"),
+        ("replacement = String", "(ch)++; replacement = String"),
         ("return value.trim();", r"return \u0076alue.trim();"),
         ("return value.trim();", "return ;{"),
     ],
@@ -370,6 +376,52 @@ async def test_only_a_use_of_the_same_private_field_can_join(
     repo, st, rows = _case(monkeypatch, _CODE.replace(before, after))
     order = await _order(repo, st, rows, _QUERY, 5)
     assert not st.body_group and all(u.unit_id != "apply" for u in order)
+
+
+@pytest.mark.parametrize(
+    ("statement", "accepted"),
+    [
+        ("this.replacement = replacement;", True),
+        ("validate(replacement); this.replacement = replacement;", True),
+        ("this.replacement = String.valueOf(replacement);", True),
+        ("replacement = replacement;", False),
+        ("replacement = other(); this.replacement = replacement;", False),
+        ("this.replacement = other(); this.replacement = replacement;", False),
+        ("String replacement = other(); this.replacement = replacement;", False),
+    ],
+)
+async def test_a_parameter_can_share_the_name_of_an_explicit_field(
+    monkeypatch: pytest.MonkeyPatch, statement: str, accepted: bool
+) -> None:
+    code = (
+        _CODE.replace("char ch", "String replacement")
+        .replace("'z'", '"z"')
+        .replace("replacement = String.valueOf(ch);", statement)
+    )
+    repo, st, rows = _case(monkeypatch, code)
+    order = await _order(repo, st, rows, _QUERY.replace("'x'", '"x"'), 5)
+    expected = ["1", "replaceWith", "apply"] if accepted else ["1", "2", "3"]
+    assert [u.unit_id for u in order[:3]] == expected
+
+
+@pytest.mark.parametrize(
+    ("assignment", "accepted"),
+    [
+        ("value = replacement", True),
+        ("value = this.replacement", True),
+        ("value += replacement", True),
+        ("replacement = value", False),
+        ("this.replacement += value", False),
+        ("value = other.replacement", False),
+    ],
+)
+async def test_a_branch_can_copy_the_field_into_its_result(
+    monkeypatch: pytest.MonkeyPatch, assignment: str, accepted: bool
+) -> None:
+    code = _CODE.replace("return clean(replacement)", assignment).replace("value.trim()", "value")
+    repo, st, rows = _case(monkeypatch, code)
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert any(u.unit_id == "apply" for u in order) is accepted
 
 
 @pytest.mark.parametrize(
@@ -418,7 +470,14 @@ async def test_a_branch_can_use_a_local_constructed_with_the_field(
 
 @pytest.mark.parametrize(
     "action",
-    ["filter.ready = true", "filter.state.ready = true", "filter.count++", "audit(other.filter)"],
+    [
+        "filter.ready = true",
+        "filter.state.ready = true",
+        "filter.count++",
+        "(filter.count)++",
+        "(filter).count++",
+        "audit(other.filter)",
+    ],
 )
 async def test_writing_a_local_member_is_not_a_read(
     monkeypatch: pytest.MonkeyPatch, action: str
