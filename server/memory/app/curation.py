@@ -1635,12 +1635,17 @@ async def _purge_kind_records(
     count; a redaction of one purges the records that state its text and no text of the
     target's versions. A version of any other memory reads no record table, and a key
     with no record of its writer reads nothing more. A failed read or purge raises: the
-    redaction is not reported as made with a record left."""
+    redaction is not reported as made with a record left. A redaction that reads the
+    record tables holds the request's store figures back before it does
+    (`request_work.withhold_store_parts`), decided by the target's kind: what it reads
+    next follows the key's records, one the count leaves out among them."""
     import server.memory.store as memory_repo
 
     schemas = _record_schemas(target)
     if not schemas:
         return 0
+    # A redaction of a row that may have typed records reports no store figures.
+    request_work.withhold_store_parts()
     home = naming.target_of(target.namespace)
     writer = (target.agent, target.user_id, target.session_id, target.memory_key)
     records = await memory_repo.kind_records((org, home, *writer), schemas)

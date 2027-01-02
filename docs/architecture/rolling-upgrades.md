@@ -40337,7 +40337,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       writers' rows under every scope, so N holds the store figures back for every request
       of `memory.record.query`, `memory.record.history` and `memory.record.conflicts`, of
       a keyed record write (`memory.record.write`, `decision.record` and the kind record
-      ops) and of a `memory.redact` that deletes typed records
+      ops) and of a `memory.redact` of a decision's or a kind's row
       (`record_admission.admit_record_read`, `request_work.withhold_store_parts`), a
       conflict read that keeps its figures under rule 1352 included: its `Server-Timing`
       carries no `ch` part and its ledger row no `out_ch_*`. N's `memory.record.write` by

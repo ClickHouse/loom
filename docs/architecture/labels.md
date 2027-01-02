@@ -2301,8 +2301,9 @@ read of the key's active records under both names (`records.active_records_of_ke
 under Postgres its transaction's read of the key's head, is followed by what the write does
 with a record those reads leave out under any scope
 ([columns](#every-rewrite-carries-them)). So does a request that asks whether a writer's row
-is `high` in any version (`reads.high_identity_keys`), as a `memory.redact` that deletes
-typed records does. Private work counts no statement and holds nothing back.
+is `high` in any version (`reads.high_identity_keys`), and a `memory.redact` of a decision's
+or a kind's row before it reads the key's typed records (`curation._purge_kind_records`).
+Private work counts no statement and holds nothing back.
 
 The generic reads at exact identity keys take every row there whatever any scope admits,
 and their callers decide what they serve: `reads.memory_rows_by_identity_keys`, which

@@ -24,7 +24,7 @@ import pydantic
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -1059,6 +1059,25 @@ async def test_a_decision_without_a_record_reads_nothing_more(
     ch = RecordingCH().on("argMin(record_json, version)", []).install(monkeypatch)
     assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 0
     assert len(ch.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("target", "held"),
+    [(_target(), True), (_target(memory_type="fact", tags=["team"]), False)],
+    ids=["a decision with no record", "a plain fact"],
+)
+async def test_a_redaction_that_reads_the_record_tables_holds_its_store_figures_back(
+    monkeypatch: pytest.MonkeyPatch, target: HistoryTarget, held: bool
+) -> None:
+    """A redaction as a request, of a decision's row with no record under the key and of a
+    memory of no kind. The first holds the request's store figures back before its record
+    read, as one that deletes records does; the second reads no record table and keeps
+    them. Fails when the figures follow what the record read finds."""
+    RecordingCH().on("argMin(record_json, version)", []).install(monkeypatch)
+    with request_work.http_owner({}):
+        work = request_work.begin()
+        assert await curation._purge_kind_records("acme", target, [10], _live()) == 0
+    assert work.store_parts_withheld is held
 
 
 async def test_a_repeat_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
