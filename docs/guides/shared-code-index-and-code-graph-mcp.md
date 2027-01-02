@@ -3,6 +3,11 @@ title: "Coding agents: shared code index and self-hosted code graph"
 description: Compare ClickHouse Loom with SpannerCG, Graphify, Repowise, Sourcegraph MCP, CodeGraph, codebase-memory-mcp, Serena and CodeGraphContext for shared code index and self-hosted code graph MCP setups.
 seo:
   title: "Coding agents: shared code index and self-hosted code graph: ClickHouse Loom"
+languageAlternates:
+  - hreflang: tr
+    href: /tr/paylasilan-kod-dizini
+  - hreflang: id
+    href: /id/indeks-kode-bersama
 ---
 
 # Coding agents: shared code index and self-hosted code graph

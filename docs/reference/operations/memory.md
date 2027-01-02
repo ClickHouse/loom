@@ -1481,6 +1481,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `redacted_at` | `datetime \| None` | When the version's content was removed; set with `verdict: "redacted"`. |
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
+| `seq` | `int \| None` | Position of this memory in its run, omitted when none was stored. |
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
 | `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
@@ -2369,6 +2370,7 @@ WHAT: Save a standing fact and protect it.
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
+| `seq` | `int \| None` | `None` | Position of this memory in its run. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
@@ -2958,6 +2960,11 @@ Search the namespace's memories.
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
 | `run_id` | `str \| None` | `None` | only rows written under this run; unset or "-" reads every run |
+| `seq` | `int \| None` | `None` | Keep only rows stored at this position. |
+| `seq_from` | `int \| None` | `None` | Keep rows whose position is at least this. |
+| `seq_to` | `int \| None` | `None` | Keep rows whose position is at most this. |
+| `near_seq` | `int \| None` | `None` | Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. |
+| `window` | `int \| None` | `None` | Positions either side of `near_seq` to keep; 1 when omitted. |
 | `session_id` | `str \| None` | `None` | Filter by session_id. |
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
@@ -3115,6 +3122,11 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
 | `run_id` | `str \| None` | `None` | only rows written under this run; unset or "-" reads every run |
+| `seq` | `int \| None` | `None` | Keep only rows stored at this position. |
+| `seq_from` | `int \| None` | `None` | Keep rows whose position is at least this. |
+| `seq_to` | `int \| None` | `None` | Keep rows whose position is at most this. |
+| `near_seq` | `int \| None` | `None` | Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. |
+| `window` | `int \| None` | `None` | Positions either side of `near_seq` to keep; 1 when omitted. |
 | `session_id` | `str \| None` | `None` | Filter by session_id. |
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
@@ -3236,6 +3248,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
+| `seq` | `int \| None` | `None` | Position of this memory in its run. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |

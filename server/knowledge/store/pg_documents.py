@@ -16,6 +16,7 @@ import time
 import weakref
 from collections.abc import AsyncIterator, Mapping, Sequence, Set
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
@@ -1529,6 +1530,93 @@ async def follow_clickhouse(
         except asyncpg.exceptions.LockNotAvailableError:
             return set()
     return moved
+
+
+# First heads at ClickHouse's rows of sources, which owe nothing: no chunks recorded, so
+# each serves every chunk of its revision (`server/knowledge/domain/serving.py`). A source
+# with a head keeps it.
+_FIRST_HEADS = (
+    "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, revision, "
+    "deleted, user_id, row, committed_at, chunks_revision, chunks_version) "
+    "SELECT $1, $2, s.source_uri, s.version, s.revision, false, s.user_id, s.row, "
+    "s.committed_at, NULL, NULL FROM unnest($3::text[], $4::bigint[], $5::integer[], "
+    "$6::text[], $7::jsonb[], $8::timestamptz[]) "
+    "AS s(source_uri, version, revision, user_id, row, committed_at) "
+    "ON CONFLICT (org, namespace, source_uri) DO NOTHING RETURNING source_uri"
+)
+_INT4 = 2**31 - 1  # a Postgres `integer`, a head's revision
+
+
+@dataclass(frozen=True)
+class FirstHeads:
+    """What `first_heads` did with the rows it was given: the sources it gave a head, and
+    how many it left headless: keys or a revision Postgres cannot store, a `doc_id` the
+    erasure evidence names, or a head a writer committed first."""
+
+    made: frozenset[str] = frozenset()
+    unstorable: int = 0
+    erased: int = 0
+    headed: int = 0
+
+
+async def first_heads(org: str, namespace: str, rows: Sequence[Mapping[str, Any]]) -> FirstHeads:
+    """Give each live source of `rows`, ClickHouse's newest rows of sources of one
+    namespace with no head, a head at its row, as `follow_clickhouse` points one: without
+    its text (`slim_head`), its commit time the row's version, no chunks recorded and no
+    delivery, since ClickHouse serves the row already, in one statement. A source with a
+    head keeps it, one whose keys or revision Postgres cannot store stays headless, and one
+    whose `doc_id` the erasure evidence names is left. Waits for the namespace's lock
+    within `pg.bound_lock_waits`, and raises past it."""
+    live = [r for r in rows if r.get("superseded_at") is None]
+    if pg.unstorable([org, namespace]):
+        return FirstHeads(unstorable=len(live))
+    storable = [
+        r
+        for r in live
+        if not pg.unstorable([str(r[c] or "") for c in _KEY_COLUMNS])
+        and int(r.get("revision") or 0) <= _INT4
+    ]
+    unstorable = len(live) - len(storable)
+    if not storable:
+        return FirstHeads(unstorable=unstorable)
+    by_uri = {str(r["source_uri"]): encode_row(r) for r in storable}
+    async with pg.transaction() as conn:
+        await pg.bound_lock_waits(conn)
+        await conn.execute(
+            f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
+        )
+        erased = {
+            str(r["doc_id"])
+            for r in await conn.fetch(
+                _ERASED_IDS,
+                org,
+                namespace,
+                [str(row.get("doc_id") or "") for row in by_uri.values()],
+                settings.pg_erasure_evidence_hours,
+            )
+        }
+        uris = sorted(u for u, row in by_uri.items() if str(row.get("doc_id") or "") not in erased)
+        heads = [by_uri[u] for u in uris]
+        made = frozenset(
+            str(r["source_uri"])
+            for r in await conn.fetch(
+                _FIRST_HEADS,
+                org,
+                namespace,
+                uris,
+                [int(row["version"]) for row in heads],
+                [int(row.get("revision") or 0) for row in heads],
+                [str(row.get("user_id") or "-") for row in heads],
+                [slim_head(row) for row in heads],
+                [bound_time(int(row["version"])) for row in heads],
+            )
+        )
+        if made:
+            # Last, so the counter row is the last lock taken and held only to the commit.
+            # Admitted whatever the org holds: ClickHouse serves the documents already.
+            with org_quota.retiring(len(made)):
+                await usage_counts.apply(conn, org, org_quota.DOCUMENTS, len(made), key=min(made))
+    return FirstHeads(made, unstorable, len(by_uri) - len(uris), len(uris) - len(made))
 
 
 # ---- the upgrade's one-time copy of the texts heads held -------------------------------

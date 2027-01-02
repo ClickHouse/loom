@@ -60,7 +60,6 @@ class AttemptBudget(TestCase):
                 "attempt_budget_usd": "0.6",
                 "containers": [{"id": "c" * 64}],
                 "pilot_task": None,
-                "loom_schema_profile": "standard",
             }
             (output / "launch.json").write_text(json.dumps(launch))
             phases = one_shot.Phases(output, OWNER)

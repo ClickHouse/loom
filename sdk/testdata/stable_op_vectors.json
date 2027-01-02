@@ -6320,6 +6320,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6390,6 +6391,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6460,6 +6462,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6530,6 +6533,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6599,6 +6603,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6669,6 +6674,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -7199,6 +7205,16 @@
               "k": "x"
             },
             "sensitivity": "low"
+          }
+        },
+        {
+          "field": "seq",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "seq": 1
           }
         },
         {
