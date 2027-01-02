@@ -41046,16 +41046,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stops after 256 sets whoever can read them and answers the plain id of the last it
       read, which can be one the caller's read refuses. N refuses a cursor N-1 answered,
       422 `CURSOR_INVALID`, and N-1 refuses N's, longer than the 64 characters it takes,
-      with a 422: a client, the dashboard's claim loop and `loom suites decisions label
-      --list` and `--claim` included, starts the list or the claim again without a cursor.
-      A claim N-1 or N wrote before the refusal stands. An earlier `loom suites decisions
-      label --out` stops paging the list once its cursor sorts past the item's set id,
-      which N's sealed cursor does from the first page, so a pointer it writes to an item
-      of a set on a later page names no revision, and the submit refuses it (422
-      `invalid_labels`). N refuses a `draw` sent with a `cursor` (422), which N-1 reads as
-      a position in the task it draws. A client that reads `hidden_items` reads its
-      absence from N. Nothing is stored, so a rollback needs no step.
-      `tests/unit/test_decision_strata_draw.py` and
+      with a 422: a client, the dashboard's claim loop and
+      `loom suites decisions label --list` and `--claim` included, starts the list or the
+      claim again without a cursor. A claim N-1 or N wrote before the refusal stands. An
+      earlier `loom suites decisions label --out` stops paging the list once its cursor
+      sorts past the item's set id, which N's sealed cursor does from the first page, so a
+      pointer it writes to an item of a set on a later page names no revision, and the
+      submit refuses it (422 `invalid_labels`). N refuses a `draw` sent with a `cursor`
+      (422), which N-1 reads as a position in the task it draws. A client that reads
+      `hidden_items` reads its absence from N. Nothing is stored, so a rollback needs no
+      step. `tests/unit/test_decision_strata_draw.py` and
       `tests/unit/test_decision_strata_label.py` check N's side; the mixed-version gate
       does not check this rule.
 
