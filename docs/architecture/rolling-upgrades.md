@@ -180,7 +180,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    `erasure.export` continuation (`cursors.seal_bound`), since the position one carries can
    be a row its caller is not served, and N-1's are readable: a cursor written in N-1's
    form would tell that row's time and request id, a decision's id and key, or a version's
-   number (rule 1500). Each build refuses the other's with a 422 (N's is `CURSOR_INVALID`
+   number (rule 1501). Each build refuses the other's with a 422 (N's is `CURSOR_INVALID`
    for a listing), and the client starts the listing or the export again
    ([reading the trail](../features/observability/audit.md#reading-the-trail)).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
@@ -40943,7 +40943,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1500. **`decision.review_queue` and `memory.history` seal their cursors for their caller,
+1500. **A mirrored copy whose head records no chunks for its revision serves every live
+      chunk of that revision** (no migration, no setting, no stored form, no wire field;
+      `serving.serves_copy`, `source_access._head_serves`, `source_search_proofs._served`).
+      Under the Postgres authority a head `loom authority migrate` copied, or one a
+      reconcile moved onto ClickHouse's row (`pg_documents.follow_clickhouse`), records no
+      chunks, and one whose revision an older build numbered records those of an earlier
+      revision. For such a head, N's reads of a mirrored copy's chunks (`knowledge.search`
+      and the reads through it, a parked search page, `knowledge.outline`,
+      `knowledge.synthesize`, `memory.stack`, the `acl_stale` and left-out counts) serve
+      every live chunk of the head's revision, as the ClickHouse authority serves a copy's
+      chunks; N-1 serves none of them. Among them N serves, under the head's list, the
+      chunks a refused write of the head's revision left live, which hold the text and
+      list that write fetched, until the source's next write that inserts chunks, as the
+      ClickHouse authority serves them: only writes that take no source claim number one
+      revision twice. Both builds serve a head that records its
+      revision's chunks alike, the recorded version's alone, serve no chunk of another
+      revision, admit a copy by its head's list, and serve `knowledge.get` of a copy, which
+      reads no chunk, alike. While both serve, the same search can find a migrated copy's
+      passages or not, and the same outline can list its sections or none, by the replica
+      that answers it; a parked page cut by N and read by N-1 answers those hits as changed
+      since the page. Both builds read the same rows and the change writes nothing, so a
+      rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1501. **`decision.review_queue` and `memory.history` seal their cursors for their caller,
       and a page of either ends at a row its caller is served** (no migration, no setting;
       `decision.review_queue` answers `total_capped`, and its `cursor` states no length
       bound; `review_queue._cursor`, `review_queue._item_count`,

@@ -1000,6 +1000,9 @@ async def _insert_version(
     write or a delete under either name since its read, which need not wait on the key's
     lock, starts it over too, with nothing stored, and its read refuses it when the version
     it revises moved (`write._refuse_moved_revision`), as under Postgres."""
+    from server.memory.app.memory_readers import gate_readers
+
+    await gate_readers([w.memory_row])
     heads = _read_heads(w)
     revises = w.input._revises is not None
     try:
