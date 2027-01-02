@@ -104,6 +104,55 @@ def _body_group(st: _SearchState, ranked: list[CodeUnit], top_k: int) -> tuple[i
     return ()
 
 
+def _preserve_direct_sources(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    top_k: int,
+    budget: int,
+    question: str,
+) -> None:
+    """Keep source the reader could afford before the supporting cards moved up."""
+    from server.code.app.search.function_question import called_body
+    from server.code.app.search.shared import budget_search_page
+
+    if not st.direct_sources:
+        return
+    original, direct = st.direct_sources
+    result = st.result
+    visible = {u.unit_id for u in result.units if u.body and not u.elided}
+    if direct <= visible:
+        return
+    before, _ = budget_search_page(
+        original[:top_k],
+        budget,
+        bodies="auto",
+        optional_signatures=result.signature_parts,
+        preferred_body=called_body(question, original, page_size=top_k),
+    )
+    required = {u.unit_id for u in before if u.unit_id in direct and u.body and not u.elided}
+    if required <= visible:
+        return
+    # A body that only the new page could afford must not prevent us
+    # from restoring one that fit before the change.
+    page = ranked[:top_k]
+    group = tuple(i for i, u in enumerate(page) if u.unit_id in required)
+    if len(group) != len(required):
+        return
+    # Try every card first. A shorter prefix can still keep both the
+    # source and the order that the next cursor will continue from.
+    for size in range(len(page), group[-1], -1):
+        units, tokens = budget_search_page(
+            page[:size],
+            budget,
+            bodies="auto",
+            optional_signatures=result.signature_parts,
+            body_group=group,
+        )
+        if required <= {u.unit_id for u in units if u.body and not u.elided}:
+            result.units, result.tokens_returned = units, tokens
+            return
+
+
 def _deferred_body(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -284,6 +333,8 @@ async def _serve_page(
                 or await fit_continuation(st, ranked, question, token_budget)
             ):
                 result.units, result.tokens_returned = alternative
+        if prefer and st.direct_sources:
+            _preserve_direct_sources(st, ranked, top_k, token_budget, question)
         if defer_body and (group or preferred is not None):
             result.deferred_source = _deferred_body(st, ranked, question, preferred, group, top_k)
     if constrained and scope is not None:
