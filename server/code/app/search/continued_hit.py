@@ -105,6 +105,25 @@ def _condition(site: Any) -> Any:
     return None
 
 
+def _write(node: Any) -> bool:
+    # In a destructuring assignment the target can be several patterns
+    # below the left side. A parenthesized delete also hides the member.
+    for _ in range(32):
+        parent = node.parent
+        if parent.type in {
+            "assignment_expression",
+            "augmented_assignment_expression",
+            "for_in_statement",
+        }:
+            return bool(parent.child_by_field_name("left") == node)
+        if parent.type == "unary_expression":
+            return bool(parent.children[0].type == "delete")
+        if parent.type != "parenthesized_expression" and not parent.type.endswith("_pattern"):
+            return bool(parent.type == "update_expression")
+        node = parent
+    return True
+
+
 def _option_branch(hit: CodeUnit, source: str, keys: set[str], owner: str) -> set[int]:
     """Require both reads to resolve to the same parameter across the split."""
     data = source.encode()
@@ -134,16 +153,7 @@ def _option_branch(hit: CodeUnit, source: str, keys: set[str], owner: str) -> se
             or calls._binding(site) != param
         ):
             continue
-        parent = member.parent
-        if (
-            (
-                parent.type
-                in {"assignment_expression", "augmented_assignment_expression", "for_in_statement"}
-                and parent.child_by_field_name("left") == member
-            )
-            or parent.type == "update_expression"
-            or (parent.type == "unary_expression" and parent.children[0].type == "delete")
-        ):
+        if _write(member):
             return set()
         if member.end_byte <= boundary:
             seen.add(field.text)
