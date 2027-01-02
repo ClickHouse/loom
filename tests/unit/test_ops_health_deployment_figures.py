@@ -1,6 +1,7 @@
 """ops.health's figures that count every org's rows: the capacity class's vectors,
-documents and namespaces, each table's parts and rows in `clickhouse_parts` (a table
-partitioned by org or namespace holds a part per partition) and each worker's outcome.
+documents and namespaces, each table's parts and rows and each failed merge's count in
+`clickhouse_parts` (a table partitioned by org or namespace holds a part per partition
+and merges each partition apart) and each worker's outcome.
 An org admin of one org among several reads none of them, and gets each check's status,
 a detail that names no such figure, and `data.figures` `withheld`. So does a caller that
 reads part of its org, where the figures of a deployment with one org are that org's. A
@@ -36,17 +37,35 @@ ACME, GLOBEX = "acme", "globex"
 DOCUMENTS, NAMESPACES, TABLE_ROWS, EMBEDDED = 412_893, 2_371, 2_750_023, 48_611
 NEAR, WITHIN = 8_512_347, 5_127_389
 # `chunk_vectors` is partitioned by (org, namespace, embedding_model): a part for each
-# namespace that holds documents, past the insert limit in all and 2 in its fullest one.
+# namespace that holds documents, more in all than 90% of one partition's limit, 2 in its
+# fullest partition, and far from the table's limit.
 CHUNK_PARTS, CHUNK_ROWS = 2_819, 7_340_117
+# A merge that fails on every partition of `chunk_vectors`: its count follows them.
+FAILED_MERGE = {
+    "table": "chunk_vectors",
+    "failures": 1_877,
+    "error_code": 241,
+    "merge_reason": "RegularMerge",
+    "last_failure": "2026-09-20 09:43:12",
+}
 
 
 class _CH:
-    """Answers the class reading and the parts read, whose fullest partition holds `hot`
-    parts; every other statement is empty."""
+    """Answers the class reading, the parts read, whose fullest partition holds `hot` parts
+    and whose `chunk_vectors` holds `chunk_parts` in all, and the failed merges; every
+    other statement is empty."""
 
-    def __init__(self, vectors: int, hot: int = 12) -> None:
+    def __init__(
+        self,
+        vectors: int,
+        hot: int = 12,
+        chunk_parts: int = CHUNK_PARTS,
+        failed: tuple[dict[str, Any], ...] = (),
+    ) -> None:
         self.vectors = vectors
         self.hot = hot
+        self.chunk_parts = chunk_parts
+        self.failed = failed
 
     def parts(self) -> list[dict[str, Any]]:
         """The parts read's rows, the fullest partition first."""
@@ -60,7 +79,7 @@ class _CH:
             {
                 "table": "chunk_vectors",
                 "partition_parts": 2,
-                "parts": CHUNK_PARTS,
+                "parts": self.chunk_parts,
                 "rows": CHUNK_ROWS,
             },
         ]
@@ -68,6 +87,8 @@ class _CH:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         if "FROM system.parts" in sql and "GROUP BY table" in sql:
             return self.parts()
+        if "FROM system.part_log" in sql:
+            return [dict(row) for row in self.failed]
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -151,9 +172,11 @@ def _health(auth: AuthInfo | None, namespace: str | None = None) -> OpsHealthOut
         return asyncio.run(ops_mod.handle_ops_health(inp))
 
 
-def _auth_off(monkeypatch: pytest.MonkeyPatch, auth: AuthInfo | None = None) -> OpsHealthOutput:
+def _auth_off(
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo | None = None, namespace: str | None = None
+) -> OpsHealthOutput:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    out = _health(auth)
+    out = _health(auth, namespace)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     return out
 
@@ -194,8 +217,8 @@ def _assert_withheld(out: OpsHealthOutput, vectors: int) -> None:
     assert parts.status == "ok" and parts.repair == ""
     assert parts.data == {"failed_merges": [], "part_log": "read", "figures": "withheld"}
     assert parts.detail == (
-        "every partition holds fewer than half of the 3000 active parts at which inserts are "
-        f"refused; {ops_mod.FIGURES_WITHHELD}"
+        "every partition holds fewer than half of the 3000 active parts, and every table "
+        f"fewer than half of the 100000, at which inserts are refused; {ops_mod.FIGURES_WITHHELD}"
     )
 
     assert workers.status == "warn" and "withheld" in workers.detail
@@ -224,24 +247,59 @@ def test_an_org_admin_of_one_org_among_several_reads_no_figure_of_the_others(
     assert out.overall == whole.overall
 
 
-@pytest.mark.parametrize(("hot", "status"), [(1_611, "warn"), (2_803, "fail")])
+@pytest.mark.parametrize(
+    ("hot", "chunk_parts", "status", "table"),
+    [
+        (1_611, CHUNK_PARTS, "warn", "memory_embeddings"),
+        (2_803, CHUNK_PARTS, "fail", "memory_embeddings"),
+        (12, 61_234, "warn", "chunk_vectors"),
+        (12, 93_417, "fail", "chunk_vectors"),
+    ],
+    ids=["partition-warn", "partition-fail", "table-warn", "table-fail"],
+)
 def test_a_withheld_parts_check_keeps_its_status_and_repair_and_names_no_count(
-    monkeypatch: pytest.MonkeyPatch, hot: int, status: str
+    monkeypatch: pytest.MonkeyPatch, hot: int, chunk_parts: int, status: str, table: str
 ) -> None:
-    """Fails when a partition near the insert limit changes the withheld check's status or
-    repair, or when its detail or data names a part count."""
+    """Fails when a partition near parts_to_throw_insert, or a table near
+    max_parts_in_total, changes the withheld check's status or repair, or when its detail
+    or data names a part count; the detail names the table and the limit it nears."""
     import server.core.ch as _ch
 
-    monkeypatch.setattr(_ch, "get_client", lambda: _CH(NEAR, hot=hot))
+    monkeypatch.setattr(_ch, "get_client", lambda: _CH(NEAR, hot=hot, chunk_parts=chunk_parts))
     parts = next(c for c in _health(_org_admin()).checks if c.name == "clickhouse_parts")
     shown = _figures(_auth_off(monkeypatch))["clickhouse_parts"]
     assert parts.status == shown["status"] == status
     assert parts.repair == shown["repair"] != ""
-    assert str(hot) in shown["detail"]
+    assert str(hot if table == "memory_embeddings" else chunk_parts) in shown["detail"]
     assert parts.data == {"failed_merges": [], "part_log": "read", "figures": "withheld"}
-    assert "loom.memory_embeddings" in parts.detail and "withheld" in parts.detail
-    for figure in (hot, CHUNK_PARTS, TABLE_ROWS):
+    assert f"loom.{table}" in parts.detail and "withheld" in parts.detail
+    limit = "3000" if table == "memory_embeddings" else "100000 active parts in one table"
+    assert limit in parts.detail
+    for figure in (hot, chunk_parts, TABLE_ROWS, CHUNK_ROWS):
         assert str(figure) not in parts.detail
+
+
+def test_a_withheld_failed_merge_names_its_table_and_error_code_and_no_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller not shown the figures reads how many merges failed, which on a
+    table partitioned by namespace follows the partitions that merge, or when the withheld
+    check loses its status, the failed merge's table, error code and time, or its repair."""
+    import server.core.ch as _ch
+
+    monkeypatch.setattr(_ch, "get_client", lambda: _CH(NEAR, failed=(FAILED_MERGE,)))
+    parts = next(c for c in _health(_org_admin()).checks if c.name == "clickhouse_parts")
+    shown = _figures(_auth_off(monkeypatch))["clickhouse_parts"]
+    assert parts.status == shown["status"] == "fail"
+    assert parts.repair == shown["repair"] and "part_log" in parts.repair
+    assert shown["detail"] == "1877 failed merges on loom.chunk_vectors in 15 min (error code 241)"
+    assert shown["data"]["failed_merges"] == [FAILED_MERGE]
+    assert parts.detail == (
+        f"merges on loom.chunk_vectors are failing (error code 241); {ops_mod.FIGURES_WITHHELD}"
+    )
+    kept = {k: v for k, v in FAILED_MERGE.items() if k != "failures"}
+    assert parts.data == {"failed_merges": [kept], "part_log": "read", "figures": "withheld"}
+    assert "1877" not in json.dumps(parts.model_dump())
 
 
 @pytest.mark.parametrize("caller", ["org admin of the one org", "platform admin"])
@@ -274,6 +332,20 @@ def test_a_caller_that_reads_part_of_the_one_org_reads_no_figure(
     assert asked == [ACME]
 
 
+def test_a_caller_naming_a_namespace_that_reads_the_one_org_whole_reads_every_figure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when naming a namespace cuts the figures for an org admin that reads the whole
+    of the one org of the deployment, or when the org's reach is not read for it."""
+    _orgs(monkeypatch, ACME)
+    asked = _reach(monkeypatch, "read")
+    monkeypatch.setattr(authz, "check_authorized", AsyncMock())
+    out = _figures(_health(_org_admin(), "team"))
+    assert asked == [ACME]
+    assert out == _figures(_auth_off(monkeypatch, namespace="team"))
+    assert "figures" not in out["clickhouse_parts"]["data"]
+
+
 @pytest.mark.parametrize("labels", ["possible", "unread"])
 def test_a_caller_of_the_one_org_reads_no_figure_where_the_org_may_hold_labelled_rows(
     monkeypatch: pytest.MonkeyPatch, labels: str
@@ -303,9 +375,12 @@ def test_with_auth_off_the_answer_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
     assert (cap["detail"], cap["data"]) == (cc.detail(j), cc.summary(j))
     parts = out["clickhouse_parts"]
     assert parts["data"]["top_tables"] == _CH(NEAR).parts()
-    # An org-partitioned table past the insert limit in all, with no partition near it.
+    # An org-partitioned table of more parts in all than 90% of one partition's limit,
+    # with no partition near it and far from the table's limit.
     assert parts["status"] == "ok"
-    assert parts["detail"] == "max active parts in one partition of a loom table = 12"
+    assert parts["detail"] == (
+        f"max active parts in one partition of a loom table = 12, in one table = {CHUNK_PARTS}"
+    )
     assert out["workers"]["data"] == {"failed_workers": ["knowledge_gaps"]}
     embedded = out["worker_status"]["embedding_worker"]["last_outcome"]
     assert embedded == {"embedded": EMBEDDED, "idle": False}

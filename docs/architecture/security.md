@@ -3386,14 +3386,18 @@ of its outcome. The error's text is in the server log, and the outcome's strings
 namespace are in `loom.worker_status` for an operator with database access. A figure that
 counts every org's rows goes to every caller with auth off, whatever token it sends, and
 to a platform admin. `ops.health` serves the outcome's numbers and flags, the capacity
-class's counts and share, and each table's parts and rows (a table partitioned by org or
-namespace holds a part per partition) also to a caller every org admits that reads its
-org whole, in an org that may hold no labelled row, since with one org the figures are
-that org's and a caller that reads part of it, by its grants or its labels, could
-subtract what it reads. It marks those checks `data.figures`
-`withheld` for any other caller. `/v1/health`, which reads no token but a platform
-admin's, serves the outcome's numbers and flags (`?include=workers`) and the Postgres
-delivery counts (`?include=postgres`) to a platform admin and with auth off alone. A
+class's counts and share, and each table's parts, rows and failed merges' count (a table
+partitioned by org or namespace holds a part per partition and merges each partition
+apart) also to a caller every org admits that reads its org whole, in an org that may
+hold no labelled row, since with one org the figures are that org's and a caller that
+reads part of it, by its grants or its labels, could subtract what it reads. It marks
+those checks `data.figures` `withheld` for any other caller. `/v1/health`, which reads no
+token but a platform admin's, serves the outcome's numbers and flags
+(`?include=workers`), the Postgres delivery counts (`?include=postgres`) and the counts
+of the work a process did for every org (the caches' hits and misses, the scores posted,
+the rows queued: `?include=llm_cache,embedding_cache,langfuse,events`) to a platform
+admin and with auth off alone. Its failure counts (errors, drops, the breaker) go to
+every caller, as its problem list reports them. A
 namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every

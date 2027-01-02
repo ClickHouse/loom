@@ -381,10 +381,16 @@ def _ratelimit_block() -> dict[str, Any]:
 
 
 def _figures_shown(platform_admin: bool) -> bool:
-    """Whether the answer carries figures that count every org's rows (a worker's outcome,
-    the Postgres delivery backlog): to a platform admin, and to anyone with auth off.
-    `/v1/health` serves no other token more than an anonymous caller."""
+    """Whether the answer carries figures that count every org's rows or the work done for
+    every org (a worker's outcome, the Postgres delivery backlog, the caches' hits and
+    misses, the scores posted, the rows queued): to a platform admin, and to anyone with
+    auth off. `/v1/health` serves no other token more than an anonymous caller."""
     return platform_admin or not settings.auth_actually_required()
+
+
+def _without(block: dict[str, Any], counts: tuple[str, ...]) -> dict[str, Any]:
+    """`block` without the keys `counts` names."""
+    return {k: v for k, v in block.items() if k not in counts}
 
 
 def _workers_blocks(*, platform_admin: bool) -> dict[str, object]:
@@ -414,11 +420,24 @@ def _workers_blocks(*, platform_admin: bool) -> dict[str, object]:
     return out
 
 
-def _langfuse_block() -> dict[str, object]:
+# The counts of the work a process did for every org, which a caller `_figures_shown`
+# refuses does not read. The failure counts (errors, drops, the breaker) stay for every
+# caller, as the default answer's problem list reports them.
+_LANGFUSE_WORK: dict[str, tuple[str, ...]] = {
+    "span_processor": ("forwarded",),
+    "scores": ("queued", "posted"),
+    "retrieval_judge": ("queued", "judged"),
+}
+_EVENTS_WORK: dict[str, tuple[str, ...]] = {"agent_events": ("queued",), "stream": ("queued",)}
+_EMBEDDING_CACHE_WORK = ("size", "hits", "misses", "shared_hits", "shared_misses")
+_LLM_CACHE_WORK = ("hits", "misses", "saved_usd")
+
+
+def _langfuse_block(*, figures: bool) -> dict[str, object]:
     from server.observability import langfuse_scores, retrieval_judge
     from server.observability.otel import langfuse_processor_status
 
-    return {
+    out: dict[str, object] = {
         "configured": bool(settings.langfuse_url and settings.langfuse_admin_token),
         "circuit": langfuse_scores.circuit_status(),
         # `span_processor.errors > 0` means telemetry is degraded while requests
@@ -432,28 +451,42 @@ def _langfuse_block() -> dict[str, object]:
         "scores": langfuse_scores.status(),
         "retrieval_judge": retrieval_judge.status(),
     }
+    return out if figures else _work_withheld(out, _LANGFUSE_WORK)
 
 
-def _events_block() -> dict[str, object]:
+def _events_block(*, figures: bool) -> dict[str, object]:
     from server.observability import audit, events_stream, get_emitter
 
-    return {
+    out: dict[str, object] = {
         "agent_events": get_emitter().stats(),
         "stream": events_stream.stats(),
         "audit": audit.stats(),
     }
+    return out if figures else _work_withheld(out, _EVENTS_WORK)
 
 
-def _embedding_cache_block() -> object:
+def _work_withheld(block: dict[str, object], work: dict[str, tuple[str, ...]]) -> dict[str, object]:
+    """`block` with each part `work` names cut to what is not a count of work done, and
+    `figures: "withheld"` (`_figures_shown`)."""
+    out = {
+        k: _without(cast("dict[str, Any]", v), work[k]) if k in work else v
+        for k, v in block.items()
+    }
+    return {**out, "figures": "withheld"}
+
+
+def _embedding_cache_block(*, figures: bool) -> object:
     from server.embedding._cache import stats
 
-    return stats()
+    out: dict[str, Any] = dict(stats())
+    return out if figures else {**_without(out, _EMBEDDING_CACHE_WORK), "figures": "withheld"}
 
 
-def _llm_cache_block() -> object:
+def _llm_cache_block(*, figures: bool) -> object:
     from server.llm.cache import stats
 
-    return stats()
+    out = stats()
+    return out if figures else {**_without(out, _LLM_CACHE_WORK), "figures": "withheld"}
 
 
 def _otel_block(platform_admin: bool) -> dict[str, object]:
@@ -471,16 +504,17 @@ def _otel_block(platform_admin: bool) -> dict[str, object]:
 def _included_blocks(requested: set[str], *, platform_admin: bool) -> dict[str, object]:
     """The opt-in subsystems `?include=` names, each reported on its own."""
     out: dict[str, object] = {}
+    figures = _figures_shown(platform_admin)
     if "workers" in requested:
         out.update(_workers_blocks(platform_admin=platform_admin))
     if "langfuse" in requested:
-        out["langfuse"] = _langfuse_block()
+        out["langfuse"] = _langfuse_block(figures=figures)
     if "events" in requested:
-        out["events"] = _events_block()
+        out["events"] = _events_block(figures=figures)
     if "embedding_cache" in requested:
-        out["embedding_cache"] = _embedding_cache_block()
+        out["embedding_cache"] = _embedding_cache_block(figures=figures)
     if "llm_cache" in requested:
-        out["llm_cache"] = _llm_cache_block()
+        out["llm_cache"] = _llm_cache_block(figures=figures)
     if "otel" in requested:
         out["otel"] = _otel_block(platform_admin)
     return out
@@ -713,7 +747,7 @@ async def _postgres_block(*, figures: bool) -> dict[str, object]:
     refusing past the attempt cap; and each source's backlog (`_backlog`); each None
     when unread. The counts cover every org's rows, so with `figures` false
     (`_figures_shown`) the block carries the acknowledgement and each source's ages alone,
-    with `figures: "withheld"`, and reads no parked count."""
+    with `figures: "withheld"`, and reads no `parked_*` count."""
     from server.core import pg_mirrors, pg_profile
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory

@@ -28,10 +28,12 @@ async def ping(*, ch: _CHClient | None = None) -> bool:
 
 
 async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The 20 loom tables with the most active parts in one partition
-    (`partition_parts`, the count ClickHouse compares with parts_to_throw_insert), each
-    with its active parts and rows in all. A table partitioned by org or namespace holds
-    at least one part per partition, so its total parts count them too."""
+    """Every loom table with active parts, the most active parts in one partition first
+    (`partition_parts`, the count ClickHouse compares with parts_to_throw_insert), each with
+    its active parts in all (`parts`, compared with max_parts_in_total) and its rows. A
+    table partitioned by org or namespace holds at least one part per partition, so its
+    total parts count them too. The schema holds a few hundred tables: the bound is far
+    past it, so no table near a limit is cut."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
@@ -45,7 +47,7 @@ async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str
             )
             GROUP BY table
             ORDER BY partition_parts DESC, table
-            LIMIT 20
+            LIMIT 1000
             """
         )
     )

@@ -331,6 +331,136 @@ def test_the_postgres_block_counts_every_orgs_backlog_only_for_a_platform_admin(
         assert "figures" not in block
 
 
+# What this process counted, each count a figure no other count here spells.
+_LLM_CACHE = {
+    "hits": 7301,
+    "misses": 512,
+    "errors": 2,
+    "saved_usd": 41.25,
+    "hit_ms_p50": 1.5,
+    "hit_ms_max": 9.0,
+    "table": "llm_cache",
+}
+_EMBEDDING_CACHE = {
+    "size": 883,
+    "hits": 6101,
+    "misses": 417,
+    "shared_hits": 95,
+    "shared_misses": 33,
+    "shared_errors": 1,
+}
+_SPANS = {"attached": True, "forwarded": 90210, "dropped": 3, "errors": 0}
+_CIRCUIT = {"state": "closed", "consecutive_failures": 0, "dropped_while_open": 1}
+_SCORES = {
+    "enabled": True,
+    "queued": 14,
+    "posted": 5521,
+    "failed": 2,
+    "dropped_queue_full": 0,
+    "dropped_breaker_open": 1,
+    "dropped_shutdown": 0,
+    "worker_running": True,
+}
+_JUDGE = {
+    "enabled": True,
+    "sample_rate": 0.1,
+    "queued": 4,
+    "judged": 610,
+    "dropped_queue_full": 0,
+    "dropped_shutdown": 0,
+    "dropped_llm_disabled": 0,
+    "worker_running": True,
+}
+_AGENT_EVENTS = {
+    "queued": 37,
+    "dropped_queue_full": 0,
+    "dropped_flush_failed": 1,
+    "dropped_batch_repeat": 0,
+    "batch_repeats": 2,
+}
+_STREAM = {"queued": 11, "dropped": {"flush_failed": {"budget_violation": 1}}}
+_AUDIT = {"dropped": 1, "by_event_type": {"memory.set": 1}}
+
+
+def _without(block: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {k: v for k, v in block.items() if k not in keys}
+
+
+@pytest.mark.parametrize("caller", ["anyone", "a platform admin", "auth off"])
+def test_the_work_done_for_every_org_is_counted_only_for_a_platform_admin(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    """`?include=llm_cache,embedding_cache,langfuse,events` count the work this process did
+    for every org. Fails when any caller but a platform admin reads such a count (a cache's
+    hits, misses, entries or `saved_usd`, the spans forwarded, scores posted or searches
+    judged, a queue's depth) while auth is on, when either of those two does not, or when
+    anyone loses a state or a failure count (errors, drops, the breaker)."""
+    import server.observability as observability
+    from server.embedding import _cache as embedding_cache
+    from server.llm import cache as llm_cache
+    from server.observability import audit, events_stream, langfuse_scores, otel, retrieval_judge
+
+    async def caller_auth(request: Any) -> Any:
+        return SimpleNamespace() if caller == "a platform admin" else None
+
+    _store(monkeypatch, _SlowDriver(seconds=0), bound=5.0)
+    monkeypatch.setattr(health, "_platform_admin", caller_auth)
+    monkeypatch.setattr(llm_cache, "stats", lambda: dict(_LLM_CACHE))
+    monkeypatch.setattr(embedding_cache, "stats", lambda: dict(_EMBEDDING_CACHE))
+    monkeypatch.setattr(otel, "langfuse_processor_status", lambda: dict(_SPANS))
+    monkeypatch.setattr(langfuse_scores, "circuit_status", lambda: dict(_CIRCUIT))
+    monkeypatch.setattr(langfuse_scores, "status", lambda: dict(_SCORES))
+    monkeypatch.setattr(retrieval_judge, "status", lambda: dict(_JUDGE))
+    monkeypatch.setattr(
+        observability, "get_emitter", lambda: SimpleNamespace(stats=lambda: dict(_AGENT_EVENTS))
+    )
+    monkeypatch.setattr(events_stream, "stats", lambda: dict(_STREAM))
+    monkeypatch.setattr(audit, "stats", lambda: dict(_AUDIT))
+    monkeypatch.setattr(settings, "langfuse_url", "")
+    auth_on = caller != "auth off"
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_on)
+
+    answer = _get_health("/v1/health?include=llm_cache,embedding_cache,langfuse,events")
+
+    assert answer.status_code == 200
+    body = answer.json()
+    blocks = {k: body[k] for k in ("llm_cache", "embedding_cache", "langfuse", "events")}
+    langfuse = {
+        "configured": False,
+        "circuit": _CIRCUIT,
+        "span_processor": _SPANS,
+        "scores": _SCORES,
+        "retrieval_judge": _JUDGE,
+    }
+    events = {"agent_events": _AGENT_EVENTS, "stream": _STREAM, "audit": _AUDIT}
+    if caller != "anyone":
+        assert blocks == {
+            "llm_cache": _LLM_CACHE,
+            "embedding_cache": _EMBEDDING_CACHE,
+            "langfuse": langfuse,
+            "events": events,
+        }
+        return
+    withheld = {"figures": "withheld"}
+    assert blocks == {
+        "llm_cache": {**_without(_LLM_CACHE, "hits", "misses", "saved_usd"), **withheld},
+        "embedding_cache": {"shared_errors": 1, **withheld},
+        "langfuse": {
+            **langfuse,
+            "span_processor": _without(_SPANS, "forwarded"),
+            "scores": _without(_SCORES, "queued", "posted"),
+            "retrieval_judge": _without(_JUDGE, "queued", "judged"),
+            **withheld,
+        },
+        "events": {
+            **events,
+            "agent_events": _without(_AGENT_EVENTS, "queued"),
+            "stream": _without(_STREAM, "queued"),
+            **withheld,
+        },
+    }
+
+
 def test_a_polled_failure_is_logged_once_a_minute(caplog: pytest.LogCaptureFixture) -> None:
     """Any caller can poll `/v1/health`: the driver's text is not logged per poll."""
     with caplog.at_level("WARNING", logger="server.health"):

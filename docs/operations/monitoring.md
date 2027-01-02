@@ -157,6 +157,14 @@ upload into a mirror. `?include=` accepts
 the subsystems [the HTTP
 reference](../reference/http-api.md) lists (`capacity` answers only an unscoped platform
 admin); each subsystem is reported on its own and only ClickHouse decides the HTTP status.
+The counts of the work a process did for every org go to a platform admin's token and,
+with auth off, to every caller: `llm_cache`'s `hits`, `misses` and `saved_usd`,
+`embedding_cache`'s `size`, `hits`, `misses`, `shared_hits` and `shared_misses`, the
+`langfuse` block's spans forwarded, scores posted and searches judged and its queue
+depths, and the `events` block's queue depths. Any other caller gets each block without
+them and with `figures` `withheld`, and keeps the state and the failure counts (errors,
+drops, the breaker), which the problem list reports to every caller too. `workers` and
+`postgres` are cut the same way ([ops.health](#opshealth)).
 
 ### loom doctor
 
@@ -326,7 +334,7 @@ its delivery counts the same way ([Postgres](postgres.md)).
 
 | Check                       | Looks at                                                                                                                                                                                                                                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `clickhouse_parts`          | the most active parts in one partition of each table, which ClickHouse compares with `parts_to_throw_insert`, each table's parts and rows in all, and merges that failed in the last 15 minutes                                                                                                                          |
+| `clickhouse_parts`          | the most active parts in one partition of each table, which ClickHouse compares with `parts_to_throw_insert`, each table's parts in all, which it compares with `max_parts_in_total`, each table's rows, and merges that failed in the last 15 minutes                                                                   |
 | `backups`                   | the restorable set of native backups: the migration head at which every group has a completed backup, each group's age from it and its recovery point ([native backups](./backup-and-recovery.md#native-backups)); a deployment with no backup row warns                                                                 |
 | `capacity_class`            | the deployment's vectors, documents and namespaces against the bounds of its admitted capacity class, and every published SLO's mark ([capacity class](#capacity-class))                                                                                                                                                 |
 | `memory_text_indexes`       | `memory_embeddings` parts without memory search's text indexes ([upgrades](./upgrades.md#memory-searchs-text-indexes))                                                                                                                                                                                                   |
@@ -365,8 +373,9 @@ checks answer `warn` with `data.read` `unread` and nothing counted
 
 `capacity_class`, `clickhouse_parts` and `workers` hold figures that count every org's
 rows: the deployment's vectors, documents and namespaces, each table's parts and rows
-(a table partitioned by org or namespace holds a part in each partition, so its parts
-count them), and each worker's outcome in `worker_status`. They go to every caller with
+and its failed merges' count (a table partitioned by org or namespace holds a part in
+each partition and merges each partition apart, so its parts and failed merges count
+them), and each worker's outcome in `worker_status`. They go to every caller with
 auth off, whatever token it sends, and to a platform admin. Any other caller gets them
 where it reads its org whole, as the three org counts above ask, its org may hold no
 labelled row (`label_scope.may_hold_labelled_rows`: no label set or removal entry was ever
@@ -377,8 +386,9 @@ namespace or repository is hidden from. Any other caller, and every caller while
 reach, the orgs or one org's decision cannot be read, gets the three checks with their
 status, `data.figures` `withheld` and a detail that says the figures are withheld:
 `capacity_class` without its counts and share ([capacity class](#capacity-class)),
-`clickhouse_parts` with its failed merges and repair and no table's parts or rows, and
-each worker row without `last_outcome`.
+`clickhouse_parts` with each failed merge's table, error code and last failure, its
+repair, and a detail that names the table and the limit it nears, and no table's parts or
+rows, and each worker row without `last_outcome`.
 
 ### Capacity class
 
