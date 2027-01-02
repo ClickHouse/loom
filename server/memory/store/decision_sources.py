@@ -17,6 +17,7 @@ is bound a slice at a time, each within one form field (`ch_params`)."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import time
 import uuid
@@ -27,7 +28,7 @@ from datetime import datetime
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core import ch_params, governance_journal, label_scope, request_work
-from server.core.ch import decision_reads, own_write_reads
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.errors import PreconditionFailedError
@@ -1203,7 +1204,8 @@ async def delete_at_read(
     for part in ch_params.chunks_multi(list(edges), widths=_drop_widths):
         bound = {"org": org, "keys": [edge_key(e) for e in part], "vers": [e.version for e in part]}
         with own_write_reads():
-            # a purge's own path (`decision.purge`) does not hold the lineage
+            # the residue pass's delete of the `deleted` edges an erasure's keep left:
+            # housekeeping, with no record of its own
             with governance_journal.not_journalled("store.derived"):
                 await client.execute(f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound)
             left |= {_key_of(r) for r in await client.query_all(_LEFT_AT_READ, bound)}
@@ -2002,10 +2004,16 @@ async def written_by_people(
     `since`, that neither the extractor (`EXTRACTOR_ACTORS`) nor a worker wrote: a
     person's, or a program's on a person's token, such as a restore, whose record on the
     key's edges an erasure's purge deleted. What it answers decides what the lineage
-    worker and a person erasure's judgement purge, so it is a decision read."""
+    worker and a person erasure's judgement purge, so it is a decision read. With
+    `own_name`, or with `since` (a person erasure's judgement), it reads at sequential
+    consistency, as the row it judges is read: a version there can be seconds old, which a
+    replica that trails would leave out, and the row would read as no person's. The
+    shadow's versions it reads otherwise are of keys whose newest version there is over an
+    hour old."""
     if not keys:
         return set()
-    with decision_reads():
+    sequential = sequential_reads() if own_name or since else contextlib.nullcontext()
+    with decision_reads(), sequential:
         rows = await query_all_sliced(
             ch or _default_client(),
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions

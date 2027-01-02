@@ -368,9 +368,19 @@ def encodes(value: object) -> bool:
 def column_file(name: str, column: str, values: Iterable[str]) -> dict[str, Any]:
     """`ExternalData` file arguments for the table `name` of one String `column`, as JSON
     lines, so a value of any bytes travels whole."""
+    return columns_file(name, (column,), ((v,) for v in values))
+
+
+def columns_file(
+    name: str, columns: Sequence[str], rows: Iterable[Sequence[str]]
+) -> dict[str, Any]:
+    """`column_file` for a table of several String `columns`: each of `rows` holds a value
+    for each column, in their order."""
     return {
         "file_name": name,
-        "data": "\n".join(json.dumps({column: v}) for v in values).encode(),
+        "data": "\n".join(
+            json.dumps(dict(zip(columns, row, strict=True))) for row in rows
+        ).encode(),
         "fmt": "JSONEachRow",
-        "structure": [f"{column} String"],
+        "structure": [f"{column} String" for column in columns],
     }

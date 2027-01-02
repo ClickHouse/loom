@@ -17,8 +17,10 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,6 +29,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 from server.core import ch as ch_mod
 from server.core import pg
 from server.core.ch_params import FIELD_BYTES
+from server.core.hashing import sha256_value
 from server.erasure.app import ledger_reads
 from server.erasure.app.ledger_reads import Erased
 from server.erasure.domain.ledger_sql import LIVE_LEDGER_DAYS
@@ -38,8 +41,9 @@ from server.memory.app import decision_lineage, decision_purge, decision_residue
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
 from server.memory.store import decision_sources
+from server.memory.store.rows import build_first_version_row
 from server.observability import audit
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, ddl_less_vector_codec
 from tests.unit.test_decision_shadow_residue import (
     CONTENT_AUTHORS_OF,
     KEPT,
@@ -721,28 +725,201 @@ async def test_a_redaction_left_under_the_namespace_s_name_is_made_at_the_next_t
     assert world.purged == [] and world.purged_both == [] and world.audited == []
 
 
-async def test_the_pass_s_redactions_of_a_kept_row_keep_the_key_s_change_requests(
+async def test_a_row_a_person_brought_back_seconds_before_the_turn_stays_on_a_trailing_replica(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """k1, whose row a person brought back, edited to a text of their own and pinned, and
-    a person's change request on it is pending under each of the key's names. The turn keeps the row and redacts the key's
-    history in the shadow and the extractor's text under the namespace's name, each as
-    `memory.redact` does, which deletes the key's change requests under both names unless
-    told to keep them (`keep_requests`, tests/unit/test_redact_shadow_rows.py). Fails when
-    either redaction deletes them: the row they ask about stays."""
-    world = _whole_living_on(monkeypatch, MINED, KEPT, KEPT, sha=KEPT)
-    redact = decision_purge._redact_versions
-    requests = {(SHADOW, "decision:k1"), (NS, "decision:k1")}
+    """A saga took k1 whole; a person brought its memory back under the namespace's name
+    seconds before the turn, with the extractor's text, wrote another text there and
+    reverted it. Nothing freezes the row. A replica that trails holds none of those
+    versions yet, so a read of them not at sequential consistency misses them, as the
+    row's own read (`_heads_here`) does not. Fails when the pass reads the person's
+    versions off such a replica: it finds none, reads the row's author from the shadow,
+    the extractor, and takes the row a person brought back."""
+    world = _whole_living_on(monkeypatch, MINED, OTHER, MINED, sha=MINED, pinned=False)
+    local, read = world.local, world.local.query_all
+    fresh = [
+        st
+        for st in local.setup
+        if st.startswith("INSERT INTO loom.memory_versions") and f"'{NS}'" in st
+    ]
 
-    async def redact_as_memory_redact(org: str, key: Any, versions: Any, **kw: Any) -> Any:
-        if not kw.get("keep_requests"):
-            requests.difference_update({(SHADOW, key[4]), (NS, key[4])})
-        return await redact(org, key, versions, **kw)
+    async def trailing(sql: str, params: Any = None, **kw: Any) -> Any:
+        if ch_mod.sequential_reads_active():
+            return await read(sql, params, **kw)
+        setup = local.setup
+        local.setup = [st for st in setup if st not in fresh]
+        try:
+            return await read(sql, params, **kw)
+        finally:
+            local.setup = setup
 
-    monkeypatch.setattr(decision_purge, "_redact_versions", redact_as_memory_redact)
+    monkeypatch.setattr(local, "query_all", trailing)
     await world.run()
-    assert [key[0] for key, _versions in world.redacted] == [SHADOW, NS]
-    assert requests == {(SHADOW, "decision:k1"), (NS, "decision:k1")}
+    assert len(fresh) == 3
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert world.author_reads == [] and "decision:k1" in world.here
+    assert world.failures == []
+
+
+# `decision_purge._redact_versions` as the server runs it, which the turn's world fakes
+_REDACT_VERSIONS = decision_purge._redact_versions
+
+
+async def _real_redactions(
+    monkeypatch: pytest.MonkeyPatch, world: _Pass, tmp_path: Path, *rows: dict[str, Any]
+) -> tuple[KeptCH, list[Any]]:
+    """The turn's world moved to a kept clickhouse-local with the tables `memory.redact`
+    reads and writes, the memory rows `rows` and `loom.memory_change_requests` among them,
+    its redactions the server's (`decision_purge._redact_versions`, then
+    `curation.redact_version`), still recorded in `redacted`. The steps that read or write
+    neither the versions nor the change requests are left out: the governance record, the
+    shared copies, the link inputs and suggestions, the drafts, the cached answers and
+    precedents. Answers the client and the webhook announcements."""
+    import server.code.domain.index.repos as repos
+    import server.memory.store as memory_repo
+    from server.core import authority_copy, governance_journal
+    from server.memory.app import curation, definition_review, link_suggestions, webhooks
+
+    ch = KeptCH(
+        tmp_path,
+        *world.local.setup,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl_less_vector_codec("memory_embeddings"),
+        ddl("memory_chunks"),
+        ddl("memory_code_links"),
+        ddl("memory_vector_state"),
+        ddl("derived_facts"),
+        ddl("memory_records"),
+        ddl("memory_record_versions"),
+        ddl("memory_change_requests"),
+    )
+    for row in rows:
+        await ch.insert("loom.memory", [row])
+    world.local = ch  # type: ignore[assignment]
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+
+    async def redact_versions(org: str, key: Any, versions: Any, **kw: Any) -> Any:
+        world.redacted.append((tuple(key), sorted(versions)))
+        return await _REDACT_VERSIONS(org, key, versions, **kw)
+
+    def removal(op: str, **kw: Any) -> Any:
+        @asynccontextmanager
+        async def held() -> AsyncIterator[list[str]]:
+            yield []
+
+        return held()
+
+    announced: list[Any] = []
+
+    async def announce(changes: list[Any]) -> bool:
+        announced.extend(changes)
+        return True
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def no_rows(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def none_deleted(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def no_links(*_: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(decision_purge, "_redact_versions", redact_versions)
+    monkeypatch.setattr(governance_journal, "removal", removal)
+    monkeypatch.setattr(curation, "gate_row", nothing)
+    monkeypatch.setattr(curation, "_live_link_inputs", no_links)
+    monkeypatch.setattr(curation, "_scrub_shared_copies", no_rows)
+    monkeypatch.setattr(webhooks, "announce", announce)
+    monkeypatch.setattr(definition_review, "redact_candidates", nothing)
+    monkeypatch.setattr(link_suggestions, "scrub_redacted", nothing)
+    monkeypatch.setattr(memory_repo, "delete_llm_response_cache_by_key", none_deleted)
+    monkeypatch.setattr(memory_repo, "delete_code_answers_by_key", none_deleted)
+    monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", none_deleted)
+    monkeypatch.setattr(authority_copy, "marker", nothing)
+    monkeypatch.setattr(repos, "require_registry_read", lambda: None)
+    return ch, announced
+
+
+def _request(namespace: str, memory_key: str, requester: str) -> dict[str, Any]:
+    """A change request `requester` filed on the extractor's `memory_key` under `namespace`."""
+    return {
+        "org": ORG,
+        "namespace": namespace,
+        "agent": EXTRACTOR_AGENT,
+        "user_id": "-",
+        "session_id": "-",
+        "memory_id": M1,
+        "memory_key": memory_key,
+        "fingerprint": sha256_value(requester),
+        "requester": requester,
+        "action": "update",
+        "asked_at": REQUESTED,
+        "version": 1,
+    }
+
+
+async def test_the_pass_s_redactions_of_a_kept_row_delete_the_key_s_change_requests(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """k1, whose row a person brought back, edited to a text of their own and pinned; a
+    change request on it is pending under each of the key's names, and one on another key.
+    The turn keeps the row and redacts the key's history in the shadow and the extractor's
+    text under the namespace's name, each through `memory.redact`'s scrub on
+    clickhouse-local, and each announced. Fails when a request on the key stays under
+    either name, as the live cascade's redactions of a kept row delete them: one can quote
+    a text the redaction removed."""
+    world = _whole_living_on(monkeypatch, MINED, KEPT, KEPT, sha=KEPT)
+    row = build_first_version_row(
+        {
+            "org": ORG,
+            "namespace": NS,
+            "agent": EXTRACTOR_AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_id": M1,
+            "memory_key": "decision:k1",
+            "memory_type": "decision",
+            "value": "Decided pin.",
+            "content_sha256": KEPT,
+            "version": SINCE + 2,
+            "pinned": 1,
+            "actor": PERSON,
+        },
+        now=COMPLETED,
+    )
+    ch, announced = await _real_redactions(monkeypatch, world, tmp_path, row)
+    filed = [
+        (NS, "decision:k1", "asked under the namespace"),
+        (NS, "decision:k9", "asked about another key"),
+        (SHADOW, "decision:k1", "asked under the shadow"),
+    ]
+    await ch.insert("loom.memory_change_requests", [_request(*f) for f in filed])
+    await world.run()
+    assert world.redacted == [
+        ((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD]),
+        ((NS, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [SINCE]),
+    ]
+    left = await ch.query_all(
+        "SELECT namespace, memory_key, requester FROM loom.memory_change_requests"
+        " ORDER BY namespace, memory_key"
+    )
+    assert [(r["namespace"], r["memory_key"], r["requester"]) for r in left] == [filed[1]]
+    scrubbed = await ch.query_all(
+        "SELECT namespace, version FROM loom.memory_versions WHERE redacted_at IS NOT NULL"
+        " ORDER BY namespace, version"
+    )
+    assert [(r["namespace"], r["version"]) for r in scrubbed] == [
+        (NS, SINCE),
+        *((SHADOW, v) for v in (OLD - 2, OLD - 1, OLD)),
+    ]
+    assert [(event, change["version"]) for event, change in announced] == [
+        ("memory.redacted", v) for v in (OLD - 2, OLD - 1, OLD, SINCE)
+    ]
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
     assert "decision:k1" in world.here and world.failures == []
 
 
@@ -752,9 +929,11 @@ async def test_an_edge_mined_after_the_page_s_read_stays_when_the_pass_takes_a_r
     """The cascade's audit names k2's row in the shadow, which no one stands behind, and
     the key holds no edge when the page is read. The extractor mines the decision again
     under the namespace's name before the pass purges the key's rows there, writing a
-    standing edge. Fails when the pass deletes the key's edges once its rows there are
-    gone: the erasure's purge left none, so every edge the key then holds is the new
-    mining's, which no erasure asked to delete."""
+    standing edge. Fails when the pass, once the key's rows there are gone, erases its
+    lineage links (`decision_lineage_links.erase_purged`) or its edges, as it does for a
+    key whose edges recorded an erasure (`Residue.erased`): the erasure's purge left no
+    edge of the key, so every link and edge it then holds is the new mining's, which no
+    erasure asked to delete."""
     world = _world(
         monkeypatch,
         _version("decision:k2", M2, actor=SYNC_WORKER_ACTOR),
@@ -770,7 +949,7 @@ async def test_an_edge_mined_after_the_page_s_read_stays_when_the_pass_takes_a_r
 
     monkeypatch.setattr(decision_purge, "purge_other_name", mined_then_purged)
     await world.run()
-    assert world.purged == [["decision:k2"]] and erased == []
+    assert world.purged == [["decision:k2"]] and erased == [] and world.linked == []
     edges = await world.local.query_all("SELECT memory_key, state FROM loom.decision_sources")
     assert [(e["memory_key"], e["state"]) for e in edges] == [("decision:k2", "live")]
     assert _subjects(world) == [(M2, "deleted", "source_removed:erasure")]

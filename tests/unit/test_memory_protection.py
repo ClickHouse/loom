@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -245,6 +245,19 @@ def test_a_persons_pin_ends_with_the_row() -> None:
     assert p.pin_mark(persons, persons=False, mark="") == ""
     agents = _head(pinned=True, pinned_by="agent", expires_at=PAST)
     assert p.pin_mark(agents, persons=False, mark="") == "agent"
+
+
+def test_a_head_at_or_past_its_expiry_is_expired_whatever_its_level() -> None:
+    """The expiry alone decides, as a read by id asks it: a head of any level at or past
+    its expiry is expired, whether the time is stored naive, aware or as ISO text, and
+    one with no expiry or one ahead is not."""
+    assert p.expired(_head(expires_at=NOW), NOW)
+    for level in ("", "low", "medium", "high"):
+        assert p.expired(_head(sensitivity=level, expires_at=PAST), NOW), level
+    assert p.expired({"expires_at": (NOW - timedelta(minutes=1)).replace(tzinfo=UTC)}, NOW)
+    assert p.expired({"expires_at": PAST.isoformat()}, NOW)
+    assert not p.expired(_head(expires_at=SOON), NOW)
+    assert not p.expired(_head(expires_at=None), NOW)
 
 
 def test_only_a_changed_text_a_person_verified_is_vouched_for() -> None:

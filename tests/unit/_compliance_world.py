@@ -44,6 +44,7 @@ class World:
         self.active: dict[tuple[str, str], datetime] = {}  # (org, subject): last activity
         self.calls: list[tuple[str, str, str | None, dict[str, Any]]] = []
         self.activity_reads: list[str] = []  # the org of each activity read
+        self.activity_withheld = False  # the activity read answers None, as when unjudged
 
     def serve(self, op: str, org: str, namespace: str | None, *pages: dict[str, Any]) -> None:
         """`op`'s answer pages on (org, namespace), each over its empty answer; the pages
@@ -76,8 +77,10 @@ class World:
             self.bot_reads.append((info, platform))
             return [self.bots[r["name"]] for r in rows]
 
-        async def last_active_by_subject(org: str) -> dict[str, datetime]:
+        async def last_active_by_subject(org: str) -> dict[str, datetime] | None:
             self.activity_reads.append(org)
+            if self.activity_withheld:
+                return None
             return {s: at for (o, s), at in self.active.items() if o == org}
 
         monkeypatch.setattr(sections, "answer", self.answer)

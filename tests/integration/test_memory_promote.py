@@ -9,6 +9,8 @@ Covers the explicit promotion path:
   - source memory's private layer is unaffected by promote/demote
   - audit_log records both events
   - a row whose expiry anonymizes it is refused and writes no shared row
+  - a row past its expiry answers as a missing key and writes no shared row
+  - the marker an anonymize expiry leaves is refused and writes no shared row
   - a definition is promoted from its namespace-wide row with the hash memory.get serves
   - a promotion and a demotion move the namespace's memory write mark
   - memory.definitions.list writes no row
@@ -196,6 +198,93 @@ async def test_promote_refuses_a_row_whose_expiry_anonymizes_it(detector, ch_cli
     await detector.memory.touch("timed_note", clear_expiry=True)
     result = await detector.memory.promote("timed_note")
     assert result["shared_memory_key"] == "timed_note"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("on_expire", "lock_mode"), [("tombstone", "no_delete"), ("demote", "read_only")]
+)
+async def test_promote_of_a_row_past_its_expiry_answers_as_a_missing_key(
+    detector, ch_client, on_expire: str, lock_mode: str
+) -> None:
+    """A row whose expiry passed and that no sweep has taken answers as a key no row
+    holds, whichever action its expiry names, and no shared row is written; a touch with
+    a new expiry brings the row back, and it is promoted. The row carries a lock for the
+    length of the case; a `read_only` lock refuses the touch too, until it is lifted."""
+    from loom.errors import Locked
+
+    from tests.integration._eventually import eventually
+
+    key = f"short_lived_{on_expire}"
+    await detector.memory.set(
+        key,
+        {"note": "kept for a moment"},
+        memory_type="semantic",
+        labels=[],
+        ttl_seconds=3,  # the lock below lands while the row is still served
+        on_expire=on_expire,
+    )
+    held = await detector.memory.lock(key, reason="held for the case", mode=lock_mode)
+    assert held["locked"]
+
+    async def hidden() -> bool:
+        return not await detector.memory.get(key)
+
+    await eventually(
+        hidden, max_wait=30.0, interval=0.5, description="the row past its expiry is hidden"
+    )
+    with pytest.raises(Exception) as ei:
+        await detector.memory.promote(key)
+    assert "RESOURCE_NOT_FOUND" in str(ei.value)
+    written = ch_client.query(
+        "SELECT count() FROM loom.shared WHERE org = 'clickhouse' AND namespace = {ns:String}",
+        parameters={"ns": detector.namespace},
+    ).result_rows
+    assert written == [(0,)]
+    if lock_mode == "read_only":
+        with pytest.raises(Locked):
+            await detector.memory.touch(key, ttl_seconds=3600)
+        assert (await detector.memory.unlock(key))["unlocked"]
+    await detector.memory.touch(key, ttl_seconds=3600)
+    result = await detector.memory.promote(key)
+    assert result["shared_memory_key"] == key
+
+
+@pytest.mark.asyncio
+async def test_promote_refuses_the_marker_an_anonymize_expiry_leaves(detector, ch_client) -> None:
+    """Once the sweep has anonymized a row, the row holds the expiry's marker in place of
+    its text and carries no expiry: its promotion is refused as a redacted row's, with
+    the reason `redacted`, and no shared row is written."""
+    from loom.errors import ValidationError
+
+    from tests.integration._eventually import eventually
+
+    await detector.memory.set(
+        "marked_note",
+        {"note": "kept for a moment"},
+        memory_type="semantic",
+        labels=[],
+        ttl_seconds=1,
+        on_expire="anonymize",
+    )
+
+    async def anonymized() -> bool:
+        # The sweep takes the key once its expiry has passed and its scan sees the row.
+        await detector.call("memory.sweep_expired")
+        rows = await detector.memory.history("marked_note")
+        return any(r["redaction_reason"] == "expired:anonymize" for r in rows)
+
+    await eventually(
+        anonymized, max_wait=30.0, interval=1.0, description="the expiry anonymized the row"
+    )
+    with pytest.raises(ValidationError) as ei:
+        await detector.memory.promote("marked_note")
+    assert (ei.value.code, ei.value.reason) == ("VALIDATION_FAILED", "redacted")
+    written = ch_client.query(
+        "SELECT count() FROM loom.shared WHERE org = 'clickhouse' AND namespace = {ns:String}",
+        parameters={"ns": detector.namespace},
+    ).result_rows
+    assert written == [(0,)]
 
 
 @pytest.mark.asyncio

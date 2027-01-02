@@ -1068,15 +1068,13 @@ async def _redact_kept(
     behind: bool,
     written_by: Collection[str] = (),
     every: bool = False,
-    keep_requests: bool = False,
 ) -> bool:
     """The memory versions under the key's other name that state one of the texts `goes`,
     that of one of the memory versions `scrubbed` under the namespace's name, or one that
     one of the actors `written_by` wrote there, or with `every` each of them, and none of
-    `keeping`, read (`decision_purge.stating_under_other_name`) and redacted, the key's
-    change requests kept with `keep_requests`: `written_by` and `every` serve a caller
-    that reads no version, once a purge took the namespace's name (`settle_in_shadow`).
-    Answers whether the redaction waits (`_redact_there`)."""
+    `keeping`, read (`decision_purge.stating_under_other_name`) and redacted: `written_by`
+    and `every` serve a caller that reads no version, once a purge took the namespace's
+    name (`settle_in_shadow`). Answers whether the redaction waits (`_redact_there`)."""
     found = await decision_purge.stating_under_other_name(
         batch.org,
         batch.key(memory_key),
@@ -1096,28 +1094,21 @@ async def _redact_kept(
         behind=behind,
         written_by=written_by,
         every=every,
-        keep_requests=keep_requests,
     )
 
 
 async def _redact_here(batch: Batch, memory_key: str, keeping: Collection[str]) -> bool:
     """The memory versions of the key's row under the namespace's name, where a move
     stored it back, that state a text the extractor wrote under either name, and none of
-    `keeping`, read and redacted (`decision_purge.redact_own_name`), the key's change
-    requests kept: the row stays (`settle_in_shadow`). Answers whether one is left, a
-    version refused as the row's live head included: a head written since the read, which
-    a later turn judges again."""
+    `keeping`, read and redacted (`decision_purge.redact_own_name`). Answers whether one is
+    left, a version refused as the row's live head included: a head written since the read,
+    which a later turn judges again."""
     key = batch.key(memory_key)
     found = await decision_purge.stating_under_own_name(
         batch.org, key, keeping=keeping, written_by=EXTRACTOR_ACTORS
     )
     out = await decision_purge.redact_own_name(
-        batch.org,
-        key,
-        found=found,
-        keeping=keeping,
-        written_by=EXTRACTOR_ACTORS,
-        keep_requests=True,
+        batch.org, key, found=found, keeping=keeping, written_by=EXTRACTOR_ACTORS
     )
     return out.left or out.refused > 0
 
@@ -1133,17 +1124,15 @@ async def _redact_there(
     behind: bool,
     written_by: Collection[str] = (),
     every: bool = False,
-    keep_requests: bool = False,
 ) -> bool:
     """The redaction of the memory versions `found` under the key's other name
     (`decision_purge.redact_other_name`, over the texts `goes`, the memory versions
     `scrubbed` and the texts the actors `written_by` wrote there, or with `every` each
-    version there, less `keeping`, the key's change requests kept with `keep_requests`),
-    unless the mutation tables are behind. Answers whether it waits: behind with a version
-    found, or a version left there after it, one whose write had not reached ClickHouse's
-    history included. A version refused as the row's live head, which only a head written
-    there since the read can be, ends the wait, counted `other_name_refused`, logged and
-    noted a failure of the pass."""
+    version there, less `keeping`), unless the mutation tables are behind. Answers whether
+    it waits: behind with a version found, or a version left there after it, one whose
+    write had not reached ClickHouse's history included. A version refused as the row's
+    live head, which only a head written there since the read can be, ends the wait,
+    counted `other_name_refused`, logged and noted a failure of the pass."""
     if behind:
         return bool(found)
     if found:
@@ -1157,7 +1146,6 @@ async def _redact_there(
         keeping=keeping,
         written_by=written_by,
         every=every,
-        keep_requests=keep_requests,
     )
     if out.refused:
         batch.counts["other_name_refused"] += out.refused
@@ -2070,9 +2058,10 @@ async def settle_in_shadow(
     asked for every version there, a person's too. The redaction keeps each version's hash,
     which the author read of the row and `_redact_here` match, and what it scrubs by the
     text is the shadow's, so the row under the namespace's name keeps its text and its
-    records. It keeps the key's change requests too, since the row they ask about stays
-    (`keep_requests`); the org's cached answers and precedents that list the key go with
-    each redaction, as with any (`curation.redact_version`). The rows derived from each key
+    records. Each redaction deletes the key's change requests under both names, as the live
+    cascade's redactions of a kept row do, since a request can quote a text it removes, and
+    the org's cached answers and precedents that list the key, and sends the
+    `memory.redacted` webhook (`curation.redact_version`). The rows derived from each key
     of `taken` (key → its purge's cause) under a provider's terms go first
     (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the keys of
     `taken` whose purge may run, those not under a provider's terms and those whose derived
@@ -2099,7 +2088,6 @@ async def settle_in_shadow(
             behind=False,
             written_by=() if k in whole else EXTRACTOR_ACTORS,
             every=k in whole,
-            keep_requests=True,
         )
         if k in here:
             left |= await _redact_here(batch, k, keeping)

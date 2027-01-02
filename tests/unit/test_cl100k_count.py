@@ -1,15 +1,17 @@
 """The hosted embedders' token count: cl100k exactly, from the file in TIKTOKEN_CACHE_DIR,
 with no other count standing in. Where the encoding cannot load, a process serving one of
-them refuses to start, `loom doctor` fails, naming the variable, and
-`loom code backfill --embed` refuses before it indexes."""
+them refuses to start, `loom doctor` fails, naming the variable, `loom code backfill --embed`
+refuses before it indexes, and a unit session stops at its start, naming the fetch."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import inspect
+import os
 import re
 import shutil
+import sys
 from collections.abc import Iterator
 from itertools import pairwise
 from pathlib import Path
@@ -30,6 +32,8 @@ from server.embedding.gemini import GeminiEmbedder
 from server.embedding.local import LocalEmbedder
 from server.embedding.openai import OpenAIEmbedder
 from server.settings import settings
+from tests._inner_run import run_inner
+from tests.unit import conftest as unit_conftest
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_backfill_second_pass import _backfill
 from tests.unit.test_cli_code_backfill_fake_embedder import _world
@@ -49,21 +53,10 @@ TEXTS = {
 
 
 # Where tiktoken keeps the pinned file, read before a test points TIKTOKEN_CACHE_DIR
-# elsewhere. The unit tests reach no network (conftest), so the file is there only once
-# fetched first, as `make test-unit` and CI do with this command.
+# elsewhere. A unit session does not start without it there (conftest).
 CACHED = _provider.cl100k_path()
-FETCH = "python -c \"import tiktoken; tiktoken.get_encoding('cl100k_base')\""
 
 
-@pytest.fixture
-def cl100k() -> None:
-    """The pinned file loaded from tiktoken's cache, or a failure naming the command that
-    puts it there: the tests that need no file run without it."""
-    if (refused := _provider.encoder_refusal()) is not None:
-        pytest.fail(f"{refused}. Fetch it first: {FETCH}", pytrace=False)
-
-
-@pytest.mark.usefixtures("cl100k")
 @pytest.mark.parametrize(("text", "tokens"), TEXTS.values(), ids=TEXTS.keys())
 def test_the_count_is_cl100ks(monkeypatch: pytest.MonkeyPatch, text: str, tokens: int) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
@@ -71,7 +64,6 @@ def test_the_count_is_cl100ks(monkeypatch: pytest.MonkeyPatch, text: str, tokens
     assert OpenAIEmbedder(model="text-embedding-3-small", dim=3).count_tokens(text) == tokens
 
 
-@pytest.mark.usefixtures("cl100k")
 @pytest.mark.parametrize("text", [t for t, _ in TEXTS.values()], ids=TEXTS.keys())
 def test_token_ends_are_the_character_offsets_of_the_counted_tokens(text: str) -> None:
     """One offset a token, ending at the text's end. A character split over two tokens
@@ -86,7 +78,6 @@ def test_token_ends_are_the_character_offsets_of_the_counted_tokens(text: str) -
         assert [text[a:b] for a, b in pairwise([0, *ends])] == tokens
 
 
-@pytest.mark.usefixtures("cl100k")
 def test_a_surrogate_pair_in_two_code_points_gives_no_token_ends() -> None:
     """The encoding reads the pair as one character, so no offset in the text matches the
     tokens: a chunker counts its windows instead."""
@@ -95,7 +86,7 @@ def test_a_surrogate_pair_in_two_code_points_gives_no_token_ends() -> None:
 
 @pytest.mark.parametrize("mode", ["off", "enforce"])
 def test_the_pinned_file_in_the_cache_directory_loads_with_no_network(
-    cl100k: None, fresh_load: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
+    fresh_load: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
 ) -> None:
     """The image's case: the file is in TIKTOKEN_CACHE_DIR, and nothing is fetched, in any
     outbound host mode."""
@@ -150,6 +141,49 @@ def test_a_file_that_does_not_match_the_pin_is_not_loaded(
     (tmp_path / _provider.CL100K_FILE).write_bytes(b"not the encoding")
     assert "TIKTOKEN_CACHE_DIR" in str(_provider.encoder_refusal())
     assert fresh_load == [_provider.CL100K_URL]
+
+
+def test_a_unit_session_without_the_file_stops_at_its_start_naming_the_fetch(
+    tmp_path: Path,
+) -> None:
+    """One line before any test runs, under xdist too, whose controller checks before it
+    starts a worker."""
+    env = {**os.environ, "TIKTOKEN_CACHE_DIR": str(tmp_path)}
+    env.pop("PYTEST_ADDOPTS", None)
+    case = "tests/unit/test_embedder_key_refusal.py::test_an_environment_key_lets_it_start"
+    flags = ["-n", "2", "-p", "no:randomly", "-p", "no:cacheprovider", "-q"]
+    result = run_inner([sys.executable, "-m", "pytest", case, *flags], cwd=ROOT, env=env)
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
+    (line,) = [line for line in result.stderr.splitlines() if line.startswith("ERROR: ")]
+    assert str(tmp_path / _provider.CL100K_FILE) in line
+    assert "`make cl100k`" in line
+    assert not re.search(r"\b(passed|failed|errors?)\b", result.stdout), result.stdout
+
+
+def test_a_file_that_does_not_match_the_pin_stops_the_session_naming_the_fetch(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """A truncated download or another file at the path is not the file tiktoken loads."""
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    (tmp_path / _provider.CL100K_FILE).write_bytes(b"not the encoding")
+    with pytest.raises(pytest.UsageError, match="no file matching the cl100k pin") as stopped:
+        unit_conftest.pytest_sessionstart(request.session)
+    assert str(tmp_path / _provider.CL100K_FILE) in str(stopped.value)
+    assert "`make cl100k`" in str(stopped.value)
+
+
+@pytest.mark.parametrize("variable", ["TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"])
+def test_a_cache_directory_set_empty_stops_the_session_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, variable: str
+) -> None:
+    """tiktoken then keeps no file and fetches it at each load, so no fetch first helps. It
+    reads DATA_GYM_CACHE_DIR only where TIKTOKEN_CACHE_DIR is not set."""
+    monkeypatch.delenv("TIKTOKEN_CACHE_DIR", raising=False)
+    monkeypatch.setenv(variable, "")
+    with pytest.raises(pytest.UsageError) as stopped:
+        unit_conftest.pytest_sessionstart(request.session)
+    assert str(stopped.value).startswith(f"{variable} is set empty")
+    assert "make cl100k" not in str(stopped.value)
 
 
 @pytest.fixture
@@ -217,7 +251,7 @@ def test_background_work_holds_on_an_encoding_that_does_not_load(
     assert out == [] and outage.down
 
 
-@pytest.mark.usefixtures("cl100k", "openai_served")
+@pytest.mark.usefixtures("openai_served")
 def test_the_doctor_passes_a_loaded_encoding() -> None:
     assert doctor._doctor_token_encoder_check(ch_ok=False) == (
         "token_encoder",
@@ -269,7 +303,6 @@ def test_the_fake_embedder_counts_four_characters_a_token_and_reads_no_file(
     assert fresh_load == []
 
 
-@pytest.mark.usefixtures("cl100k")
 def test_the_size_check_refuses_one_token_past_the_limit() -> None:
     """Each " word" is one cl100k token."""
     text = " word" * 100
@@ -278,7 +311,6 @@ def test_the_size_check_refuses_one_token_past_the_limit() -> None:
         _provider.check_size(text + " word", 100, "m")
 
 
-@pytest.mark.usefixtures("cl100k")
 def test_the_image_carries_the_pinned_file_where_the_server_reads_it() -> None:
     """The Dockerfile's pin is tiktoken's and the server's, the file it checks is the one
     tiktoken looks up, and the runtime reads the directory the file is copied to."""

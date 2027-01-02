@@ -193,6 +193,7 @@ async def _searched(ch: _Local, label: LabelScope, sha: str, served_by: Any) -> 
         stated_dates_only=False,
         rule=ReadRule(SERVED, None, expiry_applies=True),
         matches=lambda _row: True,
+        horizon_s=None,
     )
     return read, ch.sent
 

@@ -2026,17 +2026,22 @@ exist:
   `identity: restricted_unread`.
 - `admin.users` leaves the namespace's memberships out of its listing and its counts
   (its grants, its requests and its owner row), and answers a call that names it as a
-  call that names a namespace with no members.
+  call that names a namespace with no members. Its audit rows move no account's last
+  activity there or in an evidence pack's `grants` file.
 - The platform-admin diagnostics that name a namespace, an agent or a request
   (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped
-  by namespace or agent) leave the namespace's rows out in their statements for each
-  caller the gate refuses at viewer, before a group, a sum or a limit, and `events.tail`
-  naming it answers as for a namespace with no events. A number keyed by nothing inside
-  a namespace is whole: `fleet.cost` grouped by org and the counts of `audit.summary`
-  include its rows, while `audit.summary` naming it counts none of them. When the
-  restricted set of an org they read cannot be read, the reads that leave rows out, and
-  `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
-  `audit.summary` naming no namespace do not ask for it.
+  by namespace or agent), and the counts of `audit.summary`, leave the namespace's rows
+  out in their statements for each caller the gate refuses at viewer, before a group, a
+  sum or a limit, and `events.tail` or `audit.summary` naming it answers as for a
+  namespace with no rows. A number keyed by nothing inside a namespace is whole:
+  `fleet.cost` grouped by org includes its rows. When the restricted set of an org they
+  read cannot be read, the reads that leave rows out answer 503; `fleet.cost` grouped by
+  org does not ask for it. `audit.summary` also leaves out, as an org-wide `audit.list`
+  does, the rows of a namespace whose default label the request does not hold and of a
+  collection the caller cannot read, an erasure row under `-` that names one, and a row
+  that names a labelled row the caller's label scope does not admit. Such a row counts for
+  no event type and moves no first or last time
+  ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
   for a code read an answer that is no error), and a code read that names no namespace
@@ -5476,7 +5481,8 @@ no search leg returns it. The other reads that could serve its value follow thre
   `high` in any version is `high` over its whole history
   ([past-time reads](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns));
   `memory.evidence` still does until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
-  `expires_at` until the expiry sweep.
+  `expires_at` until the expiry sweep; `memory.get_by_id` without a time field, like
+  `memory.get`, serves no row past `expires_at`.
   A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
   `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
   `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`

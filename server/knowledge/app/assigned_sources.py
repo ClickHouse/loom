@@ -1598,8 +1598,9 @@ async def _switch_preview(
     copies the source holds where they live now (in the namespace, those the caller is
     served: `sources.served_copies`) and, of a mirrored source's, those whose list is past
     its bound, the decisions mined from them that move or retire
-    (`decision_moves.dry_run`, of a narrowing `decision_narrowing.preview`) and the kept
-    decisions a narrowing splits that have a version that moves or is stated again, and
+    (`decision_moves.dry_run`, of a narrowing `decision_narrowing.preview`, none for a
+    caller whose labels may hide a row of the namespace) and the kept decisions a
+    narrowing splits that have a version that moves or is stated again, and
     who reads them (`_switch_readers`, the namespace's `readers` the preview reads once).
     {} for no switch. The counts and the list are not in the hash: mining changes them
     while the preview is open. A mail source every reader of the namespace reads that the
@@ -1622,10 +1623,11 @@ async def _switch_preview(
         home = await mirrors.assigned_home(held)
         # In the namespace, those the caller is served; a mirror's, read privately, whole.
         copies = await source_ops.served_copies(held, home) if home else 0
-        kept = decision_moves.MoveCounts()
+        kept: decision_moves.MoveCounts | None = decision_moves.MoveCounts()
         affected: list[decision_narrowing.Affected] = []
         if home and switch.way == "narrow":
-            kept, affected = await decision_narrowing.preview(held.org, home, held.name)
+            narrowed = await decision_narrowing.preview(held.org, home, held.name)
+            kept, affected = narrowed if narrowed is not None else (None, [])
         elif home:
             kept = await decision_moves.dry_run(
                 held.org, home, held.name, source_id=held.source_id if mirrored else ""
@@ -1642,7 +1644,10 @@ async def _switch_preview(
         "switch": switch.way,
         "copies": copies,
         "access_stale": stale,
-        "decisions": DecisionSwitchPreview(
+        # None where the narrowing's preview withholds the decisions from the caller.
+        "decisions": None
+        if kept is None
+        else DecisionSwitchPreview(
             move=kept.move,
             retire=kept.retire,
             affected=[

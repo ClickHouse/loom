@@ -345,7 +345,7 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
     from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import ScopeQuery
-    from server.memory.store.past_time_search import SearchSet, as_of_set
+    from server.memory.store.past_time_search import HeadsToday, SearchSet, as_of_set
 
     org = unique_org("past-search-differs")
     start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
@@ -384,7 +384,13 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
     )
     label = label_scope.every_row("twin")
     as_of = as_of_set(
-        search, version + 999, world=None, scope=WHOLE_NAMESPACE, label=label, **_fence()
+        search,
+        version + 999,
+        world=None,
+        scope=WHOLE_NAMESPACE,
+        label=label,
+        today=HeadsToday(0, None),
+        **_fence(),
     )
     for _ in range(5):
         before = held()

@@ -29,7 +29,7 @@ The org's users, each with their namespace grants, last activity and whether the
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more users follow this page (`next_cursor` is set). |
 | `total_pending_elevations` | `int` | Grants on this page with an unapproved elevation request. |
-| `total_active_last_7d` | `int` | Users on this page with an audit row in the last 7 days. |
+| `total_active_last_7d` | `int \| None` | Users on this page whose last activity (`last_active`) is in the last 7 days; null where the page's last activity is withheld (`identity: last_active_unread`). |
 | `platform_admins_configured` | `list[str]` | The configured platform-admin identities, sorted; empty unless the caller is a platform admin (or auth is off). |
 | `org_admin_count` | `int \| None` | The org's live org admins, counted across all pages: `org.admin.remove` refuses the last one. |
 

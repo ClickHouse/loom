@@ -67,6 +67,7 @@ from server.knowledge.app import (
     document_state,
     legal_holds,
     legal_holds_boot,
+    served_counts,
     writes,
 )
 from server.knowledge.app.removal_audit import address_hmac
@@ -80,6 +81,7 @@ from server.knowledge.domain.removals import (
     decision_subject,
     deferred_ns,
 )
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import documents
@@ -732,14 +734,16 @@ async def _audit_retired(
     org: str, namespace: str, records: Sequence[Removal], pass_id: str
 ) -> None:
     """One `knowledge.delete` row per source and decision the retirement carried out:
-    counts, the keyed hash of each address (`address_hmac`) and how the records say it was
-    decided (one that names nothing, its cause's, as its rewrite does), never an address
-    or an unkeyed hash of one."""
+    counts, the keyed hash of each address (`address_hmac`), how the records say it was
+    decided (one that names nothing, its cause's, as its rewrite does) and the lapsed
+    removal entries of the namespace (`served_counts.lapsed_labels`), which a reader must
+    hold to be served the counts and hashes; never an address or an unkeyed hash of one."""
 
     def decided(r: Removal) -> tuple[str, str, int, str, str]:
         mechanism = r.mechanism or MECHANISM_OF_CAUSE.get(r.cause, "")
         return (r.source_name, mechanism, r.listing_count, r.listing_digest, r.profile_digest)
 
+    labels = await served_counts.lapsed_labels(org, namespace)
     for (name, mechanism, count, digest, profile), rs in groupby(
         sorted(records, key=decided), key=decided
     ):
@@ -761,6 +765,7 @@ async def _audit_retired(
                     profile_digest=profile,
                 ),
                 "address_hmacs": hashes,
+                LABELS_FIELD: labels,
             },
         )
 
