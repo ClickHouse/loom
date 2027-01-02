@@ -734,7 +734,14 @@ governs from the item the row names by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). An
 access row of such a call the item's list refuses or that fails before the list admits its
 caller, or of a repeat answered from a stored answer that served a mirrored item, is listed
-to no caller. A
+to no caller. The access rows of a read by id of a labelled row carry its label, and the
+call's row in the request ledger, filed under the same namespace, carries the same entry
+in its `row_labels` column: the readers of who called, which op and when
+(`agents.connected`, `namespace.summary`, `namespace.audit`, `cost.summary`,
+`session.receipt`, `erasure.export` and the rest) count and list it only for a caller who
+is served the access row, and no reader hands out the column
+([ledger rows of labelled calls](../../architecture/labels.md#ledger-rows-of-labelled-calls)).
+A
 `decision.review` row of a per-item decision that names no such item, as a build that
 wrote none stored it, is listed to no caller, and no count that judges audit rows by their
 labels includes it: it names the `review_rule` that let its reviewer review the decision,

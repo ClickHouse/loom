@@ -5209,10 +5209,12 @@ stored preview only at an admitted live document version and revision. Under Pos
 the current head supplies these fields and computes only the first 220 content bytes
 in the database, including for encoded text; no full body crosses into the list reader.
 Chunk counts belong to that same storage copy and revision. They count distinct
-embedding-model and section-index pairs, including sections awaiting embeddings. A
-Postgres count also requires the head's recorded chunk version; a current revision
-without recorded chunks counts zero. Permission and serving-state proofs must remain
-current through the list's final read before any count or lookahead is returned.
+embedding-model and section-index pairs, including sections awaiting embeddings, among
+every chunk of the revision ClickHouse reads as live. A count serves no chunk, so it is
+the same statement under both authorities, whatever chunk version the head records
+([knowledge search](storage-authority.md#knowledge-search)). Permission and
+serving-state proofs must remain current through the list's final read before any count
+or lookahead is returned.
 Metadata discovery groups complete public address families before a public cursor or
 limit. Postgres reads internal pages of 64 rows, releasing the connection before
 permission checks; it reads every page without a candidate cutoff. Ordinary shadow

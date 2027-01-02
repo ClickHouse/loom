@@ -210,6 +210,31 @@ def test_a_hidden_passage_is_a_chunk_of_its_own_and_its_segment_carries_its_mark
     assert hidden.hidden_passage == sg.passage_id(sha) != 0
 
 
+@pytest.mark.parametrize("name", sorted(SHAPES))
+def test_a_versions_segments_remarked_with_their_own_marks_are_the_same(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_windows(monkeypatch, 48, SHARES[0])
+    text = _text(name)
+    chunks, _ = _planned(text, _shape(name))
+    found = sg.of_chunks(text, chunks, noise=[i % 2 == 0 for i in range(len(chunks))])
+    assert sg.remarked(text, found, [hidden_text.VISIBLE] * len(found)) == found
+
+
+def test_a_recheck_remarks_the_live_segments_as_a_write_of_the_new_marks_cuts_them() -> None:
+    """A hidden-text recheck keeps the live version's windows and gives each chunk its new
+    mark and the text its passages, as a write that cut the text with those marks."""
+    marks = _hidden(HIDDEN, "The secret passage the original hid.")
+    chunks = chunk_document(HIDDEN, spec=window_spec(200, 0.82), apart=marks.ranges())
+    ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
+    written = hidden_text.chunk_marks(ranges, marks.spans)
+    live = sg.of_chunks(HIDDEN, chunks)
+    assert not any(s.hidden for s in live)
+    found = sg.remarked(HIDDEN, live, written, marks.spans)
+    assert found == sg.of_chunks(HIDDEN, chunks, written, marks.spans)
+    assert [s.hidden for s in found].count(1) == 1
+
+
 def test_an_extracted_hidden_block_keeps_its_mark_on_its_segment() -> None:
     page = (
         b"<html><body><h1>Guide</h1><p>Visible one.</p>"
@@ -486,23 +511,26 @@ def test_only_the_content_writer_imports_the_segments_and_the_shard_reads_their_
     """ClickHouse-only and Loom Lite send no new statement: the server modules that import
     the segment reads (`shard_segments`) are the source documents' shard twin
     (`shard_documents`), the heads' twin of a list refresh's read, which opens a head's
-    sealed metadata (`shard_heads`), and the knowledge writes' batches, whose restore reads
-    the segments it indexes again (`content_documents`), none of which an op or worker
-    reaches until the content tier's cutover. They, the content writer and the shard reads
-    use `domain.segments`, all under the Postgres authority alone: a knowledge write cuts a
-    new version's segments, the writer seals them and joins their text for its index and
-    embeddings, its batch takes only the `Segment` type, a search's page, get, outline and
-    grep open the segments they read, the embedding drain opens the segments of the
-    versions it embeds, and the cutover copy cuts and seals the segments of the documents it
-    copies from main."""
+    sealed metadata (`shard_heads`), the knowledge writes' batches, whose restore reads the
+    segments it indexes again (`content_documents`), and an ingest run's shard write, whose
+    hidden-text recheck reads the live version's segments to mark them again
+    (`content_ingest`), none of which an op or worker reaches until the content tier's
+    cutover. They, the content writer and the shard reads use `domain.segments`, all under
+    the Postgres authority alone: a knowledge write cuts a new version's segments, the
+    writer seals them and joins their text for its index and embeddings, its batch takes
+    only the `Segment` type, a search's page, get, outline and grep open the segments they
+    read, the embedding drain opens the segments of the versions it embeds, and the cutover
+    copy cuts and seals the segments of the documents it copies from main."""
     assert _naming(_READS) == {
         "server/knowledge/app/content_documents.py",
+        "server/knowledge/app/content_ingest.py",
         "server/knowledge/store/shard_documents.py",
         "server/knowledge/store/shard_heads.py",
     }
     assert _naming(_SEGMENTS) == {
         "server/knowledge/app/content_cutover.py",
         "server/knowledge/app/content_documents.py",
+        "server/knowledge/app/content_ingest.py",
         "server/knowledge/app/content_search.py",
         "server/knowledge/app/content_writer.py",
         "server/knowledge/app/embed_drain.py",

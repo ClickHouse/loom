@@ -66,6 +66,22 @@ def _binding(parts: list[str]) -> tuple[int, str, str, ast.Call | None] | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def may_read_receiver(query: str) -> bool:
+    """Qualified constructors always need their module checked before grouping."""
+    if not (
+        0 < len(query) <= 2048
+        and query.rstrip().endswith("?")
+        and "." in query
+        and query.count("`") >= 4
+    ):
+        return False
+    try:
+        example = _example(" ".join(query.split()))
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return bool(example and example.create and example.owner.count(".") == 1)
+
+
 def _item(node: ast.expr, receiver: str) -> ast.Call | None:
     # A projection after the subscript still reads the original object.
     while isinstance(node, (ast.Attribute, ast.Subscript)):

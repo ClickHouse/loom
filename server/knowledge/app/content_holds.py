@@ -64,7 +64,9 @@ from server.knowledge.domain.content_holds import (
     shard_holds,
 )
 from server.knowledge.domain.legal_holds import (
+    EMPTY,
     MAX_ACTIVE_HOLDS,
+    HeldSet,
     HoldsUnreadable,
     held_set_in,
     hold_from_row,
@@ -89,11 +91,13 @@ UNGUARDED: Final = "1"
 @dataclass(frozen=True)
 class Holds:
     """The active holds a content namespace's documents are kept by: those of `owner`, their
-    numbers, and their targets as the namespace's shard statements bind them."""
+    numbers, their targets as the namespace's shard statements bind them, and as the
+    writer's hold check reads them (`held`)."""
 
     owner: str
     numbers: tuple[int, ...] = ()
     shard: ShardHolds = NO_HOLDS
+    held: HeldSet = EMPTY
 
     def any(self) -> bool:
         return not self.shard.empty()
@@ -125,7 +129,7 @@ async def read_on(conn: Any, entry: Entry, owner: str) -> Holds:
     except HoldsUnreadable as e:
         raise unreadable(entry.namespace) from e
     held = held_set_in(entry.namespace, holds)
-    return Holds(owner, tuple(h.hold_no for h in holds), shard_holds(held))
+    return Holds(owner, tuple(h.hold_no for h in holds), shard_holds(held), held)
 
 
 async def read(entry: Entry) -> Holds:
