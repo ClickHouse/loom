@@ -25,10 +25,12 @@ AUTHORED_MEMORY = {
 # values survive; omitted values retain the client's personal-view defaults.
 TARGETED_MEMORY = {
     "memory.get",
+    "memory.grant",
     "memory.unpin",
     "memory.delete",
     "memory.delete_version",
     "memory.restore",
+    "memory.revoke",
     "memory.move",
     "memory.list",
     "memory.related",

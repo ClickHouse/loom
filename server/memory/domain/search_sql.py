@@ -426,4 +426,15 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
         where.append(held)
     where += entity_type_where(q.entity_names, params)
     where += hard_category_where(q, params)
-    return where, params
+    # An open row keeps the user bound. A row that names readers is served to those
+    # principals, including one stored under another user. A read with no user bound
+    # still leaves a restricted row out.
+    from server.memory.domain.memory_readers import caller_principals, widen_user_term
+
+    return widen_user_term(
+        where,
+        params,
+        caller_principals(q.user_id),
+        user_term="e.user_id = {user_id:String}",
+        column="e.readers",
+    ), params
