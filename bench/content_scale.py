@@ -924,11 +924,7 @@ def parser() -> argparse.ArgumentParser:
         "--batch",
         type=int,
         default=200,
-        help=(
-            "documents a write holds, all of one namespace, split over its writer buckets; at"
-            " a hosted rung the most a loader's batch holds, its batches sized from its first"
-            " batch's longest loop block"
-        ),
+        help="documents a write holds, all of one namespace, split over its writer buckets",
     )
     s.add_argument(
         "--in-flight",
@@ -936,7 +932,8 @@ def parser() -> argparse.ArgumentParser:
         help=(
             "writes run at once: of one namespace at rung L (8 by default), of a batch's"
             " namespaces at a hosted rung (by default as many as fit in half the Postgres"
-            " statement timeout at the longest loop block of the loader's first batch)"
+            " statement timeout at four times the longest loop block of the loader's second"
+            " batch)"
         ),
     )
     s.add_argument(

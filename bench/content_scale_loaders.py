@@ -502,8 +502,8 @@ class Job:
     shares: tuple[int, ...] = ()
     caps: dict[str, int] = field(default_factory=dict)
     copy_below: int = 0  # documents of a lower index are copied into each neighbour org
-    batch: int  # the most documents a batch holds (`hosted.load_corpus`)
-    in_flight: int | None  # None: from its first batch's longest loop block
+    batch: int
+    in_flight: int | None  # None: from its second batch's longest loop block
     training_wait: float
     spec: corpus.Spec | None = None  # the generator's; None for the real corpus
     texts: str = ""  # the real corpus's file
@@ -593,14 +593,13 @@ async def _job_batches(
     records: Records,
     told: Callable[[], None],
     wanted: hosted.Wanted,
-    size: Callable[[], int],
 ) -> AsyncIterator[hosted.Batch]:
     """The job's buckets' documents left to write, in the corpus's order, those the load
-    wants alone (`wanted`), `size()` at a time, each batch read and chunked in a thread,
+    wants alone (`wanted`), `--batch` at a time, each batch read and chunked in a thread,
     recorded as sent as it is drawn, saved before its documents are drawn, and as written
     once it landed, saved before `told` is called."""
     merged = heapq.merge(*(zip(s, itertools.repeat(key)) for key, s in streams.items()))
-    while taken := list(itertools.islice(merged, size())):
+    while taken := list(itertools.islice(merged, job.batch)):
         if not (kept := [(pair, key) for pair, key in taken if wanted(pair[0])]):
             continue
         # A batch of long text takes seconds to chunk, which the loop would wait out.
@@ -648,10 +647,8 @@ async def _caught_up(
                 for org in job.neighbours:
                     run.mirrored[org] += 1
                     run.copies += chunks
-    # At the first batch's size, as the load's batches are sized from its block.
     for part in itertools.batched(
-        itertools.islice(stream, record.sent - record.written),
-        min(job.batch, hosted.FIRST_BATCH),
+        itertools.islice(stream, record.sent - record.written), job.batch
     ):
         docs = await (await asyncio.to_thread(reader.batch, part)).documents()
         got = await load.write_again(job.entries[ns], docs, run.layouts[ns])
@@ -678,7 +675,7 @@ async def load_buckets(
     checkpoint, and `at_mark` runs with the mark's number and the namespace's rows."""
     folder = Path(job.folder)
     streams = {key: dealt_pairs(folder, key) for key in job.buckets}
-    args = argparse.Namespace(batch=job.batch, in_flight=job.in_flight)
+    args = argparse.Namespace(in_flight=job.in_flight)
     with reading(job) as reader, contextlib.closing(Records(folder, job.buckets)) as records:
 
         def landed() -> None:
@@ -740,11 +737,7 @@ async def load_buckets(
         "ended": run.ended,
         "mirrored": dict(run.mirrored),
         "copies": run.copies,
-        "loader": {
-            "in_flight": fresh["in_flight"],
-            "batch": fresh["batch"],
-            "longest_block_s": fresh["longest_block_s"],
-        },
+        "loader": {"in_flight": fresh["in_flight"], "longest_block_s": fresh["longest_block_s"]},
     }
 
 
@@ -980,9 +973,9 @@ async def in_processes(
 
 def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float) -> dict[str, Any]:
     """What the loaders loaded, in `run` as the legs read it and as the load's figures: with
-    each loader's writes in flight, batch, first batch's longest loop block, lag p99 and
-    peak RSS (`by_loader`), the lag p99 over every loader's wakes beside its bound, the
-    largest peak RSS, and the fewest writes in flight and the smallest batch."""
+    each loader's writes in flight, second batch's longest loop block, lag p99 and peak RSS
+    (`by_loader`), the lag p99 over every loader's wakes beside its bound, the largest peak
+    RSS, and the fewest writes in flight."""
     loaded: Counter[str] = Counter()
     late: Counter[int] = Counter()
     run.rows, run.mirrored, run.copies = Counter(), Counter(), 0
@@ -1015,7 +1008,6 @@ def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float)
         "loaders": len(found),
         "cpu_s_a_document": round(cpu_s / written, 4) if written else None,
         "in_flight": min((b["in_flight"] for b in by_loader if b["in_flight"]), default=None),
-        "batch": min((b["batch"] for b in by_loader), default=None),
         "lag_p99_s": lag_p99_s(late),
         "lag_bound_s": hosted.lag_bound_s(),
         "peak_rss_mb": max((b["peak_rss_mb"] for b in by_loader), default=None),

@@ -48,10 +48,11 @@ import contextlib
 import functools
 import json
 import math
+import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -109,7 +110,7 @@ def cloud_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
 
-FEED = generator_batches(SPEC, 40)
+FEED = generator_batches(SPEC, 40, 8)
 
 
 def _run(**args: Any) -> hosted.Run:
@@ -312,7 +313,7 @@ def _sources(rows: list[list[tuple[int, int]]]) -> tuple[hosted.Batches, list[st
 
         return hosted.Batch(chunks, documents)
 
-    async def batches(wanted: hosted.Wanted, size: Callable[[], int]) -> Any:
+    async def batches(wanted: hosted.Wanted) -> Any:
         for n, part in enumerate(rows):
             log.append(f"batch {n}")
             yield batch(n, [(i, k) for i, k in part if wanted(i)])
@@ -321,7 +322,7 @@ def _sources(rows: list[list[tuple[int, int]]]) -> tuple[hosted.Batches, list[st
 
 
 def _feed(*found: hosted.Batch) -> hosted.Batches:
-    async def batches(wanted: hosted.Wanted, size: Callable[[], int]) -> Any:
+    async def batches(wanted: hosted.Wanted) -> Any:
         for batch in found:
             yield batch
 
@@ -332,7 +333,7 @@ async def test_the_load_writes_in_flight_and_drains_at_each_checkpoint(monkeypat
     # Documents 0, 1 and 2 of each ten go to the first namespace (`load.DEAL`).
     run = _run(in_flight=2)
     batches, log = _sources(
-        [[(0, 3), (3, 1)], [(1, 3), (4, 1)], [(2, 3), (5, 1)], [(10, 3)], [(11, 3)]]
+        [[(0, 3), (3, 1)], [(1, 3), (4, 1)], [(2, 3), (5, 1)], [(10, 3), (16, 1)], [(11, 3)]]
     )
     running: list[str] = []
     most = [0]
@@ -351,79 +352,95 @@ async def test_the_load_writes_in_flight_and_drains_at_each_checkpoint(monkeypat
 
     monkeypatch.setattr(load, "write_batch", write_batch)
 
-    loaded = await hosted.load_corpus(run, batches, (9, 100), at_mark)
+    loaded = await hosted.load_corpus(run, batches, (12, 100), at_mark)
 
-    assert loaded["documents"] == 8 and loaded["chunks"] == 18
+    assert loaded["documents"] == 9 and loaded["chunks"] == 19
     assert run.rows[hosted.FIXED] == 15 and run.rows[load.namespace_of(3)] == 1
-    # The first batch alone, its writes done before the next is drawn; then two batches,
+    # The first two batches alone, each written before the next is drawn; then two batches,
     # each over its two namespaces at once, the second drawn while the first writes. The
-    # third takes the rows sent past 9, so no batch follows before the mark.
+    # fourth takes the rows sent past 12, so no batch follows before the mark.
     assert log.index("batch 1") > log.index(f"write {hosted.FIXED} [0]")
+    assert log.index("batch 2") > log.index(f"write {hosted.FIXED} [1]")
     assert most[0] == 4
-    mark = log.index("mark 9 at 9")
-    assert log[:mark].count("batch 3") == 0
-    assert log.index("draw 2") < log.index(f"write {hosted.FIXED} [1]")
-    assert [line for line in log if line.startswith("mark")] == ["mark 9 at 9"]
+    mark = log.index("mark 12 at 12")
+    assert log[:mark].count("batch 4") == 0
+    assert log.index("draw 3") < log.index(f"write {hosted.FIXED} [2]")
+    assert [line for line in log if line.startswith("mark")] == ["mark 12 at 12"]
 
 
-def test_a_loaders_batches_and_writes_in_flight_hold_its_loop_under_half_the_pg_timeout(
-    monkeypatch,
+@pytest.mark.parametrize(
+    ("given", "block_s", "in_flight"),
+    [(None, 0.05, 8), (None, 0.1, 6), (None, 0.25, 2), (None, 1.3, 1), (3, 0.05, 3)],
+)
+async def test_the_second_batchs_block_sets_the_writes_in_flight_at_the_default_timeout(
+    monkeypatch, given, block_s, in_flight
 ) -> None:
+    # Half the default timeout, 2.5 s, over four times the block, from 1 to 8; a given
+    # --in-flight is kept.
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
-    assert hosted.lag_bound_s() == 2.5
-    # At least one, however long a batch holds the loop at a time, and at most eight.
-    longest = (0.5, 1.0, 3.0, 0.3, 0.0)
-    assert [hosted.in_flight_for(s) for s in longest] == [5, 2, 1, 8, 8]
-    # A batch holds the loop for half the bound at the first batch's block a document: 50
-    # documents where 20 held it 0.5 s. At most --batch and at least one.
-    assert hosted.batch_for(0.5, 20, 200) == 50
-    assert hosted.batch_for(0.5, 20, 30) == 30
-    assert hosted.batch_for(0.01, 20, 200) == hosted.batch_for(0.0, 20, 200) == 200
-    assert hosted.batch_for(60.0, 20, 200) == 1
+    run = _run(in_flight=given, batch=10)
+    timed: list[list[int]] = []
+    beside: dict[int, set[int]] = {}  # the batches writing as each starts
+    running: list[int] = []
+    most = [0]
 
-
-async def test_the_first_batch_writes_alone_and_its_longest_loop_block_sizes_the_rest(
-    monkeypatch,
-) -> None:
-    # A bound of half a second. The first batch holds the loop four times, 50 ms each, and
-    # gives it up between them: its longest block is 50 ms, not the 200 ms of them all.
-    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 1000)
-    run = _run(in_flight=None, batch=200)
-    feed = generator_batches(SPEC, 400)
-    asked: list[int] = []
-    drawn_by: list[int] = []
-
-    def batches(wanted: hosted.Wanted, size: Callable[[], int]) -> Any:
-        def asked_for() -> int:
-            asked.append(size())
-            return asked[-1]
-
-        return feed(wanted, asked_for)
+    async def fixed(work):
+        before = list(beside)
+        got = await work
+        timed.append([n for n in beside if n not in before])
+        return got, block_s
 
     async def write_batch(entry, docs, layout):
-        drawn_by.append(len(asked))
+        n = docs[0].index // 10
+        beside.setdefault(n, set(running))
+        running.append(n)
+        most[0] = max(most[0], len(set(running)))
+        await asyncio.sleep(0.01)
+        running.remove(n)
+        return load.Loaded(documents=len(docs), chunks=len(docs))
+
+    monkeypatch.setattr(hosted, "longest_block", fixed)
+    monkeypatch.setattr(load, "write_batch", write_batch)
+
+    loaded = await hosted.load_corpus(run, generator_batches(SPEC, 100, 10), (), _no_mark)
+
+    assert loaded["documents"] == 100
+    assert (loaded["in_flight"], loaded["longest_block_s"]) == (in_flight, block_s)
+    # The first two batches alone and the second timed; then the writes in flight at once.
+    assert timed == [[1]] and beside[0] == beside[1] == beside[2] == set()
+    assert most[0] == in_flight
+
+
+async def test_the_second_batchs_longest_loop_block_is_measured_and_the_first_is_not(
+    monkeypatch,
+) -> None:
+    # The default timeout. The first batch holds the loop 0.3 s at once, which would give 2
+    # writes in flight were it timed. The second holds it four times, 30 ms each, giving it
+    # up between them: its longest block is about 30 ms, which gives 8, not the 120 ms of
+    # them all, which would give 5.
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
+    run = _run(in_flight=None, batch=10)
+
+    def held(seconds: float) -> None:
+        ends = time.perf_counter() + seconds
+        while time.perf_counter() < ends:  # a step of a batch's write, on the loop
+            pass
+
+    async def write_batch(entry, docs, layout):
         if docs[0].index == 0:
+            held(0.3)
+        if docs[0].index == 10:
             for _ in range(4):
-                ends = time.perf_counter() + 0.05
-                while time.perf_counter() < ends:  # a step of a batch's build, on the loop
-                    pass
-                await asyncio.sleep(0)
+                held(0.03)
+                await asyncio.sleep(0.005)
         return load.Loaded(documents=len(docs), chunks=len(docs))
 
     monkeypatch.setattr(load, "write_batch", write_batch)
 
-    loaded = await hosted.load_corpus(run, batches, (), _no_mark)
+    loaded = await hosted.load_corpus(run, generator_batches(SPEC, 40, 10), (), _no_mark)
 
-    assert loaded["documents"] == 400
-    longest, batch = loaded["longest_block_s"], loaded["batch"]
-    assert 0.05 <= longest < 0.15
-    # 20 documents first, written before the next batch is drawn; then as many as hold the
-    # loop a quarter of a second at four times the first's block a document, two at once.
-    assert asked[0] == hosted.FIRST_BATCH and set(asked[1:]) == {batch}
-    assert drawn_by[: len(load.NAMESPACES)] == [1] * len(load.NAMESPACES)
-    block = hosted.BLOCK_MARGIN * longest
-    assert batch == hosted.batch_for(block, hosted.FIRST_BATCH, 200) and 8 <= batch <= 25
-    assert loaded["in_flight"] == 2
+    assert loaded["documents"] == 40
+    assert 0.015 <= loaded["longest_block_s"] and loaded["in_flight"] == 8
 
 
 def test_a_resumed_load_measures_each_mark_the_run_it_resumes_saved_no_measure_at() -> None:
@@ -602,7 +619,7 @@ async def test_the_directory_namespace_deals_a_generated_document_by_its_topic(
     run = _run(batch=50)
     run.layouts = hosted.layouts(400)
 
-    await hosted.load_corpus(run, generator_batches(SPEC, 400), (), at_mark)
+    await hosted.load_corpus(run, generator_batches(SPEC, 400, 50), (), at_mark)
 
     docs = written[hosted.DIRECTORY]
     layout = run.layouts[hosted.DIRECTORY]
@@ -728,12 +745,20 @@ async def test_each_namespaces_chunks_are_embedded_as_text_stored_in_it(monkeypa
         return await embed_many(texts)
 
     monkeypatch.setattr(embedder, "embed_many", recorded)
+    unit, on_loop = corpus.unit, []
+
+    def converted(rows: np.ndarray) -> np.ndarray:
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return unit(rows)
+
+    monkeypatch.setattr(corpus, "unit", converted)
     # Documents 0 to 2 of each ten go to the first namespace, 3 and 13 to the second.
     lines = [(i, f"document {i} text", f"repo/d{i}") for i in (0, 3, 1, 13, 2)]
 
     batch = hosted.text_batch(embedder, lines, 8, load.ORG)
     docs = await batch.documents()
 
+    assert on_loop == [False, False]  # each namespace's vectors converted off the loop
     second = load.namespace_of(3)
     stored = {
         ns: [t for s, texts in calls if s == (load.ORG, (ns,)) for t in texts]
@@ -3200,7 +3225,7 @@ async def test_the_load_keeps_the_documents_the_statements_and_erasure_legs_read
     # Documents 0 to 2 of each ten go to the first namespace, 8 to the directory one.
     docs = [(i, f"dir{i % 3}") for i in (0, 1, 2, 8, 18, 28, 38, 10)]
 
-    async def batches(wanted: hosted.Wanted, size: Callable[[], int]) -> Any:
+    async def batches(wanted: hosted.Wanted) -> Any:
         vectors = np.zeros((1, 2), dtype=np.float32)
         part = [corpus.Document(i, -1, vectors, ("t",), directory=d) for i, d in docs]
         chunks = [(d.index, list(d.texts)) for d in part]

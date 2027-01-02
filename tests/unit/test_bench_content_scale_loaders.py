@@ -119,13 +119,7 @@ def _found(documents: int = 1, **more: Any) -> dict[str, Any]:
         "ended": [],
         "mirrored": {},
         "copies": 0,
-        "loader": {
-            "in_flight": 2,
-            "batch": 4,
-            "longest_block_s": 0.1,
-            "lag_p99_s": 0.0,
-            "peak_rss_mb": 100,
-        },
+        "loader": {"in_flight": 2, "longest_block_s": 0.1, "lag_p99_s": 0.0, "peak_rss_mb": 100},
         "lag_ms": {0: 1},
         **more,
     }
@@ -344,9 +338,7 @@ async def test_the_real_corpus_is_chunked_as_drawn_and_embeds_only_what_the_load
 
         monkeypatch.setattr(reader, "batch", batch)
         # The second document is left out: never chunked, embedded or recorded as sent.
-        feed = loaders._job_batches(
-            job, reader, streams, records, landed, lambda i: i != 2, lambda: job.batch
-        )
+        feed = loaders._job_batches(job, reader, streams, records, landed, lambda i: i != 2)
         batches = [b async for b in feed]
         assert on_loop == [False]  # read and chunked off the loop
         assert [b.chunks for b in batches] == [[(1, ["first document"]), (3, ["third document"])]]
@@ -882,14 +874,12 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
     two["loaded"] |= {"written": 2, "cpu_s": 0.5}
     one["loader"] = {
         "in_flight": 3,
-        "batch": 40,
         "longest_block_s": 0.5,
         "lag_p99_s": 0.2,
         "peak_rss_mb": 900,
     }
     two["loader"] = {
         "in_flight": 2,
-        "batch": 60,
         "longest_block_s": 0.7,
         "lag_p99_s": 0.9,
         "peak_rss_mb": 700,
@@ -909,7 +899,6 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
         "loaders": 2,
         "cpu_s_a_document": 0.375,
         "in_flight": 2,
-        "batch": 40,
         "lag_p99_s": 0.01,
         "lag_bound_s": settings.pg_statement_timeout_ms / 2000,
         "peak_rss_mb": 900,

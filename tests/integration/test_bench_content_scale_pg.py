@@ -13,8 +13,8 @@ starting from the server's default pool wait, which the loader raises while it w
 landing every document and vector. A hosted load over four loader processes
 (`bench/content_scale_loaders.py`), of the generator's documents and of a real corpus's
 long text at --batch 200 and the default Postgres statement timeout, leaving the rows one
-loader leaves, each loader's batch and writes in flight set by its first batch's longest
-loop block, with its lag under its bound and peak RSS recorded; the load that ended read
+loader leaves, each loader's writes in flight set by its second batch's longest loop block,
+written alone, with its lag under its bound and peak RSS recorded; the load that ended read
 back from its saved figures (`loaded.json`), and a resume whose record lost a bucket's last
 documents writing them again, finding each landed, with no new version; and a loader's peak
 RSS after 4,000 documents within 20% of that after 800. And a slice trained by its writer
@@ -64,6 +64,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import queue
 import threading
 import time
@@ -436,12 +437,12 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
     over four loader processes (`loaders.load_over_processes`) leave each namespace the live
     heads, postings and vectors one loader leaves, and the legs the same counts. The real
     corpus's long documents go at --batch 200 and the default Postgres statement timeout:
-    each loader's batches and writes in flight come from its first batch's longest loop
-    block, its loop's lag stays under half the timeout, and its peak RSS is recorded. The
-    checkpoint between trains the first namespace's slice on every row the loaders wrote
-    before it; each bucket's record and live heads hold its documents; a resume of the load
-    that ended reads it back from its saved figures, and one whose record lost a bucket's
-    last documents writes them again, finding each landed, with no new version."""
+    each loader's writes in flight come from its second batch's longest loop block, its
+    loop's lag stays under half the timeout, and its peak RSS is recorded. The checkpoint
+    between trains the first namespace's slice on every row the loaders wrote before it;
+    each bucket's record and live heads hold its documents; a resume of the load that ended
+    reads it back from its saved figures, and one whose record lost a bucket's last
+    documents writes them again, finding each landed, with no new version."""
     monkeypatch.setattr(load, "ORG", unique_org("ladder-loaders"))
     # The loaders' checks a moment apart, each ending within the wait; the checkpoint
     # trains lists of 8 rows with the send bound waited out short.
@@ -514,19 +515,22 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
     assert (loaded["documents"], loaded["refused"], loaded["vectors_dropped"]) == (total, 0, 0)
     assert loaded["loaders"] == 4 and loaded["cpu_s_a_document"] > 0
     assert by_one["loaders"] == 1 and by_one["documents"] == total
-    # Each loader's batches and writes in flight from its first batch's longest loop block,
-    # its loop's lag under half the default Postgres statement timeout, and its peak RSS.
+    # Each loader's writes in flight, 2.5 s over four times its second batch's longest loop
+    # block, from 1 to 8; its loop's lag under half the default Postgres statement timeout,
+    # past which the load stops; and its peak RSS. The one loader's second batch holds 200.
     assert loaded["lag_bound_s"] == timeout_ms / 2000 == 2.5
+    assert by_one["by_loader"][0]["longest_block_s"] is not None
     for figures in (by_one, loaded):
         assert len(figures["by_loader"]) == figures["loaders"]
         for one_loader in figures["by_loader"]:
-            longest, batch = one_loader["longest_block_s"], one_loader["batch"]
-            assert 0 < longest < figures["lag_bound_s"]
-            block = hosted.BLOCK_MARGIN * longest
-            assert batch == hosted.batch_for(block, hosted.FIRST_BATCH, args.batch)
-            size = block * batch / hosted.FIRST_BATCH
-            assert one_loader["in_flight"] == hosted.in_flight_for(size)
-            assert one_loader["lag_p99_s"] < figures["lag_bound_s"]
+            longest = one_loader["longest_block_s"]
+            if longest is None:  # a loader of one batch
+                assert one_loader["in_flight"] is None
+            else:
+                assert 0 < longest < 2.5
+                want = min(8, max(1, math.floor(2.5 / (4 * longest))))
+                assert one_loader["in_flight"] == want
+            assert one_loader["lag_p99_s"] < 2.5
             assert one_loader["peak_rss_mb"] > 0
     # Its 3 documents in 10 over 6 buckets and each other's 1 in 10 over 2: 20 buckets, 5 a
     # loader.
@@ -1049,7 +1053,7 @@ async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
         exhaustive_rows=settings.content_exhaustive_rows,
         copy_below=total // 2,
     )
-    feed = generator_batches(spec, total)
+    feed = generator_batches(spec, total, total // 2)
 
     loaded = await hosted.load_corpus(run, feed, [1], lambda n: hosted.org_point(run, n))
 
@@ -1142,7 +1146,7 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
     _, writer = await hosted._clients(h1)
 
     async with load.writing():
-        await hosted.load_corpus(h1, generator_batches(spec, total), [], _no_mark)
+        await hosted.load_corpus(h1, generator_batches(spec, total, total // 2), [], _no_mark)
         await hosted.settle_queue(h1)
         [queued] = await writer.query_all("SELECT count() AS n FROM embed_queue")
         assert int(queued["n"]) == 0

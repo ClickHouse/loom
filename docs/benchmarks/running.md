@@ -2815,23 +2815,25 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   written, and stops the run at a line that is not UTF-8 or not a JSON object, or a document
   that names no path, removing the deal files it wrote. The load writes `--in-flight`
   batches at once, each batch's namespaces at once, and embeds the next batches while those
-  write, in `--embed-concurrency` calls a batch. A write encodes its batch's inserts on the
-  loader's loop, in steps that grow with the batch, and a Postgres statement waiting on the
-  loop past `pg_statement_timeout_ms` fails as if Postgres did not answer; the fake
-  embedder's math and each batch's chunking run off the loop. A loader writes its first
-  batch, of 20 documents, alone, and records the longest its loop was held at a time
-  meanwhile. At four times that block a document, its later batches hold as many documents
-  as hold the loop a quarter of the timeout, at most `--batch`, and with no `--in-flight` it
-  keeps as many batches in flight as such a block of each fits in half the timeout, at least
-  one and at most eight. Each loader wakes its loop every 50 ms and stops the run, naming
-  the lag, once a wake comes half the timeout late: lower `--batch` or `--in-flight`.
+  write, in `--embed-concurrency` calls a batch. A Postgres statement waiting on a loader's
+  loop past `pg_statement_timeout_ms` fails as if Postgres did not answer, so the fake
+  embedder's math, the conversion of a batch's vectors and each batch's chunking run off the
+  loop. A loader writes its first two batches alone. The first opens its connections and
+  starts its executor's threads, a hold no later batch repeats, and is not timed; while the
+  second runs, the loader records the longest its loop was held at a time. With no
+  `--in-flight` it then keeps as many batches in flight as a block four times that long, for
+  each, fits in half the timeout, at least one and at most eight. Each loader wakes its loop
+  every 50 ms and stops the run, naming the lag, once a wake comes half the timeout late:
+  lower `--batch` or `--in-flight`.
 - On documents of about 10 windows of random words, with the fake embedder, a loader spends
-  about 72 ms of CPU a document (`cpu_s_a_document`). At `--batch 200` and the default
-  5-second timeout, a loader's first batch holds its loop at most 0.09 to 0.24 s at a time;
-  four loaders on one host then write batches of 30 to 69 documents, two at a time, with
-  their loops' lag p99 under 0.3 s, and one loader alone loads about 12 documents a second.
-  The target is rung `H1`'s 10^8 documents in 48 hours over 30 loaders, about 52 ms of a
-  loader a document: at 72 ms the loaders' CPU alone takes about 67 hours.
+  about 60 ms of CPU a document (`cpu_s_a_document`). At `--batch 200` and the default
+  5-second timeout, one loader's second batch held its loop up to 1.5 s at a time, so it
+  kept one batch in flight; its loop's lag p99 was 0.28 s, and it loaded about 15 documents
+  a second. Four loaders of about 250 documents each, whose second batches held about 50,
+  measured 0.12 to 0.25 s and kept 2 to 5 batches in flight. A loader's peak RSS was 1.1 to
+  1.35 GB: 30 loaders on one host take up to about 40 GB. The target is rung `H1`'s 10^8
+  documents in 48 hours over 30 loaders, about 52 ms of a loader a document: at 60 ms the
+  loaders' CPU alone takes about 56 hours.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
@@ -2858,9 +2860,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   results record the deal (the digest and length of the bytes of `--texts` it read, or the
   generator's spec, the documents, queries, seed and services, each namespace's buckets and
   each bucket's documents) and the loaders' CPU seconds a document they wrote afresh
-  (`cpu_s_a_document`), and for each loader its batch, its writes in flight, the longest its
-  first batch held its loop at a time (`longest_block_s`), its loop's lag p99 (`lag_p99_s`)
-  and its peak RSS (`peak_rss_mb`). Once every loader is done, the load's figures are saved
+  (`cpu_s_a_document`), and for each loader its writes in flight, the longest its second
+  batch held its loop at a time (`longest_block_s`), its loop's lag p99 (`lag_p99_s`) and
+  its peak RSS (`peak_rss_mb`). Once every loader is done, the load's figures are saved
   whole in the deal folder (`loaded.json`), with the load's window from its deal to its end.
   A fresh run refuses a `--deal-dir` that holds an earlier run's files: remove it or name
   another; a deal that fails removes the files it wrote.
