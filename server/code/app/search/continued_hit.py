@@ -29,8 +29,6 @@ from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.extract.ts_call_sites import _FUNCTIONS, ScriptCalls
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
-_READ = re.compile(r"(?<![\w$.])([a-zA-Z_$][\w$]*)\.([a-zA-Z_$][\w$]*)")
-
 
 def _extension(st: _SearchState, ranked: list[CodeUnit], hit: CodeUnit) -> CodeUnit | None:
     pieces = [
@@ -118,6 +116,11 @@ def _write(node: Any) -> bool:
             return bool(parent.child_by_field_name("left") == node)
         if parent.type == "unary_expression":
             return bool(parent.children[0].type == "delete")
+        if parent.type in {"member_expression", "subscript_expression"}:
+            if parent.child_by_field_name("object") != node:
+                return False
+            node = parent
+            continue
         if parent.type != "parenthesized_expression" and not parent.type.endswith("_pattern"):
             return bool(parent.type == "update_expression")
         node = parent
@@ -144,6 +147,10 @@ def _option_branch(hit: CodeUnit, source: str, keys: set[str], owner: str) -> se
     boundary = len(hit.body.encode())
     seen: set[bytes] = set()
     for site in refs[1:]:
+        # Look for writes before narrowing to dot reads. A bracket or
+        # parenthesized assignment can change the value between the reads.
+        if site.type == "identifier" and _write(site):
+            return set()
         member = site.parent
         if (
             member.type != "member_expression"
@@ -153,25 +160,21 @@ def _option_branch(hit: CodeUnit, source: str, keys: set[str], owner: str) -> se
             or calls._binding(site) != param
         ):
             continue
-        if _write(member):
-            return set()
         if member.end_byte <= boundary:
             seen.add(field.text)
         elif field.text in seen and (test := _condition(site)) and test.start_byte >= boundary:
-            return _decision_lines(
-                source, test.parent.start_point[0], test.text.decode(), owner, keys
-            )
+            return _decision_lines(source, test.parent.start_point[0], test.text.decode(), owner)
     return set()
 
 
-def _decision_lines(text: str, start: int, test: str, owner: str, keys: set[str]) -> set[int]:
+def _decision_lines(text: str, start: int, test: str, owner: str) -> set[int]:
     """Keep the branch to the end, plus reads and declarations it depends on."""
     names = set(re.findall(r"[\w$]+", test))
     return {
         i
         for i, line in enumerate(text.split("\n"))
         if i >= start
-        or any(var == owner and key in keys for var, key in _READ.findall(line))
+        or owner in line
         or any(name in names for name in re.findall(r"\b(?:var|let|const)\s+([\w$]+)", line))
     }
 
