@@ -246,7 +246,8 @@ async def _single_search(
     ):
         if offset:
             prefetch.start(res.units)
-        res.tokens_returned += await _annotate_served(res, prefetch, reserve=reserve)
+        spent = await _annotate_served(res, prefetch, reserve=reserve)
+        _charge_annotations(res, spent=spent, reserve=reserve, token_budget=token_budget)
 
     # Generous-budget escalation: when plenty of budget survives body-fill,
     # expand the TOP hit's body toward its whole indexed file (measured
@@ -523,6 +524,25 @@ async def _finish_search(
 
         memo.put(org, ns, memo_key, out, indexed_commit=str(as_of.get("commit") or ""))
     return out
+
+
+def _charge_annotations(
+    res: CodeSearchResult, *, spent: int, reserve: int, token_budget: int
+) -> None:
+    """Spend the unused reserve only when the requested source fits in full."""
+    res.tokens_returned += spent
+    room = token_budget - res.tokens_returned
+    if (
+        0 < spent < reserve
+        and (pending := res.deferred_body)
+        and not res.partial
+        and pending.extra_tokens <= room < _WHOLE_FILE_MIN_TOKENS
+    ):
+        # The risk facts describe the same span. Keep every annotated field.
+        card, source = pending.card, pending.source
+        card.body, card.next = source.body, source.next
+        card.elided, card.granularity = False, "unit"
+        res.tokens_returned += pending.extra_tokens
 
 
 async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
@@ -1066,6 +1086,7 @@ async def _page_by_research(
 # What a late optional read (the risk block, the whole-file escalation) needs left
 # of a request budget to start.
 _LATE_READ_MS = 100
+_WHOLE_FILE_MIN_TOKENS = 2000
 
 
 def _budget_allows(budget: code_deadline.Budget | None, stage: str, need_ms: int) -> bool:
@@ -1092,7 +1113,9 @@ async def _escalate_top_to_file(
     if not token_budget:
         return
     leftover = token_budget - res.tokens_returned
-    if leftover < 2000 or not _budget_allows(res.budget, "whole-file expansion", _LATE_READ_MS):
+    if leftover < _WHOLE_FILE_MIN_TOKENS or not _budget_allows(
+        res.budget, "whole-file expansion", _LATE_READ_MS
+    ):
         return
     try:
         with code_span("search.expand_top_to_file"):
