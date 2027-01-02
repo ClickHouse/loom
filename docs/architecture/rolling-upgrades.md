@@ -40966,7 +40966,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1500. **`inbox.register` refuses another namespace's question inbox name with one 422,
+1501. **`inbox.register` refuses another namespace's question inbox name with one 422,
       registered or not** (no migration, no setting, no stored form, no wire field;
       `inboxes.handle_inbox_register`). N answers a name that starts with `questions-`,
       is not the caller's namespace's own question inbox and is not held by the caller's
