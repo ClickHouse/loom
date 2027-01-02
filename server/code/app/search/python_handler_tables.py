@@ -161,12 +161,13 @@ def _initializer(parts: list[CodeUnit]) -> ast.FunctionDef | None:
     return None
 
 
-def _constructors(units: list[CodeUnit], name: str) -> list[CodeUnit] | None:
+def _constructors(units: list[CodeUnit], name: str, module: str = "") -> list[CodeUnit] | None:
     """An outline without a local initializer can inherit one that replaces the table."""
     owners = [
         u
         for u in units
         if unnumbered(u.symbol).partition("::")[2] in {name, f"{name}::__init__"}
+        and (not module or u.symbol.partition("::")[0] == module)
         and production_source(u, methods=True)
         and not is_generated_file(u.path)
     ]
@@ -216,24 +217,40 @@ def _bound_fields(
     return {key: value.id for key, value in bound.items() if isinstance(value, ast.Name)}
 
 
+def _module_alias(expr: ast.expr | None) -> str:
+    fields = []
+    while isinstance(expr, ast.Attribute):
+        fields.append(expr.attr)
+        expr = expr.value
+    return ".".join([expr.id, *reversed(fields)]) if isinstance(expr, ast.Name) else ""
+
+
 def _constructor_bindings(
-    units: list[CodeUnit], call: ast.Call, table: str
+    units: list[CodeUnit], call: ast.Call, table: str, imports: dict[str, tuple[str, str]]
 ) -> tuple[dict[str, str] | None, str]:
     """Bind names to the visible initializer and any fields it forwards to a base."""
-    match call.func:
-        case ast.Name(id=name) | ast.Attribute(attr=name):
-            pass
+    target = call.func
+    args = call.args
+    if _module_alias(target).rpartition(".")[2] == "partial":
+        if not args or not isinstance(args[0], (ast.Name, ast.Attribute)):
+            return {}, ""
+        target, *args = args
+    match target:
+        case ast.Name(id=local):
+            module, name = imports.get(local, ("", local))
+            if not name:
+                return {}, ""
+        case ast.Attribute(value=obj, attr=name):
+            module, member = imports.get(_module_alias(obj), ("", ""))
+            if member:
+                return {}, ""
         case _:
             return None, ""
-    args = call.args
-    if name == "partial":
-        match args:
-            case [ast.Name(id=name) | ast.Attribute(attr=name), *args]:
-                pass
-            case _:
-                return {}, ""
-    constructors = _constructors(units, name)
+    constructors = _constructors(units, name, module)
     if constructors is None:
+        # A package can re-export a class whose initializer is visible in another module.
+        if module and _constructors(units, name) is not None:
+            return {}, ""
         return None, ""
     if not (fn := _initializer(constructors)):
         return {}, ""
@@ -246,20 +263,27 @@ def _constructor_bindings(
 
 
 def _copy_slot(
-    units: list[CodeUnit], factory: ast.FunctionDef, call: ast.Call, target: str, table: str
+    units: list[CodeUnit],
+    factory: ast.FunctionDef,
+    call: ast.Call,
+    target: str,
+    table: str,
+    imports: dict[str, tuple[str, str]],
 ) -> str | None:
     """Match a copied map to its declared positional slot, ignoring partial's callable."""
-    if call.keywords or not isinstance(call.func, ast.Name):
+    if call.keywords or not (name := _module_alias(call.func)):
         return None
-    name = call.func.id
-    args = [n.id for n in call.args if isinstance(n, ast.Name)]
-    if len(args) != len(call.args) or args.count(target) != 1:
+    values = call.args
+    if name.rpartition(".")[2] == "partial":
+        if not values or not (name := _module_alias(values[0])):
+            return None
+        values = values[1:]
+    args = [n.id for n in values if isinstance(n, ast.Name)]
+    if len(args) != len(values) or args.count(target) != 1:
         return None
-    if name == "partial":
-        name = args.pop(0)
     if name == target or any(a != target and a.rsplit("_", 1)[-1] in _TABLE_ROLES for a in args):
         return None
-    bindings, owner = _constructor_bindings(units, call, table)
+    bindings, owner = _constructor_bindings(units, call, table, imports)
     if bindings is not None:
         return owner if bindings.get(table) == target else None
     params = factory.args.posonlyargs + factory.args.args
@@ -275,6 +299,7 @@ def _handoff(
     stmt: ast.Assign | ast.Return,
     call: ast.Call,
     table: str,
+    imports: dict[str, tuple[str, str]],
 ) -> tuple[set[str], str] | None:
     """Follow the table into the returned object, directly or through a returned closure."""
     fn = factory
@@ -305,7 +330,7 @@ def _handoff(
         tail = fn.body[fn.body.index(stmt) + 1 :]
         match tail:
             case [ast.Return(value=ast.Call() as invoke)] if _copy(call):
-                owner = _copy_slot(units, factory, invoke, target, table)
+                owner = _copy_slot(units, factory, invoke, target, table, imports)
                 return (set(), owner) if owner is not None else None
             case [*updates, ast.Return(value=ast.Name(id=result))] if target == result:
                 if not all(_field_write(s, target, table) for s in updates):
@@ -313,7 +338,7 @@ def _handoff(
             case _:
                 return None
     supplied = _passed(fn, call) if fn is not factory else set()
-    bindings, owner = _constructor_bindings(units, call, table)
+    bindings, owner = _constructor_bindings(units, call, table, imports)
     if bindings is None:
         return supplied, owner
     if bindings.get(table) != table:
@@ -321,7 +346,12 @@ def _handoff(
     return {key for key in supplied if bindings.get(key) == key}, owner
 
 
-def _factory_nodes(units: list[CodeUnit], factory: ast.FunctionDef, table: str) -> _Factory | None:
+def _factory_nodes(
+    units: list[CodeUnit],
+    factory: ast.FunctionDef,
+    table: str,
+    imports: dict[str, tuple[str, str]],
+) -> _Factory | None:
     """Require one direct handoff, with no alias or replacement before the job is built."""
     if table not in {a.arg for a in (*factory.args.args, *factory.args.kwonlyargs)}:
         return None
@@ -382,7 +412,7 @@ def _factory_nodes(units: list[CodeUnit], factory: ast.FunctionDef, table: str) 
                 case _:
                     return None
         else:
-            if not (handoff := _handoff(units, factory, stmt, call, table)):
+            if not (handoff := _handoff(units, factory, stmt, call, table, imports)):
                 return None
             forwarded, job = handoff
         for method in methods:

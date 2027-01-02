@@ -38,6 +38,7 @@ from server.code.app.search.python_handler_tables import (
     _copy_source,
     _Factory,
     _method_sources,
+    _module_alias,
     _mutated,
 )
 from server.code.app.search.python_operations import _consistent, _methods, _names_owner
@@ -194,14 +195,6 @@ def _child_types(nodes: list[ast.AST]) -> dict[str, set[str]]:
             ):
                 fields.setdefault(field, set()).add(owner)
     return fields
-
-
-def _module_alias(expr: ast.expr | None) -> str:
-    fields = []
-    while isinstance(expr, ast.Attribute):
-        fields.append(expr.attr)
-        expr = expr.value
-    return ".".join([expr.id, *reversed(fields)]) if isinstance(expr, ast.Name) else ""
 
 
 def _alias_resolver(
@@ -375,7 +368,6 @@ def _neighbors(
     units: list[CodeUnit],
     entry: CodeUnit,
     module: str,
-    factory_module: str,
     factory: _Factory,
 ) -> _DispatchSources | None:
     """Read factory helpers and methods on child objects only when a call reaches them."""
@@ -390,7 +382,7 @@ def _neighbors(
         prefix, _, name = unnumbered(unit.symbol).rpartition("::")
         if prefix in scopes:
             groups.setdefault((unit.path, unit.symbol), []).append(unit)
-        elif prefix == factory_module:
+        elif "::" not in prefix and unit.path.endswith(".py"):
             sources.delegates.setdefault((prefix, name), []).append(unit)
         if prefix.count("::") == 1:
             sources.delegates.setdefault((bare_name(prefix), name), []).append(unit)
@@ -432,16 +424,14 @@ def _callback_sources(
     factory: _Factory,
     targets: dict[str, _Dispatch],
     factory_module: str,
+    imports: _CallImports,
 ) -> tuple[list[ast.AST] | None, bool]:
     """Public helpers and receiver methods can change a callback without ranking for a slot."""
-    if not (sources := _neighbors(units, entry, module, factory_module, factory)):
+    if not (sources := _neighbors(units, entry, module, factory)):
         return None, False
     first = plain_function(entry, hidden)
     complete = first is not None and sources.complete
     entry_module = entry.symbol.partition("::")[0]
-    scopes = {module, factory_module, entry_module, factory.job.partition("::")[0]}
-    if not (imports := _delegate_imports(units, scopes)):
-        return None, False
     # The ranked entry can be a protocol whose implementation lives inside the factory.
     definitions = sources.definitions
     for n in factory.nodes:
@@ -612,8 +602,9 @@ def _select(
     fixed: int,
 ) -> tuple[tuple[int, ...], public_import.RankedSources | None] | None:
     units = rows + hidden
+    imports = _delegate_imports(units)
     if not isinstance(setup.func, ast.Name) or not (
-        registration := _registration(units, setup.func.id)
+        registration := _registration(units, setup.func.id, imports)
     ):
         return None
     unit, table, factory, definition = registration
@@ -678,6 +669,7 @@ def _select(
         factory,
         {key: _Dispatch(module, name) for key, (_, name) in requested.items()},
         module_scope(unit.path),
+        imports,
     )
     if sources is None or _mutated(sources, factory.field):
         return None

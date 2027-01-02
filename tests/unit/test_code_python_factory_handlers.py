@@ -2328,10 +2328,13 @@ async def test_an_imported_handler_can_receive_a_child_job(
         ("from .ops import dispatch as run", "run"),
     ],
 )
+@pytest.mark.parametrize("module", ["ops", "rules"])
 async def test_an_imported_delegate_can_use_its_own_table(
-    table: str, binding: str, call: str
+    table: str, binding: str, call: str, module: str
 ) -> None:
     state, rows = _job_case("self._handlers = {'round': fixed_round}")
+    binding = binding.replace("ops", module)
+    call = call.replace("ops", module)
     rows.append(_unit("api", "", binding, 1, "other"))
     rows[0].body = f"    def apply_rules(self, data): return {call}(self, data)\n"
     # Only the continuation of an unrelated import or a type-only block
@@ -2339,7 +2342,7 @@ async def test_an_imported_delegate_can_use_its_own_table(
     rows.append(_unit("ops", "", "    tax,\n)\nfrom math import floor", 11, "other"))
     rows.append(_unit("api", "", "    from cart.ops import Price", 3, "other"))
     delegate = f"def dispatch(job, data): return job.{table}['round'](job, data['round'])"
-    rows.append(_unit("ops", "dispatch", delegate, 15))
+    rows.append(_unit(module, "dispatch", delegate, 15))
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await _order(state, rows, query)
     if table == "handlers":
@@ -2347,6 +2350,26 @@ async def test_an_imported_delegate_can_use_its_own_table(
     else:
         assert order[:5] == rows[:5]
         assert not state.body_group
+
+
+@pytest.mark.parametrize("receiver", ["job", "job.child"])
+async def test_an_imported_helper_can_delegate_across_modules(receiver: str) -> None:
+    state, rows = _job_case("self.child = Child()")
+    rows.append(_unit("api", "", "from cart.rules import dispatch", 1, "other"))
+    rows[0].body = "    def apply_rules(self, data): return dispatch(self, data)\n"
+    rows.append(_unit("rules", "", "from .ops import round_off as charge", 1, "other"))
+    rows.append(
+        _unit(
+            "rules",
+            "dispatch",
+            f"def dispatch(job, data): return charge({receiver}, data['round'])",
+            3,
+        )
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[2].unit_id == "round_off"
+    assert ("Meter::add_fee" in state.body_group) is (receiver == "job")
 
 
 @pytest.mark.parametrize("name", ["dispatch", "dispatch#2"])
@@ -2448,3 +2471,49 @@ async def test_a_namespace_write_can_replace_the_job_table(write: str, field: st
     else:
         assert order[2].unit_id == "round_off"
         assert "Meter::add_fee" not in state.body_group
+
+
+@pytest.mark.parametrize(
+    ("binding", "constructor"),
+    [
+        ("from cart.orders import Job as CustomJob", "CustomJob"),
+        ("from .orders import Job as CustomJob", "CustomJob"),
+        ("import cart.orders as orders", "orders.Job"),
+        ("import cart.orders", "cart.orders.Job"),
+    ],
+)
+@pytest.mark.parametrize("field", ["handlers", "meter", "unrelated"])
+async def test_imported_constructor_checks_the_named_module(
+    binding: str, constructor: str, field: str
+) -> None:
+    state, rows = _inherited_entry("orders", field)
+    rows[3].body = rows[3].body.replace("return Job(", f"return {constructor}(")
+    rows.append(_unit("plans", "", binding, 2, "other"))
+    rows.append(_unit("legacy", "Job::__init__", "    def __init__(self): pass", 2))
+    rows[-1].unit_id = "legacy_init"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if field == "handlers":
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+    else:
+        assert order[2].unit_id == "round_off"
+        assert ("Meter::add_fee" in state.body_group) is (field == "unrelated")
+
+
+@pytest.mark.parametrize("field", ["handlers", "unrelated"])
+async def test_imported_constructor_receives_a_copied_table_through_partial(field: str) -> None:
+    state, rows = _inherited_entry("orders", field)
+    rows[2].body = rows[2].body.replace("data, meter, handlers", "handlers, data, meter")
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    from .orders import Job as CustomJob\n"
+        "    table = dict(handlers)\n"
+        "    return partial(CustomJob, table)",
+        5,
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert (order[2].unit_id == "round_off") is (field == "unrelated")
