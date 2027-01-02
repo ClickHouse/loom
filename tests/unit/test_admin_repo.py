@@ -19,7 +19,7 @@ class StubCH:
     async def query_one(self, sql, params=None):
         raise AssertionError("not used")
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, **_kw):
         self.query_all_calls.append((sql, params or {}))
         return self.query_all_returns.pop(0) if self.query_all_returns else []
 
@@ -49,13 +49,45 @@ async def test_list_loom_tables_filters_inner_bookkeeping() -> None:
 @pytest.mark.asyncio
 async def test_audit_summary_optional_filters() -> None:
     ch = StubCH()
-    ch.query_all_returns.append([])
-    await admin_repo.audit_summary(3600, ch=ch)
-    sql, _ = ch.query_all_calls[0]
-    # By org too: the handler sums each event type over the orgs its caller may read.
-    assert "GROUP BY org, event_type" in sql
+    ch.query_all_returns += [[], []]
+    await admin_repo.audit_label_lists(3600, ch=ch)
+    await admin_repo.audit_summary(3600, [("acme", "")], ch=ch)
+    (lists, _), (summary, _) = ch.query_all_calls
+    # The handler judges each org's label lists, then counts the rows of those it is
+    # served by event type.
+    assert "SELECT DISTINCT org, " in lists
+    assert "GROUP BY event_type" in summary and "FROM served" in summary
     # No org/namespace filter when not supplied.
-    assert "org = {p_org:String}" not in sql
+    for sql in (lists, summary):
+        assert "{orgs:" not in sql and "{p_ns:" not in sql
+        assert "{col_readable:" not in sql and "{erasure_orgs:" not in sql
+
+
+@pytest.mark.asyncio
+async def test_both_summary_statements_leave_out_the_same_rows() -> None:
+    """The lists the bound counts and the rows counted are read under one filter: the
+    orgs, the hidden pairs, the collections read and the erasure rows under `-`."""
+    ch = StubCH()
+    ch.query_all_returns += [[], []]
+    orgs, hidden, collections = ["acme"], [("acme", "d")], [("acme", "col-open")]
+    await admin_repo.audit_label_lists(
+        3600, orgs=orgs, hidden=hidden, collections=collections, namespace="c", ch=ch
+    )
+    await admin_repo.audit_summary(
+        3600,
+        [("acme", "")],
+        orgs=orgs,
+        hidden=hidden,
+        collections=collections,
+        namespace="c",
+        ch=ch,
+    )
+    (lists, lists_params), (summary, summary_params) = ch.query_all_calls
+    assert lists_params == {**summary_params, "lists": admin_repo.SUMMARY_LABEL_LISTS_MAX + 1}
+    where = lists[lists.index(" WHERE ") : lists.index(" LIMIT ")]
+    assert where.strip() in " ".join(summary.split())
+    for name in ("orgs", "ns_hidden", "col_readable", "erasure_orgs", "erasure_hidden", "p_ns"):
+        assert f"{{{name}:" in lists
 
 
 @pytest.mark.asyncio

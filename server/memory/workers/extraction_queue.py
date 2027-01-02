@@ -9,13 +9,18 @@ A failure goes back to `pending` with `attempts+1`, claimed again after a
 backoff (15 s, 1, 5, then 30 minutes), until `max_attempts`, then `failed`
 with `last_error` for `memory.extraction_status` to show. A model provider or
 gateway that cannot be reached (no connection, a timeout, 502/503/504) spends
-no attempt: the row waits the same backoff. On a deployment whose
-`LOOM_LLM_PROVIDER` is `local`, a read timeout from that model server, and a
-replay cancelled mid-way (the pass deadline, a shutdown), spend one: the
-machine is too slow for that row, and a long capture would otherwise be
-claimed again forever. A held call (the org switched off, the enqueuer's
-identity refused, asked to wait or unread) or an org found with no room for a
-memory before the model call marks the row `held` until the hold ends, no
+no attempt: the row waits the same backoff. After a replay that embeds with the deployment's
+embedder could not reach a provider, or any replay failed on cl100k, the pass probes that
+embedder once, since the bulk write embeds after the model call: while this process's probe
+goes unanswered, a replay that would embed with it goes back the same way with no model
+call, and each pass probes once more before the first such replay. An outage of that
+embedder neither holds nor delays a namespace its org's embedding route carries, unless the
+cl100k file did not load, which a routed call counts with too. On a deployment whose
+`LOOM_LLM_PROVIDER` is `local`, a read timeout from that model server, and a replay
+cancelled mid-way (the pass deadline, a shutdown), spend one: the machine is too slow for
+that row, and a long capture would otherwise be claimed again forever. A held call (the org
+switched off, the enqueuer's identity refused, asked to wait or unread) or an org found with
+no room for a memory before the model call marks the row `held` until the hold ends, no
 attempt spent.
 
 On by default: `defer` is opt-in per call, so an enabled worker with an
@@ -43,8 +48,16 @@ import httpx
 
 from server.clients._retry import last_failure
 from server.core import jobs, org_quota, org_registry, pg, pg_lease
-from server.core.errors import ErasureUnfinished, QuotaExceededError, caller_text
+from server.core.errors import (
+    ErasureUnfinished,
+    ProviderUnavailableError,
+    QuotaExceededError,
+    caller_text,
+)
+from server.embedding import get_embedder
 from server.embedding._provider import TokenEncoderUnavailable
+from server.embedding.outage import Outage
+from server.llm import customer, embedding_route
 from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
@@ -90,7 +103,7 @@ class ExtractionQueueResult:
     # found with no room for a memory before the model call.
     skipped: int = 0
     # Claimed rows put back with no attempt spent: the model provider or gateway
-    # could not be reached.
+    # could not be reached, or the embedder left the pass's probe unanswered.
     unreachable: int = 0
     # Requests dropped on their last day before the queue's TTL, still waiting.
     expired: int = 0
@@ -105,6 +118,19 @@ class ExtractionQueueResult:
     @property
     def done_count(self) -> int:
         return len(self.done)
+
+    def add_done(self, row: dict[str, Any], written: int) -> None:
+        """A replay of `row` that ended done, having written `written` memories."""
+        self.done.append(
+            {
+                "org": row.get("org"),
+                "namespace": row.get("namespace"),
+                "queue_id": row.get("queue_id"),
+                "messages": int(row.get("message_count") or 0),
+                "written": written,
+            }
+        )
+        self.written_memories += written
 
 
 def _payload_text(row: dict[str, Any], key: str) -> str:
@@ -142,6 +168,91 @@ _UNREACHABLE = (
     GatewayUnavailable,
     TimeoutError,
 )
+
+
+# The probes of the deployment's embedder this process sent since it last answered one
+# (`_probe_embedder`). Kept across passes in this process only: each process learns of an
+# outage itself.
+_embedder = Outage()
+
+
+async def _probe_embedder() -> ProviderUnavailableError | None:
+    """Sends one probe of the deployment's embedder, as the deployment's own call billed to
+    no row; the failure it ended on when it went unanswered, else None. A probe that raises
+    anything else (a refused key, a hold, an embedder this process cannot build) counts as
+    answered: the replays meet that refusal as they do with no probe."""
+    try:
+        with (
+            customer.system(),
+            embedding_route.deployment_own(),
+            cost_accumulator.isolated_op(),
+        ):
+            if not await _embedder.probe(get_embedder()):
+                log.warning(
+                    "extraction_queue: the embedder left a probe unanswered (%s); replays "
+                    "that embed with it wait with no model call until one is answered",
+                    _embedder.error,
+                )
+                return _embedder.error
+    except Exception as e:  # noqa: BLE001 — a refusal is an answer, which each replay meets itself
+        log.info(
+            "extraction_queue: the embedder's probe raised %s, taken as an answer",
+            type(e).__name__,
+        )
+        _embedder.answered()
+    return None
+
+
+async def _routed(row: dict[str, Any]) -> bool:
+    """Whether `row`'s namespace embeds through its org's embedding route, not with the
+    deployment's embedder."""
+    org, namespace = str(row.get("org") or ""), str(row.get("namespace") or "")
+    return await embedding_route.lane_of(org, namespace) is not None
+
+
+class _PassProbe:
+    """One pass's probe of the embedder, sent at most once: before the pass's first replay
+    that embeds with it while this process holds it down, else once such a replay finds a
+    provider unreachable or any replay fails on cl100k. Replays that embed with it and start
+    while it runs wait for its answer, as routed ones do while it is held down on cl100k."""
+
+    def __init__(self) -> None:
+        self._sent: asyncio.Task[ProviderUnavailableError | None] | None = None
+
+    async def outcome(self) -> ProviderUnavailableError | None:
+        """The failure the probe ended on when it went unanswered, else None; sent now if
+        not yet."""
+        if self._sent is None:
+            self._sent = asyncio.create_task(_probe_embedder())
+        # Shielded: a group cancelled while it waits (its job lost) leaves it to the others.
+        return await asyncio.shield(self._sent)
+
+    async def hold_for(self, row: dict[str, Any]) -> ProviderUnavailableError | None:
+        """The failure that sends `row` back with no model call, else None: the probe's,
+        when it went unanswered on a failure `row`'s replay would meet."""
+        # Nothing holds a row while no probe runs and the last one sent was answered.
+        if not _embedder.down and (self._sent is None or self._sent.done()):
+            return None
+        if not await _routed(row):
+            return await self.outcome()
+        # A routed call counts its texts with cl100k too.
+        if _embedder.down and isinstance(_embedder.error, TokenEncoderUnavailable):
+            error = await self.outcome()
+            return error if isinstance(error, TokenEncoderUnavailable) else None
+        return None
+
+    async def after_unreachable(self, row: dict[str, Any], error: BaseException) -> None:
+        """Once `row`'s replay found a provider unreachable, waits for the probe (sent now if
+        not yet) to learn whether it was the embedder, so the pass's later replays wait for
+        it. Not for a routed row, whose own failure says nothing of that embedder unless
+        cl100k did not load."""
+        if isinstance(error, TokenEncoderUnavailable) or not await _routed(row):
+            await self.outcome()
+
+    def cancel(self) -> None:
+        """At the pass's end: a probe still running had every wait on it cancelled."""
+        if self._sent is not None:
+            self._sent.cancel()
 
 
 def _local_provider() -> bool:
@@ -230,6 +341,13 @@ class _NoRoom(QuotaExceededError):
     an attempt like any other failure."""
 
 
+# What holds a replay with no attempt spent: switched off after the claim, the switch
+# unread, the enqueuer's identity refused, asked to wait or unread, or its org with no room
+# for a memory. Not `HOLDS`: a request naming no customer never will, so it spends its
+# attempts.
+_HELD: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOLDS, _NoRoom)
+
+
 async def _replay(row: dict[str, Any]) -> int:
     try:
         await org_quota.refuse(str(row.get("org") or ""), org_quota.MEMORIES, 1)
@@ -291,6 +409,25 @@ async def _spend_cancelled(row: dict[str, Any], max_attempts: int, ch: Any) -> N
         await q.mark_error(row, error="cancelled", max_attempts=max_attempts, ch=ch)
 
 
+async def _drop_switched_off(
+    cfg: ExtractionQueueConfig, ch: Any, result: ExtractionQueueResult
+) -> frozenset[str]:
+    """The switched-off orgs. Their requests stay pending until the org is switched back
+    on, or until they have waited LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS since it was switched
+    off, when they are dropped here."""
+    from server.settings import settings
+
+    off = await customer.switched_off_orgs()
+    result.dropped = await q.drop_waiting(
+        off,
+        older_than_days=settings.model_calls_off_max_wait_days,
+        ch=ch,
+        org_filter=cfg.org_filter,
+        namespace_filter=cfg.namespace_filter,
+    )
+    return off
+
+
 async def _expire(cfg: ExtractionQueueConfig, ch: Any, result: ExtractionQueueResult) -> None:
     """Whatever still waits on its last day before the table's TTL is dropped with a
     record, never removed unseen; under the Postgres authority the jobs past the TTL are
@@ -300,6 +437,18 @@ async def _expire(cfg: ExtractionQueueConfig, ch: Any, result: ExtractionQueueRe
     )
     if pg.enabled():
         result.swept = await q.sweep_jobs()
+
+
+def _raise_failed_group(
+    groups: dict[tuple[str, str], list[dict[str, Any]]], outcomes: list[Any]
+) -> None:
+    """Logs each group whose replays raised, and raises the first such error."""
+    errors = [o for o in outcomes if isinstance(o, BaseException)]
+    for (org, ns), o in zip(groups, outcomes, strict=True):
+        if isinstance(o, Exception):
+            log.error("extraction_queue group %s/%s failed", org, ns, exc_info=o)
+    if errors:
+        raise errors[0]
 
 
 def _outcome(claimed: int, result: ExtractionQueueResult) -> dict[str, Any]:
@@ -324,18 +473,18 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
     """One pass; the supervisor calls it with no config, which reads the
     `extraction_queue_*` settings at pass time."""
     from server.core.ch import get_client
-    from server.llm import customer
 
     cfg = cfg or _config_from_settings()
     result = ExtractionQueueResult()
     ch = get_client()
-    # What holds a replay with no attempt spent: switched off after the claim, the
-    # switch unread, the enqueuer's identity refused, asked to wait or unread, or its org
-    # with no room for a memory. Not `HOLDS`: a request naming no customer never will,
-    # so it spends its attempts.
-    held: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOLDS, _NoRoom)
+    probe = _PassProbe()
 
     async def _replay_one(row: dict[str, Any]) -> None:
+        if (error := await probe.hold_for(row)) is not None:
+            # Its bulk write would fail after the model call: it goes back with no call.
+            await q.mark_unreachable(row, error=caller_text(error), ch=ch)
+            result.unreachable += 1
+            return
         try:
             written = await _replay(row)
         except asyncio.CancelledError:
@@ -345,7 +494,7 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
             if _local_provider():
                 await asyncio.shield(_spend_cancelled(row, cfg.max_attempts, ch))
             raise
-        except held as e:
+        except _HELD as e:
             # Held until the org is back on, the switch or identity is read, the
             # gateway's hold is over or a count shows room; the other rows, and other
             # identities', go on.
@@ -365,6 +514,7 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
                 )
                 await q.mark_unreachable(row, error=caller_text(e), ch=ch)
                 result.unreachable += 1
+                await probe.after_unreachable(row, e)
                 return
             log.exception(
                 "extraction_queue replay failed for %s/%s queue_id=%s",
@@ -380,16 +530,7 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
             result.failures.append(f"{row.get('queue_id')}: {status}")
             return
         await q.mark_done(row, written=written, ch=ch)
-        result.done.append(
-            {
-                "org": row.get("org"),
-                "namespace": row.get("namespace"),
-                "queue_id": row.get("queue_id"),
-                "messages": int(row.get("message_count") or 0),
-                "written": written,
-            }
-        )
-        result.written_memories += written
+        result.add_done(row, written)
 
     sem = asyncio.Semaphore(max(1, int(cfg.namespace_concurrency)))
 
@@ -409,34 +550,20 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
                     )
 
     with record_pass("extraction_queue") as rec:
-        # A switched-off org's requests stay pending until it is switched back
-        # on, or until they have waited LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS
-        # since the org was switched off.
-        off = await customer.switched_off_orgs()
-        from server.settings import settings
-
-        result.dropped = await q.drop_waiting(
-            off,
-            older_than_days=settings.model_calls_off_max_wait_days,
-            ch=ch,
-            org_filter=cfg.org_filter,
-            namespace_filter=cfg.namespace_filter,
-        )
+        off = await _drop_switched_off(cfg, ch, result)
         rows, refused = await _claim(cfg, ch, off)
         groups = order_within_namespace(rows)
         # A group can still raise (its mark_done / mark_error insert failing).
         # Wait for every group before failing the pass: a bare gather raises on
         # the first error and leaves the other namespaces replaying outside
         # the pass, into the next one, with their errors never retrieved.
-        outcomes = await asyncio.gather(
-            *(_replay_group(g, refused) for g in groups.values()), return_exceptions=True
-        )
-        errors = [o for o in outcomes if isinstance(o, BaseException)]
-        for (org, ns), o in zip(groups, outcomes, strict=True):
-            if isinstance(o, Exception):
-                log.error("extraction_queue group %s/%s failed", org, ns, exc_info=o)
-        if errors:
-            raise errors[0]
+        try:
+            outcomes = await asyncio.gather(
+                *(_replay_group(g, refused) for g in groups.values()), return_exceptions=True
+            )
+        finally:
+            probe.cancel()
+        _raise_failed_group(groups, outcomes)
         await _expire(cfg, ch, result)
         rec.outcome = _outcome(len(rows), result)
 
