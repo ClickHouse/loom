@@ -64,7 +64,10 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     if len(targets) == 2 and outline.path.endswith(".py"):
         # A constructor can supply the default used by both methods.
         # Parameters of the two complete bodies remain visible there.
-        for method, args in re.findall(r"\bdef\s+(\w+)\s*\(([^)]*)\)", outline.body):
+        # A default expression can include parentheses. Bound each search
+        # by the next declaration instead of the first closing parenthesis.
+        parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
+        for method, args in zip(parts[1::2], parts[2::2], strict=True):
             if method not in targets:
                 members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
     if len(targets) == 2 and outline.path.endswith(".rs"):
