@@ -350,8 +350,8 @@ def place_python_registry(
         or (budget is not None and not budget.left_ms())
     ):
         return ranked
-    # Keep the package entry point and any competing matches pinned,
-    # including names below the page that a cursor may still request.
+    # Keep competing matches pinned, including names below the page
+    # that a cursor may still request.
     mentioned = set(re.findall(r"\b\w+\b", query))
     # A comparison can name a second public operation without calling
     # it. The raw identifier in the index still has the registry prefix.
@@ -398,6 +398,12 @@ def place_python_registry(
         and bare_name(ranked[i].symbol) in entries
         and _package(ranked[i]) == package
     ]
+    # A larger helper can exhaust the page before a late entry point
+    # even if its slot stays fixed. Bring the public call ahead of the
+    # helpers, keeping any other explicitly named results in place.
+    if not any(pool[i] is public for i in roots):
+        return ranked
+    reserved = tuple(i for i in reserved if pool[i] is not public)
     # The implementation and its registration belong together. If a
     # named result needs a slot, omit the lowest ranked helper first.
     method_index, *helpers, builder = selected

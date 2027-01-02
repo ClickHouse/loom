@@ -380,6 +380,19 @@ async def test_a_method_with_the_entry_points_name_keeps_its_source(
             }
         ),
     )
+    await _check_entry_source(rows, slot, cap, called_method=True)
+
+
+@pytest.mark.parametrize("slot", [1, 2, 3, 4, 5])
+async def test_a_late_entry_point_fits_before_larger_helpers(slot: int) -> None:
+    rows = _rows()
+    rows.insert(slot, rows.pop(0))
+    await _check_entry_source(rows, slot, 380 if slot < 5 else 500, called_method=False)
+
+
+async def _check_entry_source(
+    rows: list[CodeUnit], slot: int, cap: int, *, called_method: bool
+) -> None:
     for rank, u in enumerate(rows, 1):
         u.score = 1 / rank
         u.vector_rank = rank
@@ -413,8 +426,10 @@ async def test_a_method_with_the_entry_points_name_keeps_its_source(
         embedder=None,
         question=query,
     )
-    assert not state.body_group
-    assert state.result.units[slot].body == rows[slot].body
+    if called_method:
+        assert not state.body_group
+    bodies = {unit.unit_id: unit.body for unit in state.result.units}
+    assert bodies[rows[slot].unit_id] == rows[slot].body
 
 
 @pytest.mark.parametrize("name", ["run", "top"])
