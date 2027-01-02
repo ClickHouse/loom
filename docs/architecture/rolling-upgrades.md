@@ -40193,12 +40193,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       name whose versions the memory retention window removed: the extractor's is judged by
       what is left, and another writer's is kept as restored, since a namespace's restore
       keeps the snapshot's creation time, which the versions written over it keep. A row
-      there written within the hour before the read leaves its key for a later turn, since
-      a mining writes its row before its edge. A held key is counted and logged with its
-      namespace, stays on the shadow's pages and is read again at the next walk, which
-      moves on past it: a parked delivery anywhere under the namespace's name or its shadow
-      holds these keys until it is released. Where N keeps that row, the history in the
-      shadow of a key the saga takes whole loses every version, that row's text and the
+      there written within the hour before the read holds its key too, since a mining
+      writes its row before its edge. A held key is counted and logged with its namespace
+      and why it is held, stays on the shadow's pages and is read again at the next walk,
+      which moves on past it: a parked delivery anywhere under the namespace's name or its
+      shadow holds these keys until it is released. Where N keeps that row, the history in
+      the shadow of a key the saga takes whole loses every version, that row's text and the
       move's tombstone's among them, in place (`decision_purge.stating_under_other_name`'s
       `every`), and its rows stay, so N judges the key again at each walk and takes it with
       the row once nothing keeps the row, over the rows it read under both names, while the

@@ -456,6 +456,27 @@ async def test_a_wait_row_s_keys_are_judged_as_a_privacy_cause_s(
     assert "decision:k2" in world.heads and "decision:k3" in world.heads
 
 
+async def test_a_key_mined_within_the_settle_window_stays_under_a_later_wait_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The extractor mined k1 into the shadow less than `SETTLE_NS` before the turn, and
+    its edge is not written yet; a speaker erasure's wait row names the key, written last
+    after that mining (a hold's change follows the release's last purge). Fails when the
+    pass reads the erasure's records for a key that new: it judges the row as a privacy
+    cause's, no one stands behind it, and purges a mining no erasure asked to delete."""
+    mined = time.time_ns() - decision_residue.SETTLE_NS // 2
+    written = datetime.now(UTC).replace(microsecond=0, tzinfo=None) + timedelta(seconds=1)
+    world = _world(
+        monkeypatch,
+        _version("decision:k1", M1, version=mined, actor=SYNC_WORKER_ACTOR),
+        records=[_wait(E1, ["decision:k1"], at=written)],
+    )
+    world.head("decision:k1", M1, version=mined)
+    await world.run()
+    assert world.purged == [] and world.audited == [] and world.redacted == []
+    assert "decision:k1" in world.heads and world.failures == []
+
+
 async def test_the_records_are_read_a_form_field_s_worth_of_erasure_ids_a_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -506,7 +527,7 @@ async def test_an_item_written_back_from_postgres_is_stamped_at_the_request_wher
     lost it). Fails when k2's copy is stamped at the read, which may follow the saga's
     purge (the lineage worker would then count a version written after that purge as one
     it saw), or when k1's is stamped at the request, older than the value it replaces,
-    which `FINAL` then keeps reading."""
+    which `FINAL` then keeps reading. Each copy is read back whole."""
     local = KeptCH(tmp_path, ddl("speaker_erasure_items"))
     monkeypatch.setattr(pg, "enabled", lambda: True)
     old, new = '{"clear":false}', '{"clear":true}'
@@ -541,15 +562,27 @@ async def test_an_item_written_back_from_postgres_is_stamped_at_the_request_wher
     rows = await speaker_items.page(
         ORG, E1, "decision_kept", None, None, 10, requested_at=REQUESTED, ch=local
     )
+    read = time.time_ns()
     assert [(r[2], r[3]) for r in rows] == [(_key("decision:k1"), new), (_key("decision:k2"), new)]
     stored = await local.query_all(
-        "SELECT key, value, version FROM loom.speaker_erasure_items FINAL ORDER BY key"
+        "SELECT org, toString(erasure_id) AS erasure_id, kind, namespace, key, value,"
+        " toString(requested_at) AS requested_at, version"
+        " FROM loom.speaker_erasure_items FINAL ORDER BY key"
     )
-    assert [(r["key"], r["value"]) for r in stored] == [
-        (_key("decision:k1"), new),
-        (_key("decision:k2"), new),
+    copy = {
+        "org": ORG,
+        "erasure_id": E1,
+        "kind": "decision_kept",
+        "namespace": NS,
+        "value": new,
+        "requested_at": f"{REQUESTED:%Y-%m-%d %H:%M:%S}",
+    }
+    assert [{c: v for c, v in r.items() if c != "version"} for r in stored] == [
+        copy | {"key": _key("decision:k1")},
+        copy | {"key": _key("decision:k2")},
     ]
-    assert int(stored[0]["version"]) >= before and int(stored[1]["version"]) == _ns(REQUESTED)
+    assert before <= int(stored[0]["version"]) <= read
+    assert int(stored[1]["version"]) == _ns(REQUESTED)
 
 
 # k2's history in the shadow: a worker's text, then the extractor's, which the move's
@@ -837,7 +870,7 @@ async def test_a_row_a_worker_wrote_over_a_restore_the_retention_window_removed_
     assert "decision:k1" in world.here and world.failures == []
 
 
-async def test_a_row_mined_again_after_the_page_s_read_is_left_with_its_new_edge(
+async def test_a_row_mined_again_after_the_page_s_read_is_held_with_its_new_edge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A saga took k1 whole, and its memory lives on under the namespace's name. The
@@ -845,8 +878,8 @@ async def test_a_row_mined_again_after_the_page_s_read_is_left_with_its_new_edge
     within `SETTLE_NS`, and its standing edge after it, which the page did not see. Fails
     when the turn judges that row, whose author is the extractor's, and purges it with the
     key's rows under both names under the erasure cause, whose confirm deletes the new
-    edge: no erasure asked for either. The key is read again at the next turn, which finds
-    the edge and leaves the key to the cascade."""
+    edge: no erasure asked for either. The turn holds the key, counted, and the next walk
+    reads it again, finds the edge and leaves the key to the cascade."""
     world = _whole_living_on(monkeypatch, MINED, sha=MINED, actor=SYNC_WORKER_ACTOR, pinned=False)
     # the world's read of the rows under the namespace's name
     rows_here = decision_residue.memory_rows_by_identity_keys  # type: ignore[attr-defined]
@@ -862,10 +895,11 @@ async def test_a_row_mined_again_after_the_page_s_read_is_left_with_its_new_edge
         return await rows_here(identities, **kw)
 
     monkeypatch.setattr(decision_residue, "memory_rows_by_identity_keys", mined_again)
-    await world.run()
+    counts = await world.run()
     assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert counts["residue_waiting"] == 1
     monkeypatch.setattr(decision_residue, "memory_rows_by_identity_keys", rows_here)
-    await world.run()
+    await _next_walk(world)
     assert world.pages == ["", ""] and world.purged_both == [] and world.failures == []
     edges = await world.local.query_all("SELECT memory_key, state FROM loom.decision_sources")
     assert [(e["memory_key"], e["state"]) for e in edges] == [("decision:k1", "live")]
@@ -941,20 +975,21 @@ _KEPT_K1 = [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD -
 _BOTH = [NS, SHADOW]
 
 
-def _lagging(caplog: pytest.LogCaptureFixture) -> list[str]:
-    """The lines the turns logged for the keys they held while a history lacked their
-    row's version, at most one a turn."""
+def _holds(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The lines the turns logged for the keys they held for the next walk, at most one a
+    turn."""
     return [
         r.getMessage()
         for r in caplog.records
-        if r.name == decision_residue.__name__ and "lacks" in r.getMessage()
+        if r.name == decision_residue.__name__ and "for the next walk" in r.getMessage()
     ]
 
 
-def _lagging_line(held: int) -> str:
+def _holds_line(*, behind: int = 0, settling: int = 0, unpublished: int = 0) -> str:
     return (
-        f"decision residue: {ORG}/{NS} holds for the next walk keys whose history lacks"
-        f" their row's version: {held}"
+        f"decision residue: {ORG}/{NS} holds keys for the next walk: {behind} at another"
+        f" version than the page read, {settling} written within the settle window,"
+        f" {unpublished} left unread by a refused wait"
     )
 
 
@@ -1015,7 +1050,7 @@ async def test_under_postgres_a_history_that_lacks_the_row_s_version_holds_the_k
     counts = await world.run()
     assert world.purged == [] and world.purged_both == [] and world.redacted == []
     assert counts["residue_waiting"] == 1 and deliveries.waits == [_BOTH]
-    assert _lagging(caplog) == [_lagging_line(1)]
+    assert _holds(caplog) == [_holds_line(behind=1)]
     deliveries.sends = True
     counts = await _next_walk(world)
     assert world.pages == ["", ""] and counts["residue_waiting"] == 0
@@ -1024,7 +1059,7 @@ async def test_under_postgres_a_history_that_lacks_the_row_s_version_holds_the_k
 
 
 async def test_under_postgres_a_restore_whose_delivery_is_parked_keeps_the_row_a_worker_wrote(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A person's restore of the row under the namespace's name, whose delivery to
     ClickHouse is parked, then a worker's version of the row, published: ClickHouse's
@@ -1033,13 +1068,15 @@ async def test_under_postgres_a_restore_whose_delivery_is_parked_keeps_the_row_a
     is purged; once the delivery is released, the next walk publishes it, reads the
     person's version and keeps the row. Fails when the pass judges the history it has: the
     row's version is there and no person's, so the row reads as the extractor's and is
-    purged."""
+    purged; or when the turn does not log the key it held."""
+    caplog.set_level(logging.INFO, logger=decision_residue.__name__)
     world, deliveries = _restored_under_postgres(monkeypatch, WORKER, owed=(0,))
     deliveries.parked = True
     counts = await world.run()
     assert world.purged == [] and world.purged_both == [] and world.audited == []
     assert world.redacted == [] and world.author_reads == [] and world.failures == []
     assert counts["residue_waiting"] == 1
+    assert _holds(caplog) == [_holds_line(unpublished=1)]
     deliveries.parked = False
     await _next_walk(world)
     assert world.pages == ["", ""] and world.purged_both == [] and world.audited == []
@@ -1141,6 +1178,37 @@ async def test_under_postgres_a_text_s_author_the_wait_publishes_is_read_on_a_tr
     assert world.failures == []
 
 
+async def test_a_row_living_on_written_within_the_settle_window_does_not_hold_the_walk(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A saga took k3 whole, the one key of the shadow's last page, of two; its memory lives
+    on under the namespace's name in a row written less than `SETTLE_NS` before the turn
+    (an agent that rewrites it within every hour). The turn holds the key, counted and
+    logged, purges nothing, and the walk moves on: the next turn reads no page, and the
+    next walk starts from the shadow's first key. Fails when the key holds the walk, the
+    last page read again at each turn while the row keeps being rewritten, so the residue
+    on the shadow's other pages is never read again."""
+    caplog.set_level(logging.INFO, logger=decision_residue.__name__)
+    monkeypatch.setattr(decision_residue, "PAGE_KEYS", 2)
+    world = _world(
+        monkeypatch,
+        _version("decision:k1", M1, actor=SYNC_WORKER_ACTOR),
+        _version("decision:k2", M2, actor=SYNC_WORKER_ACTOR),
+        _version("decision:k3", M3, actor=SYNC_WORKER_ACTOR),
+        records=[_item(E1, "decision:k3"), _ledger(E1)],
+    )
+    world.head("decision:k1", M1)
+    world.head("decision:k2", M2)
+    world.moved_here("decision:k3", M3).version = time.time_ns() - decision_residue.SETTLE_NS // 2
+    await world.run()  # the first page, cut: the pass owes the next at the next pass
+    counts = await world.run()
+    assert world.pages == ["", "decision:k2"] and counts["residue_waiting"] == 1
+    assert world.purged == [] and world.purged_both == [] and world.redacted == []
+    assert _holds(caplog) == [_holds_line(settling=1)]
+    await _next_walk(world)
+    assert world.pages == ["", "decision:k2", ""] and world.failures == []
+
+
 async def test_a_key_taken_whole_whose_head_is_ahead_of_the_history_does_not_hold_the_walk(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1168,7 +1236,7 @@ async def test_a_key_taken_whole_whose_head_is_ahead_of_the_history_does_not_hol
     counts = await world.run()
     assert world.pages == ["", "decision:k2"] and counts["residue_waiting"] == 1
     assert world.purged == [] and world.audited == [] and world.redacted == []
-    assert _lagging(caplog) == [_lagging_line(1)]
+    assert _holds(caplog) == [_holds_line(behind=1)]
     await _next_walk(world)
     assert world.pages == ["", "decision:k2", ""] and world.failures == []
 
@@ -1283,7 +1351,8 @@ async def test_the_pass_s_redactions_of_a_kept_row_delete_the_key_s_change_reque
     text under the namespace's name, each through `memory.redact`'s scrub on
     clickhouse-local, and each announced. Fails when a request on the key stays under
     either name, as the live cascade's redactions of a kept row delete them: one can quote
-    a text the redaction removed."""
+    a text the redaction removed; or when the shadow's row, the move's tombstone, keeps the
+    extractor's text it carries, or the row under the namespace's name loses its own."""
     world = _whole_living_on(monkeypatch, MINED, KEPT, KEPT, sha=KEPT)
     row = build_first_version_row(
         {
@@ -1303,7 +1372,27 @@ async def test_the_pass_s_redactions_of_a_kept_row_delete_the_key_s_change_reque
         },
         now=COMPLETED,
     )
-    ch, announced = await _real_redactions(monkeypatch, world, tmp_path, row)
+    # the shadow's row: the move's tombstone, which carries the extractor's text
+    tombstone = build_first_version_row(
+        {
+            "org": ORG,
+            "namespace": SHADOW,
+            "agent": EXTRACTOR_AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_id": M1,
+            "memory_key": "decision:k1",
+            "memory_type": "decision",
+            "value": "Decided.",
+            "content_sha256": MINED,
+            "version": OLD,
+            "tombstoned_at": MOVED_AT.replace(tzinfo=None),
+            "source_trace": SUPERSEDED_TRACE,
+            "actor": SYNC_WORKER_ACTOR,
+        },
+        now=COMPLETED,
+    )
+    ch, announced = await _real_redactions(monkeypatch, world, tmp_path, row, tombstone)
     filed = [
         (NS, "decision:k1", "asked under the namespace"),
         (NS, "decision:k9", "asked about another key"),
@@ -1330,6 +1419,14 @@ async def test_the_pass_s_redactions_of_a_kept_row_delete_the_key_s_change_reque
     ]
     assert [(event, change["version"]) for event, change in announced] == [
         ("memory.redacted", v) for v in (OLD - 2, OLD - 1, OLD, SINCE)
+    ]
+    rows = await ch.query_all(
+        "SELECT namespace, version, value, redacted_at IS NOT NULL AS redacted"
+        " FROM loom.memory FINAL ORDER BY namespace"
+    )
+    assert [(r["namespace"], r["version"], r["value"], r["redacted"]) for r in rows] == [
+        (NS, SINCE + 2, "Decided pin.", 0),
+        (SHADOW, OLD, '"[REDACTED]"', 1),
     ]
     assert world.purged == [] and world.purged_both == [] and world.audited == []
     assert "decision:k1" in world.here and world.failures == []

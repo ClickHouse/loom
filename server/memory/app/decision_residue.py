@@ -208,8 +208,8 @@ class Residue(NamedTuple):
 class Swept(NamedTuple):
     """One namespace's turn: where the next starts ('' from the first key), whether its
     page was cut at its bound, whether a key of it is left (a purge not confirmed or put
-    off, a row written within `SETTLE_NS`, a redaction or derived rows left), and how many
-    keys it held for the next walk (`_Publication.held`).
+    off, a redaction or derived rows left), and how many keys it held for the next walk
+    (`_Holds`).
     A key left on a page that was not cut, the shadow's last, reads that page again at the
     next turn; a key held does not: it stays on the shadow's pages, and the next walk reads
     it again."""
@@ -241,8 +241,8 @@ class _Read(NamedTuple):
 class _Page:
     """A page's residue keys as the turn judged them: the purge's cause of each, the row
     judged of each that has one (its head in the shadow at the version the page read, or
-    for a key of `here`, its row under the namespace's name), those the turn takes, those
-    it keeps under a privacy cause, and whether a key is left for a later turn. `here`: the
+    for a key of `here`, its row under the namespace's name), those the turn takes, and
+    those it keeps under a privacy cause. `here`: the
     keys whose memory a move stored under the namespace's name, whose row there holds the
     tombstone's memory id, and lives on there unless it is tombstoned (`_living_on`).
     `erased`: the keys whose edges recorded an erasure among their causes
@@ -259,20 +259,63 @@ class _Page:
     taken: list[str] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)
     whole: set[str] = field(default_factory=set)
-    left: bool = False
+
+
+@dataclass(slots=True)
+class _Holds:
+    """The keys a turn holds for the next walk, by why: `behind`, those whose head in the
+    shadow or history under the namespace's name is at another version than the page read
+    (a write since the read, or under the Postgres authority one whose delivery to
+    ClickHouse is owed or parked); `settling`, those whose row under the namespace's name
+    was written within `SETTLE_NS` of the read; `unpublished`, those the turn's wait for
+    publication left unread (`_Publication`). A held key stays on the shadow's pages and
+    holds no walk: the next walk reads it again."""
+
+    behind: set[str] = field(default_factory=set)
+    settling: set[str] = field(default_factory=set)
+    unpublished: set[str] = field(default_factory=set)
+
+    @property
+    def keys(self) -> set[str]:
+        """Every key held."""
+        return self.behind | self.settling | self.unpublished
+
+    def counted(self, org: str, namespace: str) -> int:
+        """How many keys the turn holds, logged with the namespace by why, one line a turn
+        where it holds one."""
+        held = self.keys
+        if held:
+            log.info(
+                "decision residue: %s/%s holds keys for the next walk: %d at another version"
+                " than the page read, %d written within the settle window, %d left unread"
+                " by a refused wait",
+                org,
+                namespace,
+                len(self.behind),
+                len(self.settling),
+                len(self.unpublished),
+            )
+        return len(held)
+
+
+class _Brought(NamedTuple):
+    """What `_brought_back` read of the keys it was asked: those that read as restored,
+    those whose history under the namespace's name lacks the row's version, and those the
+    wait for publication left unread."""
+
+    restored: set[str]
+    behind: set[str]
+    unpublished: set[str]
 
 
 @dataclass(slots=True)
 class _Publication:
     """A turn's wait for ClickHouse to hold what the Postgres authority committed under
     the namespace's name and its derived shadow (`_published`), made at most once, before
-    the turn reads a history there a person's version keeps a row by, and the keys the turn
-    holds for the next walk (`held`): those the wait left unread, and those whose history
-    lacks their row's version (`_judge`)."""
+    the turn reads a history there a person's version keeps a row by."""
 
     org: str
     namespace: str
-    held: set[str] = field(default_factory=set)
     done: bool | None = None
 
     async def published(self) -> bool:
@@ -349,13 +392,13 @@ async def sweep(
     audited. The first page starts a walk through the shadow in `audit_mark`, and the last
     ends it, once the erasure's records of its keys are read. Nothing is sent while the
     mutation tables are behind (`decision_purge.mutations_behind`). A key held for the
-    next walk (`_Publication.held`) is counted and does not hold this one."""
+    next walk (`_Holds`) is counted and logged, and does not hold this one."""
     if not after:
         audit_mark.begin(time.time_ns())
     read = await _read(org, namespace, after)
     cut, following = read.cut, read.following
     settled = time.time_ns() - SETTLE_NS
-    publication = _Publication(org, namespace)
+    publication, holds = _Publication(org, namespace), _Holds()
     residues = {
         k.memory_key: r for k in read.shadow if (r := residue_cause(k, settled)) is not None
     }
@@ -365,19 +408,20 @@ async def sweep(
         [k for k in read.shadow if not k.purges and not k.standing_edges and k.version < settled],
         audit_mark,
         publication,
+        holds,
     )
     if not cut:
         audit_mark.walked()
-    held = len(publication.held)
     if not residues and not read.marked:
-        return Swept(following, cut, False, held)
+        return Swept(following, cut, False, holds.counted(org, namespace))
     if await decision_purge.mutations_behind():
-        return Swept(after, False, True, held)
+        return Swept(after, False, True, holds.counted(org, namespace))
     left = await _erase_left(org, namespace, read.marked)
     if not residues:
-        return Swept(after if left and not cut else following, cut, left, held)
+        following = after if left and not cut else following
+        return Swept(following, cut, left, holds.counted(org, namespace))
     versions = {k.memory_key: k.version for k in read.shadow}
-    judged = await _judge(org, namespace, residues, versions, settled, publication)
+    judged = await _judge(org, namespace, residues, versions, settled, publication, holds)
     prepared = await decision_cascade_acts.settle_in_shadow(
         org=org,
         namespace=namespace,
@@ -389,11 +433,11 @@ async def sweep(
         here=judged.here,
         whole=judged.whole,
     )
-    left |= prepared.left or judged.left
+    left |= prepared.left
     for group in _groups(prepared.ready, judged):
         pass_context.check_stop()
         left |= await _purge(org, namespace, group, judged, pass_id, counts)
-    return Swept(after if left and not cut else following, cut, left, len(publication.held))
+    return Swept(after if left and not cut else following, cut, left, holds.counted(org, namespace))
 
 
 async def _read(org: str, namespace: str, after: str) -> _Read:
@@ -445,6 +489,7 @@ async def recorded_by_erasures(
     bare: Sequence[ShadowKey],
     audit_mark: AuditMark,
     publication: _Publication,
+    holds: _Holds,
 ) -> dict[str, Residue]:
     """The keys of `bare` (keys of the shadow with no edge under `namespace`, settled) whose
     rows a purge under the erasure cause left there, by its record, each with that cause.
@@ -464,9 +509,9 @@ async def recorded_by_erasures(
     turn's wait for publication passed (`publication`): under the Postgres authority a
     version reaches it once its commit is published, in no fixed order, so a person's
     version whose delivery is parked could be missing while a later one is there. Keys the
-    wait leaves unread are held for a later walk. None is marked `Residue.erased`: the
-    purge left no edge of the key, so an edge it holds once the pass takes its rows is a
-    later mining's, which no erasure asked to delete."""
+    wait leaves unread are held for the next walk (`holds`). None is marked
+    `Residue.erased`: the purge left no edge of the key, so an edge it holds once the pass
+    takes its rows is a later mining's, which no erasure asked to delete."""
     if not bare:
         return {}
     found: dict[str, Residue] = {}
@@ -491,7 +536,7 @@ async def recorded_by_erasures(
     hits = [k.memory_key for k in bare if k.memory_key in judged]
     hits += [k.memory_key for k in ask if k.memory_id in audited]
     if hits and not await publication.published():
-        publication.held.update(hits)
+        holds.unpublished.update(hits)
         return found
     people = await store.written_by_people(org, namespace, hits) if hits else set()
     return found | {
@@ -567,27 +612,28 @@ async def _judge(
     versions: Mapping[str, int],
     settled: int,
     publication: _Publication,
+    holds: _Holds,
 ) -> _Page:
     """The residue keys' heads in the shadow, read once, and the authors of the served rows
     judged whose purge marked no restore and that no speaker erasure takes whole
     (`_authors`), each key judged (`_judged`) over a head at the version the page read, or
     none. A head at another version (a write since the page's read, or one whose history
     has not reached `loom.memory_versions` yet, such as a write under the Postgres
-    authority whose delivery is parked) holds its key for the next walk, as a key of `here`
-    whose history lacks its row's version does (`_brought_back`): the turn logs how many
-    with the namespace, and the walk moves on. A key whose head there is a move's tombstone
-    is judged by its row under the namespace's name where the memory lives on there
-    (`_living_on`), and otherwise as a tombstone a delete left; a row there at or after
-    `settled` (nanoseconds, `SETTLE_NS` before the page's read) leaves its key for a later
-    turn too, as a key of the shadow does: a mining writes its row before its edge, which
-    the page may not have read. A speaker erasure takes no such row whole: its saga's purge
-    took every version under that name, so the row there was written since, and it is
-    judged as a privacy cause's. Such a row of a key an erasure's record found reads as
-    restored where a person wrote it or a version of it there (`_brought_back`), and its
-    key is held for the next walk (`publication`) while that history cannot be read whole.
-    The key's rows in the shadow, which that purge asked for, go with it, and where the
-    turn keeps it, lose every text, its own too (`_Page.whole`): a purge of them alone
-    would leave the pass no key to judge that row by once nothing keeps it."""
+    authority whose delivery is parked) holds its key for the next walk (`holds`), as a key
+    of `here` whose history lacks its row's version does (`_brought_back`), and the walk
+    moves on. A key whose head there is a move's tombstone is judged by its row under the
+    namespace's name where the memory lives on there (`_living_on`), and otherwise as a
+    tombstone a delete left; a row there at or after `settled` (nanoseconds, `SETTLE_NS`
+    before the page's read) holds its key for the next walk too, as a key of the shadow
+    that new is not residue: a mining writes its row before its edge, which the page may
+    not have read. A speaker erasure takes no such row whole: its saga's purge took every
+    version under that name, so the row there was written since, and it is judged as a
+    privacy cause's. Such a row of a key an erasure's record found reads as restored where
+    a person wrote it or a version of it there (`_brought_back`), and its key is held for
+    the next walk while that history cannot be read whole. The key's rows in the shadow,
+    which that purge asked for, go with it, and where the turn keeps it, lose every text,
+    its own too (`_Page.whole`): a purge of them alone would leave the pass no key to judge
+    that row by once nothing keeps it."""
     idents = {k: _ident(org, namespace, k) for k in residues}
     read = await decision_purge.rows_under_other_name(list(idents.values()))
     there = {k: read[i] for k, i in idents.items() if i in read}
@@ -596,28 +642,21 @@ async def _judge(
     here = await _living_on(
         org, namespace, {k: row for k, row in there.items() if left_by_a_move(row)}
     )
-    since = {k for k, row in here.items() if int(row.version) >= settled}
-    brought, lagging = await _brought_back(
+    holds.settling |= {k for k, row in here.items() if int(row.version) >= settled}
+    brought = await _brought_back(
         org,
         namespace,
-        {k: row for k, row in here.items() if k not in since},
+        {k: row for k, row in here.items() if k not in holds.settling},
         residues,
         publication,
     )
-    if lagging := lagging | rewritten:
-        log.info(
-            "decision residue: %s/%s holds for the next walk keys whose history lacks their"
-            " row's version: %d",
-            org,
-            namespace,
-            len(lagging),
-        )
-        publication.held |= lagging
-    waiting = since | publication.held
+    holds.behind |= rewritten | brought.behind
+    holds.unpublished |= brought.unpublished
+    waiting = holds.keys
     heads = there | here
     whole_here = {k for k in here if residues[k].whole}
     residues = {
-        k: r._replace(whole=False, restored=r.restored or k in brought) if k in here else r
+        k: r._replace(whole=False, restored=r.restored or k in brought.restored) if k in here else r
         for k, r in residues.items()
     }
     served = {
@@ -635,7 +674,6 @@ async def _judge(
         frozenset(here),
         frozenset(k for k, r in residues.items() if r.erased),
         held_there={k: int(there[k].version) for k in here},
-        left=bool(since),
     )
     for k, residue in residues.items():
         if k in waiting:
@@ -656,7 +694,7 @@ async def _brought_back(
     here: Mapping[str, MemoryRow],
     residues: Mapping[str, Residue],
     publication: _Publication,
-) -> tuple[set[str], set[str]]:
+) -> _Brought:
     """The keys of `here` an erasure's record found (`Residue.recorded`) whose row there a
     person wrote, or whose history under the namespace's name holds a version a person
     wrote (`store.by_a_person`, `store.histories_here`), which read as restored: the purge
@@ -668,21 +706,20 @@ async def _brought_back(
     read at sequential consistency, as the row is under ClickHouse, and once the turn's
     wait for publication passed (`publication`): under the Postgres authority the row is
     read from Postgres and a version reaches ClickHouse's history once its commit is
-    published, in no fixed order. The keys the wait left unread are held
-    (`_Publication.held`). Answers the keys brought back, and the other keys asked whose
-    history there lacks the row's version, for the caller to hold, but for a row whose
-    versions the memory retention window removed (`_aged_out`): one the extractor wrote is
-    judged by what is left, and one another writer wrote reads as restored, since a
-    restore's versions carry the snapshot's `created_at`, which the versions written over
-    them keep, so the window can remove a person's restore with them."""
+    published, in no fixed order. Answers the keys brought back, those the wait left unread
+    and the other keys asked whose history there lacks the row's version, both for the
+    caller to hold, but for a row whose versions the memory retention window removed
+    (`_aged_out`): one the extractor wrote is judged by what is left, and one another
+    writer wrote reads as restored, since a restore's versions carry the snapshot's
+    `created_at`, which the versions written over them keep, so the window can remove a
+    person's restore with them."""
     asked = {k: row for k, row in here.items() if residues[k].recorded and not residues[k].restored}
     brought = {k for k, row in asked.items() if store.by_a_person(row.actor)}
     rest = [k for k in asked if k not in brought]
     if not rest:
-        return brought, set()
+        return _Brought(brought, set(), set())
     if not await publication.published():
-        publication.held.update(rest)
-        return brought, set()
+        return _Brought(brought, set(), set(rest))
     history = await store.histories_here(org, namespace, rest)
     brought |= {k for k in rest if k in history and history[k].people}
     missing = {
@@ -692,7 +729,7 @@ async def _brought_back(
     }
     aged = await _aged_out(org, namespace, missing) if missing else set()
     brought |= {k for k in aged if missing[k].actor not in EXTRACTOR_ACTORS}
-    return brought, set(missing) - aged
+    return _Brought(brought, set(missing) - aged, set())
 
 
 async def _aged_out(org: str, namespace: str, rows: Mapping[str, MemoryRow]) -> set[str]:
@@ -742,11 +779,12 @@ async def _authors(
     the last writer before the move (a pinner, a copier) and is read only for a text first
     written there. At sequential consistency: under the Postgres authority the turn's wait
     can publish a person's older version just before (`_published`), which a replica that
-    trails would leave out."""
+    trails would leave out. What it answers decides whether a row is kept, so it is a
+    decision read."""
     there = [row for k, row in served.items() if k not in here]
     moved = [row for k, row in served.items() if k in here]
     authors: dict[str, str] = {}
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         if there:
             authors |= await decision_lineage.content_authors_of(org, namespace, there)
         if moved:

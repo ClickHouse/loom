@@ -1850,8 +1850,10 @@ Each residue key is judged as the cascade judges a decision's row in the shadow,
 head read at the version the page read: a head at another version (a write since the page's
 read, or under the Postgres authority a version not yet in ClickHouse's history, such as
 one whose delivery is parked) holds the key for the next walk. The turn counts the keys it
-holds (`residue_waiting`, not public) and logs their number with the namespace, one line a
-turn, and the walk moves on. Where that head is a move's tombstone
+holds (`residue_waiting`, not public) and logs one line with the namespace and the number
+it holds for each cause: a head or a history at another version than the page read, a row
+written within the settle window and a refused wait (both below). The walk moves on.
+Where that head is a move's tombstone
 (`labels.left_by_a_move`: a keyed write, a copy, a restore or a declassify stored the
 memory under the namespace's name, with its id), the pass reads the keys' rows under the
 namespace's name, one statement a page. Where a key's newest row there holds the
@@ -1987,9 +1989,9 @@ before the time it gives:
   again, and a later walk's read of a key starts a day before the last whole walk did, or
   at the key's version, the later. An audit row readable more than a day after its time is
   found only by a process that had not walked the shadow. The key is judged as a residue
-  key of a privacy cause; the record of a restore went with the edges, so a served row
-  with a version there a person or a process wrote reads as restored and stays, its
-  history redacted.
+  key of a privacy cause; the record of a restore went with the edges, so a served row with
+  a version there that neither the extractor nor a worker wrote reads as restored and
+  stays, its history redacted.
 
 Under the Postgres authority a version reaches ClickHouse's history once its commit is
 published, in no fixed order, so a person's version whose delivery is parked could be
@@ -2021,9 +2023,10 @@ a row whose versions the memory retention window removed while its own expiry ke
 (`decision_residue._aged_out`): one the extractor wrote is judged by what the history
 holds, and one another writer wrote reads as restored, since a namespace's restore keeps
 the snapshot's `created_at`, which the versions written over it keep, so the window can
-remove a person's restore with them. A row there newer than `SETTLE_NS` leaves its key for
-a later turn too, as a key of the shadow does: a mining writes its row before its edge,
-which the page may not have read. A move's version there names the last writer before the
+remove a person's restore with them. A row there newer than `SETTLE_NS` holds its key for
+the next walk too, as a key of the shadow that new is not read as residue: a mining writes
+its row before its edge, which the page may not have read, and the edge lands long before
+the next walk. A move's version there names the last writer before the
 move, a pinner among them, so such a row reads as restored too; the pass keeps more than it
 must rather than purge a row a person brought back. Where the pass keeps that row, its
 history redacted as above, the history in the shadow of a key the saga takes whole also
