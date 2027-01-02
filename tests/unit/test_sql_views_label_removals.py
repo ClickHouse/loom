@@ -74,10 +74,10 @@ ABOUT_THE_TEXT = curation._ABOUT_THE_TEXT
 # before its test of a deleted head, and the last aggregate over a key with the window the
 # aggregates share.
 _ROW_FILTER = "WHERE status != 'rejected' AND NOT (head_deleted"
-# The test of a tag that holds one of the prefixes that follow it, in lower case.
-_HOLDS = "multiSearchAny(lowerUTF8(t), "
 _OVER_A_KEY = "OVER ( PARTITION BY org, namespace, agent, user_id, session_id, memory_key)"
 _LAST_AGGREGATE = f"{_OVER_A_KEY} AS anonymized_through"
+# The test of a tag that holds one of the prefixes that follow it, in lower case.
+_HOLDS = "multiSearchAny(lowerUTF8(t), "
 
 
 def _migration_view(file: str, name: str) -> str:
@@ -223,8 +223,8 @@ NOTE = f"{SET_ASIDE_NOTE}not this quarter"
 NO_NOTE = [t for t in ASIDE if t != NOTE]
 WITHOUT_TEXT = [t for t in ASIDE if not t.startswith(ABOUT_THE_TEXT)]
 # The labels as a caller spelled them, in capitals and after a space, beside which a write
-# sets none of its own.
-SPELLED = [LABELS[0].title(), f" {LABELS[1].title()}"]
+# sets none of its own, and a caller's tag that holds a label's prefix past its start.
+SPELLED = [LABELS[0].title(), f" {LABELS[1].title()}", "team-attribute:eu"]
 OWNER = f"{OWNER_TAG}ka"
 
 
@@ -270,7 +270,7 @@ def _scrubbed(key: str, version: int, **columns: Any) -> str:
 # the same, `high`, with a people tag. `aside-lapsed`: set aside, anonymized by an expiry,
 # then written again with the note. `aside-scrubbed`: a redacted version whose tags hold
 # a note. `aside-spelled`: a redacted version whose labels a caller spelled in capitals,
-# one of them after a space.
+# one of them after a space, beside a tag that holds a label's prefix past its start.
 MEMORY_ROWS = [
     _version("plain", 1),
     _version("plain", 2),
@@ -374,8 +374,9 @@ _ASIDE = "startsWith(memory_key, 'aside')"
 def test_the_history_serves_the_tags_about_a_text_only_with_the_versions_value() -> None:
     """Fails when the history serves the note or a label tag of a version it withholds the
     value of (a `high` key's, one at or below an expiry's, a redacted one), a label a
-    caller spelled in capitals or after a space among them, drops another tag of it, serves
-    a people tag of a `high` key, or drops a tag of a version it serves the value of."""
+    caller spelled in capitals or after a space and a tag that holds a label's prefix past
+    its start among them, drops another tag of it, serves a people tag of a `high` key, or
+    drops a tag of a version it serves the value of."""
     assert _read(_stated(HISTORY), _TAGS, _ASIDE) == [
         ("aside", 1, "", ASIDE),
         ("aside-lapsed", 1, "redacted", WITHOUT_TEXT),
@@ -390,9 +391,9 @@ def test_the_history_serves_the_tags_about_a_text_only_with_the_versions_value()
 @needs_clickhouse
 def test_the_memories_view_serves_the_tags_about_a_text_only_with_the_rows_value() -> None:
     """Fails when the view serves the note or a label tag of a `high` or a redacted head,
-    a label a caller spelled in capitals or after a space among them, drops another tag
-    of it, serves a people tag of a `high` head, or drops a tag of a head it serves the
-    value of."""
+    a label a caller spelled in capitals or after a space and a tag that holds a label's
+    prefix past its start among them, drops another tag of it, serves a people tag of a
+    `high` head, or drops a tag of a head it serves the value of."""
     assert _read(_stated(MEMORIES), _TAGS, _ASIDE) == [
         ("aside", 1, "", ASIDE),
         ("aside-lapsed", 3, "", ASIDE),

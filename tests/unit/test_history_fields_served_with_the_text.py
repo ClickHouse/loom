@@ -113,9 +113,10 @@ def test_a_version_without_its_text_of_a_high_key_serves_no_people_tag_either() 
 def test_a_label_as_a_caller_spelled_it_is_dropped_as_the_one_a_write_sets(label: str) -> None:
     """Fails when a version listed without its text keeps a label tag the caller sent in
     another case or with whitespace around it: a write sets no label tag beside one that
-    differs from it in those alone, so that tag is the row's label."""
+    differs from it in those alone, so that tag is the row's label. Fails too when it keeps
+    a tag that holds a label's prefix past its start, which a trim would keep."""
     over, guard = WITHOUT_TEXT["redacted"]
-    spelled = [*OTHERS, label, " Attribute:Health"]
+    spelled = [*OTHERS, label, " Attribute:Health", "team-attribute:eu"]
     assert sensitivity_tags("medium", spelled) == []
     assert history_row(_version(tags=spelled, **over), guard, set()).tags == OTHERS
 

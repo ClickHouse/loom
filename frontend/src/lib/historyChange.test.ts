@@ -74,11 +74,11 @@ describe("historyChange", () => {
     ]);
   });
 
-  it("leaves out a label tag in another case or after a space, and a people tag in another case", () => {
+  it("leaves out a tag that holds a label's prefix in another case or past its start, and a people tag in another case", () => {
     // The server drops a tag that holds a label's prefix anywhere and a people tag that
     // starts with its prefix, each compared in lower case.
     const listed = ["kind:observation"];
-    const spelled = ["Sensitivity:Medium", " attribute:health", "Decision:Owner:ka"];
+    const spelled = ["Sensitivity:Medium", " attribute:health", "team-attribute:eu", "Decision:Owner:ka"];
     const full = next({ tags: [...listed, ...spelled] });
     const redacted = {
       ...full,
