@@ -113,7 +113,7 @@ def refusal(args: argparse.Namespace) -> str | None:
     """Why suite `args.name` may not start: no kept services in `--results`, a spend over
     its estimated hours that would pass what is left of the run's cap (`cap_refusal`), no
     Postgres authority, and what the suite itself needs: the migration suite, a load of the
-    real corpus that ended, whose deal it reads."""
+    real corpus that ended with every document it dealt landed whole, whose deal it reads."""
     try:
         results = json.loads(Path(args.results).read_text())
         others = hosted.spend_files(args.spend_file or ())
@@ -132,10 +132,18 @@ def refusal(args: argparse.Namespace) -> str | None:
     if args.name == "migration":
         if not args.texts:
             return "the migration suite writes the corpus the run loaded: --texts"
-        if (results.get("deal") or {}).get("corpus") != "real" or "loaded" not in results:
+        loaded = results.get("loaded")
+        if (results.get("deal") or {}).get("corpus") != "real" or loaded is None:
             return (
                 "the migration suite writes the documents the run's load landed: --results "
                 "names a run whose load of the real corpus ended"
+            )
+        # The suite takes the deal's documents in order and cannot tell which of them the
+        # load did not land whole.
+        if lost := [f"{loaded[k]:,} {k}" for k in UNLANDED if loaded.get(k)]:
+            return (
+                "the migration suite writes the documents the run's load dealt, and the load "
+                f"did not land each whole: {', '.join(lost)}"
             )
         return migration_refusal(services, args)
     if args.name == "leakage":
@@ -546,6 +554,8 @@ MIGRATION_WAREHOUSE = "ladder-migration"
 # The source whose documents one namespace holds, under the source hold: the smallest.
 MIGRATION_SOURCE = "ladder-source"
 SOURCE_NAMESPACE = load.NAMESPACES[-1]
+# The load's figures that count documents it dealt and did not land whole.
+UNLANDED = ("refused", "vectors_dropped", "left_out")
 # The ladder's namespaces on the kept shard, by name: the permissions suite's mirror
 # namespace, placed in the same org, is not one.
 _PLACEMENT = (
@@ -736,16 +746,53 @@ def deal_folder(args: argparse.Namespace) -> Path:
     return Path(args.deal_dir) if args.deal_dir else Path(args.results).with_suffix(".deal")
 
 
-def pieces(folder: Path, count: int, parts: int) -> list[Piece]:
-    """The load's first `count` documents, cut into `parts` runs of as many documents as each
-    other within one. The load's deal in `folder` holds each of its documents as its line
-    and the line's offset, each bucket's file in the corpus's order
-    (`content_scale_loaders.deal_texts`): merged, they are the load's documents in that
-    order, and a run's lines that hold none are those the load skipped, blank or with no
-    text. The suite runs on a load that ended (`refusal`), which landed each. RuntimeError
-    where the deal holds fewer."""
-    keys = [path.stem.rpartition("-") for path in sorted(folder.glob("*.deal"))]
-    dealt = heapq.merge(*(loaders.dealt_pairs(folder, (ns, int(b))) for ns, _, b in keys))
+def deleted(results: Mapping[str, Any]) -> set[int]:
+    """The load's documents the run's erasure leg deleted, saved before it ended them
+    (`content_scale_hosted.ERASURE_ENDS`)."""
+    return set((results.get(hosted.ERASURE_ENDS) or {}).get("deleted", ()))
+
+
+def live_documents(results: Mapping[str, Any]) -> int:
+    """The documents the run's load dealt, less those its erasure leg deleted."""
+    return sum(int(n) for *_, n in results["deal"]["sizes"]) - len(deleted(results))
+
+
+def deal_files(folder: Path, sizes: Sequence[Sequence[Any]]) -> list[loaders.BucketKey]:
+    """The buckets of the run's deal (`sizes`, its `[namespace, bucket, documents]`), each
+    with its file in `folder` as the run dealt it. RuntimeError where a file is missing or
+    holds other than the documents the run dealt its bucket, as the deal of another run
+    does."""
+    keys = []
+    for ns, b, n in sizes:
+        key = (ns, int(b))
+        path = loaders.deal_path(folder, key)
+        if not path.is_file():
+            raise RuntimeError(f"{path} is missing: --deal-dir names the --results run's deal")
+        found = path.stat().st_size // loaders.PAIR.size
+        if found != n:
+            raise RuntimeError(
+                f"{path} holds {found:,} documents, not the {n:,} the --results run dealt it"
+            )
+        keys.append(key)
+    return keys
+
+
+def pieces(folder: Path, results: Mapping[str, Any], count: int, parts: int) -> list[Piece]:
+    """The first `count` of the documents the run's load left live, cut into `parts` runs of
+    as many of them as each other within one. The load's deal in `folder` holds each of its
+    documents as its line and the line's offset, each bucket's file in the corpus's order
+    (`content_scale_loaders.deal_texts`, `deal_files`): merged, they are the load's
+    documents in that order, and a run's lines that hold none are those the load skipped,
+    blank or with no text. The documents the run's erasure leg deleted are not counted
+    (`deleted`): a run's lines hold them, and its writer skips them, as it skips each
+    document with no live version. RuntimeError where the deal holds fewer."""
+    gone = deleted(results)
+    keys = deal_files(folder, results["deal"]["sizes"])
+    dealt = (
+        pair
+        for pair in heapq.merge(*(loaders.dealt_pairs(folder, key) for key in keys))
+        if pair[0] not in gone
+    )
     starts = [count * p // parts for p in range(parts)]
     wanted = set(starts)
     firsts: dict[int, loaders.Pair] = {}
@@ -756,8 +803,8 @@ def pieces(folder: Path, count: int, parts: int) -> list[Piece]:
         held, last = held + 1, i
     if held < count:
         raise RuntimeError(
-            f"the load's deal in {folder} holds {held:,} documents, fewer than the {count:,} "
-            "to write"
+            f"the load's deal in {folder} holds {held:,} documents the run left live, fewer "
+            f"than the {count:,} to write"
         )
     runs = [firsts[n] for n in starts]
     ends = [i for i, _ in runs[1:]] + [last + 1]
@@ -769,8 +816,9 @@ async def write_part(
 ) -> cm.Written:
     """The documents of `piece`'s lines written into main's tables as the fixture's
     documents (`content_scale_main`), `args.batch` of a namespace's a write and
-    `args.in_flight` writes at once; a document the load did not land whole is skipped.
-    Only the piece's lines of the corpus are read."""
+    `args.in_flight` writes at once; a document with no live version the load landed whole,
+    such as one the erasure leg deleted, is skipped. Only the piece's lines of the corpus
+    are read."""
     async with kept_shard(services) as (c, placed):
         types = await copy_types()
         writer = cm.Writer(main.org, get_embedder())
@@ -949,17 +997,20 @@ def migration_refusal(services: Kept, args: argparse.Namespace) -> str | None:
 
 
 async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
-    """The migration section (`gates.migration`): the corpus the run loaded written into
-    main's tables as an org with the fixture's shares (`content_scale_main`), every
-    publication its writes left owed delivered, then the cutover's run
-    (`content_cutover_run.run`) onto a content database of its own on the kept writer
-    service, whose warehouse names its ClickHouse Cloud service, timed."""
+    """The migration section (`gates.migration`): the documents the run's load left live,
+    or the first `--documents` of them (`pieces`), written into main's tables as an org
+    with the fixture's shares (`content_scale_main`), every publication its writes left
+    owed delivered, then the cutover's run (`content_cutover_run.run`) onto a content
+    database of its own on the kept writer service, whose warehouse names its ClickHouse
+    Cloud service, timed."""
     await fresh_directory()
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None  # always a cut of the served model
     dims, _ = parsed
-    count = args.documents or gates.RUNGS["H1"].documents
-    runs = await asyncio.to_thread(pieces, deal_folder(args), count, max(1, args.processes))
+    results = json.loads(Path(args.results).read_text())
+    count = args.documents or live_documents(results)
+    parts = max(1, args.processes)
+    runs = await asyncio.to_thread(pieces, deal_folder(args), results, count, parts)
     org = f"{load.ORG}-migration-{secrets.token_hex(3)}"
     main = Main(org, dims, settings.embedding_dim, services.database)
     await cm.register_source(org, SOURCE_NAMESPACE, MIGRATION_SOURCE)

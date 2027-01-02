@@ -6,13 +6,14 @@ written into a mirror namespace of the ladder's org, one in ten shared anew upst
 drained through the server's drain from the stub change list; an expired token and a new
 sequence each refusing the newly granted reader until a listing that started after them
 completed, and the feed resuming from that listing's cursor. The migration suite, after it
-on the same org: the load's documents, as its deal names them past a line with no text,
-written into main's tables with every kind of the fixture and the writer's author kind, on a
-Postgres directory of its own, with the vectors the load landed copied inside ClickHouse, a
-batch whose publication failed after its commit counted and delivered before the copy, then
-the cutover's run: the copy into a content database of its own, its slices trained and every
-live vector coded, each step's rows copied, the writer service's backup and step 9; and with
-no hold, the steps that copy the holds' rows failing as not measured."""
+on the same org: the load's documents, as its deal names them past a line with no text and a
+document the run's erasure leg deleted, written into main's tables with every kind of the
+fixture and the writer's author kind, on a Postgres directory of its own, with the vectors
+the load landed copied inside ClickHouse, a batch whose publication failed after its commit
+counted and delivered before the copy, then the cutover's run: the copy into a content
+database of its own, its slices trained and every live vector coded, each step's rows
+copied, the writer service's backup and step 9; and with no hold, the steps that copy the
+holds' rows failing as not measured."""
 
 from __future__ import annotations
 
@@ -50,6 +51,8 @@ pytestmark = pytest.mark.asyncio
 DOCUMENTS = 4 * len(load.DEAL) - 3
 # A line of the corpus whose document has no text: the load skips it.
 EMPTY = 9
+# A document of the window the run's erasure leg deleted: the fixture writes the next one.
+GONE = 16
 # The fixture's shares on an org this small, so each kind falls on documents apart.
 SHARES = {
     "superseded": (10, 1),
@@ -88,7 +91,8 @@ async def _no_mark(n: int) -> None:
 
 async def _load(shards: Shards, tmp_path: Path) -> Path:
     """A small load of the ladder's org on its shard, and the corpus file it loaded, with
-    the load's deal of it beside it (`h1.deal`), as a run leaves one."""
+    the load's deal of it and the run's results beside it (`h1.deal`, `h1.json`), as a run
+    whose erasure leg deleted `GONE` leaves them."""
     entries = await hosted.placed(shards.pooled[:1])
     spec = corpus.Spec(seed=5, dims=load.width(entries[hosted.FIXED]), topics=4, words=30)
     total = 4 * len(load.DEAL)
@@ -103,6 +107,7 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
     )
     async with load.writing():
         await hosted.load_corpus(h1, generator_batches(spec, total, total // 2), [], _no_mark)
+        assert await load.end_versions(entries[load.namespace_of(GONE)], {corpus.uri_of(GONE)})
     texts = tmp_path / "corpus.jsonl"
     lines = [
         {"text": f"document {i} holds these words " * 8, "path": f"d/{i}"} for i in range(total)
@@ -111,7 +116,13 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
     texts.write_text("".join(json.dumps(line) + "\n" for line in lines))
     folder = tmp_path / "h1.deal"
     folder.mkdir()
-    loaders.deal_texts(texts, -1, total - 1, entries, folder, 0)
+    dealt = loaders.deal_texts(texts, -1, total - 1, entries, folder, 0)
+    sizes = [[ns, b, n] for (ns, b), n in sorted(dealt.sizes.items())]
+    results = {
+        "deal": {"corpus": "real", "sizes": sizes},
+        hosted.ERASURE_ENDS: {"superseded": [], "deleted": [GONE]},
+    }
+    (tmp_path / "h1.json").write_text(json.dumps(results))
     return texts
 
 
@@ -140,7 +151,7 @@ async def _migration(
     content_directory.clear()
     database = f"{shards.databases[0]}_migration{'' if held else '_unheld'}"
     args = Namespace(documents=DOCUMENTS, texts=str(texts), database=database)
-    args.deal_dir = str(texts.parent / "h1.deal")
+    args.results, args.deal_dir = str(texts.parent / "h1.json"), ""
     args.batch, args.in_flight, args.processes, args.cloud_service = 7, 2, 1, "svc-writer"
     # A migrated directory, whose boot steps passed, so the user erasures' steps run.
     async with own_database(steps_passed=True) as dsn:

@@ -2,13 +2,14 @@
 Drive change list the permissions suite drains, refusing an expired token and every token of
 an earlier sequence, its unchanged files sharing one list; the migration suite's fixture
 shares in the org and in each namespace, its superseded versions, its guarded rows' keys,
-its writer processes' runs of the load's documents read from its deal, a short deal refused
-before any write, a failed writer stopping the others, a failed beat that does not stop the
-heartbeat and a delivery that waits once after a pass that publishes nothing; the
-leakage suite's run with its section's plugin and the left-out cases deselected; each suite
-refused without the kept services, the Postgres authority or what it needs itself, or when
-its estimated spend passes what the run's cap leaves; and the suite command naming a spend
-file not written yet and wiring the process before a suite runs."""
+its writer processes' runs of the load's documents read from its deal, the documents the
+run's erasure leg deleted left out, a short deal and one not the run's refused before any
+write, a failed writer stopping the others, a failed beat that does not stop the heartbeat
+and a delivery that waits once after a pass that publishes nothing; the leakage suite's run
+with its section's plugin and the left-out cases deselected; each suite refused without the
+kept services, the Postgres authority or what it needs itself, or when its estimated spend
+passes what the run's cap leaves; and the suite command naming a spend file not written yet
+and wiring the process before a suite runs."""
 
 from __future__ import annotations
 
@@ -133,16 +134,24 @@ def _corpus(tmp_path: Path, lines: int, empty: Collection[int] = ()) -> Path:
     return path
 
 
-def _dealt(tmp_path: Path, path: Path, after: int, total: int) -> Path:
+def _dealt(tmp_path: Path, path: Path, after: int, total: int) -> tuple[Path, dict[str, Any]]:
     """The deal a run's load of the corpus's `total` documents past line `after` leaves,
-    over a few writer buckets a namespace."""
+    over a few writer buckets a namespace, and the run's results, which record it."""
     entries = {
         ns: SimpleNamespace(writer_buckets=1 + n % 3) for n, ns in enumerate(load.NAMESPACES)
     }
     folder = tmp_path / "h1.deal"
     folder.mkdir()
-    loaders.deal_texts(path, after, total, entries, folder, 0)
-    return folder
+    dealt = loaders.deal_texts(path, after, total, entries, folder, 0)
+    sizes = [[ns, b, n] for (ns, b), n in sorted(dealt.sizes.items())]
+    results = {"deal": {"corpus": "real", "sizes": sizes}}
+    (tmp_path / "h1.json").write_text(json.dumps(results))
+    return folder, results
+
+
+def _read(path: Path, found: list[suites.Piece]) -> list[list[int]]:
+    """The lines of the corpus each run reads."""
+    return [[i for i, _, _ in hosted.texts(path, p.first, p.offset, p.end)] for p in found]
 
 
 # The load held out the first 7 lines and dealt the 1,000 documents after them, which skip a
@@ -156,26 +165,63 @@ def test_each_writer_process_takes_a_run_of_the_load_s_documents_as_long_as_the_
     tmp_path: Path, processes: int
 ) -> None:
     path = _corpus(tmp_path, 1_100, _EMPTY)
-    folder = _dealt(tmp_path, path, 6, 1_000)
+    folder, results = _dealt(tmp_path, path, 6, 1_000)
 
-    found = suites.pieces(folder, 1_000, processes)
+    found = suites.pieces(folder, results, 1_000, processes)
 
     assert len(found) == processes
     assert (found[0].first, found[-1].end) == (7, 1_009)
     assert [p.first for p in found[1:]] == [p.end for p in found[:-1]]
-    read = [[i for i, _, _ in hosted.texts(path, p.first, p.offset, p.end)] for p in found]
+    read = _read(path, found)
     assert [i for run in read for i in run] == _DEALT
     lengths = [len(run) for run in read]
     assert max(lengths) - min(lengths) <= 1
 
 
+@pytest.mark.parametrize("processes", [1, 3, 4])
+def test_the_documents_the_erasure_leg_deleted_are_left_out(tmp_path: Path, processes: int) -> None:
+    path = _corpus(tmp_path, 1_100, _EMPTY)
+    folder, results = _dealt(tmp_path, path, 6, 1_000)
+    # Inside the window: the last document and, at 4 processes, the one that would start
+    # the second run among them.
+    gone = [8, 257, 600, 1_008]
+    results[hosted.ERASURE_ENDS] = {"superseded": [], "deleted": gone}
+
+    # By default, every document the run left live.
+    count = suites.live_documents(results)
+    assert count == 996
+    found = suites.pieces(folder, results, count, processes)
+
+    read = [[i for i in run if i not in gone] for run in _read(path, found)]
+    assert [i for run in read for i in run] == [i for i in _DEALT if i not in gone]
+    lengths = [len(run) for run in read]
+    assert max(lengths) - min(lengths) <= 1
+    assert all(p.first not in gone for p in found)
+    with pytest.raises(RuntimeError, match="holds 996 documents the run left live, fewer"):
+        suites.pieces(folder, results, 997, processes)
+
+
 def test_a_deal_of_fewer_documents_is_refused(tmp_path: Path) -> None:
     path = _corpus(tmp_path, 1_100, _EMPTY)
-    folder = _dealt(tmp_path, path, 6, 1_000)
-    with pytest.raises(RuntimeError, match="holds 1,000 documents, fewer than the 1,001"):
-        suites.pieces(folder, 1_001, 4)
-    with pytest.raises(RuntimeError, match="holds 0 documents"):
-        suites.pieces(tmp_path / "none", 10, 2)
+    folder, results = _dealt(tmp_path, path, 6, 1_000)
+    with pytest.raises(RuntimeError, match="holds 1,000 documents the run left live, fewer"):
+        suites.pieces(folder, results, 1_001, 4)
+    with pytest.raises(RuntimeError, match="is missing: --deal-dir names"):
+        suites.pieces(tmp_path / "none", results, 10, 2)
+
+
+def test_a_deal_other_than_the_runs_is_refused(tmp_path: Path) -> None:
+    path = _corpus(tmp_path, 1_100, _EMPTY)
+    folder, results = _dealt(tmp_path, path, 6, 1_000)
+    ns, b, n = results["deal"]["sizes"][0]
+    # Another run's deal: a bucket the run dealt more documents than its file holds.
+    results["deal"]["sizes"][0] = [ns, b, n + 1]
+    with pytest.raises(RuntimeError, match=f"holds {n:,} documents, not the {n + 1:,}"):
+        suites.pieces(folder, results, 10, 2)
+    results["deal"]["sizes"][0] = [ns, b, n]
+    loaders.deal_path(folder, (ns, b)).unlink()
+    with pytest.raises(RuntimeError, match=f"{ns}-{b}.deal is missing"):
+        suites.pieces(folder, results, 10, 2)
 
 
 async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
@@ -196,7 +242,7 @@ async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
     args = SimpleNamespace(
         documents=51, processes=2, deal_dir="", results=str(tmp_path / "h1.json")
     )
-    with pytest.raises(RuntimeError, match="holds 50 documents, fewer than the 51"):
+    with pytest.raises(RuntimeError, match="holds 50 documents the run left live, fewer"):
         await suites.migration(KEPT_SERVICES, args)
     assert registered == []
 
@@ -376,7 +422,13 @@ def test_the_migration_suite_writes_main_s_tables_on_the_kept_writer(
         args = _args(tmp_path, "migration", results)
         args.texts = "corpus.jsonl"
         assert "load of the real corpus ended" in str(suites.refusal(args))
-    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": {}})
+    # A load that did not land each document it dealt whole.
+    for figure in suites.UNLANDED:
+        args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": {figure: 2_000}})
+        args.texts = "corpus.jsonl"
+        assert f"did not land each whole: 2,000 {figure}" in str(suites.refusal(args))
+    landed = dict.fromkeys(suites.UNLANDED, 0)
+    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": landed})
     args.texts = "corpus.jsonl"
     monkeypatch.setattr(settings, "ch_host", "127.0.0.1")
     monkeypatch.setattr(settings, "ch_port", 8123)

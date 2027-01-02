@@ -1287,7 +1287,8 @@ def parser() -> argparse.ArgumentParser:
         "--documents",
         type=int,
         help="permissions: the copies the feed changes, one namespace's at H1 by default; "
-        "migration: the load's first documents written and copied, the rung's by default",
+        "migration: the first of the documents the run's load left live written and copied, "
+        "all of them by default",
     )
     s.add_argument("--texts", help="migration: the corpus the run loaded")
     s.add_argument(
