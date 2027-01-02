@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from server.code.api.models_search import SEARCH_MAX_RESULTS
 from server.code.app.search import public_import
@@ -37,7 +37,12 @@ from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.deadline import STATEMENT_FLOOR_S
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import module_scope
-from server.code.domain.extract.py_member_reads import _binding_nodes, _child_scopes, _definitions
+from server.code.domain.extract.py_member_reads import (
+    _binding_nodes,
+    _child_scopes,
+    _definitions,
+    _global_rebindings,
+)
 from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
 from server.observability import degradations
@@ -226,7 +231,6 @@ class _Factory:
     nodes: list[ast.AST]
     field: str
     forwarded: set[str]
-    proof: public_import.RankedSources | None = None
 
 
 def _passed(fn: ast.FunctionDef, call: ast.Call, *, bound: bool = False) -> set[str]:
@@ -321,8 +325,37 @@ def _copy(call: ast.Call) -> bool:
     )
 
 
+def _copy_slot(
+    units: list[CodeUnit], factory: ast.FunctionDef, call: ast.Call, target: str, table: str
+) -> bool:
+    """Match a copied map to its declared positional slot, ignoring partial's callable."""
+    if call.keywords or not isinstance(call.func, ast.Name):
+        return False
+    name = call.func.id
+    args = [n.id for n in call.args if isinstance(n, ast.Name)]
+    if len(args) != len(call.args) or args.count(target) != 1:
+        return False
+    if name == "partial":
+        name = args.pop(0)
+    if name == target or any(a != target and a.rsplit("_", 1)[-1] in _TABLE_ROLES for a in args):
+        return False
+    constructors = [u for u in units if unnumbered(u.symbol).endswith(f"::{name}::__init__")]
+    if constructors:
+        if len(constructors) != 1 or not (fn := plain_function(constructors[0], [])):
+            return False
+        params = (fn.args.posonlyargs + fn.args.args)[1:]
+        return len(args) <= len(params) and params[args.index(target)].arg == table
+    params = factory.args.posonlyargs + factory.args.args
+    slot = args.index(target)
+    return args == [target] or (slot < len(params) and params[slot].arg == table)
+
+
 def _handoff(
-    factory: ast.FunctionDef, stmt: ast.Assign | ast.Return, call: ast.Call, table: str
+    units: list[CodeUnit],
+    factory: ast.FunctionDef,
+    stmt: ast.Assign | ast.Return,
+    call: ast.Call,
+    table: str,
 ) -> set[str] | None:
     """Follow the table into the returned object, directly or through a returned closure."""
     fn = factory
@@ -352,10 +385,8 @@ def _handoff(
                 return None
         tail = fn.body[fn.body.index(stmt) + 1 :]
         match tail:
-            case [ast.Return(value=ast.Call(args=[*prefix, ast.Name(id=name)], keywords=[]))] if (
-                _copy(call)
-                and name == target
-                and all(isinstance(a, ast.Name) and a.id != target for a in prefix)
+            case [ast.Return(value=ast.Call() as invoke)] if _copy(call) and _copy_slot(
+                units, factory, invoke, target, table
             ):
                 return set()
             case [*updates, ast.Return(value=ast.Name(id=result))] if target == result:
@@ -366,7 +397,7 @@ def _handoff(
     return _passed(fn, call) if fn is not factory else set()
 
 
-def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
+def _factory_nodes(units: list[CodeUnit], factory: ast.FunctionDef, table: str) -> _Factory | None:
     """Require one direct handoff, with no alias or replacement before the job is built."""
     if table not in {a.arg for a in (*factory.args.args, *factory.args.kwonlyargs)}:
         return None
@@ -428,7 +459,7 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
                 case _:
                     return None
         else:
-            forwarded = _handoff(factory, stmt, call, table)
+            forwarded = _handoff(units, factory, stmt, call, table)
             if forwarded is None:
                 return None
         for method in methods:
@@ -539,7 +570,7 @@ def _method_sources(
                     and node in method.body
                 ):
                     supplied.add(field)
-                    forwarded.add(dest)
+                    forwarded.update((node, dest))
                 elif (
                     isinstance(value, ast.Attribute)
                     and value.attr == field
@@ -565,6 +596,26 @@ def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str) -> bool
     return False
 
 
+@dataclass(frozen=True, slots=True)
+class _HandlerImport:
+    alias: str
+    module: str
+    names: set[str]
+
+    def matches(self, tree: ast.Module, bindings: list[ast.AST], before: int) -> bool:
+        package, _, member = self.module.rpartition(".")
+        return (
+            binding_counts(n for n in bindings if not isinstance(n, ast.arg))[self.alias] == 1
+            and not writes_attribute(bindings, self.names)
+            and any(
+                item.name == member
+                and (item.asname or item.name) == self.alias
+                and item.lineno < before
+                for item in _package_imports(tree, package)
+            )
+        )
+
+
 def _decorator_proof(
     units: list[CodeUnit],
     registration: CodeUnit,
@@ -572,6 +623,8 @@ def _decorator_proof(
     field: str,
     name: str,
     call: ast.Call,
+    handlers: _HandlerImport,
+    generator: str = "",
 ) -> bool | public_import.RankedSources:
     path = registration.path
     module = module_scope(path)
@@ -603,7 +656,13 @@ def _decorator_proof(
         if not (parsed := public_import._module(text, path)):
             return None
         tree, scope, bindings = parsed
-        if not {factory.name, name} <= _definitions(bindings, scope, _child_scopes(scope)):
+        children = _child_scopes(scope)
+        if (
+            not {factory.name, name} <= _definitions(bindings, scope, children)
+            or {handlers.alias, generator} & _global_rebindings(children)
+            or (generator and not _generator_import([tree], generator))
+            or not handlers.matches(tree, bindings, registration.start_line)
+        ):
             return None
         # Exact lines can survive inside another scope or alongside a later replacement.
         declaration = next((n for n in tree.body if n.lineno == registration.start_line), None)
@@ -625,8 +684,42 @@ def _decorator_proof(
     return public_import.RankedSources(set(), {path}, set(), match)
 
 
+def _generator_intact(units: list[CodeUnit], registration: CodeUnit, name: str) -> bool:
+    """A local decorator can replace a class even if it shares a generated initializer's name."""
+    path = registration.path
+    symbol = f"{module_scope(path)}::{name}"
+    if any(u.path == path and unnumbered(u.symbol) == symbol for u in units):
+        return False
+    pieces = _statements(units, path, {name}, registration)
+    if pieces is None:
+        return False
+    return _generator_import([tree for _, tree in pieces], name)
+
+
+def _generator_import(trees: list[ast.Module], name: str) -> bool:
+    bindings = [n for tree in trees for n in _binding_nodes(tree) if not isinstance(n, ast.arg)]
+    expected = 0
+    for tree in trees:
+        for stmt in tree.body:
+            match stmt:
+                case ast.ImportFrom(level=0, module=module, names=names) if (
+                    name == "define" and module in {"attrs", "attr"}
+                ) or (name == "dataclass" and module == "dataclasses"):
+                    pass
+                case ast.Import(names=names) if name in {"attrs", "dataclasses"}:
+                    pass
+                case _:
+                    continue
+            expected += sum(a.name == name and a.asname in (None, name) for a in names)
+    return binding_counts(bindings)[name] == expected <= 1
+
+
 def _result_proof(
-    units: list[CodeUnit], registration: CodeUnit, factory: ast.FunctionDef, field: str
+    units: list[CodeUnit],
+    registration: CodeUnit,
+    factory: ast.FunctionDef,
+    field: str,
+    handlers: _HandlerImport,
 ) -> bool | public_import.RankedSources:
     """Require one outer return and one binding of its result, excluding nested returns."""
     scope = _binding_nodes(ast.Module(body=factory.body, type_ignores=[]))
@@ -640,11 +733,35 @@ def _result_proof(
     result = last.value.id
     counts = binding_counts(n for n in scope if not isinstance(n, ast.arg))
     counts.update(a.arg for a in ast.iter_child_nodes(factory.args) if isinstance(a, ast.arg))
+    classes = [n for n in factory.body if isinstance(n, ast.ClassDef) and n.name == result]
+    generator = ""
+    if len(classes) == 1 and classes[0].decorator_list:
+        match classes[0].decorator_list:
+            case [applied]:
+                fn = applied.func if isinstance(applied, ast.Call) else applied
+            case _:
+                return False
+        match fn:
+            case ast.Name(id="define" | "dataclass"):
+                generator = fn.id
+            case ast.Attribute(value=ast.Name(id=module), attr=member) if (module, member) in {
+                ("dataclasses", "dataclass"),
+                ("attrs", "define"),
+            }:
+                generator = module
+            case ast.Name(id=wrapper) if (
+                isinstance(applied, ast.Call) and counts[result] == 1 and not counts[wrapper]
+            ):
+                return _decorator_proof(
+                    units, registration, factory, field, wrapper, applied, handlers
+                )
+            case _:
+                return False
+        if counts[generator] or not _generator_intact(units, registration, generator):
+            return False
     if counts[result] == 1:
         return True
-    if counts[result] != 2 or not any(
-        isinstance(n, ast.ClassDef) and n.name == result for n in factory.body
-    ):
+    if counts[result] != 2 or len(classes) != 1:
         return False
     for stmt in scope:
         match stmt:
@@ -656,11 +773,15 @@ def _result_proof(
                     keywords=[],
                 ),
             ) if target == source == result and not counts[decorator]:
-                return _decorator_proof(units, registration, factory, field, decorator, call)
+                return _decorator_proof(
+                    units, registration, factory, field, decorator, call, handlers, generator
+                )
     return False
 
 
-def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict, _Factory] | None:
+def _registration(
+    units: list[CodeUnit], name: str
+) -> tuple[CodeUnit, ast.Dict, _Factory, ast.FunctionDef] | None:
     package = units[0].path.removeprefix("src/").partition("/")[0]
     assignment = re.compile(rf"(?m)^{re.escape(name)}\s*(?:[:=]|[|+]=)")
     candidates = []
@@ -693,13 +814,10 @@ def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict,
                 all(isinstance(arg, ast.Constant) for arg in args)
                 and (table := _handler_table(options))
                 and (factory := _factory_source(units, unit, builder))
-                and (checked := _factory_nodes(factory, table[0]))
+                and (checked := _factory_nodes(units, factory, table[0]))
                 and _published_table_intact(units, unit, checked.field)
-                and (proof := _result_proof(units, unit, factory, checked.field))
             ):
-                if isinstance(proof, public_import.RankedSources):
-                    checked = replace(checked, proof=proof)
-                return unit, table[1], checked
+                return unit, table[1], checked, factory
     return None
 
 
@@ -865,7 +983,7 @@ def _callback_sources(
             or fn.name != bare_name(unnumbered(part.symbol))
         ):
             return []
-        sources.extend(ast.walk(fn))
+        sources.extend(_method_sources(fn)[0] if fn.name == "__init__" else ast.walk(fn))
     return sources
 
 
@@ -965,8 +1083,8 @@ def _functions(rows: list[CodeUnit], hidden: list[CodeUnit], module: str) -> dic
     }
 
 
-def _entry_intact(entry: CodeUnit, hidden: list[CodeUnit], field: str) -> bool:
-    """An unreadable neighbor does not hide a write in the entry method itself."""
+def _source_intact(entry: CodeUnit, hidden: list[CodeUnit], field: str) -> bool:
+    """An unreadable neighbor must not hide writes in a selected function."""
     if fn := plain_function(entry, hidden):
         return not _mutated(list(ast.walk(fn)), field)
     return all(
@@ -989,7 +1107,7 @@ def _select(
         registration := _registration(units, setup.func.id)
     ):
         return None
-    unit, table, factory = registration
+    unit, table, factory, definition = registration
     targets = _targets(setup.args[0], table)
     aliases = {alias for alias, _ in targets}
     names = {name for _, name in targets}
@@ -997,7 +1115,13 @@ def _select(
         return None
     if _rebound(query, module_scope(unit.path), setup.func.id):
         return None
-    if not (module := _imported(units, unit, setup.func.id, aliases.pop(), names)):
+    alias = aliases.pop()
+    if not (module := _imported(units, unit, setup.func.id, alias, names)):
+        return None
+    proof = _result_proof(
+        units, unit, definition, factory.field, _HandlerImport(alias, module, names)
+    )
+    if not proof:
         return None
     functions = _functions(rows, hidden, module)
     attempts = 0
@@ -1039,7 +1163,9 @@ def _select(
     sources = _callback_sources(units, hidden, entry, module)
     if sources and _mutated(sources, factory.field):
         return None
-    if not sources and not _entry_intact(entry, hidden, factory.field):
+    if not sources and not all(
+        _source_intact(u, hidden, factory.field) for u in [entry, *(rows[i] for i in selected)]
+    ):
         return None
     if callbacks and sources:
         sources.extend(factory.nodes)
@@ -1048,7 +1174,9 @@ def _select(
             # A pinned namesake can leave room for the handlers alone.
             if callback is not None and len({*range(fixed), *selected, callback}) <= _FIRST_PAGE:
                 selected.append(callback)
-    return tuple(dict.fromkeys(selected)), factory.proof
+    return tuple(dict.fromkeys(selected)), proof if isinstance(
+        proof, public_import.RankedSources
+    ) else None
 
 
 async def place_factory_handlers(

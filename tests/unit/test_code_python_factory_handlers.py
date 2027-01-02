@@ -999,7 +999,6 @@ async def test_only_forwarded_parameters_identify_the_callback(arguments: str) -
         ("dataclass", "meter: ClassVar[Meter] = Fixed()", False),
         ("define", "meter: Meter = field(converter=replace)", False),
         ("define", "meter: Meter = field(alias='other')", False),
-        ("unknown", "meter: Meter", False),
         ("dataclass", "other: Meter", False),
     ],
 )
@@ -1156,6 +1155,10 @@ async def test_a_visible_class_decorator_must_preserve_the_class_and_table(
     [
         ("return cls", "return cls", True),
         ("return cls", "return Other", False),
+        ("from cart import ops", "from cart import special_ops as ops", False),
+        (_REGISTRATION, _REGISTRATION + "\nfrom cart import special_ops as ops", False),
+        (_REGISTRATION, _REGISTRATION + "\nops = special_ops", False),
+        (_REGISTRATION, _REGISTRATION + "\nops.round_off = other", False),
         ("catalogue[key] = cls", "cls.RULES.clear()", False),
         ("RULES = dict(handlers)", "RULES = other", False),
         ("ops.round_off", "ops.skip", False),
@@ -1206,3 +1209,183 @@ async def test_no_verification_when_the_group_cannot_be_used(reason: str) -> Non
     assert not state.body_group and not state.result.partial
     assert not state.result.budget or not state.result.budget.cut
     verify.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("args", "params"),
+    [
+        ("table, mode, limit", "handlers, mode, limit"),
+        ("mode, table, limit", "mode, handlers, limit"),
+        ("mode, limit, table", "mode, limit, handlers"),
+    ],
+)
+@pytest.mark.parametrize("partial", [True, False])
+async def test_a_copied_table_can_fill_each_handler_slot(
+    args: str, params: str, partial: bool
+) -> None:
+    state, rows = _case()
+    invoke = f"partial(Job, {args})" if partial else f"Job({args})"
+    rows[3] = _unit(
+        "plans", "build", f"def build(handlers): table = dict(handlers); return {invoke}", 5
+    )
+    rows.append(
+        _unit(
+            "api", "Job::__init__", f"    def __init__(self, {params}): self.handlers = handlers", 1
+        )
+    )
+    order = await place_factory_handlers(state, rows, _QUERY, [])
+    assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
+
+
+@pytest.mark.parametrize(
+    "args", ["mode, table", "table, table", "table, *extra", "table, other_handlers"]
+)
+async def test_a_copied_table_must_fill_the_unique_handler_slot(args: str) -> None:
+    state, rows = _case()
+    rows[3] = _unit(
+        "plans", "build", f"def build(handlers): table = dict(handlers); return Job({args})", 5
+    )
+    rows.append(
+        _unit(
+            "api",
+            "Job::__init__",
+            "    def __init__(self, handlers, mode): self.handlers = handlers",
+            1,
+        )
+    )
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize("keyword", ["rules", "handlers"])
+@pytest.mark.parametrize("mode", ["", ", mode=None"])
+async def test_a_later_argument_does_not_hide_a_direct_table_copy(keyword: str, mode: str) -> None:
+    state, rows = _case()
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build({keyword}{mode}): table = dict({keyword}); return partial(Job, table, mode)",
+        5,
+    )
+    rows[6].body = rows[6].body.replace("handlers=", keyword + "=")
+    order = await place_factory_handlers(state, rows, _QUERY, [])
+    assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
+
+
+@pytest.mark.parametrize("replacement", [True, False])
+async def test_a_decorator_on_the_class_must_return_the_registered_class(replacement: bool) -> None:
+    state, rows, publish = _decorated()
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    @publish('order')\n"
+        "    class Runner:\n"
+        "        RULES = dict(handlers)\n"
+        "    return Runner",
+        7,
+    )
+    if replacement:
+        publish.body = publish.body.replace("return cls", "return StrictJob")
+    rows.append(publish)
+    order = await place_factory_handlers(state, rows, _QUERY, [])
+    assert (order is rows) is replacement
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize("handler", ["bundle", "round_off"])
+async def test_an_incomplete_neighbor_cannot_hide_a_selected_handler_write(
+    handler: str, hidden: bool
+) -> None:
+    state, rows = _case(callback=True)
+    target = next(u for u in rows if u.unit_id == handler)
+    target.body = target.body.replace(": ", ": job.handlers['round'] = fixed_round; ")
+    incomplete = _unit("ops", "other", "def other(job):", 20)
+    if not hidden:
+        rows.append(incomplete)
+    order = await place_factory_handlers(state, rows, _CALLBACK, [incomplete] if hidden else [])
+    assert order is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("decorator", ["unknown", "unknown.define", "publish('order')"])
+async def test_an_unverified_decorator_can_replace_the_class(decorator: str) -> None:
+    state, rows, _ = _decorated()
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build(handlers):\n    @{decorator}\n    class Runner:\n        RULES = dict(handlers)\n    return Runner",
+        7,
+    )
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize(
+    ("decorator", "binding", "accepted"),
+    [
+        ("define", "from attrs import define", True),
+        ("define", "from cart import define", False),
+        ("attrs.define", "import attrs", True),
+        ("attrs.define", "import special as attrs", False),
+        ("dataclass", "from dataclasses import dataclass", True),
+        ("dataclass", "dataclass = replace", False),
+        ("dataclass", "def dataclass(cls): return StrictJob", False),
+    ],
+)
+async def test_a_known_generator_can_be_shadowed(
+    decorator: str, binding: str, accepted: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build(handlers):\n    @{decorator}\n    class Runner:\n        RULES = dict(handlers)\n        meter: Meter\n    return Runner",
+        5,
+    )
+    shadow = (
+        _unit("plans", "dataclass", binding, 2)
+        if binding.startswith("def ")
+        else _unit("plans", "", binding, 2, "other")
+    )
+    order = await place_factory_handlers(state, rows, _CALLBACK, [shadow])
+    assert (order is not rows) is accepted
+    assert ("Meter::add_fee" in state.body_group) is accepted
+
+
+@pytest.mark.parametrize("module", ["ops", "special_ops"])
+async def test_verified_import_uses_the_same_module_under_its_alias(module: str) -> None:
+    state, rows, publish = _decorated()
+    rows[8].body = "from cart import ops as actions\n"
+    rows[6].body = rows[6].body.replace("ops.", "actions.")
+    source = "".join(u.body for u in (rows[8], publish, rows[3], rows[6]))
+
+    async def verify(plan: RankedSources) -> str | None:
+        return plan.match({"cart/plans.py": source.replace("import ops", f"import {module}")})
+
+    order = await place_factory_handlers(state, rows, _QUERY, [], verify=verify)
+    assert (order is not rows) is (module == "ops")
+
+
+async def test_a_truncated_neighbor_does_not_hide_a_selected_helper_write() -> None:
+    state, rows = _case()
+    rows[7].body = "def _fold(parts): job.handlers['round'] = fixed; return sum(parts)\n"
+    hidden = [_unit("ops", "other", "def other(job):", 20)]
+    assert await place_factory_handlers(state, rows, _QUERY, hidden) is rows
+
+
+@pytest.mark.parametrize("provider", ["attrs", "special"])
+async def test_verified_module_must_preserve_the_generated_class(provider: str) -> None:
+    state, rows, publish = _decorated()
+    rows[3].body = rows[3].body.replace("    class Runner:", "    @define\n    class Runner:")
+    rows[3].end_line += 1
+    rows[6].start_line += 1
+    rows[6].end_line += 1
+    source = "".join(u.body for u in (rows[8], publish, rows[3], rows[6]))
+    source = source.replace(
+        "from cart import ops", f"from cart import ops; from {provider} import define"
+    )
+
+    async def verify(plan: RankedSources) -> str | None:
+        return plan.match({"cart/plans.py": source})
+
+    order = await place_factory_handlers(state, rows, _QUERY, [], verify=verify)
+    assert (order is not rows) is (provider == "attrs")
