@@ -5690,15 +5690,16 @@ from `loom.memory_versions` for every key of a batch as the plan read it, since 
 written over an expiry's version hides it from a read of the head, and one whose other
 name's head is live and carries the marker at or above the version planned, read at the
 authority (`namespace_rollback._covered_since`, `history.anonymized_through`). The rollback
-sent again plans such a key as the plan does. Where the caller may not read the other name
-whole, those reads of it run as private work. An expiry under the other name that lands
-after the apply's reads of a batch is not seen, on either authority, as the batch's write
-does not check that name again: the planned version is written. Under the Postgres authority
-the plan, and the apply's read of `loom.memory_versions`, take a key's versions as
-ClickHouse holds them, and the call waits for the publication of the revisions its caller
-reads alone (`namespace_rollback.wait_published`): a version with the marker that either
-name committed and ClickHouse does not hold yet is seen only while it is that name's head,
-which the apply reads at the authority.
+sent again plans such a key as the plan does. Those reads run as private work, whoever the
+caller is: one of the key's two names is the shadow, whose versions they read whatever their
+label. An expiry under the other name that lands after the apply's reads of a batch is not
+seen, on either authority, as the batch's write does not check that name again: the planned
+version is written. Under the Postgres authority the plan, and the apply's read of
+`loom.memory_versions`, take a key's versions as ClickHouse holds them, and the call waits
+for the publication of the revisions its caller reads alone
+(`namespace_rollback.wait_published`): a version with the marker that either name committed
+and ClickHouse does not hold yet is seen only while it is that name's head, which the apply
+reads at the authority.
 
 A rollback, a dry run as an applied one, answers 503 `label_state_unavailable`
 (`retry_after_s` 5, and `retryable` true, as nothing ran) before it reads a memory row

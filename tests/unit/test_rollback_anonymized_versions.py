@@ -819,6 +819,23 @@ async def test_a_dry_run_counts_no_row_of_an_expiry_under_the_other_name(
     assert (told["reinstate"], told["skipped_already_gone"], withheld) == (1, 0, True)
 
 
+async def test_the_applys_reads_of_expiries_count_in_no_figure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the handler, over the change read's model: a key of the namespace, which
+    the caller reads whole, put back by an applied rollback. Before it writes, the apply
+    reads the versions that carry the marker under both of the key's names, the shadow's
+    whatever their label. Fails when that read is not made under both names, or when the
+    request counts it."""
+    world = World(monkeypatch, READS_MINE)
+    world.changed(NS, KEY)
+    out = await rollback(dry_run=False)
+    assert out.reinstate == 1
+    read = {(what, name) for what, name, _ in world.reads if what == "expiries"}
+    assert read == {("expiries", NS), ("expiries", SHADOW)}
+    assert [what for what, _ in world.counted() if what == "expiries"] == []
+
+
 @_NAMES
 async def test_a_shell_written_under_the_other_name_after_the_plan_is_left(
     monkeypatch: pytest.MonkeyPatch, name: str, other: str

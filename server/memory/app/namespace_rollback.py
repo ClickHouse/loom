@@ -1242,11 +1242,11 @@ async def _covered_since(
     Under Postgres that read is of ClickHouse's history, from a replica that has what was
     published (`_history_reads`), so the head of the key's other name is read at the
     authority too, as the key's own head is: an expiry's version committed there is that
-    name's head before it is published. The other name's rows are read as private work
-    where the caller may not read that name whole (`leaves_out`), so no statement the
-    request counts reads them. The answer does count a key left here, whoever the caller
-    is (`Applied.reinstate_moved`): a planned reinstate that does not land falls in one of
-    its counters.
+    name's head before it is published. These reads run as private work (`_unseen`): one
+    of a key's two names is the shadow, whose versions they read whatever their label,
+    so no statement the request counts reads them. The answer does count a key left
+    here, whoever the caller is (`Applied.reinstate_moved`): a planned reinstate that does
+    not land falls in one of its counters.
 
     An expiry under the key's other name that lands after these reads is not seen, as no
     fence of the batch's write holds that name's head: the planned version is written."""
@@ -1256,8 +1256,7 @@ async def _covered_since(
     texts = {
         store.identity_key(h) for h in historical if h.tombstoned_at is None and not _marked(h)
     }
-    private = await leaves_out(org, naming.other_key_name(namespace))
-    with decision_reads(), _unseen() if private else contextlib.nullcontext():
+    with decision_reads(), _unseen():
         heads = await store.memory_rows_by_identity_keys(
             [other_name(key) for key in texts], ch=ch, sequential=True, include_tombstoned=True
         )
