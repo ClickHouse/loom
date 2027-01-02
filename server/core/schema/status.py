@@ -13,6 +13,7 @@ changes at a deploy. Never raises: an unreadable ledger reports `error`.
 
 from __future__ import annotations
 
+import functools
 import logging
 import time
 from pathlib import Path
@@ -36,12 +37,22 @@ _cache: dict[str, Any] = {"at": 0.0, "value": None}
 
 def repo_migrations(mig_dir: Path | None = None) -> list[str]:
     """Filenames this build carries, in apply order."""
-    return [p.name for p in sorted_migrations((mig_dir or MIGRATIONS_DIR).glob("*.sql"))]
+    return list(_scan(mig_dir or MIGRATIONS_DIR)[0])
 
 
 def repo_baselines(mig_dir: Path | None = None) -> dict[str, int]:
     """`{baseline file: N}` for this build's baselines."""
-    return baseline_map((mig_dir or MIGRATIONS_DIR).glob("*.sql"))
+    return dict(_scan(mig_dir or MIGRATIONS_DIR)[1])
+
+
+@functools.cache
+def _scan(mig_dir: Path) -> tuple[tuple[str, ...], dict[str, int]]:
+    """`mig_dir`'s files in apply order and its baselines, read once a process: a build's
+    files do not change under it. The schema guard refreshes on the event loop, where
+    reading some 500 files at each refresh would hold it for seconds while other threads
+    take the GIL between the reads."""
+    files = sorted_migrations(mig_dir.glob("*.sql"))
+    return tuple(p.name for p in files), baseline_map(files)
 
 
 def compare(
@@ -123,8 +134,9 @@ def pending_created_tables(
 
 
 def reset_cache() -> None:
-    """Forget this cache, the parsed files, and the client's guard set
+    """Forget this cache, the read and parsed files, and the client's guard set
     derived from them (after boot migrations, and in tests)."""
     _cache["at"], _cache["value"] = 0.0, None
     _created_cache.clear()
+    _scan.cache_clear()
     schema_guard_reset()
