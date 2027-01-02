@@ -19,7 +19,13 @@ from server.core import pg
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import pg_serving
 from server.knowledge.app.search import ChunkHit
-from server.knowledge.domain.serving import Serving, behind_newest, serves, serves_document
+from server.knowledge.domain.serving import (
+    Serving,
+    behind_newest,
+    serves,
+    serves_copy,
+    serves_document,
+)
 from server.knowledge.store import pg_documents
 from tests.unit.fusion_fake import DEFAULT_FUSION, DEFAULT_WEIGHTS
 
@@ -53,6 +59,30 @@ def test_a_chunk_is_served_by_its_heads_revision_and_recorded_version(
     head: Serving | None, revision: int, doc_version: int, served: bool
 ) -> None:
     assert serves(head, revision, doc_version) is served
+
+
+@pytest.mark.parametrize(
+    ("head", "revision", "doc_version", "served"),
+    [
+        (_HEAD, 3, 30, True),
+        (_HEAD, 3, 31, False),  # the recorded version alone while the head records it
+        (_HEAD, 2, 20, False),  # an older revision's text, written with its own list
+        (_HEAD._replace(deleted=True), 3, 30, False),
+        # A migrated head records none, and one whose revision an older build numbered
+        # records an earlier revision's: every chunk of the head's revision is served.
+        (Serving(False, 3, None, None), 3, 29, True),
+        (Serving(False, 3, None, None), 3, 30, True),
+        (_HEAD._replace(revision=4), 4, 40, True),
+        # A copy's chunk is of its revision: one that recorded none is not the head's,
+        # as the ClickHouse authority's check of a copy judges it.
+        (Serving(False, 3, None, None), 0, 30, False),
+        (Serving(False, 0, None, None), 0, 30, True),
+    ],
+)
+def test_a_copys_chunk_is_served_by_its_heads_own_revision(
+    head: Serving, revision: int, doc_version: int, served: bool
+) -> None:
+    assert serves_copy(head, revision, doc_version) is served
 
 
 @pytest.mark.parametrize(

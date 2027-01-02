@@ -5,12 +5,17 @@ ClickHouse-only and Loom Lite never import this module, and no op calls it yet.
 Each row of a call is its own entry of the batch, so a refusal of one row leaves the call's
 other rows written: `commit` answers the refusals by row, and the caller answers each.
 `insert_many` and `insert_one` are the shard writes of `documents.insert_many` and
-`insert_one`: before their batch they refuse a whole call where main refuses one.
+`insert_one`: before their batch they refuse a whole call where main refuses one. `copy`
+and `take_back` are a move's copy and its take-back, `restore` and `drop_restored` a
+restore's write-back and its undo under an erasure, and `put_sync` a source's sync state
+with its members (docs/architecture/content-writers.md#shard-writes).
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import itertools
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -18,18 +23,19 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
 
-from server.core import content_directory, governance_journal, naming, pg
+from server.core import content_directory, governance_journal, naming, pg, pg_cursors
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import (
     BackendUnavailableError,
     ErasureRunningError,
+    ErasureUnfinished,
     HoldsUnreadableError,
     LegalHoldError,
 )
-from server.core.shielded import to_its_end
 from server.knowledge.app import content_holds, content_quotas, content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
+from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_seal, segments
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
@@ -42,7 +48,15 @@ from server.knowledge.domain.segments import Segment
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import content_cutover as cutover_store
-from server.knowledge.store import erasure_hold, shard_segments, shard_writes, source_keys
+from server.knowledge.store import (
+    erasure_hold,
+    shard_originals,
+    shard_segments,
+    shard_sync,
+    shard_writes,
+    source_keys,
+)
+from server.knowledge.store.documents import NO_ORIGINAL
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
 # not a setting: the largest part of an original a `document_blobs` row holds
@@ -51,17 +65,11 @@ _QUOTAS: Final = frozenset(
     {Refusal.QUOTA_DOCUMENTS, Refusal.QUOTA_STORED_BYTES, Refusal.QUOTA_WRITTEN_BYTES}
 )
 _NONE: Final[Mapping[str, Any]] = MappingProxyType({})
-# A move's tombstone refused with nothing of it sent: the move takes its copy back, as
-# main's move does on the store's refusals (`writes.STORE_REFUSALS`). An erasure of the
-# source's namespace refuses it as an unfinished erasure refuses main's, and erases the copy
-# as an erased source does (`_take_back`).
-MOVE_REFUSALS: Final = (
-    HeadMoved,
-    DocumentErased,
-    LegalHoldError,
-    HoldsUnreadableError,
-    ErasureRunningError,
-)
+# A move's tombstone refused with nothing of it sent takes the copy back (`take_back`), as
+# main's move does on `writes.STORE_REFUSALS`; one of `MOVE_ERASED` erases it. A namespace
+# an erasure is dropping refuses it with ErasureRunningError, which main's store never raises.
+MOVE_ERASED: Final = (DocumentErased, ErasureUnfinished, ErasureRunningError)
+MOVE_REFUSALS: Final = (*MOVE_ERASED, HeadMoved, LegalHoldError, HoldsUnreadableError)
 
 # A turn's per-document rows, by table (`content_batch.PER_DOCUMENT`), each row as its shard
 # stores it less its namespace's ids and names and its version's columns, which the writer
@@ -297,8 +305,7 @@ async def insert_many(
 ) -> dict[str, Exception]:
     """`documents.insert_many` on the rows' content shard. Main's refusals of the whole call
     come first, in main's order, before anything is sent: a document a legal hold keeps
-    that a tombstone deletes (`_refuse_held`), a live row `admission` does not name (503),
-    an unfinished erasure that may reach the namespace (ErasureUnfinished), a head that is
+    that a tombstone deletes (`_refuse_held`), main's checks (`_checked`), a head that is
     not the version its writer read (HeadMoved), a source tag a hold keeps that a row drops,
     and a call that takes the org past a quota by what it adds in all
     (`content_quotas.refuse_call`). Then `originals_of` reads the originals each new version
@@ -307,22 +314,22 @@ async def insert_many(
 
     Main reads the erasure, the heads, the holds and the count in one transaction; here the
     writer checks them again in its batch, so a head, a hold or a quota that changes after
-    these reads refuses its own row alone, and the others are written. The writer counts a
-    batch's deletions before its additions, but each writer bucket checks its part of the
-    call at once with the others: at the org's documents limit, a deletion in one bucket
-    frees no room for an addition in another, which is refused alone. The error of each row
-    so refused, by source address."""
+    these reads refuses its own row alone, and the others are written. Each writer bucket
+    checks its own part of the call, so an addition a deletion in another bucket makes room
+    for carries it as `retiring` (`_freed_elsewhere`). A deletion its writer refuses leaves
+    that addition written, and one whose batch commits before the addition is checked is
+    counted twice, so another addition can take the org past its documents limit where main
+    refuses it. The error of each row a writer refuses in its batch, by source address."""
     if not rows:
         return {}
     entry, docs = await _placed(rows, texts, carried)
     # Main refuses a held tombstone before it checks anything else (`documents._refuse_held`).
     await _refuse_held(entry, _deletions(rows, docs), docs)
-    if any(r.get("superseded_at") is None and not admission.admits(r) for r in rows):
-        raise BackendUnavailableError("the document was not checked against the regression suites")
-    await erasure_hold.hold(entry.org, entry.namespace, what=erasure_hold.DOCUMENT_WRITE)
+    await _checked(rows, admission)
     entries = await _entries(entry, docs, rows, over, texts, built_from, carried)
     await _refuse_held(entry, [e for e in entries if e.op is not Op.DELETE], docs)
     await content_quotas.refuse_call(entry.org, entries, docs)
+    entries = _freed_elsewhere(entry, entries, docs)
     originals: dict[str, Sequence[bytes]] = {}
     if originals_of is not None:
         for e, row in zip(entries, rows, strict=True):
@@ -357,6 +364,29 @@ async def insert_one(
             originals_of=originals_of,
         )
     )
+
+
+def _freed_elsewhere(
+    entry: content_directory.Entry,
+    entries: Sequence[Entry],
+    docs: Mapping[bytes, Sequence[StoredHead]],
+) -> list[Entry]:
+    """`entries` with an addition marked `retiring` for each document the call deletes in
+    another writer bucket, so the org's documents limit counts the call in all, as main
+    does: each bucket's writer counts its own part's deletions, and no other bucket's."""
+    buckets = [content_directory.doc_bucket(e.doc_key, entry.writer_buckets) for e in entries]
+    adds = [cm.entry_documents(e, docs.get(e.doc_key, [])) for e in entries]
+    net: dict[int, int] = defaultdict(int)
+    for bucket, n in zip(buckets, adds, strict=True):
+        net[bucket] += n
+    freed = -sum(n for n in net.values() if n < 0)
+    marked = list(entries)
+    for i, (bucket, n) in enumerate(zip(buckets, adds, strict=True)):
+        if freed > 0 and n > 0 and net[bucket] > 0:
+            marked[i] = replace(entries[i], retiring=1)
+            net[bucket] -= 1
+            freed -= 1
+    return marked
 
 
 def _deletions(
@@ -419,17 +449,48 @@ async def sync_turn(org: str, namespace: str, sync: Sequence[Mapping[str, Any]])
     await content_writer.submit(entry, [Entry(address, Op.SYNC, sync=tuple(sync))])
 
 
-async def restore(org: str, namespace: str, source_uri: str, content_version: int) -> None:
-    """Make version `content_version` of `source_uri`, its deleted head, live again, under
-    the group its head names: the batch indexes its segments again, and codes its kept
-    vectors. HeadMoved when the document's head is not that deleted version; DocumentErased
-    when its text no longer opens."""
+async def put_sync(
+    org: str, consumer: str, namespace: str, scope: str, row: pg_cursors.Row
+) -> None:
+    """`pg_cursors.put` of a source's sync state (`sources.write_state`) on the namespace's
+    shards: the members that changed, and an empty one for each gone, in a batch of their
+    own (`sync_turn`), then the head alone. The batch raises when its entries did not land,
+    so the head never passes them; an unchanged member is not sent, as main skips it."""
+    held = await shard_sync.held_members(consumer, org, namespace, scope, row.source_id)
+    changed = {
+        name: {e: text for e, text in members.items() if held.get((name, e)) != text}
+        for name, members in row.members.items()
+    }
+    gone: dict[str, list[str]] = defaultdict(list)
+    for name, entry in sorted(held):
+        if entry not in row.members.get(name, {}):
+            gone[name].append(entry)
+    await sync_turn(
+        org, namespace, shard_sync.entry_rows(row.source_id, consumer, scope, changed, gone)
+    )
+    await shard_sync.put(org, consumer, namespace, scope, replace(row, members={}))
+
+
+async def restore(row: Mapping[str, Any], *, admission: DocumentAdmission, over: int) -> None:
+    """knowledge.restore's write-back (`restore._write_back`) on the document's shard: the
+    deleted version `over` of `row`'s source live again, with its stored segments and group
+    and with `row`'s head columns and sealed metadata. Taking the row main writes back
+    keeps what main's restore clears, such as an original the sweep took.
+
+    Raises main's checks (`_checked`); HeadMoved when the head is not that deleted version;
+    DocumentErased when the version was erased or its text no longer opens; and
+    QuotaExceededError for an org at its documents limit."""
+    await _checked([row], admission)
+    org, namespace, uri = str(row["org"]), str(row["namespace"]), str(row["source_uri"])
     entry = await _entry(org, namespace)
-    head = (await _heads(entry, [source_uri])).get(source_uri)
-    if head is None or head.content_version != content_version or head.state != "deleted":
-        raise HeadMoved(source_uri)
-    found = await shard_segments.versions_at(org, namespace, {source_uri: (content_version, False)})
-    version = found.get(source_uri)
+    own = (await _stored(entry, [uri])).get(doc_address(uri), [])
+    if any(h.content_version == over and h.state == "erased" for h in own):
+        raise DocumentErased()
+    head = cb.current(own)
+    if head is None or head.content_version != over or head.state != "deleted":
+        raise HeadMoved(uri)
+    found = await shard_segments.versions_at(org, namespace, {uri: (over, False)})
+    version = found.get(uri)
     if version is None:
         raise DocumentErased()
     shard = await content_directory.writer_client(entry.shard_of(head.doc_key))
@@ -437,11 +498,18 @@ async def restore(org: str, namespace: str, source_uri: str, content_version: in
     group = (await group_store.stored_groups(shard, entry.org_id, entry.ns_id, {gid})).get(gid)
     if group is None:
         raise RuntimeError("a stored version's access group is not on its shard")
+    back = _as_stored(row)
     restored = Entry(
-        source_uri,
+        uri,
         Op.RESTORE,
         over=Read(head.content_version, head.head_version),
-        content_version=content_version,
+        content_version=over,
+        head={
+            **cc.head_columns(back),
+            "revision": int(back.get("revision") or 0),
+            "content_sha256": str(back.get("content_sha256") or ""),
+        },
+        sealed=cc.sealed_fields(back),
         segments=tuple(version.segments),
         contexts=tuple(s.context for s in version.segments),
         group=group,
@@ -449,36 +517,59 @@ async def restore(org: str, namespace: str, source_uri: str, content_version: in
     _raise_any(await _submit(entry, [restored]))
 
 
-async def move(
-    copy: Mapping[str, Any],
-    tombstone: Mapping[str, Any],
+@dataclass(frozen=True)
+class Originals:
+    """The originals a move's copy stores where it goes, each opened whole, and the columns
+    its row clears for one the source's shards do not hold."""
+
+    data: tuple[bytes, ...] = ()
+    cleared: Mapping[str, Any] = _NONE
+
+
+async def source_originals(row: Mapping[str, Any]) -> Originals:
+    """`move._store_originals` on the source's shards: the upload (`blob_path`) and the
+    extraction artifact (`artifact_sha256`) the document row `row` names, for its `copy`.
+    An upload an erasure took (`blob_erased_at`) is cleared unread, as main clears it."""
+    erased = row.get("blob_erased_at") is not None
+    upload = "" if erased else str(row.get("blob_path") or "")
+    artifact = str(row.get("artifact_sha256") or "")
+    wanted = [sha for sha in (upload, artifact) if sha]
+    held = await _originals(str(row["org"]), str(row["namespace"]), wanted)
+    cleared: dict[str, Any] = {}
+    if erased or (upload and upload not in held):
+        cleared.update(NO_ORIGINAL)
+    if artifact and artifact not in held:
+        cleared["artifact_sha256"] = ""
+    return Originals(tuple(held.values()), cleared)
+
+
+async def copy(
+    row: Mapping[str, Any],
     *,
-    copy_over: int,
+    admission: DocumentAdmission,
+    over: int,
+    source: str,
     source_over: int,
-    text: Text,
-    carried: Carried | None = None,
     originals: Sequence[bytes] = (),
+    carried: Carried | None = None,
 ) -> None:
-    """Move a document to another namespace: write `copy`, its row in the target namespace
-    with its cut `text`, over the version `copy_over` read there (none, a deleted document
-    or an earlier move's copy: the op refuses a move over another live document, as main's
-    does), then `tombstone`, its tombstone in its own, over `source_over`. A crash between
-    the two batches leaves both copies. A refusal of the tombstone (`MOVE_REFUSALS`) takes
-    the copy back and is raised; the delete and its take-back run to their end however the
-    caller ends meanwhile."""
-    uri = str(copy["source_uri"])
-    _raise_any(
-        await commit(
-            [copy],
-            over={uri: copy_over},
-            texts={uri: text},
-            carried={uri: carried} if carried else {},
-            originals={uri: originals} if originals else {},
-        )
-    )
-    await to_its_end(
-        _delete_source(copy, tombstone, copy_over, source_over), name=f"content move {uri}"
-    )
+    """A move's copy (`move._copy`): `row` written in its namespace over version `over`
+    (0: none), cut as the shard of namespace `source` stores version `source_over`, with the
+    `originals` of `source_originals` and the per-document rows `carried`. Raises as
+    `insert_one` does, and DocumentErased when the source's version no longer opens. The
+    move deletes the source next, so the copy adds no document (`Entry.retiring`)."""
+    await _checked([row], admission)
+    uri = str(row["source_uri"])
+    at = {uri: (source_over, False)}
+    version = (await shard_segments.versions_at(str(row["org"]), source, at)).get(uri)
+    if version is None:
+        raise DocumentErased()
+    text = Text(segments=version.segments, marks=segments.marks(version.segments))
+    kept = {uri: carried} if carried else _NONE
+    entry, docs = await _placed([row], {uri: text}, kept)
+    entries = await _entries(entry, docs, [row], {uri: over}, {uri: text}, (), kept)
+    entries = await _with_originals(entry, entries, [row], {uri: originals} if originals else _NONE)
+    _raise_any(await _submit(entry, [replace(e, retiring=1) for e in entries]))
 
 
 async def carry(
@@ -496,6 +587,42 @@ async def carry(
 
 # -- reads
 # -----------------------------------------------------------------------------------
+
+
+async def _checked(rows: Sequence[Mapping[str, Any]], admission: DocumentAdmission) -> None:
+    """Main's checks before its commit (`documents.insert_many`), both before anything is
+    sent: a live row `admission` does not name refuses the write (503), and so does an
+    unfinished erasure that may reach the rows' namespace (ErasureUnfinished). Main reads
+    the erasure in its commit's transaction; here the writer's batch follows the read."""
+    if any(r.get("superseded_at") is None and not admission.admits(r) for r in rows):
+        raise BackendUnavailableError("the document was not checked against the regression suites")
+    org, namespace = str(rows[0]["org"]), str(rows[0]["namespace"])
+    await erasure_hold.hold(org, namespace, what=erasure_hold.DOCUMENT_WRITE)
+
+
+async def _originals(org: str, namespace: str, shas: Sequence[str]) -> dict[str, bytes]:
+    """The originals of `shas` the namespace's shards hold whole, each opened under its
+    source-0 sealing subkey, by sha256; one with a part missing, or whose bytes do not hash
+    to its sha, is left out."""
+    if not shas:
+        return {}
+    entry = await _entry(org, namespace)
+    key = await _sealing_key(entry)
+    clients = [await content_directory.writer_client(s) for s in entry.shard_ids()]
+    read = [shard_originals.parts(c, entry.org_id, entry.ns_id, shas) for c in clients]
+    parts: dict[str, dict[int, bytes]] = defaultdict(dict)
+    sizes: dict[str, int] = {}
+    for p in itertools.chain.from_iterable(await asyncio.gather(*read)):
+        at = content_seal.original_place(entry.org_id, entry.ns_id, p.sha256, 0, p.part)
+        parts[p.sha256][p.part] = content_seal.open_original(p.sealed, key, at)
+        sizes[p.sha256] = p.size
+    found = {}
+    for sha in dict.fromkeys(shas):
+        held = parts.get(sha, {})
+        data = b"".join(held[n] for n in sorted(held))
+        if held and len(data) == sizes[sha] and hashlib.sha256(data).hexdigest() == sha:
+            found[sha] = data
+    return found
 
 
 async def _entry(org: str, namespace: str) -> content_directory.Entry:
@@ -616,67 +743,75 @@ def _raise_any(refused: Mapping[str, Exception]) -> None:
         raise next(iter(refused.values()))
 
 
-async def _delete_source(
-    copy: Mapping[str, Any], tombstone: Mapping[str, Any], copy_over: int, source_over: int
-) -> None:
-    """A move's tombstone, whose refusal takes the copy back and is raised."""
-    try:
-        _raise_any(await commit([tombstone], over={str(tombstone["source_uri"]): source_over}))
-    except MOVE_REFUSALS as e:
-        await _take_back(
-            copy, copy_over, erased=isinstance(e, (DocumentErased, ErasureRunningError))
-        )
-        raise
-
-
-async def _take_back(copy: Mapping[str, Any], copy_over: int, *, erased: bool) -> None:
-    """Take back the versions `move` wrote of `copy` past `copy_over`, those of the copy's
-    revision and text. When `erased` (the source was erased, or its namespace is being
-    erased), each such version is erased, so the masking pass deletes its rows, which hold
-    that text. Otherwise the copy is taken back while it is still the document's head, and
-    its rows stay on the shard unserved; a later write of the address keeps its own."""
-    org, namespace, uri = str(copy["org"]), str(copy["namespace"]), str(copy["source_uri"])
+async def take_back(row: Mapping[str, Any], over: int, *, erased: bool) -> None:
+    """A move's take-back of its copy (`move._remove_copy`): the versions of `row`'s
+    revision and text written past version `over`, taken back while one is the document's
+    head, its rows left on the shard unserved. With `erased` (a tombstone refused with one
+    of `MOVE_ERASED`) each is erased instead, so the masking pass deletes its rows."""
+    org, namespace, uri = str(row["org"]), str(row["namespace"]), str(row["source_uri"])
     entry = await _entry(org, namespace)
     own = (await _stored(entry, [uri])).get(doc_address(uri), [])
-    copied = (int(copy.get("revision") or 0), str(copy.get("content_sha256") or ""))
+    copied = (int(row.get("revision") or 0), str(row.get("content_sha256") or ""))
     written = [
-        h for h in own if h.content_version > copy_over and (h.revision, h.content_sha256) == copied
+        h for h in own if h.content_version > over and (h.revision, h.content_sha256) == copied
     ]
     if erased:
-        back = [
-            Entry(uri, Op.ERASE, content_version=h.content_version, erasure=True)
-            for h in written
-            if h.state != "erased"
-        ]
-    else:
-        head = cb.current(own)
-        current = None if head is None else head.content_version
-        back = [
-            Entry(
-                uri,
-                Op.TAKE_BACK,
-                over=Read(h.content_version, h.head_version),
-                content_version=h.content_version,
-            )
-            for h in written
-            if h.content_version == current and h.state == "live"
-        ]
+        await _erase(entry, uri, written)
+        return
+    head = cb.current(own)
+    current = None if head is None else head.content_version
+    back = [
+        Entry(
+            uri,
+            Op.TAKE_BACK,
+            over=Read(h.content_version, h.head_version),
+            content_version=h.content_version,
+        )
+        for h in written
+        if h.content_version == current and h.state == "live"
+    ]
     if back:
         await content_writer.submit(entry, back)
 
 
+async def drop_restored(org: str, namespace: str, source_uri: str, content_version: int) -> None:
+    """A restore's undo when an erasure may reach the document (`restore._drop_restored`):
+    version `content_version`, which `restore` made live again, erased, as the erasure
+    erases every version it reaches."""
+    entry = await _entry(org, namespace)
+    own = (await _stored(entry, [source_uri])).get(doc_address(source_uri), [])
+    await _erase(entry, source_uri, [h for h in own if h.content_version == content_version])
+
+
+async def _erase(entry: content_directory.Entry, uri: str, heads: Sequence[StoredHead]) -> None:
+    """Each version of `heads` not erased yet erased, so the masking pass deletes its rows."""
+    erased = [
+        Entry(uri, Op.ERASE, content_version=h.content_version, erasure=True)
+        for h in heads
+        if h.state != "erased"
+    ]
+    if erased:
+        await content_writer.submit(entry, erased)
+
+
 __all__ = [
+    "MOVE_ERASED",
     "MOVE_REFUSALS",
     "ORIGINAL_PART_BYTES",
     "Carried",
+    "Originals",
     "Text",
     "carry",
     "commit",
+    "copy",
+    "drop_restored",
     "insert_many",
     "insert_one",
-    "move",
     "original_rows",
+    "put_sync",
     "restore",
+    "source_originals",
     "sync_turn",
+    "take_back",
     "text_segments",
 ]

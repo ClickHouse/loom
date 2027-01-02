@@ -1,5 +1,6 @@
 import react from "@astrojs/react";
 import { defineConfig } from "blume";
+import { z } from "zod";
 import { vercel } from "blume/deploy";
 import { gettingStartedOverview } from "./lib/documentation-routes.mjs";
 import { application, publisher, siteDescription, siteUrl, website } from "./lib/site-identity.mjs";
@@ -29,6 +30,13 @@ export default defineConfig({
   content: {
     root: ".blume-content",
     include: ["**/*.{md,mdx}"],
+  },
+  frontmatter: {
+    extend: {
+      languageAlternates: z
+        .array(z.object({ hreflang: z.string().min(2), href: z.string().startsWith("/") }))
+        .optional(),
+    },
   },
   seo: {
     sitemap: { alternates: true },
