@@ -21,6 +21,7 @@ from server.core import org_quota, pg
 from server.core.errors import QuotaExceededError
 from server.identity.app import namespace_snapshot
 from server.memory.app import copy_rules
+from server.memory.domain.copy_outcome import Outcome
 from server.memory.workers import curator
 
 NOW = datetime(2026, 6, 1)
@@ -96,11 +97,13 @@ async def test_a_restore_past_the_limit_is_refused_before_it_writes(
 
 
 def _judged(n: int) -> Any:
-    outcome = SimpleNamespace(status="would_apply", reason=None)
+    outcome = Outcome(status="would_apply", reason="", target_memory_id="")
     return SimpleNamespace(
         outcomes=[outcome] * n,
         deciding=[None] * n,
-        rows=[object()] * n,
+        rows=[SimpleNamespace(namespace="s") for _ in range(n)],
+        labelled={},
+        shared_ids=frozenset(),
         stopped=0,
         stopped_rows=[],
         truncated=False,
