@@ -1555,6 +1555,12 @@ class Provisioner:
                 compiler_rows=counts,
                 source_scope=b["source_scope"],
             )
+        if "measurement_binding" in group:
+            # Its history is certified as one more attempt's, against the same index. The
+            # measurement mints its own token.
+            group["measurement_binding"].update(
+                compiler_rows=counts, source_scope=b["source_scope"]
+            )
         for slot in slots:
             binding = bindings[str(slot["order"])]
             history_seeded = PRIMARY[slot["arm"]].history_seeded
