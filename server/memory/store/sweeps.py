@@ -293,7 +293,7 @@ async def _stub_rows(
                mentioned_at, source_resource_id, status, confidence,
                memory_key_embedding, memory_key_embedding_dim,
                source_class, verified, conflict_checked_at, content_sha256,
-               label_set_id, reach_removed, version
+               readers, label_set_id, reach_removed, version
         FROM loom.memory_embeddings FINAL
         WHERE ({_STUB_KEY}) IN {{keys:{_STUB_KEYS_TYPE}}}
           AND embedding_dim = 0
@@ -327,6 +327,7 @@ EMBEDDING_MIRROR: dict[str, str] = {
             "run_id",
             "entities",
             "tags",
+            "readers",
             "files",
             "concepts",
             "valid_at",
@@ -345,6 +346,8 @@ EMBEDDING_MIRROR: dict[str, str] = {
             # The row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
             "label_set_id",
             "reach_removed",
+            # The principals the memory row names as its readers.
+            "readers",
         )
     },
     "verified": f"toUInt8({attested_sql('m.')})",
