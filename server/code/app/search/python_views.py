@@ -140,6 +140,32 @@ def _inside(owner: _Owner, unit: CodeUnit) -> bool:
     return owner.first < unit.start_line <= unit.end_line <= owner.last
 
 
+def _dict_uses(fn: ast.FunctionDef) -> frozenset[ast.Name]:
+    """Only these unshadowed built-ins can receive the mapping without calling a local method."""
+    if {"dict", "len"} & binding_counts(ast.walk(fn)).keys():
+        return frozenset()
+    uses = set()
+    for node in ast.walk(fn):
+        match node:
+            case (
+                ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Name(id="dict"), attr="update" | "__iter__" | "__setitem__"
+                    ),
+                    args=[ast.Name(id="self") as receiver, *_],
+                )
+                | ast.Call(
+                    func=ast.Name(id="len"), args=[ast.Name(id="self") as receiver], keywords=[]
+                )
+                | ast.UnaryOp(op=ast.Not(), operand=ast.Name(id="self") as receiver)
+                | ast.Compare(
+                    ops=[ast.In() | ast.NotIn()], comparators=[ast.Name(id="self") as receiver]
+                )
+            ):
+                uses.add(receiver)
+    return frozenset(uses)
+
+
 def _stable(
     owner: _Owner,
     create: ast.Call,
@@ -147,19 +173,20 @@ def _stable(
     ranked: list[CodeUnit],
     hidden: list[CodeUnit],
     names: set[str],
+    classes: set[str],
 ) -> bool:
     """Check constructors and their local calls for writes to the selected methods."""
     from server.code.app.search.python_context_manager import _arguments
 
     bindings = _bindings(owner.cls)
     blocked = _LOOKUP | {"__new__"}
+    decorated = {
+        s.name for s in owner.cls.body if isinstance(s, ast.FunctionDef) and s.decorator_list
+    }
     if (
         blocked & (bindings.keys() | methods.keys())
         or ("__init__" in bindings) != ("__init__" in methods)
-        or any(
-            isinstance(s, ast.FunctionDef) and s.decorator_list and s.name in names | {"__init__"}
-            for s in owner.cls.body
-        )
+        or decorated & names
         or writes_attribute(ast.walk(owner.cls), names | blocked)
     ):
         return False
@@ -169,13 +196,20 @@ def _stable(
             len(create.args) == 1
             and any(isinstance(b, ast.Name) and b.id in accepts_data for b in owner.cls.bases)
         )
+    mapping = any(isinstance(b, ast.Name) and b.id == "dict" for b in owner.cls.bases)
+    if mapping:
+        hooks = {"__bool__", "__len__", "__contains__"}
+        if hooks & (methods.keys() | bindings.keys()):
+            return False
+        names.update(hooks)
     protected = names | blocked | {name for name, target in bindings.items() if target}
+    delegated: set[str] = set()
     pending = {"__init__"}
     seen: set[str] = set()
     while pending:
         name = pending.pop()
         seen.add(name)
-        if len(seen) > 12 or bindings.get(name) != name or name not in methods:
+        if len(seen) > 12 or name in decorated or bindings.get(name) != name or name not in methods:
             return False
         unit = ranked[methods[name]]
         if (
@@ -183,21 +217,32 @@ def _stable(
             or any(u.path == unit.path and unnumbered(u.symbol) == unit.symbol for u in hidden)
             or not (fn := _function(unit))
             or writes_attribute(ast.walk(fn), protected)
-            or (
-                name == "__init__"
-                and (
-                    _arguments(fn, create, bound=True) is None
-                    or _dependencies(fn, {owner.cls.name}) is None
-                )
-            )
+            or (name == "__init__" and _arguments(fn, create, bound=True) is None)
         ):
             return False
-        calls = _calls(fn, include_discarded=True)
-        if name == "__init__" and not calls <= bindings.keys():
+        uses = _dict_uses(fn) if mapping else frozenset()
+        reads = _dependencies(fn, classes, builtin_uses=uses)
+        if reads is None:
             return False
-        for call in calls & bindings.keys():
-            if not (target := bindings[call]):
+        calls = _calls(fn, include_discarded=True)
+        if calls - bindings.keys() - delegated:
+            return False
+        if name == "__init__":
+            # A callback cached from another object is bound to that object.
+            for stmt in fn.body:
+                match stmt:
+                    case ast.Assign(
+                        targets=[ast.Attribute(value=ast.Name(id="self"), attr=key)],
+                        value=ast.Attribute(value=ast.Name(id=other)),
+                    ) if other != "self":
+                        delegated.add(key)
+            protected.update(delegated)
+        # A bare attribute read can invoke a descriptor or capture a method under a local alias.
+        for key in reads & bindings.keys():
+            target = bindings[key]
+            if not target or key not in calls:
                 return False
+            names.update((key, target))
             if target not in seen:
                 pending.add(target)
     return True
@@ -248,12 +293,13 @@ def _known_bases(
     builtins: dict[str, dict[int, str]] = {
         b.id: {} for b in container.bases if isinstance(b, ast.Name)
     }
+    unshadowed = {**builtins, "len": {}} if "dict" in builtins else builtins
     return (
         not container.keywords
         and len(container.bases) == len(builtins) <= 1
         and builtins.keys() <= {"dict", "list", "set", "object"}
-        and not (bases | builtins.keys()) & module.keys()
-        and not any(_replaced(u, builtins, _OPERATIONS) for u in units)
+        and not (bases | unshadowed.keys()) & module.keys()
+        and not any(_replaced(u, unshadowed, _OPERATIONS) for u in units)
         and _bases(view.cls, relevant, view.first)
     )
 
@@ -284,6 +330,7 @@ def _select(
     units = [u for u in (*ranked, *hidden) if u.path == head.path]
     names = _OPERATIONS | {accessor}
     readers = _methods(ranked, ranked[index].symbol)
+    classes = {container.cls.name, view.cls.name}
     counts = binding_counts(ast.walk(view.cls))
     if (
         any(u.kind in {"other", "file_header"} and _wildcard(u) for u in units)
@@ -292,8 +339,8 @@ def _select(
         or _bindings(container.cls).get(accessor) != accessor
         or _bindings(view.cls).get("__getitem__") != "__getitem__"
         or any(counts[n] != 1 for n in _OPERATIONS)
-        or not _stable(container, create, methods, ranked, hidden, names)
-        or not _stable(view, returned[1], readers, ranked, hidden, names)
+        or not _stable(container, create, methods, ranked, hidden, names, classes)
+        or not _stable(view, returned[1], readers, ranked, hidden, names, classes)
         or not _consistent({head.symbol: container, ranked[index].symbol: view}, units, names)
     ):
         return ()
@@ -311,10 +358,7 @@ def _select(
         ):
             return ()
         # The read runs first. Passing the view to another function could change the deletion.
-        if i == read and (
-            _dependencies(fn, {container.cls.name, view.cls.name}) is None
-            or _calls(fn, include_discarded=True)
-        ):
+        if i == read and (_dependencies(fn, classes) is None or _calls(fn, include_discarded=True)):
             return ()
         if ast.get_docstring(fn) is not None and len(fn.body) > 1:
             start = unit.start_line + fn.body[1].lineno - 1

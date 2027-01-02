@@ -290,3 +290,113 @@ def test_each_assignment_and_slice_can_be_inline_code() -> None:
     st = _named()
     assert place_python_views(st, rows, query, []) is not rows
     assert st.body_group[-2:] == ("Rows.__getitem__", "drop")
+
+
+def _setup(source: str, *, base: str = "") -> list[CodeUnit]:
+    rows = _rows()
+    root = rows[0]
+    if base:
+        root.body = root.body.replace("class Bag:", f"class Bag({base}):")
+    init = next(u for u in rows if u.unit_id == "Bag.__init__")
+    init.body = "    def __init__(self, data): self.data = data; self.setup()\n"
+    _, setup, reset = _type(
+        "Bag",
+        root.end_line,
+        ("setup", f"(self): {source}"),
+        ("reset", "(self): self.rows = self.data.copy"),
+    )
+    root.body += "    def setup(self):\n    def reset(self):\n    clear = reset\n"
+    root.end_line += 3
+    return [*rows, setup, reset]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "configure(self)",
+        "alias = self; configure(alias)",
+        "configure(Bag)",
+        "configure(Rows)",
+        "configure(type(self))",
+        "callback = self.clear; callback()",
+        "self.clear()",
+        "self.unknown()",
+        "self[0] = self.data",
+        "self.reset()",
+    ],
+)
+def test_a_constructor_helper_can_replace_the_view_method(source: str) -> None:
+    rows = _setup(source)
+    rows.append(
+        CodeUnit(
+            unit_id="configure",
+            path=rows[0].path,
+            kind="function",
+            symbol="src.queue::configure",
+            start_line=12,
+            end_line=12,
+            body="def configure(target): target.rows = target.data.copy\n",
+            via="both",
+        )
+    )
+    st = _named()
+    assert place_python_views(st, rows, _QUERY, []) is rows
+    assert not st.body_group and not st.direct_sources
+
+
+@pytest.mark.parametrize("statement", ["    switch = property(reset)", "    switch = Descriptor()"])
+def test_a_helper_can_trigger_a_descriptor_without_calling_it(statement: str) -> None:
+    rows = _setup("self.switch")
+    rows[0].body += statement + "\n"
+    rows[0].end_line += 1
+    assert place_python_views(_named(), rows, _QUERY, []) is rows
+
+
+def test_builtin_mapping_calls_require_the_original_dispatch() -> None:
+    rows = _setup("dict.update(self, {}); self.size = len(self)", base="dict")
+    assert place_python_views(_named(), rows, _QUERY, []) is not rows
+    rows.append(_fragment("len = configure", 1))
+    assert place_python_views(_named(), rows, _QUERY, []) is rows
+
+
+def test_verify_the_helper_behind_a_class_alias_before_placing_the_view() -> None:
+    rows = _setup("self.clear()")
+    reset = next(u for u in rows if u.unit_id == "Bag.reset")
+    reset.body = "    def reset(self): self.data.reverse()\n"
+    assert place_python_views(_named(), rows, _QUERY, []) is not rows
+    patched = [*rows, _fragment("Bag.clear = configure", 25)]
+    assert place_python_views(_named(), patched, _QUERY, []) is patched
+    reset.body = "    def reset(self): configure(self)\n"
+    assert place_python_views(_named(), rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "len = configure; len(self)",
+        "dict = proxy; dict.update(self, {})",
+        "dict.__setitem__(self, 0, self)",
+        "dict.update(self, {}); configure(self)",
+        "hasattr = configure; hasattr(self, 'data')",
+        "return self",
+    ],
+)
+def test_builtin_uses_cannot_hide_another_escape(source: str) -> None:
+    rows = _setup(source, base="dict")
+    assert place_python_views(_named(), rows, _QUERY, []) is rows
+
+
+def test_mapping_hooks_can_intercept_an_implicit_read() -> None:
+    rows = _setup("self.empty = not self", base="dict")
+    assert place_python_views(_named(), rows, _QUERY, []) is not rows
+    rows[0].body += "    __bool__ = reset\n"
+    rows[0].end_line += 1
+    assert place_python_views(_named(), rows, _QUERY, []) is rows
+
+
+def test_a_descriptor_can_change_the_target_of_a_chained_call() -> None:
+    rows = _setup("self.clear()")
+    reset = next(u for u in rows if u.unit_id == "Bag.reset")
+    reset.body = "    def reset(self): self.data.reverse()\n"
+    rows[0].body = rows[0].body.replace("    def reset", "    @wrap\n    def reset")
+    assert place_python_views(_named(), rows, _QUERY, []) is rows
