@@ -1062,6 +1062,9 @@ async def _insert_batch(
         for row in state.memory_rows
         for key in [str(row["memory_key"])]
     }
+    from server.memory.app.memory_readers import gate_readers
+
+    await gate_readers(state.memory_rows)
     await memory_repo.insert_memory_versions(
         state.memory_rows,
         ch=ch,

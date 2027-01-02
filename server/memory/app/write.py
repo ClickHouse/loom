@@ -1535,6 +1535,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     if "seq" in input.model_fields_set:
         # Omitted keeps the stored position on a revision and stores none on a new row.
         memory_row["seq"] = input.seq
+    # None keeps the stored list. A list, including an empty one, replaces it.
+    if input.readers is not None:
+        memory_row["readers"] = list(input.readers)
     if not input._extracted:
         memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
     memory_row |= _stored_support(w, source_trace, source_resource_id)
