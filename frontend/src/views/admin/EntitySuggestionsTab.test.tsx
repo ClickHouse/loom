@@ -1,8 +1,8 @@
 // The Review queue's Entity suggestions tab: each pair's ends and evidence, an example or a
-// preview whose read ran out of time, the dry run a decision opens with and its commit, the kept end of two records, a refusal in words and the
-// list read again when it says the list is stale, a revoke of a decided pair by the decision
-// that holds it or, when none does, by its two addresses, the states and kinds, a Load more
-// the filters outran, and the role.
+// preview whose read ran out of time, the dry run a decision opens with and its commit, the
+// kept end of two records, a refusal in words and the list read again when it says the list
+// is stale, a revoke of a decided pair by the decision that holds it or, when none does, by
+// its two addresses, the states and kinds, a Load more the filters outran, and the role.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

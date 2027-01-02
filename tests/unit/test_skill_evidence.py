@@ -321,7 +321,9 @@ async def test_fifty_entries_in_five_namespaces_cost_a_fixed_number_of_statement
     heads: list[int] = []
     ledger: list[int] = []
 
-    async def live_heads(org: str, ids: Any, namespaces: Any, *, strong: bool) -> list[Any]:
+    async def live_heads(
+        org: str, ids: Any, namespaces: Any, *, strong: bool, label: Any = None
+    ) -> list[Any]:
         heads.append(len(ids))
         return [
             IdHead(ns, i, None, "active", False)

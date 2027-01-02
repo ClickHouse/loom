@@ -7,8 +7,18 @@ from dataclasses import dataclass, field, replace
 
 from server import embedding
 from server.core.field_classes import Cut
+from server.core.label_scope import LabelScope
+from server.core.read_envelope import LegCoverage
 from server.embedding.bound import fit_search_query
-from server.knowledge.app import field_masking, hit_documents, pg_serving, search, source_search
+from server.embedding.embedder import Embedder
+from server.knowledge.app import (
+    content_search,
+    field_masking,
+    hit_documents,
+    pg_serving,
+    search,
+    source_search,
+)
 from server.knowledge.app.knowledge_search import not_noise
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.app.search_legs import LegPools, Serving, read_fusion
@@ -17,8 +27,11 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_ranking import ordinary_families
 from server.knowledge.app.source_search_passes import SearchPasses
 from server.knowledge.app.source_search_proofs import SearchProofs
+from server.llm import embedding_route
+from server.llm.embedding_route import Reads
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.domain.assistant_rules import hits_to_ask
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
 
@@ -91,6 +104,72 @@ async def _masked(org: str, hits: Sequence[ChunkHit]) -> list[ChunkHit]:
     ]
 
 
+async def _seed_vector(
+    embedder: Embedder, org: str, namespace: str, seed: str, plan: ReadPlan
+) -> list[float]:
+    """The vector of `seed`. Mirrored copies are a mirror's text: a plan that reads them
+    names no single namespace, and no org's route carries the seed."""
+    reads = Reads.unnamed(org) if plan.marked else Reads.of(org, (namespace,))
+    with embedding_route.reading(reads):
+        return await embedder.embed(await fit_search_query(embedder, seed))
+
+
+def content_chunk_hits(answer: content_search.ContentAnswer) -> list[ChunkHit]:
+    """A content search's page as the stack's knowledge hits, in its order: each passage a
+    chunk hit of its document's version at its head's revision, scored by the fused score,
+    with the class its text is read by (`fenced_class`, as `search._provenance` names it)
+    and its section's noise label. A content search keeps no vector distance, so each
+    distance is 1, as a hit no leg measured reads."""
+    return [
+        ChunkHit(
+            namespace=h.namespace,
+            source_uri=h.source_uri,
+            chunk_idx=h.chunk,
+            content=h.text,
+            tags=list(h.tags),
+            distance=1.0,
+            doc_version=h.content_version,
+            score=h.score,
+            source_class=fenced_class(h.source_class),
+            revision=h.revision,
+            noise=h.noise,
+        )
+        for h in answer.hits
+    ]
+
+
+async def content_ranked(
+    org: str,
+    namespace: str,
+    seed: str,
+    width: int,
+    principals: frozenset[bytes],
+    *,
+    labels: LabelScope | None = None,
+) -> tuple[list[ChunkHit], list[LegCoverage]]:
+    """The stack's ordinary knowledge read of a content namespace: a page of `width`
+    passages of `content_search.search` for `seed`, as a caller of `principals` reads them,
+    with the search's coverage, which names a shard it lost or a namespace it left out.
+    The stack's read is semantic alone, so the search ranks by its vector leg alone: no
+    lexical or glossary leg runs, and a passage with no vector is not served. The search
+    checks each passage's head, so what it answers is served (`pg_serving.served_search`
+    reads the heads of main's chunks). The summary reads the coverage's `unembedded` entry
+    in a hybrid search's words ("searched by its words alone"), which do not describe this
+    read: it reads no term. No path calls it until the content tier's cutover routes the
+    stack's read here."""
+    answer = await content_search.search(
+        org,
+        [namespace],
+        seed,
+        principals,
+        limit=width,
+        lexical_weight=0.0,
+        labels=labels,
+        vector_only=True,
+    )
+    return content_chunk_hits(answer), answer.coverage
+
+
 async def collect(
     org: str, namespace: str, agent: str, seed: str, top_k: int, plan: ReadPlan
 ) -> StackKnowledge:
@@ -102,7 +181,7 @@ async def collect(
     if plan.org != org:
         raise ValueError("document read scope changed")
     embedder = embedding.get_embedder()
-    vector = await embedder.embed(await fit_search_query(embedder, seed))
+    vector = await _seed_vector(embedder, org, namespace, seed, plan)
     agent = request_rule_agent(agent)
 
     def query(width: int) -> HybridSearchQuery:

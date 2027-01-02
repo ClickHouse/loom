@@ -194,9 +194,15 @@ class RecordingCH:
         *,
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
+        form_params: bool = False,
         dedup: bool = True,
-    ) -> None:
+    ) -> int:
+        from server.core.ch import _marked
+
+        # As `CHClient.execute` sends it: a mutation of rows inside a saga carries its mark.
+        sql, params = _marked(sql, params)
         self.calls.append(("execute", sql, dict(params or {}), external_data))
+        return 0
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:
         self.calls.append(("command", sql, dict(params or {}), None))
@@ -258,7 +264,7 @@ def _client_patched(ch: RecordingCH) -> Iterator[None]:
         if not (name == "server" or name.startswith("server.")) or mod is None:
             continue
         if getattr(mod, "get_client", None) is original:
-            mod.get_client = _stub
+            vars(mod)["get_client"] = _stub
             patched.append(mod)
     try:
         yield
@@ -270,7 +276,7 @@ def _client_patched(ch: RecordingCH) -> Iterator[None]:
         for name, mod in list(sys.modules.items()):
             if (name == "server" or name.startswith("server.")) and mod is not None:
                 if getattr(mod, "get_client", None) is _stub:
-                    mod.get_client = original
+                    vars(mod)["get_client"] = original
 
 
 @contextlib.contextmanager
@@ -298,6 +304,21 @@ def _auth_context(claim: str = "listed") -> Iterator[None]:
         yield
     finally:
         current_auth_var.reset(token)
+
+
+@contextlib.contextmanager
+def _label_scope_kept() -> Iterator[None]:
+    """The label scope loader and the check of an org's labelled rows as they were before
+    the combination. A drive that installs a loader (`label_scope.install`) also sets the
+    check that every org may hold labelled rows, which would otherwise reach every later
+    combination, case and test in the process."""
+    from server.core import label_scope
+
+    kept = label_scope._loader, label_scope._labels_possible
+    try:
+        yield
+    finally:
+        label_scope._loader, label_scope._labels_possible = kept
 
 
 @dataclasses.dataclass
@@ -356,7 +377,12 @@ async def run_case(case: Case) -> CaseRun:
         ch = RecordingCH(case.rows)
         setting_values = {k: v for k, v in combo.items() if k in fields}
         claim = combo.get("claim", "listed")
-        with _settings_applied(setting_values), _client_patched(ch), _auth_context(claim):
+        with (
+            _settings_applied(setting_values),
+            _client_patched(ch),
+            _auth_context(claim),
+            _label_scope_kept(),
+        ):
             try:
                 await case.drive(ch, combo)
             except Exception as exc:  # noqa: BLE001 — a builder that stops after its first statement still rendered it
@@ -548,7 +574,9 @@ def placeholders(sql: str) -> dict[str, str]:
 
 
 def _split_top(s: str) -> list[str]:
-    parts, depth, cur = [], 0, []
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
     for ch in s:
         if ch == "(":
             depth += 1
@@ -651,7 +679,9 @@ def _fits(value: Any, ch_type: str) -> bool:
 
 # --------------------------------------------------------------------------- analyzer
 
-_LEAD = re.compile(r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*([A-Za-z]+)", re.S)
+_LEAD = re.compile(
+    r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(?:\(\s*(?=SELECT\b))?([A-Za-z]+)", re.I | re.S
+)
 _INSERT_SELECT = re.compile(
     r"^\s*INSERT\s+INTO\s+\S+\s*(?:\([^)]*\)\s*)?(?:SETTINGS\s+[^\n]*?\s+)?(SELECT|WITH)\b(.*)$",
     re.I | re.S,
@@ -882,7 +912,8 @@ def pending_migrations(client: Any) -> tuple[str, ...]:
     return ledger_report(applied_migrations(client), files).pending
 
 
-def _ch_client() -> Any:
+def ch_client() -> Any:
+    """A client of the ClickHouse the LOOM_CH_* environment names."""
     import clickhouse_connect
 
     port = int(os.environ.get("LOOM_CH_PORT", "8123"))
@@ -927,7 +958,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"imported {p}: {n} new shapes")
     verdicts = None
     if args.check:
-        client = _ch_client()
+        client = ch_client()
         pending = pending_migrations(client)
         if pending:
             print(

@@ -27,7 +27,7 @@ import {
 } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { sharedOrgNamespaces } from "../lib/ownReach";
-import { hasOwnReach } from "../lib/role";
+import { readsEveryNamespaceOf } from "../lib/role";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
@@ -211,7 +211,9 @@ export function Browse() {
       // could not be checked.
       sharedMine(identity.org).catch(() => null),
       // The boot's read for an org admin, shared; null when it fails, which keeps the last.
-      hasOwnReach(useStore.getState().whoami) ? sharedOrgNamespaces(identity.org).catch(() => null) : null,
+      readsEveryNamespaceOf(useStore.getState().whoami, identity.org)
+        ? sharedOrgNamespaces(identity.org).catch(() => null)
+        : null,
     ]).then(([browseRows, mineResult, orgResult]) => {
       if (!live() || read !== loads.current) return;
       setRefreshing(false);

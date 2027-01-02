@@ -1,30 +1,34 @@
 """code.draft_doc's handler with the index, the decisions and the drafts in memory: the
 refusals in the words a person reads, the gate, the digest compared before any model
-call or cap read, the purpose model's leg (the cost cap, a protected address, a failed or
-slow call, a sentence whose citation fails or copies no fact it was sent, the sentence
-cap, the facts sent as data, the spend) and a tree's cursor, cap, protected modules and
-index page."""
+call or cap read, the purpose model's leg (the cost cap, a protected or held address, a
+failed or slow call, a sentence whose citation fails or copies no fact it was sent, the
+sentence cap, the facts sent as data, the spend) and a tree's cursor, cap, protected and
+held modules and index page. Under a label scope that reads the target's derived shadow
+short, the drafter's own write, and with a model the checks before it, run over the
+documents of `test_hidden_head_write_work`."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.auth import context, namespace_labels
+from server.auth.jwt import AuthInfo
 from server.code.api.models_draft_doc import CodeDraftDocInput
 from server.code.api.ops_draft_doc import OPERATIONS
 from server.code.app import common, draft_doc_facts, repo_scope
 from server.code.app import draft_doc as handler
 from server.code.domain import draft_doc as dd
 from server.code.domain.draft_doc import Fact, Facts, Scope
-from server.core import cursors
+from server.core import cursors, label_scope, per_item_scope
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -37,13 +41,40 @@ from server.core.errors import (
     classified,
     handler_failure_detail,
 )
+from server.core.hashing import sha256_document_text, valid_unicode
 from server.knowledge.app import code_drafts
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState, Rejection
 from server.knowledge.domain import code_doc_meta
+from server.knowledge.store.documents import DocumentRow
 from server.memory.app import code_plane_reads
 from server.observability import cost_accumulator
 from server.observability.event_args import bounded_error
+from server.operations.base import Role
 from server.transport import gates
+from tests.unit.document_store_fake import DocumentWrites
+from tests.unit.test_hidden_head_draft_work import (
+    _code_draft,
+    _code_route_judged,
+    _drafted,
+    _protection_judged,
+    _stored,
+)
+from tests.unit.test_hidden_head_write_work import (
+    PLAIN,
+    SHADOW,
+    Sent,
+    _checking,
+    _counted,
+    _emptied,
+    _held,
+    _op_world,
+    _Seam,
+    _sent,
+    _whole,
+)
+from tests.unit.test_hidden_removals_private import _org_labelled
+from tests.unit.test_link_effects import AT, NS, ORG, _doc
+from tests.unit.test_moved_address_writes import _label_rows
 
 # the real block: the world fixture replaces it, and some cases read the index's own
 INDEX_AS_OF = common.index_as_of
@@ -154,12 +185,36 @@ class Drafts:
     writes: list[dict[str, Any]] = field(default_factory=list)
     cap_after: int | None = None
     protected: set[str] = field(default_factory=set)  # addresses refused to the caller
+    # addresses where a version the caller does not read is held: the write refuses 422,
+    # and so does `refuse_held` before any text is made
+    held: set[str] = field(default_factory=set)
+    # addresses where only the write refuses it: a hold placed after `refuse_held` read
+    held_at_write: set[str] = field(default_factory=set)
+    # what the caller's label scope refuses every call with (`refuse_unjudged`), if anything
+    unjudged: Exception | None = None
+    # what the judgement of the label sets at an address refuses it with (`judge_address`,
+    # and the write), by address
+    unjudged_at: dict[str, Exception] = field(default_factory=dict)
+    reads: list[str] = field(default_factory=list)  # the addresses whose states were read
+
+    async def refuse_unjudged(self, _org: str, _ns: str) -> None:
+        if self.unjudged is not None:
+            raise self.unjudged
+
+    async def judge_address(self, _org: str, _ns: str, uri: str) -> None:
+        if uri in self.unjudged_at:
+            raise self.unjudged_at[uri]
 
     async def refuse_protected(self, _org: str, _ns: str, uri: str) -> None:
         if uri in self.protected:
             raise DocumentLockedError("protected", reason="document_protected")
 
+    async def refuse_held(self, _org: str, _ns: str, uri: str) -> None:
+        if uri in self.held:
+            raise ValidationError("held", reason="row_key_held")
+
     async def states(self, _org: str, _ns: str, uris: list[str], *, requester: str):
+        self.reads.extend(uris)
         out = {}
         for uri in uris:
             digests = self.open.get(uri, [])
@@ -183,7 +238,10 @@ class Drafts:
         return out
 
     async def write(self, _org: str, namespace: str, uri: str, **kw: Any) -> CodeDraftResult:
+        await self.judge_address(_org, namespace, uri)
         await self.refuse_protected(_org, namespace, uri)
+        if uri in self.held | self.held_at_write:
+            raise ValidationError("held", reason="row_key_held")
         if self.cap_after is not None and len(self.writes) >= self.cap_after:
             raise DraftLimitError("too many", reason="author_drafts_max")
         self.writes.append({"namespace": namespace, "uri": uri, **kw})
@@ -299,7 +357,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(code_plane_reads, "decisions_in_scope", decisions)
     monkeypatch.setattr(code_drafts, "code_draft_states", drafts.states)
     monkeypatch.setattr(code_drafts, "write_code_draft", drafts.write)
+    monkeypatch.setattr(code_drafts, "refuse_unjudged", drafts.refuse_unjudged)
+    monkeypatch.setattr(code_drafts, "judge_address", drafts.judge_address)
     monkeypatch.setattr(code_drafts, "refuse_protected", drafts.refuse_protected)
+    monkeypatch.setattr(code_drafts, "refuse_held", drafts.refuse_held)
     monkeypatch.setattr(code_drafts, "purpose_lines", lines)
     monkeypatch.setattr(handler.document_rules, "review_actor", lambda: "human:dana")
     monkeypatch.setattr(handler, "_model", lambda: None)
@@ -635,6 +696,27 @@ async def test_a_draft_is_stored_with_the_strictest_class_of_the_decisions_it_li
     (write,) = world.drafts.writes
     assert write["source_class"] == stored
     assert all(f"scenario {n}" in write["content"] for n in range(len(read_by)))
+
+
+async def test_a_draft_lists_a_decision_whose_text_utf8_cannot_encode(world: World) -> None:
+    """Fails when a draft that lists a decision whose scenario or outcome holds half of a
+    surrogate pair raises where it hashes the drafted text: the line holds `?` for the
+    half, so the draft is text UTF-8 encodes and its hash is the hash of that text, and a
+    decision of any other text is quoted as it is."""
+    half = {"scenario": "roll\ud800back the image", "outcome": "ship\udc00 it"}
+    world.decisions = [
+        code_plane_reads.ScopeDecision("decision:" + "a" * 16, half, ""),
+        _decision(1),
+    ]
+    (row,) = (await _call(path="svc")).documents
+    assert row.outcome == "draft"
+    (write,) = world.drafts.writes
+    content = write["content"]
+    assert "roll?back the image" in content and "ship? it" in content
+    assert "scenario 1" in content and "outcome 1" in content
+    assert valid_unicode(content)
+    drafted = write["metadata"][code_doc_meta.META_KEY]["drafted_sha256"]
+    assert drafted == sha256_document_text(f"{write['title']}\n{content}")
 
 
 async def test_a_decision_past_the_listed_ones_adds_no_class_to_the_draft(world: World) -> None:
@@ -1246,6 +1328,145 @@ async def test_a_tree_passes_over_a_protected_module(
     assert len(model.prompts) == 2  # m0 and m2
 
 
+@pytest.mark.parametrize(
+    ("held", "before_model"),
+    [("code-doc:svc/m1", True), ("code-doc:svc/m1", False), ("code-doc-index:svc", False)],
+)
+async def test_a_tree_passes_over_a_document_stored_where_a_hidden_version_is_held(
+    world: World, monkeypatch: pytest.MonkeyPatch, held: str, before_model: bool
+) -> None:
+    """The write of a document over a live version the caller does not read, which a hold
+    covers, is refused 422 `row_key_held` (its draft would remove that version) for one
+    path, and so at every rerun. Fails when a tree stops there: it passes the module or the
+    index page over, says so in `degraded`, and keeps its rows, and the tree reaches its
+    index page and ends. Fails too when a model is asked for a module the hold refuses
+    before any text is made (`code_drafts.refuse_held`); one only the write refuses, under
+    a hold placed after that check, is passed over after its text is made."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(3)}}
+    world.index.groups = [f"svc/m{i}" for i in range(3)]
+    if before_model:
+        world.drafts.held = {held}
+    else:
+        world.drafts.held_at_write = {held}
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    if held == "code-doc:svc/m1":
+        with pytest.raises(ValidationError) as refused:
+            await _call(path="svc/m1")
+        assert refused.value.extra["reason"] == "row_key_held"
+        assert len(model.prompts) == (0 if before_model else 1)
+        model.prompts.clear()
+    answer = await _call(path="svc", tree=True)
+    written = ["code-doc:svc/m0", "code-doc:svc/m1", "code-doc:svc/m2", "code-doc-index:svc"]
+    assert [r.source_uri for r in answer.documents] == [u for u in written if u != held]
+    assert answer.degraded == ["row_key_held_skipped"]
+    assert answer.next_cursor is None and answer.remaining == 0
+    assert len(model.prompts) == (2 if before_model else 3)
+
+
+@pytest.mark.parametrize(
+    "unjudged",
+    [
+        namespace_labels.LabelStateUnavailable("unread"),
+        namespace_labels.LabelSetsPastBound("past the bound"),
+    ],
+    ids=["unread", "past-bound"],
+)
+async def test_a_scope_that_cannot_judge_the_documents_refuses_before_any_read_or_model(
+    world: World, monkeypatch: pytest.MonkeyPatch, unjudged: Exception
+) -> None:
+    """The caller's label scope of the target cannot tell the documents the caller reads
+    from those it does not (`code_drafts.refuse_unjudged`): a write would remove a
+    document the caller reads as one it is not served. Fails when a one-path call or a
+    tree reads a module's state, asks a model or writes before the refusal, or answers
+    other than that refusal."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(2)}}
+    world.index.groups = [f"svc/m{i}" for i in range(2)]
+    world.drafts.unjudged = unjudged
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    for call in ({"path": "svc/m1"}, {"path": "svc", "tree": True}):
+        with pytest.raises(type(unjudged)) as refused:
+            await _call(**call)
+        assert refused.value is unjudged
+    assert (world.drafts.reads, model.prompts, world.drafts.writes) == ([], [], [])
+
+
+def _past_address_items() -> namespace_labels.LabelSetsPastBound:
+    """The refusal of the label sets at an address past the item bounds
+    (`namespace_labels.judged_at`)."""
+    return namespace_labels.LabelSetsPastBound(
+        namespace_labels.past_address_items("nothing was changed."), retryable=False
+    )
+
+
+@pytest.mark.parametrize("past", ["code-doc:svc/m1", "code-doc-index:svc"])
+async def test_a_tree_passes_over_an_address_whose_label_sets_pass_the_item_bounds(
+    world: World, monkeypatch: pytest.MonkeyPatch, past: str
+) -> None:
+    """The label sets of the documents at an address carry more items than one request
+    checks (`code_drafts.judge_address`): every call there is refused alike, a 503 with no
+    retry hint that no SDK resends. Fails when a one-path call asks a model first, or when
+    a tree stops there, losing its rows and cursor at every rerun: it passes the module or
+    the index page over, says so in `degraded`, asks no model for it, and ends."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(3)}}
+    world.index.groups = [f"svc/m{i}" for i in range(3)]
+    world.drafts.unjudged_at = {past: _past_address_items()}
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    if past == "code-doc:svc/m1":
+        with pytest.raises(namespace_labels.LabelSetsPastBound) as refused:
+            await _call(path="svc/m1")
+        detail = classified(refused.value.to_detail(), 503)
+        assert (detail["retryable"], detail["category"]) == (False, "configuration")
+        assert "retry_after_s" not in detail and refused.value.headers() is None
+        assert model.prompts == [] and world.drafts.writes == []
+    answer = await _call(path="svc", tree=True)
+    written = ["code-doc:svc/m0", "code-doc:svc/m1", "code-doc:svc/m2", "code-doc-index:svc"]
+    assert [r.source_uri for r in answer.documents] == [u for u in written if u != past]
+    assert answer.degraded == ["labels_past_bound_skipped"]
+    assert answer.next_cursor is None and answer.remaining == 0
+    assert len(model.prompts) == (2 if past == "code-doc:svc/m1" else 3)
+
+
+async def test_a_tree_stops_at_a_label_refusal_a_resend_may_pass(world: World) -> None:
+    """Fails when a tree passes over a module the judgement of its label sets refuses
+    with a refusal a resend may pass, the sets unread or the org's removals past
+    `label_removals_max`, which an operator lifts for every address: the refusal is the
+    call's."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(2)}}
+    world.index.groups = [f"svc/m{i}" for i in range(2)]
+    for refusal in (
+        namespace_labels.LabelStateUnavailable("unread", retryable=True),
+        namespace_labels.LabelSetsPastBound("past label_removals_max", retryable=True),
+    ):
+        world.drafts.unjudged_at = {"code-doc:svc/m1": refusal}
+        with pytest.raises(type(refusal)) as raised:
+            await _call(path="svc", tree=True)
+        assert raised.value is refusal
+
+
+@pytest.mark.parametrize("refused_at", ["code-doc:svc/m1", "code-doc-index:svc"])
+async def test_a_tree_stops_at_a_refusal_it_does_not_pass_over(
+    world: World, monkeypatch: pytest.MonkeyPatch, refused_at: str
+) -> None:
+    """Fails when a tree passes over a 422 other than `row_key_held`, at a module or at its
+    index page: the refusal is the call's."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(2)}}
+    world.index.groups = [f"svc/m{i}" for i in range(2)]
+    _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    write = world.drafts.write
+
+    async def refused(org: str, namespace: str, uri: str, **kw: Any) -> CodeDraftResult:
+        if uri == refused_at:
+            raise ValidationError("too wide", reason="label_too_wide")
+        return await write(org, namespace, uri, **kw)
+
+    monkeypatch.setattr(code_drafts, "write_code_draft", refused)
+    with pytest.raises(ValidationError, match="too wide"):
+        await _call(path="svc", tree=True)
+    assert [w["uri"] for w in world.drafts.writes] == ["code-doc:svc/m0", "code-doc:svc/m1"][
+        : 2 if refused_at == "code-doc-index:svc" else 1
+    ]
+
+
 async def test_a_tree_passes_over_a_module_its_paths_entry_refuses(world: World) -> None:
     """A module whose `paths` entry the anchor grammar refuses is refused for one path
     (422) and passed over by a tree, which says so in `degraded`."""
@@ -1530,3 +1751,397 @@ async def test_the_code_scope_fills_repo_not_the_target_namespace() -> None:
     assert args == {"namespace": "", "path": "svc", "repo": "code-shop-feature", "org": "acme"}
     named = {"repo": "acme/shop"}
     assert apply_code_scope("code.draft_doc", named, ("acme", TRUNK)) is False
+
+
+# ---- a label scope that reads the target's derived shadow short ----
+
+# The code drafter's own write and the checks before it, which the world replaces.
+_DRAFTER = {
+    name: getattr(code_drafts, name)
+    for name in (
+        "write_code_draft",
+        "refuse_unjudged",
+        "judge_address",
+        "refuse_protected",
+        "refuse_held",
+    )
+}
+# The checks before a model is asked that read the address's documents.
+_TARGET_CHECKS = ("refuse_protected", "refuse_held")
+# The caller's scopes that read the derived shadow short (`test_hidden_head_write_work`'s
+# `NARROWED`), and a capped one that also leaves out rows of the target, those carrying a
+# removal entry the caller does not hold (`unheld`), under which `refuse_held` reads the
+# address.
+_SHORT = pytest.mark.parametrize(
+    "short",
+    [
+        {"capped": frozenset({SHADOW})},
+        {"items_past_bound": True},
+        {"capped": frozenset({SHADOW}), "unheld": {NS: ("r9#0",)}},
+    ],
+    ids=["capped", "items-past-bound", "capped-unheld"],
+)
+# The caller: a served process builds a label scope for a request with one.
+_CALLER = AuthInfo(
+    subject="ada", org=ORG, namespaces=(NS,), roles=(Role.WRITER,), is_service_account=False
+)
+_MODULES = ("svc/m0", "svc/m1")
+
+
+def _at(path: str) -> str:
+    """The address of the module at `path` in the target, a namespace of documents."""
+    repo_ref = dd.repo_ref("https://github.com/acme/shop.git", "acme/shop", RID)
+    return dd.address(scope=Scope(path, is_dir=True), in_trunk=False, repo_ref=repo_ref)
+
+
+async def _drafter_world(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[DocumentWrites, _Seam, dict[str, dict[str, DocumentRow]]]:
+    """The code drafter's own write and the checks before a model is asked, over the
+    documents in memory (`test_hidden_head_write_work._op_world`): a draft is stored in
+    the target, beside the documents of its derived shadow at its address; the review
+    holds it as a draft, and refuses an agent 423 over a live protected document it is
+    given (`_protection_judged`). The org may hold a labelled row, as one whose shadow
+    holds a document under the set 7 does, so the label read of an address under either
+    name is sent, and the seam answers it from the documents in memory
+    (`test_moved_address_writes._label_rows`)."""
+    for name, real in _DRAFTER.items():
+        monkeypatch.setattr(code_drafts, name, real)
+    _drafted(monkeypatch)
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _code_draft)
+    _protection_judged(monkeypatch)
+    _org_labelled(monkeypatch, True)
+    _label_rows(seam, names)
+    return docs, seam, names
+
+
+def _short_read(
+    monkeypatch: pytest.MonkeyPatch, short: dict[str, Any], *, reads: bool, past: bool = False
+) -> None:
+    """The caller's label scope of the target as a served process builds it
+    (`namespace_labels.request_scope`, which takes the scope judged at an address ahead of
+    its memo), read `short` (`_SHORT`); a build that checks items, as the judgement of the
+    sets at an address does, as `_checking` builds it, or with `past` one that checks the
+    set 7's past the item bounds, as a set that carries more items than one request
+    checks."""
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals(None)
+
+    async def scope_of(
+        gate: Any, org: str, targets: tuple[str, ...] | None, removals: Any
+    ) -> label_scope.LabelScope:
+        checked = per_item_scope.current().checked_sets
+        if checked is None:
+            return label_scope.LabelScope(targets=targets, shadows={}, **short)
+        if past and (SHADOW, 7) in checked:
+            return label_scope.LabelScope(targets=targets, shadows={}, items_past_bound=True)
+        return _checking(targets, short, checked, reads=reads)
+
+    async def with_shadows(
+        org: str, scope: label_scope.LabelScope, **_: Any
+    ) -> label_scope.LabelScope:
+        return scope
+
+    async def by_id(org: str, shadow: str, ids: frozenset[int]) -> tuple[Any, ...]:
+        return ()
+
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", scope_of)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(namespace_labels, "_unloaded_sets", by_id)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+
+
+def _probed(monkeypatch: pytest.MonkeyPatch) -> list[label_scope.LabelScope]:
+    """The caller's label scope of the target as each module's pipeline reads it before
+    its address is judged, beside the read of the trunk's decisions."""
+    before: list[label_scope.LabelScope] = []
+    decisions = code_plane_reads.decisions_in_scope
+
+    async def decisions_read(org: str, trunk: str, **k: Any) -> Any:
+        before.append(await label_scope.scope(org, [NS]))
+        return await decisions(org, trunk, **k)
+
+    monkeypatch.setattr(code_plane_reads, "decisions_in_scope", decisions_read)
+    return before
+
+
+def _protected(names: dict[str, dict[str, DocumentRow]]) -> None:
+    """At each module's address, a live document a person protected, stored in the
+    derived shadow under the set 7."""
+    for path in _MODULES:
+        names[SHADOW][_at(path)] = _doc(
+            _at(path),
+            namespace=SHADOW,
+            label_set_id=7,
+            user_id="hid",
+            superseded_at=None,
+            protected_by="human:bob",
+            protected_at=AT,
+        )
+
+
+class _Watched(dict[str, DocumentRow]):
+    """The documents of the name `name`, noting it in `read` at each read of them."""
+
+    def __init__(self, held: dict[str, DocumentRow], read: list[str], name: str) -> None:
+        super().__init__(held)
+        self.read = read
+        self.name = name
+
+    def _note(self) -> None:
+        self.read.append(self.name)
+
+    def get(self, *a: Any) -> Any:
+        self._note()
+        return super().get(*a)
+
+    def __getitem__(self, key: str) -> DocumentRow:
+        self._note()
+        return super().__getitem__(key)
+
+    def __contains__(self, key: object) -> bool:
+        self._note()
+        return super().__contains__(key)
+
+    def __iter__(self) -> Iterator[str]:
+        self._note()
+        return super().__iter__()
+
+    def keys(self) -> Any:  # a copy (`{**rows}`) reads them so, even when they are none
+        self._note()
+        return super().keys()
+
+    def values(self) -> Any:
+        self._note()
+        return super().values()
+
+    def items(self) -> Any:
+        self._note()
+        return super().items()
+
+
+def _target_checks(
+    monkeypatch: pytest.MonkeyPatch, names: dict[str, dict[str, DocumentRow]]
+) -> list[tuple[str, list[str]]]:
+    """Each run of the checks before a model is asked that read the address's documents
+    (`_TARGET_CHECKS`), with the names whose documents it read, a refusing run too."""
+    runs: list[tuple[str, list[str]]] = []
+    for name in _TARGET_CHECKS:
+
+        async def check(org: str, ns: str, uri: str, _name: str = name) -> None:
+            read: list[str] = []
+            held = dict(names)
+            names.update({n: _Watched(rows, read, n) for n, rows in held.items()})
+            try:
+                await _DRAFTER[_name](org, ns, uri)
+            finally:
+                names.update(held)
+                runs.append((_name, sorted(set(read))))
+
+        monkeypatch.setattr(code_drafts, name, check)
+    return runs
+
+
+def _drafter_call(call: str) -> Callable[[], Awaitable[Any]]:
+    """The code drafter's write at the first module's address, a one-path
+    `code.draft_doc` of it, or a tree over both modules and the index page; with a model
+    (`model-`), whose purpose the checks before it come ahead of."""
+    if call == "write":
+        return lambda: _code_draft(_at(_MODULES[0]))
+    tree = call.endswith("tree")
+    body = CodeDraftDocInput(
+        org=ORG, repo="acme/shop", path="svc" if tree else _MODULES[0], namespace=NS, tree=tree
+    )
+    return lambda: handler.handle_code_draft_doc(body)
+
+
+async def _as_caller(seam: _Seam, call: Callable[[], Awaitable[Any]]) -> tuple[Any, Sent]:
+    """What `call` answers as `_CALLER`, less what names a draft, or the refusal it
+    raises, and the statements it sent, run as a request of its own (in a task, so
+    nothing it judged outlives it)."""
+
+    async def run() -> Any:
+        token = context.current_auth_var.set(_CALLER)
+        try:
+            return await call()
+        finally:
+            context.current_auth_var.reset(token)
+
+    start = len(seam.sent)
+    try:
+        out, sent = await _sent(seam, lambda: asyncio.create_task(run()))
+    except Exception as e:  # noqa: BLE001 — a refusal is an outcome to compare
+        return (type(e), str(e), getattr(e, "extra", None)), seam.sent[start:]
+    if isinstance(out, CodeDraftResult):
+        return replace(out, draft_id="", review_url=""), sent
+    rows = [r.model_dump(exclude={"draft_id", "review_url", "note"}) for r in out.documents]
+    return out.model_dump(exclude={"documents"}) | {"documents": rows}, sent
+
+
+def _drafts(seam: _Seam) -> list[dict[str, Any]]:
+    """Each stored draft version, less what differs between two writes of one text."""
+    return [_stored(r) for r in seam.tables["document_drafts"]]
+
+
+@pytest.mark.document_anchors  # the removal's delete effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@_SHORT
+@pytest.mark.parametrize("reads", [True, False], ids=["served", "hidden"])
+@pytest.mark.parametrize("call", ["write", "one-path", "tree", "model-one-path", "model-tree"])
+async def test_a_short_scope_drafts_each_address_as_a_whole_read_does(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    short: dict[str, Any],
+    reads: bool,
+    call: str,
+) -> None:
+    """The code drafter at module addresses where a live document a person protected is
+    stored under the other name, the derived shadow, under the set 7, past what the
+    caller's scope reads of the shadow (`capped`, or past the bound on the items it
+    checks): its write alone, a one-path call and a tree, with no model and with one. The
+    draft is stored in the target and records the version of such a document the caller
+    is not served, which its publish removes (`beside_version`); it changes no document,
+    and the publish leaves one the caller is served live beside its row. Fails when the
+    call answers, stores or leaves otherwise than under a scope that reads the shadow
+    whole: recording a document the caller reads for removal, as one it is not served,
+    or leaving out one it does not read; or when, over a document the caller does not
+    read, its answer or counted statements differ from those at addresses that hold
+    nothing. The sets at the address are judged by their ids (`writes.write_scope`),
+    before any model is asked (`code_drafts.judge_address`) and by the write; a tree runs
+    each module in a block of its own (`code_drafts.one_address`), so the next module
+    reads under the caller's own scope until its address is judged. With a model, the
+    checks before it (`refuse_protected`, `refuse_held`) run. They judge the target's own
+    rows, which a short read of the shadow hides none of. `refuse_protected` reads them for
+    an agent, and where the caller is served no live document in the target, as at these
+    addresses, the shadow's row there too, under the scope judged at the address, to tell
+    a tombstone a labelled write left from a deleted document (`writes.decided_head`);
+    `refuse_held` reads the target's only under a scope that leaves out rows of the target
+    (`unheld`), as the whole read, which leaves none out, does not."""
+    docs, seam, names = await _drafter_world(monkeypatch)
+    world.index.facts = {"svc": (PUBLIC,), **{p: (PUBLIC,) for p in _MODULES}}
+    world.index.groups = list(_MODULES)
+    before = _probed(monkeypatch)
+    checks = _target_checks(monkeypatch, names)
+    if call.startswith("model"):
+        _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    drafted = _drafter_call(call)
+    _whole(monkeypatch, reads=reads)
+    _protected(names)
+    whole, _ = await _as_caller(seam, drafted)
+    after_whole = (_held(names), _drafts(seam))
+    _emptied(docs, seam, names)
+    before.clear()
+    _short_read(monkeypatch, short, reads=reads)
+    _protected(names)
+    narrowed, over_documents = await _as_caller(seam, drafted)
+    assert (narrowed, _held(names), _drafts(seam)) == (whole, *after_whole)
+    modules = [_at(p) for p in (_MODULES if call.endswith("tree") else _MODULES[:1])]
+    recorded = {r["source_uri"]: r["beside_version"] for r in seam.tables["document_drafts"]}
+    theirs = [names[SHADOW][u] for u in modules]
+    assert all(doc.superseded_at is None for doc in theirs)
+    assert [recorded[u] for u in modules] == [0 if reads else d.version for d in theirs]
+    if call != "write":
+        assert before == [label_scope.LabelScope(targets=(NS,), shadows={}, **short)] * len(modules)
+    # Each module's checks under the whole read, then under the short one.
+    runs = [
+        [("refuse_protected", sorted([NS, SHADOW])), ("refuse_held", [NS] if leaves_out else [])]
+        for leaves_out in (False, "unheld" in short)
+    ]
+    ran = [check for run in runs for _ in modules for check in run]
+    assert checks == (ran if call.startswith("model") else [])
+    if reads:
+        return
+    _emptied(docs, seam, names)
+    before.clear()
+    at_empty, sent = await _as_caller(seam, drafted)
+    assert narrowed == at_empty
+    assert _counted(over_documents) == _counted(sent)
+
+
+def _moved_protected(names: dict[str, dict[str, DocumentRow]]) -> DocumentRow:
+    """At the first module's address, a document a person protected that their labelled
+    write moved into the derived shadow, under the set 7: the tombstone left under the
+    target carries the protection and no label. Returns the moved document."""
+    uri, protection = _at(_MODULES[0]), {"protected_by": "human:bob", "protected_at": AT}
+    names[NS][uri] = _doc(uri, superseded_at=AT, **protection)
+    moved = _doc(uri, namespace=SHADOW, label_set_id=7, user_id="hid", superseded_at=None)
+    names[SHADOW][uri] = moved.model_copy(update=protection)
+    return names[SHADOW][uri]
+
+
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@_SHORT
+@pytest.mark.parametrize("reads", [True, False], ids=["served", "hidden"])
+async def test_refuse_protected_judges_a_moved_tombstone_under_a_short_scope_as_a_whole_read(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    short: dict[str, Any],
+    reads: bool,
+) -> None:
+    """A one-path call with a model, in an org that may hold a labelled row, at a module
+    address where a person's labelled write moved the document they protected into the
+    derived shadow under the set 7, past what the caller's scope reads of the shadow, and
+    left under the target a tombstone that carries the protection, under the code
+    drafter's route, which refuses an agent over any row that carries one. `refuse_protected`
+    reads the target's row and the shadow's row at the address, under the scope judged
+    there (`code_drafts.judge_address`, then `writes.decided_head`). Fails when it answers
+    otherwise than under a scope that reads the shadow whole: refusing 423, naming the
+    protector, a caller that does not read the moved document, whose write reads the
+    tombstone as none and holds the draft, or passing one that reads it, whose write
+    refuses over the tombstone. A refusal comes before the model is asked; a draft records
+    the moved document's version for its publish to remove, and the moved document and
+    the tombstone stay."""
+    _, seam, names = await _drafter_world(monkeypatch)
+    _code_route_judged(monkeypatch)
+    world.index.facts = {"svc": (PUBLIC,), **{p: (PUBLIC,) for p in _MODULES}}
+    world.index.groups = list(_MODULES)
+    checks = _target_checks(monkeypatch, names)
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    drafted = _drafter_call("model-one-path")
+    _whole(monkeypatch, reads=reads)
+    moved = _moved_protected(names)
+    tombstone = names[NS][moved.source_uri]
+    whole, _ = await _as_caller(seam, drafted)
+    after_whole = (_held(names), _drafts(seam), len(model.prompts))
+    seam.tables.clear()
+    model.prompts.clear()
+    _short_read(monkeypatch, short, reads=reads)
+    narrowed, _ = await _as_caller(seam, drafted)
+    assert (narrowed, _held(names), _drafts(seam), len(model.prompts)) == (whole, *after_whole)
+    assert (names[NS][moved.source_uri], names[SHADOW][moved.source_uri]) == (tombstone, moved)
+    if reads:
+        assert whole[0] is DocumentLockedError and whole[2]["protected_by"] == "human:bob"
+        assert model.prompts == [] and _drafts(seam) == []
+    else:
+        (row,) = seam.tables["document_drafts"]
+        assert row["beside_version"] == moved.version
+        assert "bob" not in str(narrowed)
+    # The check read the target's row and the shadow's, under the whole read and the short.
+    read = sorted([NS, SHADOW])
+    ran = [(name, names_read) for name, names_read in checks if name == "refuse_protected"]
+    assert ran == [("refuse_protected", read)] * 2
+
+
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_no_model_is_asked_at_an_address_whose_label_sets_pass_the_item_bounds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The code drafter with a model, at a module address where a document is stored
+    under the other name, the derived shadow, under the set 7, past what the caller's
+    scope reads of the shadow (`capped`), and the set 7 carries more items than one
+    request checks. Fails when a model is asked for the address or a draft is stored
+    before the refusal of those sets: the drafter judges the sets at the address itself
+    before its model call (`code_drafts.judge_address`, `writes.write_scope` with the
+    address), 503 `LabelSetsPastBound`, not `retryable`."""
+    _, seam, names = await _drafter_world(monkeypatch)
+    world.index.facts = {"svc": (PUBLIC,), **{p: (PUBLIC,) for p in _MODULES}}
+    world.index.groups = list(_MODULES)
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    _short_read(monkeypatch, {"capped": frozenset({SHADOW})}, reads=True, past=True)
+    _protected(names)
+    answer, _ = await _as_caller(seam, _drafter_call("model-one-path"))
+    assert model.prompts == [] and _drafts(seam) == []
+    assert answer[0] is namespace_labels.LabelSetsPastBound, answer
+    assert answer[2]["retryable"] is False

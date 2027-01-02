@@ -167,7 +167,7 @@ async def newest_version(org: str, namespace: str) -> int:
     if pg.enabled():
         return await pg_memory.newest_version(org, namespace)
     with sequential_reads():
-        return await namespace_version(org, namespace)
+        return await namespace_version(org, namespace, scope=WHOLE_NAMESPACE, label=None)
 
 
 async def texts(org: str, namespace: str) -> tuple[list[tuple[str, Any]], list[Any]]:

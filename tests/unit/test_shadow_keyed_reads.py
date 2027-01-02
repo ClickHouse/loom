@@ -19,7 +19,7 @@ an open publication request names, or leaves out the reader's own head of a set 
 its own rows alone; a derived-from listing or a parse report that matches a link or a parse
 record to a live document by its address alone, so a hidden document's edges, record,
 warnings or section headings show under a readable document of the other name at the same
-address, or an address live under both names counts twice (`document_links.gone_sources`,
+address, or an address live under both names counts twice (`document_links.derived_sources`,
 `document_parses.parse_coverage`, `over_budget`, `warned`, a hashless record current by
 version included), or a same-text read that counts a hidden document's record or lists one
 address's place twice (`identical_bodies`); a near-duplicate rule that keeps a readable
@@ -240,7 +240,7 @@ async def _edge(ch: KeptCH, ns: str, uri: str, edge: str) -> None:
     )
 
 
-async def test_gone_sources_list_only_the_edges_of_a_document_the_reader_reads(
+async def test_derived_sources_list_only_the_edges_of_a_document_the_reader_reads(
     kept: KeptCH, asked: list[tuple[str, ...] | None]
 ) -> None:
     """`a.md` is readable in the target and hidden in the shadow; `b.md` is hidden in the
@@ -258,8 +258,8 @@ async def test_gone_sources_list_only_the_edges_of_a_document_the_reader_reads(
     }
     for (ns, uri), edge in edges.items():
         await _edge(kept, ns, uri, edge)
-    found = await document_links.gone_sources(ORG, NS, after=None, limit=10, ch=kept)
-    assert [(uri, edge) for uri, edge, _ in found] == [
+    found = await document_links.derived_sources(ORG, NS, after=None, limit=10, ch=kept)
+    assert [(e["source_uri"], e["edge_id"]) for e in found] == [
         ("a.md", edges[(NS, "a.md")]),
         ("b.md", edges[(SHADOW, "b.md")]),
     ]
@@ -331,7 +331,7 @@ async def test_the_warnings_are_those_of_a_record_of_a_document_the_reader_reads
     parsed: KeptCH, asked: list[tuple[str, ...] | None]
 ) -> None:
     warned = await document_parses.warned(ORG, NS, after_uri="", limit=10, ch=parsed)
-    assert warned == [("a.md", json.dumps(WARNING))]
+    assert warned == [(NS, "a.md", json.dumps(WARNING))]
 
 
 async def test_the_budget_read_reads_no_record_of_a_hidden_document(
@@ -463,8 +463,8 @@ async def test_a_memory_head_read_by_its_shadow_identity_is_read_under_its_targe
 
     monkeypatch.setattr(label_scope, "_loader", load)
     ch = LocalCH(ddl("memory"), *(_memory(k) for k in HEADS))
-    linked = [(SHADOW, "a", "-", "-", k, mid) for k, (mid, *_) in HEADS.items()]
-    heads = await code_links.heads_by_identity(ORG, linked, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    linked = [code_links.StoredAt(SHADOW, "a", "-", "-", k, mid) for k, (mid, *_) in HEADS.items()]
+    heads = await code_links.heads_by_identity(ORG, linked, scope=WHOLE_NAMESPACE, ch=ch)
     assert sorted(h["memory_key"] for h in heads) == ["k1", "k3"]
     idents = [ident[:5] for ident in linked]
     served = await code_links.served_heads(ORG, idents, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]

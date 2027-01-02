@@ -25,6 +25,7 @@ from server.memory.domain.lineage import LineageEdge, citation_prefix
 from server.memory.store import decision_reviews, decision_sources
 from server.settings import settings
 from server.workers import pass_context, supervisor
+from server.workers.registry import WorkerSpec
 from server.workers.status import PUBLIC_COUNTS
 
 AGENT = "loom-decisions"
@@ -91,6 +92,7 @@ class _World:
         self.discovered: list[tuple[str, str]] | Exception = []
         self.discoveries = 0
         self.unbacked_calls: list[tuple[str, str, str]] = []
+        self.shadow_reads: list[tuple[str, str]] = []  # the residue leg's pages
         self.leases: list[str] = []
         self.marks: dict[str, dict[str, datetime]] = {}
         self.mark_reads: list[str] = []
@@ -144,6 +146,10 @@ class _World:
                 if k > after and k not in backed and row.source_resource_id.startswith(cited)
             )
             return keys[:limit]
+
+        async def shadow_keys(org: str, ns: str, limit: int, **kw: Any) -> Any:
+            self.shadow_reads.append((org, ns))
+            return []
 
         async def by_identity(keys: Any, **kw: Any) -> Any:
             return {k: self.rows[k[5]] for k in keys if k[5] in self.rows}
@@ -215,6 +221,7 @@ class _World:
             ("candidates", candidates),
             ("extractor_namespaces", extractor_namespaces),
             ("unbacked_keys", unbacked_keys),
+            ("shadow_keys", shadow_keys),
             ("edges_of_decisions", edges_of_decisions),
             ("content_authors", content_authors),
             ("write_edges", write_edges),
@@ -585,11 +592,20 @@ async def test_a_capped_owners_count_publishes_its_floor_and_fails_no_leg(
     assert (world.owners, ctx.failures, ctx.public_counts["owners_capped_orgs"]) == ([4], [], 1)
     for name in ("_publish_partial", "_publish_streak", "_finish_pass"):
         monkeypatch.setattr(supervisor, name, lambda *args, **kwargs: None)
-    spec = SimpleNamespace(name=dc.WORKER, needs_llm=False)
-    streak = supervisor._after_pass(
-        spec, None, ctx, supervisor.LoopState(), started=world.clock.mono, streak=2
+
+    async def no_pass() -> None:
+        return None
+
+    failures = supervisor._FailureStreaks(ordinary=2)
+    supervisor._after_pass(
+        WorkerSpec(dc.WORKER, 3600.0, no_pass),
+        None,
+        ctx,
+        supervisor.LoopState(),
+        started=world.clock.mono,
+        failures=failures,
     )
-    assert streak == 0
+    assert failures.ordinary == 0
 
 
 async def test_a_pass_out_of_time_publishes_its_floor_and_the_next_reads_on_from_it(
@@ -707,11 +723,15 @@ async def test_the_cascade_sweeps_when_its_documents_or_mark_move(
     world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
     await world.run()  # forced
     assert len(world.candidate_reads) == 3
+    # The derived shadow's residue is read at the first turn and the forced one alone.
+    assert world.shadow_reads == [("o", "ns"), ("o", "ns")]
     monkeypatch.setattr(settings, "decision_cascade_enabled", False)
     world.prints["docs"] = (3, 1)
     world.marks = {"o": {"ns": t0 + timedelta(seconds=1)}}
+    world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
     await world.run()  # the backfill still runs
     assert len(world.candidate_reads) == 3 and len(world.unbacked_calls) == 3
+    assert len(world.shadow_reads) == 2
 
 
 async def test_a_backfill_cut_at_its_bound_continues_next_pass(

@@ -3,14 +3,18 @@
 Pure planning over two views of the same keys:
 
 * the head each key has NOW (loom.memory FINAL), and
-* the highest version each key had AT OR BEFORE the target instant
-  (loom.memory_versions, `version <= version_at`).
+* the version each key had AT the target instant (loom.memory_versions): its
+  highest version AT OR BEFORE it (`version <= version_at`), or, where an
+  `anonymize` expiry wrote a version of the key after that one, the newest
+  version that carries the expiry's marker, the marker a read as of the
+  instant answers for the key.
 
 `version` on loom.memory is a wall-clock epoch-ns stamp taken at write
 time (`memory_repo.next_version`), so "the head as of T" is exactly "the
 largest version ≤ T_ns", where T_ns is the last nanosecond of T's microsecond
 (`server.core.past_time.record_bound_ns`). That is head-state rollback: each key returns to
-the row it had at T. It is not exact-state rollback — derived aggregates
+the row it had at T, or to the version an `anonymize` expiry wrote of it
+since. It is not exact-state rollback — derived aggregates
 and embeddings are regenerated from the reinstated heads by
 the existing workers, not restored byte-for-byte. The planner never sees
 ClickHouse; the handler feeds it join rows and applies the plan.
@@ -24,8 +28,9 @@ from typing import Any
 
 @dataclass(frozen=True)
 class RollbackAction:
-    """One key's move. `action` is `reinstate` (re-insert the version the
-    key had at T as the new head) or `remove` (tombstone the live head under its
+    """One key's move. `action` is `reinstate` (re-insert the key's version
+    at T as the new head: the one it had then, or the one an `anonymize` expiry
+    wrote of it since) or `remove` (tombstone the live head under its
     own label: the key did not exist at T as the caller reads it, or its version
     then is a delete the caller reads under a head it does not)."""
 
@@ -54,9 +59,9 @@ Key = tuple[str, str, str, str]
 
 @dataclass(frozen=True)
 class Page:
-    """The keys of a pass over a derived shadow's keys (`namespace_rollback.roll_back_apart`)
-    that one read takes, in key order: those past `after` (None: from the first) up to and
-    including `upto` (None: to the last)."""
+    """The keys of a pass over the keys of a name whose rows the caller may not read whole
+    (`namespace_rollback.roll_back_apart`) that one read takes, in key order: those past
+    `after` (None: from the first) up to and including `upto` (None: to the last)."""
 
     after: Key | None = None
     upto: Key | None = None
@@ -66,9 +71,9 @@ class Page:
 class RollbackPlan:
     reinstate: list[RollbackAction] = field(default_factory=list)
     remove: list[RollbackAction] = field(default_factory=list)
-    # Keys of a derived shadow that come into the caller's reads, the version at T read and
-    # the head not, each a reinstate with no version it replaces, written apart by their
-    # history.
+    # Keys of a name whose rows the caller may not read whole that come into its reads,
+    # the version at T read and the head not, each a reinstate with no version it replaces,
+    # written apart by their history.
     seen: list[RollbackAction] = field(default_factory=list)
     # How many keys come into the caller's reads, every one the read counted, those past
     # its bound too (`seen` names those it returned).
@@ -76,9 +81,9 @@ class RollbackPlan:
     # Keys whose versions exist at T but that have no head row now: the row
     # was hard-deleted (erasure) — a rollback must not resurrect it.
     skipped_no_head: int = 0
-    # Keys created after T that are already tombstoned: nothing to do. Of a derived
-    # shadow, also a key whose head the caller reads is a delete over a version then it
-    # does not read.
+    # Keys created after T that are already tombstoned: nothing to do. Of a name whose
+    # rows the caller may not read whole, also a key whose head the caller reads is a
+    # delete over a version then it does not read.
     skipped_already_gone: int = 0
     # Keys whose head only a person may change.
     skipped_protected: int = 0
@@ -105,15 +110,19 @@ def plan_rollback(
     Each row carries the identity tuple + memory_key and:
       version_now      head version now, 0 when the key has no head row
       tombstoned_now   1 when that head is a tombstone
-      version_at       highest version ≤ T, 0 when the key did not exist at T
+      version_at       the key's version at T: its highest version ≤ T, or the newest
+                       version above it that carries an `anonymize` expiry's marker;
+                       0 when the key did not exist at T, or was a delete at T under
+                       such a version, which is of a life begun since
       protected_now    1 when only a person may change that head: the key stays
       protected        how many keys that differ are, on every row
       tombstoned_then  1 when the version then is a tombstone
-      seen_now, seen_at  of a derived shadow, whether the caller reads the head and
-                       the version then; a key with both rows of which it reads the
-                       version then is one that comes into its reads (`seen`), and one
-                       of which it reads the head is one created after T to it: removed
-                       under its head's label, or gone already when the head is a delete
+      seen_now, seen_at  of a name whose rows the caller may not read whole, whether
+                       it reads the head and the version then; a key with both rows of
+                       which it reads the version then is one that comes into its reads
+                       (`seen`), and one of which it reads the head is one created after
+                       T to it: removed under its head's label, or gone already when the
+                       head is a delete
       seen_reinstate   how many keys of which the caller reads the version then alone
                        come into its reads, on every row
     Without `as_seen` (the pass that writes the keys apart, whose heads the caller does

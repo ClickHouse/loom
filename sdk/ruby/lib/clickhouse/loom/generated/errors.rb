@@ -35,6 +35,11 @@ module ClickHouse
       CODE = "ANALYSIS_UNAVAILABLE"
     end
 
+    # `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`: Server code
+    class AnonymizeExpiryPromotionRefused < Error
+      CODE = "ANONYMIZE_EXPIRY_PROMOTION_REFUSED"
+    end
+
     # `ANSWER_ALREADY_STARTED`: HTTP 409. An answer with this request's turn key is running (`detail.reason` `running`) or completed within the turn-key window (`completed`), on any replica; `detail.run_id` names that answer ('' when the…
     class AnswerAlreadyStarted < Error
       CODE = "ANSWER_ALREADY_STARTED"
@@ -285,7 +290,7 @@ module ClickHouse
       CODE = "CELL_NOT_READY"
     end
 
-    # `CHANGE_REQUEST_LIMIT`: HTTP 429. 429 — the namespace holds 200 changes that agents asked for and no person decided yet.
+    # `CHANGE_REQUEST_LIMIT`: HTTP 429. 429 — 200 changes that agents asked for wait for a person, of those the caller is shown (`memory.change_requests`).
     class ChangeRequestLimit < Error
       CODE = "CHANGE_REQUEST_LIMIT"
     end
@@ -1200,7 +1205,7 @@ module ClickHouse
       CODE = "QUESTION_LIMIT"
     end
 
-    # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's `usage` as counted at `measured_at`…
+    # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories`, `documents`, or `stored_bytes`, the bytes its content namespaces store)…
     class QuotaExceeded < Error
       CODE = "QUOTA_EXCEEDED"
     end
@@ -1355,7 +1360,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview, a cost summary by group or an admin audit summary would read past its bound.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end
@@ -1738,6 +1743,7 @@ module ClickHouse
       "ALREADY_REDIRECTED" => AlreadyRedirected,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
+      "ANONYMIZE_EXPIRY_PROMOTION_REFUSED" => AnonymizeExpiryPromotionRefused,
       "ANSWER_ALREADY_STARTED" => AnswerAlreadyStarted,
       "ARCHIVE_KIND_UNSUPPORTED" => ArchiveKindUnsupported,
       "ARCHIVE_TOO_LARGE" => ArchiveTooLarge,

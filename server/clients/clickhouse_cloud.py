@@ -2,9 +2,11 @@
 `content_cloud_api_key` (`<key id>:<key secret>`, which needs the
 `control-plane:service:view-backups` permission) in the organization
 `content_cloud_organization`: a service's backup configuration, which the content shards'
-backup check reads back (`server.knowledge.app.content_backups`), and one of its backups,
+backup check reads back (`server.knowledge.app.content_backups`), one of its backups,
 whose start a content shard's restore replays its batch logs from
-(`server.knowledge.app.content_restore`)."""
+(`server.knowledge.app.content_restore`), and the list of its backups, in which the content
+cutover waits for the first complete one since its copy
+(`server.knowledge.app.content_cutover_run`)."""
 
 from __future__ import annotations
 
@@ -68,14 +70,25 @@ async def _get(service: str, path: str, what: str) -> Any:
         raise CloudApiError(f"the ClickHouse Cloud API answered no {what}") from e
 
 
-async def backup(service: str, backup_id: str) -> Backup:
-    """Backup `backup_id` of service `service`; CloudApiError for no answer."""
-    result = await _get(service, f"backups/{quote(backup_id, safe='')}", "backup")
+def _backup(result: Any) -> Backup:
     try:
         started = datetime.fromisoformat(str(result["startedAt"]).replace("Z", "+00:00"))
         return Backup(str(result["id"]), str(result["status"]), as_aware_utc(started))
     except (ValueError, KeyError, TypeError) as e:
         raise CloudApiError("the ClickHouse Cloud API answered no backup") from e
+
+
+async def backup(service: str, backup_id: str) -> Backup:
+    """Backup `backup_id` of service `service`; CloudApiError for no answer."""
+    return _backup(await _get(service, f"backups/{quote(backup_id, safe='')}", "backup"))
+
+
+async def backups(service: str) -> list[Backup]:
+    """The backups service `service` holds; CloudApiError for no answer."""
+    result = await _get(service, "backups", "backups")
+    if not isinstance(result, list):
+        raise CloudApiError("the ClickHouse Cloud API answered no backups")
+    return [_backup(r) for r in result]
 
 
 async def backup_configuration(service: str) -> BackupConfiguration:

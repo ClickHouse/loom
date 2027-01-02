@@ -296,8 +296,9 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
         setErr("Sign-up is off on this instance. Ask your operator.");
         return;
       }
-      // The new account holds the invitation's role: no link is left to accept. A grant
-      // that failed opened the link again, so it stays in the address for the account.
+      // On true the new account holds the invitation's role: no link is left to accept. On
+      // false the link stays in the address, for the account to accept signed in; the
+      // server answers whether it still can.
       if (r.invite_accepted) history.replaceState(history.state, "", window.location.pathname + window.location.search);
       if (!(await setSession(r.token, r.refresh_token))) return reloadPage();
       onLogin();

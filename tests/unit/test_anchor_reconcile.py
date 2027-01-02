@@ -1211,7 +1211,8 @@ def wave_world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def write_plans(plans: Any, *, links: Any = None) -> None:
         state["waves"].append(SimpleNamespace(links=links.links, parses=[p.parse for p in plans]))
 
-    async def write_effects(org: str, effects: Any, *, actor: str) -> Any:
+    async def write_effects(org: str, effects: Any, *, actor: str, judged: bool) -> Any:
+        assert not judged  # the reconcile writes for no one
         state["effects"].append((dict(effects), actor))
         return link_effects.EffectsResult(closed=3)
 
@@ -1222,7 +1223,7 @@ def wave_world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(anchor_reconcile, "_plan", plan)
     monkeypatch.setattr(document_links, "of_documents", none)
     monkeypatch.setattr(link_targets, "heads", heads)
-    monkeypatch.setattr(link_targets, "_not_withheld", served)
+    monkeypatch.setattr(link_targets, "not_withheld", served)
     monkeypatch.setattr(anchoring, "write_plans", write_plans)
     monkeypatch.setattr(link_effects, "write_effects", write_effects)
     return state

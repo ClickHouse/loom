@@ -36,11 +36,14 @@ class ConflictsClient:
         *,
         limit: int = 50,
         before_version: int | None = None,
+        row_cursor: str | None = None,
     ) -> dict[str, Any]:
         """Enumerate active conflicts in the agent's namespace.
 
-        Returns `{"rows": [...], "next_before_version": int | None}`.
-        Pass the previous response's `next_before_version` to paginate.
+        Returns `{"rows": [...], "next_before_version": int | None,
+        "next_row_cursor": str | None}`. To paginate, pass the previous response's
+        `next_before_version` as `before_version` and its `next_row_cursor` as
+        `row_cursor`: rows that share a version are then each listed once.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -49,6 +52,8 @@ class ConflictsClient:
         }
         if before_version is not None:
             payload["before_version"] = before_version
+        if row_cursor is not None:
+            payload["row_cursor"] = row_cursor
         return await self._agent.transport.post("/v1/conflicts.list", payload)
 
     async def resolve(

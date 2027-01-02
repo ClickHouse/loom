@@ -433,7 +433,16 @@ async def test_tiers_pass_the_hard_filter_only_when_set(monkeypatch: pytest.Monk
         return []
 
     monkeypatch.setattr(repo, "list_by_namespace", fake_list)
-    base = dict(org="o", namespace="ns", agent="*", user_id="-", session_id="-", run_id="", top_k=3)
+    base = dict(
+        org="o",
+        namespace="ns",
+        agent="*",
+        user_id="-",
+        session_id="-",
+        session_ids=[],
+        run_id="",
+        top_k=3,
+    )
     await _prepend_recent([], SimpleNamespace(recent_first=1, **base), {}, work={})
     assert calls[-1]["tag_filter"] is None
     await _prepend_recent(
@@ -670,7 +679,16 @@ async def test_tiers_pass_every_tag_and_the_excluded_tags(monkeypatch: pytest.Mo
         return []
 
     monkeypatch.setattr(repo, "list_by_namespace", fake_list)
-    base = dict(org="o", namespace="ns", agent="*", user_id="-", session_id="-", run_id="", top_k=3)
+    base = dict(
+        org="o",
+        namespace="ns",
+        agent="*",
+        user_id="-",
+        session_id="-",
+        session_ids=[],
+        run_id="",
+        top_k=3,
+    )
     asked = dict(tags=["x", "y"], tags_soft=False, tags_every=True, exclude_tags=["wip"])
     await _prepend_recent([], SimpleNamespace(recent_first=1, **asked, **base), {}, work={})
     assert calls[-1]["tag_filter"] == TagFilter(("x", "y"), "exact_all", ("wip",))
@@ -770,6 +788,7 @@ async def test_the_observation_and_date_difference_read_only_the_kept_rows() -> 
         embedding_model="m",
         entity_filter=["employer"],
         tag_filter=WHOLE,
+        run_id=None,
     )
     await derived._resolve_operand_event_date(
         ch,
@@ -826,6 +845,7 @@ async def test_the_search_hands_its_filter_to_the_observation_and_date_differenc
     ctx = SimpleNamespace(
         input=inp,
         embedder=SimpleNamespace(model_name="m"),
+        reads=None,  # a search of no route
         stated_value_update=True,
         namespaces=["ns"],
         query_vec=[0.1],
@@ -987,6 +1007,7 @@ async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
     ctx = SimpleNamespace(
         input=inp,
         embedder=SimpleNamespace(model_name="m"),
+        reads=None,  # a search of no route
         llm_free=True,
         query_shape="aggregational",
         stated_value_update=False,
@@ -1020,6 +1041,7 @@ async def test_the_aggregate_is_read_on_probation_for_memory_ask_s_pool(
     ctx = SimpleNamespace(
         input=_inp(user_id="u", session_id=None, session_ids=[], scope="private"),
         embedder=SimpleNamespace(model_name="m"),
+        reads=None,  # a search of no route
         llm_free=True,
         query_shape="aggregational",
         stated_value_update=False,

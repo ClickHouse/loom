@@ -161,7 +161,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return []
 
     @asynccontextmanager
-    async def published_reads(org: str, names: Sequence[str], *_: Any) -> AsyncIterator[None]:
+    async def published_reads(
+        org: str, names: Sequence[str], *_: Any, **_kw: object
+    ) -> AsyncIterator[None]:
         yield
 
     async def memory_tally(org: str, namespace: str, *, stored_only: bool) -> tuple[int, None]:
@@ -743,8 +745,9 @@ def test_public_is_a_field_only_a_person_gives(subject: str) -> None:
 
 async def test_a_grant_to_public_over_mcp_names_the_cli_pair() -> None:
     """Fails when an agent's grant to public reaches the handler over MCP, or its refusal
-    does not name the dashboard's control, the dry run and its confirm; a grant to a group
-    stays callable."""
+    does not name the dashboard's control, the dry run and its confirm, or names a platform
+    admin among those who grant it (`public_grant` asks `authz.org_reach`); a grant to a
+    group stays callable."""
     op = OPERATIONS_BY_NAME["grants.create"]
     refused = await mcp_call._person_field_refusal(1, op, _ask(), {}, "req-1")
     assert refused is not None
@@ -753,6 +756,8 @@ async def test_a_grant_to_public_over_mcp_names_the_cli_pair() -> None:
     assert "Share → Grant readable outside the org…" in shown["instead"]
     assert "loom call grants.create" in shown["instead"]
     assert "dry_run" in shown["instead"] and "preview_sha256" in shown["instead"]
+    assert "also an org admin, signed in on their own token" in shown["instead"]
+    assert "platform admin" not in shown["instead"]
     assert shown["instead"] == mcp_op.person_field_refusal(op.name, ("subject",))["instead"]
     assert await mcp_call._person_field_refusal(1, op, _ask("group:eng"), {}, "req-1") is None
 

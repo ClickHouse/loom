@@ -13,7 +13,8 @@ select the label columns of the rows they serve and test none, and its report na
 none; no reader holds an entry that names an erased namespace, and an org whose removal
 entries cannot all be read hides every row that carries one, from every reader
 (docs/architecture/labels.md). A document set of `insights.query` holds the document for
-the reader who holds the removed namespace alone.
+the reader who holds the removed namespace alone, and a curator's draft that cites the
+document is listed to, and decided by, an administrator who holds it alone.
 The reads of a conversation turn, a record (now or at a world time), a session brief, a
 skill, a report, a working-memory block, a namespace snapshot, the evidence export and the
 run manifest leave such a row out too, and their statements over the labelled table test
@@ -40,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import time
@@ -59,6 +61,9 @@ from tests.integration._op_timing import Statement, statements_by_call
 from tests.integration._resources import past_rate_limit_sync, unique_org
 from tests.integration._skills import folder
 from tests.integration.test_copy_rules_stored import ok, post
+from tests.integration.test_curator_draft_candidate import _COLUMNS as _DRAFT_COLUMNS
+from tests.integration.test_curator_draft_candidate import POINTER as _DRAFT_POINTER
+from tests.integration.test_curator_draft_candidate import _draft_row
 
 # One grant cache TTL (`grant_cache_ttl_seconds`) and a read.
 _ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 5.0
@@ -130,9 +135,9 @@ def _removals(ch_client: Any, org: str, target: str, removed: str, *, beside: in
 
 
 def _adopted_everywhere(stored_at: float) -> None:
-    """Until every process of the server reads the removals stored at `stored_at`: each keeps
-    the org's removals for one cache life, and the first read that hides a row shows only
-    that the process it reached read them."""
+    """Until every process of the server reads the removals or label sets stored at
+    `stored_at`: each keeps the org's for one cache life, and the first read that hides a row
+    shows only that the process it reached read them."""
     time.sleep(max(0.0, stored_at + _ADOPTED_S - time.monotonic()))
 
 
@@ -318,6 +323,74 @@ def test_a_lapsed_removal_hides_the_document_from_a_reader_who_does_not_hold_it(
         assert not any(_label_conditioned(s) for s in stmts), name
 
 
+def _draft_of(ch_client: Any, org: str, ns: str, uri: str) -> str:
+    """One pending curator draft of `ns` whose pointer cites the document at `uri`,
+    written as the queue's writer writes it; answers its candidate id."""
+    row = _draft_row(org, ns, "curator/gap/plan", "The plan ships on Tuesday.")
+    row[_DRAFT_COLUMNS.index("evidence")] = json.dumps({**_DRAFT_POINTER, "key": uri})
+    ch_client.insert("loom.learnings_queue", [row], column_names=_DRAFT_COLUMNS)
+    return str(row[0])
+
+
+def _drafts(base: str, token: str, org: str, ns: str) -> dict[str, list[str]]:
+    """The candidate ids `learnings.list` and the `drafts` section of `curator.status`
+    serve the token."""
+    scope = {"org": org, "namespace": ns}
+    listed = ok(base, token, "learnings.list", scope)["rows"]
+    section = ok(base, token, "curator.status", {**scope, "sections": ["drafts"]})["drafts"]
+    return {
+        "learnings.list": [row["candidate_id"] for row in listed],
+        "curator.status": [item["candidate_id"] for item in section["items"]],
+    }
+
+
+@pytest.mark.slow
+def test_a_lapsed_removal_hides_a_draft_of_the_document_from_an_admin_who_does_not_hold_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A curator's draft is read as the document it cites. Fails when an administrator of
+    the namespace who does not hold the removed namespace is listed a draft of the lapsed
+    document, or decides it, when one who holds it is not listed it, or when the section's
+    count of the drafts that wait leaves it out."""
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-lapse-draft"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
+    _add(control_plane_url, writer, org, target, _URI)
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["admin"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["admin"])
+    draft = _draft_of(ch_client, org, target, _URI)
+    both = {"learnings.list": [draft], "curator.status": [draft]}
+    assert _drafts(control_plane_url, lacking, org, target) == both
+
+    _carry(ch_client, org, target, _URI, _ENTRY.format(removed=removed))
+    removed_at = _removals(ch_client, org, target, removed)
+    wait_until(
+        lambda: not _drafts(control_plane_url, lacking, org, target)["learnings.list"],
+        max_wait=_ADOPTED_S,
+        description="the draft of the lapsed document hidden",
+    )
+    _adopted_everywhere(removed_at)
+    scope = {"org": org, "namespace": target}
+    assert _drafts(control_plane_url, lacking, org, target) == {
+        "learnings.list": [],
+        "curator.status": [],
+    }
+    section = ok(control_plane_url, lacking, "curator.status", {**scope, "sections": ["drafts"]})
+    assert section["drafts"]["open"] == 1
+    refused = post(
+        control_plane_url,
+        lacking,
+        "learnings.review",
+        {**scope, "candidate_id": draft, "decision": "reject"},
+    )
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (
+        404,
+        "RESOURCE_NOT_FOUND",
+    ), refused.text[:300]
+    assert _drafts(control_plane_url, holding, org, target) == both
+
+
 @pytest.mark.slow
 @pytest.mark.lite_differs(
     "insights.query runs a document set's statement as the analyst user, which chDB does not have"
@@ -413,11 +486,17 @@ _QUERY = "quarterly plan goals"
 # The statements over memory rows that serve none of them, so they read the namespace by
 # its names alone.
 _NAMES_ONLY = (
-    # The list's change watermark, the namespace's newest version (`reads.namespace_version`).
-    "SELECT max(version) AS v FROM loom.memory ",
     # Key match's pre-check: whether any key of the namespace could match the query
     # (`key_match_precheck_sql`). The arm's own read of the rows tests the removals.
     "SELECT 1 AS any_key FROM ",
+)
+# The list's change watermark, the newest version among the namespace's rows the request
+# reads (`reads.namespace_version`): it serves no row, and still tests the removals, so a
+# write to a row hidden from the reader does not move it.
+_WATERMARK = re.compile(
+    r"SELECT max\(version\) AS v\s+FROM loom\.memory\s+"
+    # The query log holds the statement with its values in place.
+    r"WHERE \(org = '[^']+'\) AND \(namespace = '[^']+'\)"
 )
 
 
@@ -526,16 +605,48 @@ def _total(calls: dict[str, httpx.Response]) -> int:
     return int(calls["memory.list"].json()["total"])
 
 
+def _resolutions(ch_client: Any, calls: dict[str, httpx.Response]) -> list[str]:
+    """The id read's private statements over a memory table: those sent after the last
+    statement of the key read before it and before the first of the history after it."""
+    asked, listed = (
+        f"{op} {calls[op].headers['X-Request-Id']}" for op in ("memory.get", "memory.history")
+    )
+    rows = ch_client.query(
+        "WITH (SELECT max(query_start_time_microseconds) FROM system.query_log"
+        " WHERE startsWith(log_comment, {asked:String})) AS after,"
+        " (SELECT min(query_start_time_microseconds) FROM system.query_log"
+        " WHERE startsWith(log_comment, {listed:String})) AS before"
+        " SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+        " AND query_kind = 'Select' AND log_comment = 'memory.get_by_id'"
+        " AND hasAny(tables, {tables:Array(String)})"
+        " AND query_start_time_microseconds > after AND query_start_time_microseconds < before",
+        parameters={"asked": asked, "listed": listed, "tables": sorted(_MEMORY)},
+    ).result_rows
+    return [str(query) for (query,) in rows]
+
+
 def _selects(ch_client: Any, calls: dict[str, httpx.Response]) -> dict[str, list[str]]:
     """Per call, the statements it ran over a memory table. Both report calls run under the
-    one op's tag; each is found by its request id."""
+    one op's tag; each is found by its request id. An id is resolved past the caller, as
+    private work whose statements carry the op alone, so an id read's are those sent
+    between the calls before and after it (`_keyed_calls`)."""
     out: dict[str, list[str]] = {}
     for op, r in calls.items():
         rid = r.headers["X-Request-Id"]
         stmts = statements_by_call(ch_client, op.removesuffix(".org"), [rid])[rid]
         out[op] = [s.query for s in stmts if s.kind == "Select" and _MEMORY & s.tables]
+        if op == "memory.get_by_id":
+            resolved = _resolutions(ch_client, calls)
+            assert resolved, op
+            out[op] += resolved
         assert out[op], op
     return out
+
+
+def _watermark_tests(selects: dict[str, list[str]], test: re.Pattern[str]) -> bool:
+    """Whether the list read its change watermark, and every such read carries `test`."""
+    found = [q for q in selects["memory.list"] if _WATERMARK.search(q)]
+    return bool(found) and all(test.search(q) for q in found)
 
 
 def _untested(selects: dict[str, list[str]], test: re.Pattern[str]) -> dict[str, list[str]]:
@@ -629,9 +740,27 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     calls = _memory_calls(control_plane_url, lacking, org, target)
     served = _keys(calls)
     assert all(not {_KEY, _RETIRED} & keys for keys in served.values()), served
-    assert _total(calls) == total - 2
     assert served["memory.owner_report"] == served["memory.owner_report.org"] == {"live:0"}
-    assert not _untested(_selects(ch_client, calls), _REMOVALS_TERM)
+
+    # The list's total can be the one it remembered before the revisions, which stays one
+    # high for each row a revision gave an entry the reader lacks until a version the
+    # reader reads moves (labels.md). A list of the prefix both keys share, for which no
+    # count is remembered, counts again: it serves and counts neither row, and its hint on
+    # an empty prefix names no row the reader lacks.
+    assert _total(calls) in (total, total - 2)
+
+    def prefixed(token: str) -> dict[str, httpx.Response]:
+        at = {"org": org, "namespace": target, **_WHO, "prefix": "plan_"}
+        return {"memory.list": post(control_plane_url, token, "memory.list", at)}
+
+    fresh = prefixed(lacking)
+    assert _keys(fresh)["memory.list"].isdisjoint({_KEY, _RETIRED}), fresh["memory.list"].text
+    assert _total(fresh) == 0
+    listed = fresh["memory.list"].json()
+    assert (listed.get("hidden", 0), listed.get("hidden_hint", "")) == (0, ""), listed
+    selects = _selects(ch_client, calls)
+    assert not _untested(selects, _REMOVALS_TERM)
+    assert _watermark_tests(selects, _REMOVALS_TERM)
 
     # A reader who holds it reads the memory, under the plain filter.
     calls = _memory_calls(control_plane_url, holding, org, target)
@@ -649,6 +778,10 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
         }
     )
     assert not _tested(_selects(ch_client, calls))
+    # Positive control: the prefix matches the keys, and the holder's list of it counts the
+    # memory.
+    fresh = prefixed(holding)
+    assert (_keys(fresh)["memory.list"], _total(fresh)) == ({_KEY}, 1)
 
     # Every namespace of the org: a flat `*` reader holds the removed namespace, never an
     # erased one, so the report counts the memory and leaves out the other namespace's.
@@ -693,7 +826,9 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     assert all(_KEY not in keys for keys in served.values()), served
     assert _total(calls) == total - 2
     assert served["memory.owner_report"] == served["memory.owner_report.org"] == {"live:0"}
-    assert not _untested(_selects(ch_client, calls), _UNREAD_TERM)
+    selects = _selects(ch_client, calls)
+    assert not _untested(selects, _UNREAD_TERM)
+    assert _watermark_tests(selects, _UNREAD_TERM)
 
 
 def _keyed_calls(

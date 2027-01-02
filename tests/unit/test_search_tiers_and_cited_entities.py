@@ -49,6 +49,7 @@ async def test_unit_budget_buys_one_body_per_cited_entity_first(
         agent="*",
         user_id="-",
         session_id="-",
+        session_ids=[],
     )
     returned, elided, _ = await h._expand_unit_bodies(hits, inp, prefer_entities=["eric", "zoey"])
     assert (returned, elided) == (2, 1)
@@ -102,6 +103,7 @@ async def test_anchor_first_places_the_oldest_run_memory_first(
         agent="*",
         user_id="-",
         session_id="-",
+        session_ids=[],
         run_id="r1",
         top_k=3,
     )
@@ -109,6 +111,51 @@ async def test_anchor_first_places_the_oldest_run_memory_first(
     assert [x.memory_key for x in out] == ["base", "sim"]
     assert out[0].score_components == {"anchor_first": 1.0}
     assert calls[0]["order_by"] == "created_at_asc" and calls[0]["limit"] == 4
+
+
+@pytest.mark.parametrize("tier", ["anchor_first", "recent_first"])
+@pytest.mark.parametrize(
+    ("asked", "withheld"),
+    [
+        ({"tags": ["decision:owner:ka"]}, True),
+        ({"tags": ["deploy", "Decision:Maker:kb"], "tags_every": True}, True),
+        ({"exclude_tags": ["decision:owner:ka"]}, True),
+        # Soft tags rank and do not filter: the tier's statement carries no tag term.
+        ({"tags": ["decision:owner:ka"], "tags_soft": True}, False),
+        ({"tags": ["deploy"]}, False),
+        ({}, False),
+    ],
+)
+async def test_a_tier_read_whose_hard_tags_name_a_person_withholds_its_store_parts(
+    monkeypatch: pytest.MonkeyPatch, tier: str, asked: dict[str, Any], withheld: bool
+) -> None:
+    """A tier reads `loom.memory` under the request's hard tags, and under hard tags that
+    name a people tag the search reports no store figures. Fails when such a search
+    answers the statements counted or the bytes read in `Server-Timing`, or when one that
+    names no person, or reads no tier, withholds them."""
+    import server.memory.store as repo
+    from server.core.request_work import RequestWork, bind
+    from server.memory.app.search import tiers as h
+
+    async def fake_list(ident: Any, **_: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(repo, "list_by_namespace", fake_list)
+    base = {
+        "org": "o",
+        "namespace": "ns",
+        "agent": "*",
+        "user_id": "-",
+        "session_id": "-",
+        "session_ids": [],
+        "run_id": "",
+    }
+    for rows, expected in ((2, withheld), (0, False)):
+        bag = RequestWork()
+        with bind(bag):
+            inp = SimpleNamespace(**base, **{tier: rows}, top_k=3, **asked)
+            await h._prepend_tier([], inp, tier, {}, work={})
+        assert bag.store_parts_withheld is expected, rows
 
 
 async def test_the_search_names_keep_the_cited_order() -> None:

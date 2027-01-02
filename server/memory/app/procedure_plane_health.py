@@ -16,6 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from server.core import label_scope, naming
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability.store.event_reads import MASKED_EVENTS
 
 Status = Literal["ok", "warn", "fail"]
@@ -92,62 +94,98 @@ def fold(row: dict[str, Any] | None, *, window_days: int) -> ProcedurePlane:
     return p
 
 
+# Each key of a target with a live procedural row of a served status that the caller's
+# label condition admits (`/*served*/`, after `FINAL`), the keys a receipt counts for
+# (`receipt_reads._SERVED_KEYS`), with the active rows and the quarantined ones among them.
+_PROCEDURES = """
+procedures AS (
+    SELECT {target} AS target, memory_key,
+           countIf(status = 'active') AS active,
+           countIf(status = 'active' AND JSONHas(value, 'quarantined')) AS quarantined_rows
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND memory_type = 'procedural' AND tombstoned_at IS NULL
+      AND status IN {statuses:Array(String)} AND /*served*/
+    GROUP BY target, memory_key
+)"""
+
+# The packs of the window from the ledger; its runs, one group a key of a target, joined to
+# the keys the caller is served (`/*procedures*/`), since no run row carries a label.
+_PLANE = """
+WITH pk AS (
+    SELECT
+        count() AS packs,
+        countIf(args['out_procedure_keys'] != '') AS packs_showing,
+        countIf(args['out_procedure_keys_withheld'] != '') AS packs_withholding
+    FROM {masked_events}
+    WHERE org = {org:String} AND ({ns:String} = '*' OR namespace = {ns:String})
+      AND ts > now() - INTERVAL {days:UInt16} DAY
+      AND operation = 'context.pack' AND success
+),
+/*procedures*/,
+runs AS (
+    SELECT namespace AS target, memory_key,
+           count() AS ledger_rows, countIf(run_ok) AS ledger_ok,
+           countIf(prev_ok = 1) AS retention_pairs,
+           countIf(prev_ok = 1 AND run_ok) AS retention_ok_after_ok
+    FROM (
+        SELECT namespace, memory_key, ok AS run_ok,
+               lagInFrame(toUInt8(ok)) OVER
+                   (PARTITION BY namespace, memory_key ORDER BY ts) AS prev_ok
+        FROM loom.procedure_runs
+        WHERE org = {org:String} AND ({ns:String} = '*' OR namespace = {ns:String})
+          AND ts > now() - INTERVAL {days:UInt16} DAY
+    )
+    GROUP BY namespace, memory_key
+),
+judged AS (
+    SELECT sum(p.active) AS active_procedures, sum(p.quarantined_rows) AS quarantined,
+           sum(r.ledger_rows) AS ledger_rows, sum(r.ledger_ok) AS ledger_ok,
+           countIf(r.ledger_rows > 0) AS procedures_run,
+           sum(r.retention_pairs) AS retention_pairs,
+           sum(r.retention_ok_after_ok) AS retention_ok_after_ok
+    FROM procedures AS p
+    LEFT JOIN runs AS r ON r.target = p.target AND r.memory_key = p.memory_key
+)
+SELECT pk.packs, pk.packs_showing, pk.packs_withholding,
+       judged.ledger_rows, judged.ledger_ok, judged.procedures_run,
+       judged.retention_pairs, judged.retention_ok_after_ok,
+       judged.active_procedures, judged.quarantined
+FROM pk, judged
+"""
+
+
+def _served_procedures(scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """`_PROCEDURES` under `scope`'s condition, its values bound in `params`."""
+    served = label_scope.namespaces_sql(scope, params, table="loom.memory")
+    return _PROCEDURES.replace("{target}", naming.target_sql()).replace("/*served*/", served)
+
+
 async def procedure_plane(
     ch: Any,
     *,
     org: str,
+    scope: label_scope.LabelScope,
     namespace: str | None = None,
     window_days: int = 7,
 ) -> ProcedurePlane:
-    """One read over agent_events, procedure_runs and the procedural rows."""
-    params: dict[str, Any] = {"org": org, "days": int(window_days), "ns": namespace or "*"}
-    row = await ch.query_one(
-        (
-            """
-        WITH pk AS (
-            SELECT
-                count() AS packs,
-                countIf(args['out_procedure_keys'] != '') AS packs_showing,
-                countIf(args['out_procedure_keys_withheld'] != '') AS packs_withholding
-            FROM {masked_events}
-            WHERE org = {org:String} AND ({ns:String} = '*' OR namespace = {ns:String})
-              AND ts > now() - INTERVAL {days:UInt16} DAY
-              AND operation = 'context.pack' AND success
-        ),
-        runs AS (
-            SELECT
-                count() AS ledger_rows, countIf(run_ok) AS ledger_ok,
-                uniq(memory_key) AS procedures_run,
-                countIf(prev_ok = 1) AS retention_pairs,
-                countIf(prev_ok = 1 AND run_ok) AS retention_ok_after_ok
-            FROM (
-                SELECT memory_key, ok AS run_ok,
-                       lagInFrame(toUInt8(ok)) OVER
-                           (PARTITION BY namespace, memory_key ORDER BY ts) AS prev_ok,
-                       row_number() OVER
-                           (PARTITION BY namespace, memory_key ORDER BY ts) AS rn
-                FROM loom.procedure_runs
-                WHERE org = {org:String} AND ({ns:String} = '*' OR namespace = {ns:String})
-                  AND ts > now() - INTERVAL {days:UInt16} DAY
-            )
-        ),
-        pr AS (
-            SELECT
-                count() AS active_procedures,
-                countIf(JSONHas(value, 'quarantined')) AS quarantined
-            FROM loom.memory FINAL
-            WHERE org = {org:String} AND ({ns:String} = '*' OR namespace = {ns:String})
-              AND memory_type = 'procedural' AND status = 'active' AND tombstoned_at IS NULL
-        )
-        SELECT pk.packs, pk.packs_showing, pk.packs_withholding,
-               runs.ledger_rows, runs.ledger_ok, runs.procedures_run,
-               runs.retention_pairs, runs.retention_ok_after_ok,
-               pr.active_procedures, pr.quarantined
-        FROM pk, runs, pr
-        """
-        ).replace("{masked_events}", MASKED_EVENTS),
-        params,
+    """One read over agent_events, procedure_runs and the procedural rows, of `namespace`
+    or with None of the whole org, under `scope`, the caller's label scope over the same:
+    a procedural row counts only where the scope admits it. A run row carries no label and
+    names only its key, under the target's name whichever version ran, so a run counts
+    where the caller is served a live procedural row of its key, one of a served status
+    (`SERVED_STATUSES`), as a receipt of a key counts (`receipt_reads._SERVED_KEYS`), and a
+    run of a key with no such row, a deleted or superseded procedure's, counts for no
+    caller. The packs are calls, counted from their ledger rows."""
+    params: dict[str, Any] = {
+        "org": org,
+        "days": int(window_days),
+        "ns": namespace or "*",
+        "statuses": list(SERVED_STATUSES),
+    }
+    sql = _PLANE.replace("{masked_events}", MASKED_EVENTS).replace(
+        "/*procedures*/", _served_procedures(scope, params)
     )
+    row = await ch.query_one(sql, params)
     return fold(row, window_days=window_days)
 
 

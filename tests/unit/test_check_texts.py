@@ -10,26 +10,32 @@ from collections.abc import Collection
 import pytest
 
 from server.auth import authz
+from server.auth.jwt import AuthInfo
 from server.code.app.repo_scope import Repository
 from server.code.domain.index import repo_documents
+from server.core import request_work
 from server.knowledge.api.models_inspect import CheckTextIn, CheckTextResult
 from server.knowledge.app import code_readers, document_checks, link_targets
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.anchor_grammar import AnchorWarning
-from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.domain.mark_notes import warning_text
 from server.knowledge.domain.md_links import LINKS_MAX
 from server.knowledge.store.documents import DocumentRow
+from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.principals import acting_as
 from tests.unit.test_anchoring import BILLING, ORG, PRIVATE, T0, _doc, _plan, _World
 from tests.unit.test_anchoring import world as world  # the registry, index and stores
 
 Address = tuple[str, str]
+# The check of which link targets are in a namespace the caller reads, before a case stands
+# in for it.
+_IN_REACH = link_targets.in_reach
 
 
 class _Caller:
-    """What the caller reads, which link targets hold a live document, and the rows stored
-    at the texts' addresses."""
+    """What the caller reads, which link targets hold a live document it is served, and the
+    rows stored at the texts' addresses."""
 
     def __init__(self) -> None:
         self.reads = {BILLING.code_namespace}
@@ -47,11 +53,11 @@ def caller(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Caller:
     async def reach(org: str, namespace: str, role: authz.Role) -> bool:
         return namespace in c.reads
 
-    async def readable(org: str, targets: Collection[Address]) -> set[Address]:
+    async def in_reach(org: str, targets: Collection[Address]) -> set[Address]:
         return {t for t in targets if t[0] in c.reads}
 
-    async def heads(org: str, targets: Collection[Address]) -> dict[Address, TargetHead]:
-        return {t: TargetHead(1, "", "-", deleted=False) for t in targets if t in c.live}
+    async def served_live(org: str, targets: Collection[Address]) -> set[Address]:
+        return set(targets) & c.live
 
     async def stored(
         org: str, namespace: str, uris: list[str], *, include_superseded: bool
@@ -62,8 +68,8 @@ def caller(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Caller:
     monkeypatch.setattr(document_checks, "get_many_by_uris", stored)
     monkeypatch.setattr(code_readers, "row_reach", reach)
     monkeypatch.setattr(code_readers, "repositories_by_id", lambda org: dict(world.repos))
-    monkeypatch.setattr(link_targets, "readable", readable)
-    monkeypatch.setattr(link_targets, "heads", heads)
+    monkeypatch.setattr(link_targets, "in_reach", in_reach)
+    monkeypatch.setattr(document_checks, "served_live_at", served_live)
     return c
 
 
@@ -269,13 +275,13 @@ async def test_links_into_other_namespaces_past_the_bound_are_not_checked(
     monkeypatch.setattr(check_rules, "CROSS_LINKS_MAX", 2)
     caller.reads.add("team")
     asked: list[Address] = []
-    readable = link_targets.readable
+    in_reach = link_targets.in_reach
 
     async def counted(org: str, targets: Collection[Address]) -> set[Address]:
         asked.extend(targets)
-        return await readable(org, targets)
+        return await in_reach(org, targets)
 
-    monkeypatch.setattr(link_targets, "readable", counted)
+    monkeypatch.setattr(link_targets, "in_reach", counted)
     first = _text("# A\n\n[a](knowledge:team/a.md) [c](knowledge:team/c.md)\n", path="a.md")
     second = _text("# B\n\n[b](knowledge:team/b.md) [a](knowledge:team/a.md)\n", path="b.md")
     checked = await document_checks.check_texts(ORG, [first, second])
@@ -326,3 +332,51 @@ async def test_results_keep_the_order_sent_across_repositories(
         ("b.md", False),
         ("c.md", True),
     ]
+
+
+async def test_a_withheld_document_at_a_linked_address_notes_what_no_document_there_notes(
+    world: _World, caller: _Caller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what the check of a linked address notes depends on what is stored
+    there: an operator whom a platform grant admits on `ops` checks a text that links to
+    `ops`'s `x.md`. With no document there, the check leaves the `namespace.platform_access`
+    pair and the check the stored answer of an idempotent call records; a document there
+    that a read of `ops` leaves out must leave the same, as the link is broken alike."""
+    operator = AuthInfo(
+        subject="sa:operator",
+        org="operators",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=True,
+    )
+    withheld: set[Address] = set()
+
+    async def claims(auth: object, role: Role, org: str, namespace: str, **_: object) -> bool:
+        return True  # a platform grant admits the operator
+
+    async def served(org: str, namespace: str, uris: Collection[str], **_: object) -> list[str]:
+        return [u for u in uris if (namespace, u) not in withheld]
+
+    monkeypatch.setattr(link_targets, "in_reach", _IN_REACH)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+
+    async def checked() -> tuple[list[str], list[tuple[str, str]], dict[object, object]]:
+        with acting_as(operator), request_work.http_owner({}):
+            request_work.begin()
+            with request_work.handler_checks_noted():
+                (result,) = await _check(_text("# A\n\n[x](knowledge:ops/x.md)\n"))
+            audit = request_work.take_platform_access()
+            return [link.link for link in result.links_broken], audit, request_work.handler_checks()
+
+    nothing = await checked()
+    withheld.add(("ops", "x.md"))
+    caller.live.add(("ops", "x.md"))  # a live document, which the withheld filter leaves out
+    hidden = await checked()
+
+    assert nothing == (
+        ["knowledge:ops/x.md"],
+        [(ORG, "ops")],
+        {(ORG, "ops"): ("VIEWER", int(Role.VIEWER))},
+    )
+    assert hidden == nothing

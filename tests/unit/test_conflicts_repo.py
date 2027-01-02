@@ -10,6 +10,7 @@ import pytest
 
 from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.conflict_page import ROW_ORDER
 from server.memory.store.conflicts import (
     allowlist_exists,
     allowlist_insert,
@@ -20,6 +21,7 @@ from server.memory.store.conflicts import (
     list_conflicted,
     lookup_target,
     mark_active_by_ids,
+    revision_rows,
     settle,
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, ddl
@@ -158,9 +160,23 @@ async def test_list_conflicted_filters_and_paginates() -> None:
     assert "status = 'conflicted'" in sql
     assert "tombstoned_at IS NULL" in sql
     assert "version < {bv:UInt64}" in sql
-    assert "ORDER BY version DESC" in sql
+    assert "ORDER BY version DESC, agent, user_id, session_id, memory_key, namespace" in sql
     assert params["bv"] == 1000
     assert params["limit"] == 50
+    # With a row's position, the page goes on after it among the rows of its version.
+    ch.query_all_returns.append([])
+    after = ("bot", "u", "s", "k", "ns")
+    await list_conflicted(
+        "clickhouse", "ns", before_version=1000, after=after, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    sql, params = ch.query_all_calls[1]
+    assert (
+        "(version < {bv:UInt64} OR (version = {bv:UInt64} AND "
+        "(agent, user_id, session_id, memory_key, namespace) > ({after_agent:String}, "
+        "{after_user_id:String}, {after_session_id:String}, {after_memory_key:String}, "
+        "{after_namespace:String})))"
+    ) in sql
+    assert [params[f"after_{c}"] for c in ROW_ORDER] == list(after)
 
 
 @pytest.mark.asyncio
@@ -206,6 +222,22 @@ async def test_lookup_target_returns_none_when_missing() -> None:
     assert out is None
     sql, _ = ch.query_one_calls[0]
     assert "tombstoned_at IS NULL" in sql
+
+
+# Fails when the target's read or the read of the target and its peers orders the rows of an
+# id under the namespace and its derived shadow by version alone: at one version either
+# could be the answer. The read by id gives that tie to the namespace's own row, whose name
+# sorts first (`reads._row_by_id`).
+@pytest.mark.asyncio
+async def test_revision_reads_give_a_version_tie_to_the_namespaces_own_row() -> None:
+    ch = StubCH()
+    mid = "11111111-2222-3333-4444-555555555555"
+    ch.query_one_returns.append({"memory_id": mid, "conflict_with": [], "status": "conflicted"})
+    assert await revision_rows("o", "ns", mid, peer_id=None, scope=WHOLE_NAMESPACE, ch=ch) == []
+    ((target, _),) = ch.query_one_calls
+    assert " ".join(target.split()).endswith("ORDER BY version DESC, namespace LIMIT 1")
+    ((rows, _),) = ch.query_all_calls
+    assert "ORDER BY version DESC, namespace LIMIT 1 BY memory_id )" in " ".join(rows.split())
 
 
 @pytest.mark.asyncio

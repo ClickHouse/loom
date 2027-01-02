@@ -517,7 +517,7 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
         def query(self, sql: str, parameters: dict[str, Any]) -> _Rows:
             captured.append((sql, dict(parameters)))
             if sql is integrity_census.STATE_SQL:
-                return _Rows([(self.state,)])
+                return _Rows([(self.state, 0)])  # the walk's text and the row's age
             if sql is integrity_census.NEXT_ORG_SQL:
                 return _Rows([("o",)] if parameters["after"] == "" else [])
             if "LIMIT 1 OFFSET {skip:UInt64}" in sql:
@@ -672,8 +672,9 @@ async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
 
 async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_client) -> None:
     """The sweep's scan (scoped and unscoped), the high-sensitivity invariant
-    count, the three row-level invariants as the probe embeds them, the dim-0
-    row fetch, the drift listing and the entity-vector tombstone read."""
+    count and its pages of keys, the three row-level invariants as the probe embeds them,
+    the dim-0 row fetch, the drift listing, the dangling links and the entity-vector
+    tombstone read."""
     from server.memory.app import sensitivity_sweep as sw
     from server.memory.store import integrity as ir
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
@@ -689,10 +690,18 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     ch.calls.append((scan, params | page))
     await sw.high_with_embedding_count(org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
     await sw.high_with_embedding_count(ch=ch)  # type: ignore[arg-type]
+    # The invariant's keys: the stub returns none, so a later page's read is added by hand.
+    await sw.retire_under_high(org="o", namespace="n", page_size=10, max_keys=None, ch=ch)  # type: ignore[arg-type]
+    await sw.retire_under_high(page_size=10, max_keys=None, ch=ch)  # type: ignore[arg-type]
+    later = sweep_sql.high_with_embedding_keys_sql(org="o", namespace="n", after=sweep_sql.SORT_KEY)
+    after = {f"after_{col}": "x" for col in sweep_sql.SORT_KEY}
+    ch.calls.append((later, {"lim": 10, "org": "o", "ns": "n"} | after))
     await ir.integrity_counts(ch=ch)  # type: ignore[arg-type]
     await ir.dim0_with_vector_rows(limit=5, org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
     await ir.dim0_with_vector_rows(limit=5, ch=ch)  # type: ignore[arg-type]
     await ir.drift_sample(limit=5, org="o", ch=ch)  # type: ignore[arg-type]
+    await ir.dangling_links(limit=5, org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
+    await ir.dangling_links(limit=5, ch=ch)  # type: ignore[arg-type]
     ch.calls.append((entity_vectors_live_sql(), {"org": "o", "ns": "n", "keys": ["k"]}))
     # The missing-embedding reconcile excludes `high` rows: the window and a walk's slice.
     from server.memory import store as memory_repo
@@ -702,7 +711,7 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     await scan(batch_size=5, embedding_model="m", since_seconds=600, ch=ch)  # type: ignore[arg-type]
     key_slice = KeySlice("o", ("n", "a", "-", "-", "k1"), None)
     await memory_repo.find_orphans_in_slice(batch_size=5, key_slice=key_slice, ch=ch)  # type: ignore[arg-type]
-    assert len(ch.calls) == 12
+    assert len(ch.calls) == 17
     assert all("sensitivity != 'high'" in sql for sql, _ in ch.calls[-2:])
     for i, (sql, params) in enumerate(ch.calls):
         assert "PREWHERE" not in sql
@@ -762,14 +771,16 @@ async def test_the_acted_join_statement_passes_the_analyzer(ch_client) -> None:
 async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_trip(
     ch_client,
 ) -> None:
-    """The keyed post-fetch read passes EXPLAIN QUERY TREE; a row built by the
-    builder inserts into the CI table and reads back through that statement."""
+    """The fact leg's read by identity and the read by whole key pass EXPLAIN QUERY TREE; a
+    row built by the builder inserts into the CI table and reads back through each, and the
+    read by whole key returns no other copy's row of the key."""
     from datetime import UTC, datetime
 
     from server.memory.app import reinforcement as R
 
     sql = R.reinforcement_lookup_sql()
-    params = {"org": "ci-reinforcement", "ns": "ns", "keys": ["k1", "k2"]}
+    idents = [("ns", "bot", "-", "k1"), ("ns~derived", "bot", "-", "k2")]
+    params = {"org": "ci-reinforcement", "idents": idents}
     ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=params)
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     row = R.build_reinforcement_row(
@@ -778,6 +789,7 @@ async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_t
         agent="bot",
         user_id="-",
         memory_key="k1",
+        memory_id="6b47c9b7-0000-0000-0000-000000000001",
         reinforcement_count=7,
         last_reinforced_at=now,
     )
@@ -785,7 +797,27 @@ async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_t
     got = ch_client.query(sql, parameters=params)
     rows = [dict(zip(got.column_names, r, strict=False)) for r in got.result_rows]
     assert rows and rows[0]["memory_key"] == "k1" and rows[0]["reinforcement_count"] == 7
-    ch_client.command("ALTER TABLE loom.memory_reinforcement DELETE WHERE org = 'ci-reinforcement'")
+    # The read by whole key returns the asked memory's row and no other copy's of its key.
+    other = R.build_reinforcement_row(
+        **{
+            **row,
+            "memory_id": "6b47c9b7-0000-0000-0000-000000000002",
+            "reinforcement_count": 50,
+        }
+    )
+    ch_client.insert(R.TABLE, [list(other.values())], column_names=list(other))
+    by_memory = R.folds_by_memory_sql()
+    asked = {
+        "org": "ci-reinforcement",
+        "keys": [("ns", "bot", "-", "k1", "6b47c9b7-0000-0000-0000-000000000001")],
+    }
+    ch_client.query("EXPLAIN QUERY TREE " + by_memory, parameters=asked)
+    got = ch_client.query(by_memory, parameters=asked)
+    rows = [dict(zip(got.column_names, r, strict=False)) for r in got.result_rows]
+    assert [(r["mid"], r["reinforcement_count"]) for r in rows] == [
+        ("6b47c9b7-0000-0000-0000-000000000001", 7)
+    ]
+    ch_client.command("ALTER TABLE loom.memory_folds DELETE WHERE org = 'ci-reinforcement'")
 
 
 def test_patch_part_probe_and_reemit_reads_pass_the_analyzer(ch_client) -> None:
@@ -929,7 +961,7 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     from server.memory.app import chunk_links as cl
 
     statements: list[tuple[str, dict[str, Any]]] = []
-    params = {"org": "o", "ns": "n", "sessions": ["s1", "s2"]}
+    params = {"org": "o", "names": ["n"], "sessions": ["s1", "s2"]}
     statements.append((cl.KEYS_SQL, params))
 
     class _KeysCH(_RecordingCH):
@@ -1322,7 +1354,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
     recency and length orders are one plain statement. Every shape the
     service builds — default, agent-bound with a user (the key-prefix
     variant), case-insensitive, a long number matched on digits, the
-    recency order and the length order — goes through `EXPLAIN QUERY TREE`."""
+    recency order, the length order and a read filtered to a run — goes through
+    `EXPLAIN QUERY TREE`."""
     from server.memory import store as memory_repo
 
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -1333,6 +1366,7 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         {"identifiers": ["20202201042", "SampleUser"]},
         {"order": "recency"},
         {"query_embedding": None},
+        {"run_id": "r1"},
     ]
     for v in variants:
         ch = StubCH()
@@ -1345,8 +1379,10 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
             query_embedding=[0.1] * 3072,
             scope="private",
             agent="*",
+            user_id=None,
             session_id=None,
             session_ids=[],
+            run_id=None,
             ch=ch,
         )
         kw.update(v)
@@ -1374,9 +1410,11 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         markers=["root cause"],
         session_id=None,
         session_ids=[],
+        run_id=None,
+        user_id=None,
     )
     calls += ch.query_all_calls
-    assert len(calls) == 6 + 1
+    assert len(calls) == 7 + 1
     for i, (sql, params) in enumerate(calls):
         assert "PREWHERE" not in sql
         try:
@@ -1443,6 +1481,7 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
                 "namespace": "n",
                 "memory_key": "k1",
                 "mids": ids,
+                "copies": [("a", "-", ids[0])],
                 "pinned": 0,
                 "evidence_count": 1,
                 "reinforcement_base": 1,

@@ -7,6 +7,7 @@ import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import type { WorkerAccountChoice, WorkerAccountsPage, WorkerEnrollResult } from "../api/knowledgeSources";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ApiError } from "../lib/errors";
+import { axeViolations } from "../test/axe";
 import { WorkerAccountsDialog } from "./WorkerAccounts";
 
 const api = vi.hoisted(() => ({
@@ -246,23 +247,127 @@ describe("the Worker accounts dialog", () => {
     );
     expect(await field("b2", "Connection ID")).toHaveAttribute("aria-invalid", "true");
     expect(await field("b2", "Generation")).not.toHaveAttribute("aria-invalid");
-    for (const generation of ["0", "1.5", "-1", "1e3", "12345678901234567890"]) {
-      await enroll("b2", PROVISIONED, generation);
-      expect(await field("b2", "Generation")).toHaveAccessibleDescription("A generation is a whole number from 1.");
+    // A well-formed ID is typed once, and each press after it judges one more generation.
+    // The last two have the digits of a generation and are above the largest a store holds.
+    await userEvent.clear(await field("b2", "Connection ID"));
+    await userEvent.type(await field("b2", "Connection ID"), PROVISIONED);
+    for (const generation of [
+      "0",
+      "1.5",
+      "-1",
+      "1e3",
+      "12345678901234567890",
+      "9223372036854775808",
+      "9999999999999999999",
+    ]) {
+      await userEvent.clear(await field("b2", "Generation"));
+      await userEvent.type(await field("b2", "Generation"), generation);
+      await userEvent.click(await enrollButton("b2"));
+      expect(await field("b2", "Generation")).toHaveAccessibleDescription(
+        "A generation is a whole number from 1 to 9223372036854775807.",
+      );
       expect(await field("b2", "Connection ID")).not.toHaveAttribute("aria-invalid");
     }
     expect(api.enrollWorkerAccount).not.toHaveBeenCalled();
   });
 
+  // The row the list answers for `pair` once its account is connected.
+  const enrolled = (pair: string) => operator(pair, { account_linked: true, connection_id: PROVISIONED });
+
+  // Fails when a failure that may have left the enrollment behind keeps the row as it was
+  // read before the press, says nothing, or sends the enrollment a second time.
+  it.each([
+    ["the connection dropped", new TypeError("Failed to fetch"), "Lost connection to Loom mid-request."],
+    [
+      "the dashboard stopped waiting",
+      new DOMException("timed out", "TimeoutError"),
+      "Loom didn't answer in time. It may still finish; check before trying again.",
+    ],
+    [
+      "the answer could not be read",
+      new ApiError({ status: 200, code: "ANSWER_UNREADABLE" }),
+      "Loom's answer could not be read; a proxy in front of it may have answered instead. It may have been saved; check before trying again.",
+    ],
+    [
+      "the server failed",
+      new ApiError({ status: 503, message: "the store did not answer" }),
+      "Loom didn't answer: the store did not answer. It may have been saved; check before trying again.",
+    ],
+  ])("an enrollment whose answer did not arrive reads the list again: %s", async (_name, failure, words) => {
+    api.listWorkerAccounts
+      .mockResolvedValueOnce(page([operator("a1"), operator("b2")]))
+      .mockResolvedValue(page([operator("a1"), enrolled("b2")]));
+    api.enrollWorkerAccount.mockRejectedValue(failure);
+    open();
+    await enroll("b2", PROVISIONED, "7");
+    expect(await screen.findByText(words, { exact: false })).toHaveAttribute("aria-live", "polite");
+    await waitFor(() => expect(api.listWorkerAccounts).toHaveBeenCalledTimes(2));
+    expect(await within(await row("b2")).findByText("Connected")).toBeInTheDocument();
+    expect(within(await row("b2")).queryByRole("textbox")).toBeNull();
+    expect(within(await row("a1")).getByText("Not connected")).toBeInTheDocument();
+    expect(api.enrollWorkerAccount).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the read after such a failure drops the typed values of a row the list
+  // still answers as not connected, or when no such read is made.
+  it("a row still not connected after that read keeps what was typed", async () => {
+    // The answer after the failure approves team reads, so the row drawn from it is told
+    // from the row drawn before.
+    api.listWorkerAccounts
+      .mockResolvedValueOnce(page([operator("b2")]))
+      .mockResolvedValue(page([operator("b2", { approved_team_access: true })]));
+    api.enrollWorkerAccount.mockRejectedValue(new TypeError("Failed to fetch"));
+    open();
+    await enroll("b2", PROVISIONED, "7");
+    await screen.findByText("Lost connection to Loom mid-request.", { exact: false });
+    await waitFor(async () => expect(await row("b2")).toHaveTextContent("team reads approved"));
+    expect(api.listWorkerAccounts).toHaveBeenCalledTimes(2);
+    expect(await field("b2", "Connection ID")).toHaveValue(PROVISIONED);
+    expect(await field("b2", "Generation")).toHaveValue("7");
+    expect(within(await row("b2")).getByText("Not connected")).toBeInTheDocument();
+    expect(api.enrollWorkerAccount).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a failed read after such a failure shows a row the server did not answer,
+  // drops the enrollment's words, or loses the typed values before the list is read again.
+  it("a read after it that fails too shows the list's error state, and Retry brings the row back with what was typed", async () => {
+    const lost = new TypeError("Failed to fetch");
+    api.listWorkerAccounts
+      .mockResolvedValueOnce(page([operator("b2")]))
+      .mockRejectedValueOnce(lost)
+      .mockResolvedValue(page([operator("b2")]));
+    api.enrollWorkerAccount.mockRejectedValue(lost);
+    open();
+    await enroll("b2", PROVISIONED, "7");
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByTitle(digest("b2"))).toBeNull();
+    expect(screen.getByText("Lost connection to Loom mid-request.", { exact: false })).toHaveAttribute(
+      "aria-live",
+      "polite",
+    );
+    await userEvent.click(retry);
+    expect(await field("b2", "Connection ID")).toHaveValue(PROVISIONED);
+    expect(await field("b2", "Generation")).toHaveValue("7");
+    expect(within(await row("b2")).getByText("Not connected")).toBeInTheDocument();
+    expect(api.listWorkerAccounts).toHaveBeenCalledTimes(3);
+    expect(api.enrollWorkerAccount).toHaveBeenCalledTimes(1);
+  });
+
   // Fails when a refusal reads as success, guesses which check refused, clears what the
-  // person typed, reads the page again, or sends the enrollment a second time.
+  // person typed, or sends the enrollment a second time, or when the page is read again
+  // after an answer that says the call enrolled nothing: the read belongs to a failure
+  // that may have left the enrollment behind.
   it.each([
     ["denied", "This connection cannot be enrolled here. Check the ID and the generation with your operator."],
     ["overloaded", "An enrollment is still running or the worker is busy: try again in a moment."],
     ["timeout", "The source worker did not answer in time"],
     ["unavailable", "This profile cannot enroll accounts now."],
     [new ApiError({ status: 404 }), "Enrolling is not available on this deployment yet."],
-    [new ApiError({ status: 503, message: "the store did not answer" }), "the store did not answer"],
+    [new ApiError({ status: 403, message: "not allowed here" }), "Not allowed: not allowed here."],
+    [
+      new ApiError({ status: 503, message: "busy", detail: { retryable: true } }),
+      "Loom didn't answer: busy. Try again in a moment.",
+    ],
   ])("each refused enrollment is worded and keeps what was typed: %s", async (answer, words) => {
     api.listWorkerAccounts.mockResolvedValue(page([operator("b2")]));
     // A status the server answers, or a request that fails.
@@ -278,6 +383,22 @@ describe("the Worker accounts dialog", () => {
     expect(within(await row("b2")).getByText("Not connected")).toBeInTheDocument();
     expect(api.enrollWorkerAccount).toHaveBeenCalledTimes(1);
     expect(api.listWorkerAccounts).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a row's fields and buttons are in no group, or the group is not named by
+  // the row's own worker and profile, so that the controls of two rows read alike.
+  it("each profile's controls are a group named by its worker and profile, with no accessibility violation", async () => {
+    api.listWorkerAccounts.mockResolvedValue(page([operator("a1"), operator("b2"), enrolled("c3")]));
+    open();
+    for (const pair of ["a1", "b2"]) {
+      const group = await screen.findByRole("group", { name: `Worker 6f1c9a52…, profile ${pair.repeat(4)}…` });
+      expect(within(group).getByRole("textbox", { name: "Connection ID" })).toBeInTheDocument();
+      expect(within(group).getByRole("textbox", { name: "Generation" })).toBeInTheDocument();
+      expect(within(group).getByRole("button", { name: "Enroll connection" })).toBeInTheDocument();
+    }
+    const connected = screen.getByRole("group", { name: "Worker 6f1c9a52…, profile c3c3c3c3…" });
+    expect(within(connected).getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
   });
 
   // Fails when a worker that enrolls no account takes values the server answers

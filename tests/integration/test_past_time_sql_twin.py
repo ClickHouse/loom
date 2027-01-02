@@ -201,6 +201,7 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
             after=None,
             limit=_HISTORIES + 1,
             **_fence(),
+            world=None,
             ch=store_client,
         )
         listed = {r.key[3]: r.head_version for r in got}
@@ -244,6 +245,7 @@ async def test_scope_too_large_refused_on_the_count(
                 after=None,
                 limit=10,
                 **_fence(),
+                world=None,
                 ch=store_client,
             )
 
@@ -318,6 +320,7 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
             after=None,
             limit=10,
             **_fence(),
+            world=None,
             ch=store_client,
         )
         if before == held():  # no merge folded rows while the statement ran
@@ -342,7 +345,7 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
     from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import ScopeQuery
-    from server.memory.store.past_time_search import SearchSet, as_of_set
+    from server.memory.store.past_time_search import HeadsToday, SearchSet, as_of_set
 
     org = unique_org("past-search-differs")
     start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
@@ -380,7 +383,15 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
         excluded_types=("episodic",),
     )
     label = label_scope.every_row("twin")
-    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, label=label, **_fence())
+    as_of = as_of_set(
+        search,
+        version + 999,
+        world=None,
+        scope=WHOLE_NAMESPACE,
+        label=label,
+        today=HeadsToday(0, None),
+        **_fence(),
+    )
     for _ in range(5):
         before = held()
         rows = await store_client.query_all(as_of.by_version(), as_of.params)
@@ -465,6 +476,7 @@ async def test_head_rows_that_differ_in_a_filtered_column_are_returned_and_flagg
                 after=None,
                 limit=10,
                 **_fence(),
+                world=None,
                 ch=store_client,
             )
             if before == held():  # no merge folded rows while the statement ran
@@ -527,6 +539,7 @@ async def test_the_keys_of_a_user_under_an_unfinished_erasure_are_not_named(
             after=None,
             limit=10,
             **_fence(),
+            world=None,
             ch=store_client,
         )
         return [(r.key[1], r.key[3]) for r in got]

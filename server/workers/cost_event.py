@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core.naming import named
+from server.core.token_counter import estimated_tokens
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -142,8 +143,8 @@ def _worker_event(
     from server.observability.ledger import turn_identity
     from server.observability.run_context import clean_run_id
 
-    # Work inside a source's turn books to the source, under the turn's id: its statements'
-    # query-log CPU joins the row by that id.
+    # Work inside a source's turn books to the source, under the turn's id and call tag:
+    # its statements' query-log CPU joins the row by the tag.
     source_turn = source_context.current()
     args = dict(args or {})
     if source_turn is not None:
@@ -173,6 +174,7 @@ def _worker_event(
         audience=turn.audience,
         operation=operation,
         request_id=source_turn.turn_id if source_turn is not None else "",
+        call_tag=source_turn.call_tag if source_turn is not None else "",
         latency_ms=int((time.monotonic() - started) * 1000) if latency_ms is None else latency_ms,
         success=success,
         error_code=error_code,
@@ -245,17 +247,13 @@ class SpendPart:
     input_tokens: int = 0
 
 
-# not a setting: counting tokens holds the event loop, tens of milliseconds at this length.
-_COUNTED_CHARS = 200_000
-
-
 def parts_of_rows(
     rows: Sequence[Mapping[str, Any]], billed: Callable[[int], Sequence[str]]
 ) -> list[SpendPart]:
     """One part for each scope and run among the memory `rows` of one model call, weighed by
-    the texts the provider billed for them: `billed(i)` gives row i's, and a row with none
-    takes no share. Past `_COUNTED_CHARS` in all, every part is weighed by the length of its
-    texts."""
+    the texts the provider billed for them, at about four characters a token: `billed(i)`
+    gives row i's, and a row with none takes no share. The bill may be any model's, so no
+    one tokenizer counts it, and a share reads no tokenizer file."""
     from server.observability.run_context import clean_run_id
 
     groups: dict[SpendPart, list[str]] = {}
@@ -274,10 +272,8 @@ def parts_of_rows(
         groups.setdefault(part, []).extend(texts)
     if len(groups) == 1:  # one part takes the bill whole: nothing to weigh
         return list(groups)
-    counted = sum(len(t) for own in groups.values() for t in own) <= _COUNTED_CHARS
-    measure = weight if counted else _length_weight
     return [
-        dataclasses.replace(part, input_tokens=sum(map(measure, own)))
+        dataclasses.replace(part, input_tokens=sum(map(estimated_tokens, own)))
         for part, own in groups.items()
     ]
 
@@ -286,22 +282,6 @@ def one_value(values: Iterable[str]) -> str:
     """The one value that `values` name, '' when they name none or several."""
     found = {v for v in values if named(v)}
     return found.pop() if len(found) == 1 else ""
-
-
-def weight(text: str) -> int:
-    """`text`'s tokens, for a share of a bill; by its length for a text the tokenizer
-    refuses (one that spells a special token, such as `<|endoftext|>`)."""
-    from server.embedding._provider import count_tokens
-
-    try:
-        return count_tokens(text)
-    except ValueError:
-        return _length_weight(text)
-
-
-def _length_weight(text: str) -> int:
-    """`text`'s tokens at about four characters each."""
-    return len(text) // 4 + 1
 
 
 def split_by_tokens(

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.memory.domain.context_layout import label_part, one_item
 from server.observability import degradations
 
@@ -160,14 +160,17 @@ async def fetch_manifest_rows(
 ) -> list[SessionRow]:
     """Recent sessions of the identity from the episodic plane, the run
     ledger and the digest table. Agent `*`/`-` drops the agent predicate;
-    user_id `-`/empty drops the user predicate."""
+    user_id `-`/empty drops the user predicate. The episodic and digest reads
+    scan the namespace by name, so they hold the request's store figures back
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     # The episodic rows under the request's label condition (after FINAL); the digests,
     # which hold no label column, by the namespace's names alone and the condition of the
     # rows they repeat.
-    names, key = await label_scope.terms(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    key = label_scope.key_sql(label, params, table="loom.memory")
     where = ["org = {org:String}"]
     if agent and agent not in ("*", "-"):
         where.append("agent = {agent:String}")

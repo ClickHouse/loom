@@ -25,7 +25,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -78,8 +78,9 @@ from tests.unit.test_ledger_row_handler_namespace import (
     _MID,
     _THEN,
     _UNHELD,
+    _a_high_row_past_its_expiry,
     _a_key_first_written_after_the_time_asked,
-    _a_row_past_its_retention,
+    _an_unlabelled_row_past_its_expiry,
     _another_users_row,
     _Directory,
     _held_row,
@@ -259,6 +260,15 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         inside = row is not None and row_in_read_scope(scope, row.user_id, row.session_id)
         return row if namespace == out.holder and memory_id == _MID and inside else None
 
+    async def _heads(
+        _org: str, namespace: str, memory_ids: Sequence[str], **_: Any
+    ) -> dict[str, MemoryRow]:
+        # The shared head a review reads by id (`live_head_by_id` with `shared`).
+        row = out.held
+        if row is None or namespace != out.holder or _MID not in memory_ids:
+            return {}
+        return {_MID: row}
+
     async def _source(*_a: Any, **_k: Any) -> None:
         out.reached.append("source read")
 
@@ -343,6 +353,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     )
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _heads)
     monkeypatch.setattr(memory_repo, "get_by_key", _source)
     monkeypatch.setattr(memory_repo, "find_history_target", _version)
     monkeypatch.setattr(past_time_store, "namespaces_of_id", _no_history)
@@ -623,7 +634,8 @@ _NOT_THERE: list[tuple[str, str, Callable[..., Any]]] = [
     *((*case, _on_a_namespace_out_of_reach) for case in _over(sorted(set(_CALLS) - set(_COPIES)))),
     *((*case, _head_gone) for case in _over(_HEAD_READERS)),
     *((*case, _another_users_row) for case in _over(["memory.get_by_id"])),
-    *((*case, _a_row_past_its_retention) for case in _over(["memory.get_by_id"])),
+    *((*case, _a_high_row_past_its_expiry) for case in _over(["memory.get_by_id"])),
+    *((*case, _an_unlabelled_row_past_its_expiry) for case in _over(["memory.get_by_id"])),
 ]
 
 
@@ -638,11 +650,12 @@ def test_a_call_answered_as_for_a_missing_row_reads_no_rule(
 ) -> None:
     """Fails when a call by id that its handler answers as for an id no namespace holds
     (the id is held by a namespace the token has no role on, the head is gone when it is
-    read, the row is another user's under a narrowed read scope or `high` and past its
-    retention) reads a rule of the namespace that holds the id, leaves a decision row, or
-    is answered otherwise than the same call of an id no namespace holds. A code read of
-    a repository whose trunk the token has no role on is answered as the read of a
-    repository that is not configured, and reads no rule of the trunk."""
+    read, the row is another user's under a narrowed read scope or past its expiry,
+    whatever its level) reads a rule of the namespace that holds the id, leaves a
+    decision row, or is answered otherwise than the same call of an id no namespace
+    holds. A code read of a repository whose trunk the token has no role on is answered
+    as the read of a repository that is not configured, and reads no rule of the
+    trunk."""
     rules.stored[("o", "other")] = [_rule()]
     op, body = _by_id(served, monkeypatch, call)
     not_there(served, monkeypatch)
@@ -811,7 +824,7 @@ def test_the_leaves_read_the_agent_and_user_the_calls_row_is_filed_under(
     op, body = _by_id(served, monkeypatch, "memory.get_by_id")
     served.held = _held_row(user_id="u1")  # the pinned user's own row
     _is_refusal(served.send(transport, op, {**body, "agent": "bot"}), op, transport)
-    (leaf,) = rules.leaves
+    (leaf,) = rules.pins()
     assert (leaf["p_org"], leaf["p_ns"], leaf["p_agent"], leaf["p_user"]) == ("o", "n", "bot", "u1")
     (decision,) = rules.decisions
     assert (decision["agent"], decision["user_id"], decision["session_id"]) == ("bot", "u1", "-")
@@ -836,7 +849,7 @@ def test_a_leaf_resolves_the_arguments_the_call_by_id_sent(
 
     over("memory_id", "forbid")
     _is_refusal(served.send(transport, op, body), op, transport)
-    (leaf,) = rules.leaves
+    (leaf,) = rules.pins()
     assert (leaf["p_ak0"], leaf["p_av0"]) == ("memory_id", _MID)
     over("memory_key", "require")
     answer = served.send(transport, op, body)

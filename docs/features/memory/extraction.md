@@ -39,7 +39,7 @@ flowchart LR
    | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                                                                                                                               |
    | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                                                                                                                       |
    | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each. Outside a session capture it reads the namespace's accepted entity types and verbs first ([entity types](../entity-graph.md#entity-types)).                                                            |
-   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                                                                                                                                  |
+   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace, one the caller is served a row at.                                                                                                                                                                               |
    | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                                                                                                                                   |
    | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X"). Outside a coding capture, only a sentence about the assistant or one that names code, files or Loom's tools: "User ran a half marathon" is a fact.                                                 |
    | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                                                                                                                                    |
@@ -70,8 +70,12 @@ registered (at most 16; an HTTP `hook.*` step is refused). See the
 [extraction pipeline guide](../../guides/extraction-pipeline.md).
 
 **Keys** are minted from a fact's subject and attribute, never its value. A later
-session that states the same attribute lands on the same key and revises the row. When
-the user asks to forget something, the matching rows are retired and named in
+window in the same session can revise that row. Different sessions can have live
+rows under the same key. The namespace's [conflict policy](./conflicts-and-refusal.md)
+determines when one value can replace another. Under `newest_wins`, a write can
+retire an older value during capture.
+
+When the user asks to forget something, the matching rows are retired and named in
 `forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content).
 Each key removed leaves a `memory.delete` audit row that names who asked
 ([who removed a memory](./history-and-provenance.md#who-removed-a-memory)). A
@@ -916,21 +920,28 @@ refuses, or a name the store cannot hold), which a resend does not change.
 The `extraction_queue` worker replays a deferred request through the same handler. A failed
 replay waits 15 seconds, then 1, 5 and 30 minutes between attempts, and after
 `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` (8) becomes `failed` with `last_error`. A model
-provider or gateway that cannot be reached (no connection, a timeout, 502, 503 or 504)
-spends no attempt, except a read timeout from a `local` model server, which answered too
-slowly for that request; on a `local` provider a replay cut short, at the pass deadline
-(`LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS`) or by a shutdown, spends one too. A replay whose
-model call is held (the org's model calls switched off, or the enqueuer's identity refused
-or asked to wait by the gateway), or whose org is found with no room for a memory before the
-model call, becomes `held` with the reason until the hold ends, also with no attempt spent;
-meanwhile the worker claims other work, none of that enqueuer's requests in the namespace
-(under the Postgres authority, one queued during the hold is claimed once and held with it).
-A replay that extracts a fact its writer deleted skips that fact, writes the others and ends
-`done`. A request still waiting a day before the queue's 30-day TTL is dropped with a
-`loom.memory_drops` record. `memory.extraction_status` reports batches by `queue_id` or
-`status` (`pending`, `running`, `held`, `done`, `failed`); a token bounded to one user sees
-only that user's batches. Until a batch runs, `memory.search` and `memory.ask` report
-`pending_extraction`. With the worker off, deferred saves stay `pending`.
+provider or gateway that cannot be reached (no connection, a timeout, 502, 503 or 504), or
+an embedder whose cl100k file does not load, spends no attempt, except a read timeout from a
+`local` model server, which answered too slowly for that request; on a `local` provider a
+replay cut short, at the pass deadline (`LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS`) or by a
+shutdown, spends one too. A replay embeds after its model call, so after a replay that
+embeds with the deployment's embedder could not reach a provider, or any replay failed on
+cl100k, the worker probes that embedder. While a process's probe goes unanswered, a replay
+in that process that would embed with it goes back to `pending` with no model call and no
+attempt spent, and each pass probes once before the first such replay. A namespace its org's
+[embedding route](../../architecture/embedding-routes.md) carries replays with no wait for
+that probe, unless the cl100k file did not load, which a routed call counts with too. A
+replay whose model call is held (the org's model calls switched off, or the enqueuer's
+identity refused or asked to wait by the gateway), or whose org is found with no room for a
+memory before the model call, becomes `held` with the reason until the hold ends, also with
+no attempt spent; meanwhile the worker claims other work, none of that enqueuer's requests
+in the namespace (under the Postgres authority, one queued during the hold is claimed once
+and held with it). A replay that extracts a fact its writer deleted skips that fact, writes
+the others and ends `done`. A request still waiting a day before the queue's 30-day TTL is
+dropped with a `loom.memory_drops` record. `memory.extraction_status` reports batches by
+`queue_id` or `status` (`pending`, `running`, `held`, `done`, `failed`); a token bounded to
+one user sees only that user's batches. Until a batch runs, `memory.search` and `memory.ask`
+report `pending_extraction`. With the worker off, deferred saves stay `pending`.
 
 Model spend is recorded as one `worker.extraction_queue` ledger row for each replay that
 spent, under the request's namespace, agent, user, session and run, whether the replay
@@ -1577,7 +1588,8 @@ See the [Extraction section](../../reference/configuration.md#extraction) unless
 
 | Setting                                                   | Effect                                                                                                                                        |
 | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                                                                              |
+| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The default provider and model.                                                                                                               |
+| `LOOM_MEMORY_EXTRACT_MODEL`                               | The model that extracts facts from messages. Leave it empty to use `LOOM_LLM_MODEL`. Run `make bench-quick` before changing it.               |
 | `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                                                               |
 | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped; with none left the check is off and health lists it. |
 | `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                                                                |

@@ -1,8 +1,8 @@
 """A content namespace's reads by address on its shards
-(docs/architecture/content-shards.md#get-list-and-grep): `get`, `list_page` and `grep`.
-Postgres mode only, and reached by no op until the content tier's cutover routes
-`knowledge.get`, `knowledge.list` and `knowledge.grep` here; ClickHouse-only and Loom Lite
-keep main's reads.
+(docs/architecture/content-shards.md#get-list-and-grep): `get`, `outline`, `list_page`,
+`grep` and `live`. Postgres mode only, and reached by no op until the content tier's cutover
+routes `knowledge.get`, `knowledge.outline`, `knowledge.list` and `knowledge.grep` here;
+ClickHouse-only and Loom Lite keep main's reads.
 
 Each read resolves its namespaces and the caller's access scope once, then sends one
 statement to each shard it reads (`store.shard_reads`), hedged as a search's are.
@@ -30,12 +30,13 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import content_postings, content_seal, grep_match, segments
 from server.knowledge.domain import shard_reads as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
+from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_seal import DocumentKey, SourceKey, doc_address
 from server.knowledge.domain.grep_match import DocText, Found, Mode
 from server.knowledge.domain.hidden_text import ServedPassage
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.shard_reads import Window
-from server.knowledge.store import shard_holds, source_keys
+from server.knowledge.store import shard_heads, shard_holds, source_keys
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
@@ -245,6 +246,80 @@ async def _mirror_kept(
 # -- knowledge.get ------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _Served:
+    """A document's served version as a get reads it: its head row, with the newest head's
+    `visible` passages, and its opened segments; None for both when nothing is served."""
+
+    head: Mapping[str, Any] | None
+    segments: list[Segment] | None
+    coverage: list[LegCoverage]
+
+
+async def _served(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    principals: frozenset[bytes],
+    pick: Pick,
+    *,
+    include_hidden: bool,
+    shared_only: bool,
+    strict: bool,
+    audience: Collection[str],
+    labels: LabelScope | None,
+    mirror: ReadPlan | None,
+) -> _Served:
+    """The version of the document at `source_uri` that `pick` names, as a caller of
+    `principals` reads it, with access decided by its newest head: one statement on the
+    document's shard (`store.get_sql`); its document key opens with its source key or, once
+    that is gone, through `shard_holds.held_document_keys`. A mirrored copy is served only
+    when the mirror leg's plan `mirror` admits it."""
+    doc_key = doc_address(source_uri)
+    resolution, scope = await _scope(
+        org,
+        [namespace],
+        principals,
+        audience=audience,
+        strict=strict,
+        fetched={namespace: [source_uri]},
+    )
+    if namespace not in resolution.placed:
+        return _Served(None, None, _coverage(resolution.left_out))
+    check = HeadCheck(labels, include_hidden, shared_only)
+
+    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
+        [entry] = held
+        sql, params = store.get_sql(entry.org_id, entry.ns_id, doc_key, scope, check, pick)
+        return await hedged(
+            shard,
+            GET_KIND,
+            lambda client, qid: store.run(client, sql, params, store.keyed(qid)),
+            [e.ns_id for e in held],
+        )
+
+    read = await store.read_shards(
+        org, resolution, statement, shards=lambda e: {e.shard_of(doc_key)}
+    )
+    coverage = _coverage(read.left_out)
+    rows = read.all_rows()
+    entry = read.entries.get(namespace)
+    if entry is None or not rows:
+        return _Served(None, None, coverage)
+    head = rows[0]
+    if is_mirror_name(namespace) and not await _mirror_kept(
+        entry, entry.shard_of(doc_key), head, mirror
+    ):
+        return _Served(None, None, coverage)
+    ref = _key_ref(namespace, head)
+    keys = await _source_keys(org, {ref} if head["wrapped_key"] else set())
+    held = await _held_keys(entry, [head], keys)
+    opened = _opened(entry, head, rows, _document_key(head, keys.get(ref), held))
+    if opened is None:
+        return _Served(None, None, coverage)
+    return _Served(head, opened, coverage)
+
+
 async def get(
     org: str,
     namespace: str,
@@ -265,54 +340,26 @@ async def get(
     the current version (a deleted one too, `include_superseded`), the newest of
     `revision`, or the one live at `known_as_of`, with access decided by its newest head.
     `include_hidden` is refused before any read unless a person asks over HTTP; a mirrored
-    copy is served only when the mirror leg's plan `mirror` admits it. One statement on the
-    document's shard and one Postgres statement for its source key."""
+    copy is served only when the mirror leg's plan `mirror` admits it (`_served`)."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     note_budget_shape(GET_SHAPE)
-    doc_key = doc_address(source_uri)
-    resolution, scope = await _scope(
+    served = await _served(
         org,
-        [namespace],
+        namespace,
+        source_uri,
         principals,
-        audience=audience,
+        Pick(revision, known_as_of, include_superseded),
+        include_hidden=include_hidden,
+        shared_only=shared_only,
         strict=strict,
-        fetched={namespace: [source_uri]},
+        audience=audience,
+        labels=labels,
+        mirror=mirror,
     )
-    if namespace not in resolution.placed:
-        return ContentGet(None, _coverage(resolution.left_out))
-    check = HeadCheck(labels, include_hidden, shared_only)
-    pick = Pick(revision, known_as_of, include_superseded)
-
-    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
-        [entry] = held
-        sql, params = store.get_sql(entry.org_id, entry.ns_id, doc_key, scope, check, pick)
-        return await hedged(
-            shard,
-            GET_KIND,
-            lambda client, qid: store.run(client, sql, params, store.keyed(qid)),
-            [e.ns_id for e in held],
-        )
-
-    read = await store.read_shards(
-        org, resolution, statement, shards=lambda e: {e.shard_of(doc_key)}
-    )
-    coverage = _coverage(read.left_out)
-    rows = read.all_rows()
-    entry = read.entries.get(namespace)
-    if entry is None or not rows:
-        return ContentGet(None, coverage)
-    head = rows[0]
-    if is_mirror_name(namespace) and not await _mirror_kept(
-        entry, entry.shard_of(doc_key), head, mirror
-    ):
-        return ContentGet(None, coverage)
-    ref = _key_ref(namespace, head)
-    keys = await _source_keys(org, {ref} if head["wrapped_key"] else set())
-    held = await _held_keys(entry, [head], keys)
-    opened = _opened(entry, head, rows, _document_key(head, keys.get(ref), held))
-    if opened is None:
-        return ContentGet(None, coverage)
+    head, opened = served.head, served.segments
+    if head is None or opened is None:
+        return ContentGet(None, served.coverage)
     text = hidden_reads.counted(
         domain.served(opened, head["visible"], include_hidden=include_hidden),
         op="knowledge.get",
@@ -339,7 +386,105 @@ async def get(
         passages=text.passages,
         omitted=text.omitted,
     )
-    return ContentGet(document, coverage)
+    return ContentGet(document, served.coverage)
+
+
+# -- knowledge.outline --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ContentOutline:
+    """A document's chunks as `knowledge.outline` reads them, in main's shape
+    (`document_reads._outline_output` takes them): its title and class, the chunks it shows
+    in order, each with its window's text, heading path, level and index and start, why the
+    original hid each hidden one it shows, by chunk, and how many it left out."""
+
+    title: str
+    source_class: str
+    chunks: list[Chunk]
+    labels: dict[int, str]
+    hidden_omitted: int
+
+
+@dataclass(frozen=True)
+class ContentOutlineRead:
+    outline: ContentOutline | None
+    coverage: list[LegCoverage]
+
+
+async def outline(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    principals: frozenset[bytes],
+    *,
+    include_hidden: bool = False,
+    shared_only: bool = False,
+    strict: bool = False,
+    audience: Collection[str] = (),
+    labels: LabelScope | None = None,
+    mirror: ReadPlan | None = None,
+) -> ContentOutlineRead:
+    """The chunks of the current version of the document at `source_uri`, as a caller of
+    `principals` reads it, read as a get reads the version (`_served`), its head check
+    included: each chunk's window rebuilt from its segments (`segments.window_text`), with
+    the heading path, level and index its segment holds, so main's outline groups them into
+    the same sections (`chunking.outline`). A chunk the original hid is shown when the
+    newest head shows its passage, as a search's head check serves it, or with
+    `include_hidden`, which is refused before any read unless a person asks over HTTP; it
+    is counted otherwise."""
+    if include_hidden:
+        document_rules.require_person("include_hidden")
+    served = await _served(
+        org,
+        namespace,
+        source_uri,
+        principals,
+        Pick(),
+        include_hidden=include_hidden,
+        shared_only=shared_only,
+        strict=strict,
+        audience=audience,
+        labels=labels,
+        mirror=mirror,
+    )
+    head, opened = served.head, served.segments
+    if head is None or opened is None:
+        return ContentOutlineRead(None, served.coverage)
+    visible = set(head["visible"])
+    shown = [
+        (i, s)
+        for i, s in enumerate(opened)
+        if include_hidden or not s.hidden or s.hidden_passage in visible
+    ]
+    chunks = [
+        Chunk(
+            idx=s.chunk,
+            text=segments.window_text(opened, i),
+            section_path=s.path,
+            section_depth=s.depth,
+            section_idx=s.section_idx,
+            char_start=s.window_start,
+        )
+        for i, s in shown
+    ]
+    reasons = {s.chunk: s.hidden_reason for _, s in shown if s.hidden_reason}
+    found = ContentOutline(
+        str(head["title"]),
+        fenced_class(str(head["source_class"])),
+        chunks,
+        reasons,
+        len(opened) - len(chunks),
+    )
+    return ContentOutlineRead(found, served.coverage)
+
+
+async def live(org: str, namespace: str, uris: Sequence[str]) -> set[str]:
+    """Which of `uris` have a live head in the namespace (`shard_heads.heads`), judged for
+    no caller, as a plane outside knowledge asks whether its own documents are served: the
+    learnings' check of a rule's `learning://` documents."""
+    found = await shard_heads.heads(org, namespace, uris, columns=("deleted",))
+    return {uri for uri, head in found.items() if not head.row["deleted"]}
 
 
 # -- knowledge.list -----------------------------------------------------------------------
@@ -411,6 +556,7 @@ async def list_page(
             after=(entry.ns_id, after) if after is not None else None,
             limit=limit,
             window=window,
+            owned=content_directory.owned_keys(held, shard),
         )
         return await hedged(
             shard,
@@ -549,6 +695,7 @@ async def _narrow(
             start=start,
             inclusive=inclusive,
             limit=limit,
+            owned=content_directory.owned_keys(held, shard),
         )
         return await hedged(
             shard,
@@ -691,8 +838,9 @@ async def _page(
 
 async def _doc_texts(g: _Grep, docs: Sequence[_Doc]) -> list[DocText]:
     """The page's documents' served text: one Postgres statement reads their source keys,
-    and each is opened and cut as a get cuts it. A document whose key is gone or whose
-    rows are not all there is passed over and not counted."""
+    a version whose source key is gone opens through `shard_holds.held_document_keys`, and
+    each is opened and cut as a get cuts it. A document that neither opens, or whose rows
+    are not all there, is passed over and not counted."""
     refs = {_key_ref(d.entry.namespace, d.head) for d in docs if d.head["wrapped_key"]}
     keys = await _source_keys(g.org, refs)
     by_ns: dict[str, list[_Doc]] = {}
@@ -881,9 +1029,13 @@ __all__ = [
     "ContentGet",
     "ContentGrep",
     "ContentListing",
+    "ContentOutline",
+    "ContentOutlineRead",
     "GrepPlace",
     "ListedDocument",
     "get",
     "grep",
     "list_page",
+    "live",
+    "outline",
 ]

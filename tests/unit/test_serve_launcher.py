@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._inner_run import run_inner
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # The stub web tier prints its arguments and the environment it starts in.
@@ -140,14 +142,12 @@ def _without_loom() -> dict[str, str]:
 
 
 def _resolved(name: str, **env: str) -> str:
-    done = subprocess.run(
+    done = run_inner(
         [sys.executable, "-m", "server.settings.launch", name],
         env={**_without_loom(), "LOOM_ENV_FILE": "", **env},
         cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
     )
+    assert done.returncode == 0, done.stdout + done.stderr
     # One shell assignment per name asked for.
     assignment, value = done.stdout.strip().split("=", 1)
     assert assignment == f"launch_{name}"
@@ -261,13 +261,10 @@ def test_the_launchers_check_refuses_a_pinned_directory_it_cannot_write(
     try:
         if os.geteuid() == 0:
             pytest.skip("root can write anywhere")
-        done = subprocess.run(
+        done = run_inner(
             [sys.executable, "-m", "server.core.runtime_files"],
             env={**os.environ, "LOOM_RUNTIME_DIR": str(pinned)},
             cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
         )
         assert done.returncode == 2 and "not writable" in done.stderr
     finally:

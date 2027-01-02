@@ -2,17 +2,15 @@
 
 Folds the SummingMergeTree usage totals (`loom.memory_usage_totals`) onto
 the denormalized counters ranking reads:
-`loom.memory_reinforcement.reinforcement_count` / `last_reinforced_at`
+`loom.memory_folds.reinforcement_count` / `last_reinforced_at`, one row per memory
 (search boost; a keyed side table the fact leg reads after its fetch, so the
-vector table takes no lightweight UPDATE and keeps its codes-first lazy read),
-and on the same row the totals it folded for the memory named by `memory_id`
-(`evidence_total`, `recall_total`, `last_recalled_at`); under the Postgres
-authority, a memory's `evidence_count` / `recall_count` / `last_recalled_at`
-in `loom.memory_usage_counters`, beside the heads.
+vector table takes no lightweight UPDATE and keeps its codes-first lazy read);
+under the Postgres authority, a memory's `evidence_count` / `recall_count` /
+`last_recalled_at` in `loom.memory_usage_counters`, beside the heads.
 
 Nothing here writes `loom.memory`. `memory.list` by score and the stack's
 recent section order a writer's rows by the count folded onto
-`loom.memory_reinforcement`; every reader of the three counters of
+`loom.memory_folds`; every reader of the three counters of
 `loom.memory` takes them from the totals themselves
 (`server.core.usage_counters`).
 
@@ -34,6 +32,8 @@ crashes/restarts/overlapping passes converge instead of double-counting:
     absolute value, so a retraction moves it back.
   - a memory with nothing left to count goes back to its base and its own last
     write, if a row was folded for it: one that was only ever recalled gets none.
+    Each memory has a row of its own under the name it is stored in, so the copies of a
+    key in other sessions or under other labels never replace or take away its score.
   - the Postgres counters := evidence 1 + evidence_total, recall
     recall_total, the last recall's time (`_counters`); `pg_memory.fold_usage`
     only ever raises a counter row.
@@ -43,7 +43,7 @@ A statement that filters on memory_id reads the string id `AS mid`, never
 level, so `memory_id IN {ids:Array(UUID)}` would compare a String alias to
 UUIDs and match nothing, with green tests. `tests/unit/test_sql_alias_shadow.py`
 fails the build on that pattern anywhere under server/. Writes are batched:
-one Postgres statement and one INSERT into `loom.memory_reinforcement` per
+one Postgres statement and one INSERT into `loom.memory_folds` per
 chunk of memories.
 
 Each batch folds both stores, each whatever the other does, and the
@@ -70,12 +70,14 @@ The totals' `bumped_at` is the time a usage event reached ClickHouse, not the
 ClickHouse refused inserts) still moves its memory past the watermark and is
 folded on the next pass.
 
-A build whose formula differs from the one the stored rows were folded by folds the
-totals once from the start, when every live process runs it
-(`usage_score.USAGE_FORMULA_MIGRATION`): an older build that leads would write its own
-values back. `usage_score.FORMULA_MARK` at the end of the saved cursor says that this
-has begun. An older build reads a marked cursor as none, so its lead takes the mark away
-and this build folds from the start again after it.
+The totals are folded once from the start into `loom.memory_folds` when every live
+process runs `usage_score.FOLD_MIGRATION`: an older build folds into
+`loom.memory_reinforcement` alone, so until then the new table holds an older score for
+a memory it folded. `usage_score.FOLD_MARK` at the end of the saved cursor says that
+this has begun. Until then this build saves the mark it resumed from, an older build's
+own included, by which that build resumes where it stopped. An older build reads this
+build's mark as none, so its lead folds every memory into its own table again and saves
+its own mark, and this build folds from the start again after it.
 """
 
 from __future__ import annotations
@@ -94,8 +96,8 @@ from server.auth.machines import fleet_at
 from server.core import ch_params, org_registry, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.repo_base import _CHClient
-from server.memory.domain.usage_score import FORMULA_MARK, USAGE_FORMULA_MIGRATION, helped
-from server.memory.store.rows import ZERO_UUID
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.domain.usage_score import FOLD_MARK, FOLD_MIGRATION, helped
 from server.memory.store.usage import (
     LABEL_KEPT,
     USAGE_WINDOW,
@@ -201,12 +203,8 @@ class _Target:
     agent: str
     user_id: str
     memory_key: str
-    reinforcement: int | None  # None: a reset dropped, the folded row stays
+    reinforcement: int | None  # None: a reset dropped, the memory keeps no row
     last_activity: datetime
-    # The totals as read, which the reinforcement row carries for the build before this one.
-    evidence_total: int
-    recall_total: int
-    last_recalled: datetime
     # The write-time base of a memory with nothing to count: only ever recalled, or its
     # credits all left the usage window. It replaces only a row folded for this memory
     # (`_keep_own_resets`).
@@ -318,56 +316,45 @@ def _targets(
                     memory_key=str(ident["memory_key"]),
                     reinforcement=reinforcement,
                     last_activity=credited,
-                    evidence_total=_u32(evidence_total),
-                    recall_total=_u32(int(row.get("recall_total") or 0)),
-                    last_recalled=_utc(row.get("last_recalled")),
                     resets=not reinforcing,
                 )
             )
     return out
 
 
-# The memory each fold identity's newest reinforcement row was folded for, a read by the
+# Which of the batch's memories hold a folded row, each under its identity, a read by the
 # table's sort key.
-FOLDED_FOR_STATEMENT = """
-SELECT org, namespace, agent, user_id, memory_key,
-       toString(argMax(memory_id, version)) AS mid
-FROM loom.memory_reinforcement
+FOLDED_STATEMENT = """
+SELECT org, namespace, agent, user_id, memory_key, toString(memory_id) AS mid
+FROM loom.memory_folds
 WHERE (org, namespace, agent, user_id, memory_key)
       IN {idents:Array(Tuple(String, String, String, String, String))}
-GROUP BY org, namespace, agent, user_id, memory_key
+  AND memory_id IN {ids:Array(UUID)}
+GROUP BY org, namespace, agent, user_id, memory_key, memory_id
 """
 
+_FoldRow = tuple[str, str, str, str, str, str]
 
-def _identity(t: _Target) -> tuple[str, str, str, str, str]:
-    return t.org, t.namespace, t.agent, t.user_id, t.memory_key
+
+def _fold_row(t: _Target) -> _FoldRow:
+    return t.org, t.namespace, t.agent, t.user_id, t.memory_key, t.memory_id
 
 
 async def _keep_own_resets(ch: _CHClient, targets: list[_Target]) -> None:
-    """Drop a reset in three cases: another target of the batch folds the same identity with
-    reinforcing activity, the identity's folded row names another memory, or the identity
-    has no folded row. A key written in two sessions is two memories under one identity: the
-    one with nothing to count must not take the other's boost away. A row that names no
-    memory (`ZERO_UUID`, as builds before the column folded it) may be this one's, so the
-    reset replaces it; when it was the other's, that memory's own fold writes its boost
-    again."""
-    # The table does not hold the boosts this batch is about to write.
-    folding = {_identity(t) for t in targets if t.reinforcement is not None and not t.resets}
-    for t in targets:
-        if t.resets and _identity(t) in folding:
-            t.reinforcement = None
-    idents = sorted({_identity(t) for t in targets if t.resets and t.reinforcement is not None})
-    if not idents:
+    """Drop the reset of a memory that holds no folded row: one that was only ever recalled
+    gets none, and its write-time base is what a memory with no row reads anyway."""
+    resets = sorted({_fold_row(t) for t in targets if t.resets and t.reinforcement is not None})
+    if not resets:
         return
-    folded: dict[tuple[str, str, str, str, str], str] = {}
-    for part in ch_params.chunks(idents):
-        for r in await ch.query_all(FOLDED_FOR_STATEMENT, params={"idents": part}):
-            org, ns, agent, user, key = (
-                str(r[c]) for c in ("org", "namespace", "agent", "user_id", "memory_key")
-            )
-            folded[(org, ns, agent, user, key)] = str(r["mid"])
+    folded: set[_FoldRow] = set()
+    for part in ch_params.chunks(resets):
+        params = {"idents": sorted({r[:5] for r in part}), "ids": sorted({r[5] for r in part})}
+        for r in await ch.query_all(FOLDED_STATEMENT, params=params):
+            cols = ("org", "namespace", "agent", "user_id", "memory_key", "mid")
+            org, ns, agent, user, key, mid = (str(r[c]) for c in cols)
+            folded.add((org, ns, agent, user, key, mid))
     for t in targets:
-        if t.resets and folded.get(_identity(t)) not in (t.memory_id, ZERO_UUID):
+        if t.resets and _fold_row(t) not in folded:
             t.reinforcement = None
 
 
@@ -386,13 +373,11 @@ async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> Non
 
 
 async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk: int) -> int:
-    """loom.memory_reinforcement: one INSERT per chunk of the
-    targets with a value to write, one row per fold identity (org,
-    namespace, agent, user_id, memory_key; every session's row of the key
-    reads the same value). The row carries the ABSOLUTE target, so a re-fold collapses to
-    itself under the table's ReplacingMergeTree(version). Nothing here
-    touches loom.memory_embeddings: a lightweight UPDATE there leaves a
-    patch part that switches the fact leg's codes-first read off."""
+    """loom.memory_folds: one INSERT per chunk of the targets with a value to write, one
+    row per memory (org, namespace, agent, user_id, memory_key, memory_id). The row carries
+    the ABSOLUTE target, so a re-fold collapses to itself under the table's
+    ReplacingMergeTree(version). Nothing here touches loom.memory_embeddings: a lightweight
+    UPDATE there leaves a patch part that switches the fact leg's codes-first read off."""
     from server.memory.app.reinforcement import build_reinforcement_row, insert_reinforcement_rows
 
     live = [t for t in targets if t.reinforcement is not None]
@@ -400,8 +385,6 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
         return 0
     statements = 0
     for part in _chunks(live, chunk):
-        # One key may carry several memory_ids (versions); all targets for a
-        # key are absolute so any is correct, and the newest version wins.
         rows = [
             build_reinforcement_row(
                 org=t.org,
@@ -412,9 +395,6 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
                 reinforcement_count=int(t.reinforcement or 1),
                 last_reinforced_at=t.last_activity.replace(tzinfo=None),
                 memory_id=t.memory_id,
-                evidence_total=t.evidence_total,
-                recall_total=t.recall_total,
-                last_recalled_at=t.last_recalled.replace(tzinfo=None),
             )
             for t in part
         ]
@@ -570,8 +550,8 @@ async def _fold_batch(
         pg_failure = e
 
     # Resolve each (org, namespace, memory_id) to the keys holding it, with their
-    # write-time reinforcement base, via loom.memory FINAL (loom.memory_reinforcement is
-    # keyed by the identity tuple, not memory_id).
+    # write-time reinforcement base, via loom.memory FINAL (loom.memory_folds is keyed by
+    # the identity tuple and the memory_id).
     by_id: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for keys in ch_params.chunks([_fold_key(r["org"], r["namespace"], r["mid"]) for r in rows]):
         for r in await ch.query_all(IDENTITY_STATEMENT, params=_scope_params(keys)):
@@ -607,21 +587,19 @@ async def _fold_batch(
     return cursor
 
 
-def _resume_text(after: _Cursor | None, *, marked: bool) -> str:
+def _resume_text(after: _Cursor | None, *, mark: tuple[str, ...]) -> str:
     """The cursor run_pass saves, which a new leader's cold start resumes from: `after`
     itself while the watermark is its boundary second (a second with more ties than one
     pass folds still moves on), else the watermark's next second, so the new leader
-    re-reads the visibility window this process would. `marked` ends it with
-    `FORMULA_MARK`."""
+    re-reads the visibility window this process would. It ends with `mark`, none or one."""
     cursor = (_watermark + timedelta(seconds=1), "", "", "")
     if after is not None and _watermark == after[0] - timedelta(seconds=1):
         cursor = after
-    mark = (FORMULA_MARK,) if marked else ()
     return json.dumps((cursor[0].isoformat(), *cursor[1:], *mark))
 
 
 def _saved_parts(text: str) -> list[str]:
-    """The strings of a saved cursor: its four, and the formula mark when it has one; none
+    """The strings of a saved cursor: its four, and the fold's mark when it has one; none
     for no cursor, or for a text cut short."""
     try:
         saved = json.loads(text or "[]")
@@ -643,33 +621,34 @@ def parse_saved_cursor(text: str) -> _Cursor | None:
         return None
 
 
-async def _resume(ch: _CHClient) -> tuple[_Cursor, bool]:
-    """Where this pass starts, with the watermark set to match, and whether its cursors
-    carry the formula mark.
+async def _resume(ch: _CHClient) -> tuple[_Cursor, tuple[str, ...]]:
+    """Where this pass starts, with the watermark set to match, and the mark its cursors
+    end with.
 
-    The totals are folded from the start once, by the first pass that finds an unmarked
-    cursor and every live process on this formula. Otherwise a new leader starts where the
-    last pass's saved cursor left off, and a saved cursor behind this process's watermark
-    (another leader's that stopped short of it) takes the watermark back to it; a later one
-    is skipped. A cursor at the epoch (none saved, or N-1's over empty totals) saves no
+    The totals are folded from the start once, by the first pass that finds a cursor
+    without `FOLD_MARK` and every live process at `FOLD_MIGRATION`. Otherwise a new leader
+    starts where the last pass's saved cursor left off and keeps its mark, an older build's
+    own included, and a saved cursor behind this process's watermark (another leader's
+    that stopped short of it) takes the watermark back to it; a later one is skipped. A
+    cursor at the epoch (none saved, or an older build's over empty totals) saves no
     watermark, so it keeps the one this process has."""
     global _watermark, _watermark_resumed
     text = pass_context.resume_cursor()
-    marked = _saved_parts(text)[4:] == [FORMULA_MARK]
+    mark = tuple(_saved_parts(text)[4:])
     # A pass cancelled at this read leaves the next one a cold start.
-    refolds = not marked and await fleet_at(ch, USAGE_FORMULA_MIGRATION)
+    refolds = mark != (FOLD_MARK,) and await fleet_at(ch, FOLD_MIGRATION)
     resumed, _watermark_resumed = _watermark_resumed, True
     if refolds:
         _watermark = UNIX_EPOCH
-        log.info("usage fold: folding every memory again by the formula %s", FORMULA_MARK)
-        return _START, True
+        log.info("usage fold: folding every memory again into its own row (%s)", FOLD_MARK)
+        return _START, (FOLD_MARK,)
     # A truncated cursor restarts from the start.
     saved = parse_saved_cursor(text) or _START
     if resumed and saved[0] - timedelta(seconds=1) > _watermark:
-        return _START, marked
+        return _START, mark
     if saved[0] > UNIX_EPOCH:
         _watermark = saved[0] - timedelta(seconds=1)
-    return saved, marked
+    return saved, mark
 
 
 # ---------------------------------------------------------------- acted
@@ -830,7 +809,19 @@ async def _lookup_org_ids(
                 break
             pass_context.check_stop()
             try:
-                ids[org] = await newest_key_ids(org, keys_by_org[org], ch=ch)
+                # A worker's pick names no reader: the whole namespace, and every agent,
+                # user, session and run.
+                ids[org] = await newest_key_ids(
+                    org,
+                    keys_by_org[org],
+                    scope=WHOLE_NAMESPACE,
+                    agent=None,
+                    user_id=None,
+                    session_id=None,
+                    session_ids=(),
+                    run_id=None,
+                    ch=ch,
+                )
             except Exception as e:  # noqa: BLE001 — the fold goes on without this org's credits
                 if not errors:  # an outage fails every org: one line, the counts below
                     log.warning("usage fold: acted id lookup failed for org %s: %s", org, e)
@@ -1031,14 +1022,14 @@ async def run_pass(
             log.warning("usage fold: acted pass failed (non-fatal): %s", e)
             pass_context.note_failure(e, "acted")
 
-        after, marked = await _resume(ch)
+        after, mark = await _resume(ch)
         # Every cursor saved keeps the window: the supervisor writes the last one when
         # the pass ends, raises, is stopped or is cut at its deadline.
-        pass_context.set_cursor(_resume_text(after, marked=marked))
+        pass_context.set_cursor(_resume_text(after, mark=mark))
         while True:
             pass_context.check_stop()
             cursor = await _fold_batch(ch, cfg, result, after)
-            pass_context.set_cursor(_resume_text(cursor, marked=marked))
+            pass_context.set_cursor(_resume_text(cursor, mark=mark))
             if cursor is None:
                 break
             after = cursor
@@ -1073,7 +1064,7 @@ async def run_pass(
 __all__ = [
     "ACTED_STATEMENT",
     "CUT_STATEMENT",
-    "FOLDED_FOR_STATEMENT",
+    "FOLDED_STATEMENT",
     "IDENTITY_STATEMENT",
     "NO_CUT",
     "TOTALS_STATEMENT",

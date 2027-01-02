@@ -481,7 +481,7 @@ async def test_a_move_retires_the_decisions_as_moved_and_keeps_a_pinned_one(
     assert _as_ana(control_plane_url, token, "knowledge.move", move)["results"][0]["moved"]
     # The move's audit row lands after its answer; the cause is read from it.
     for _ in range(60):
-        if URI in await document_state.removal_events(org, NS, {URI: moved_at}):
+        if (NS, URI) in await document_state.removal_events(org, NS, {(NS, URI): moved_at}):
             break
         await asyncio.sleep(0.5)
     counts = await _pass(org)
@@ -606,7 +606,7 @@ async def test_a_key_an_older_build_writes_again_from_another_document_is_retire
     lineage writes K again citing B, with no edge. The backfill gives the new row a
     `live` edge at B and leaves A's edge as it was, and B's delete retires the row (R10):
     A's `retired` edge names the earlier row, so it is not read as a person's restore
-    (R7). Fails when the new row is kept, or A's edge is rewritten."""
+    (R8). Fails when the new row is kept, or A's edge is rewritten."""
     await _mined(org)
     rows = await lineage.rows(org, NS)
     (key,) = [k for k, r in rows.items() if _section(r) == PAGE_READS]

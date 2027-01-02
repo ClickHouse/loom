@@ -161,11 +161,15 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
 
 
 async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: Any) -> int:
-    """One entry's full compiler-tier run; the caller holds the entry lock."""
-    from server.code.app.index import disk_reserve, scip_full, tier_health
+    """One entry's full compiler-tier run; the caller holds the entry lock. An entry the
+    sandbox rule refuses is a skip before its checkout is held or resolved, as in the tier's
+    pass. The run holds the checkout's lock (`git_locks.holding`) from before it resolves
+    the checkout, and returns 1 without writing there when another process holds it."""
+    from server.code.app.index import disk_reserve, git_locks, scip_full, tier_health
     from server.code.app.index.compiler_tier import SANDBOX_REQUIRED_SKIP, unsandboxed_skip
     from server.code.app.index.entry_lock import EntryLockLost
     from server.code.app.index.local_paths import PATH_ENTRY_SKIPS
+    from server.code.domain.index.repos import checkout_for
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
@@ -178,31 +182,40 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
     if getattr(args, "apply_delta", ""):
         return await _scip_apply_recorded(args, repo, org, ns, git_head)
 
-    checkout, bare, scip_clang, missing = await asyncio.to_thread(_scip_full_paths, args, cfg)
-    if missing:
-        print(f"missing: {', '.join(missing)}", file=sys.stderr)
-        return 2
-    # The harness runs the repository's CMake: a repository job, under the
-    # same sandbox and gate as the delta worker's.
+    # The harness runs the repository's CMake: a repository job, under the same sandbox
+    # and gate as the delta worker's.
     if skip := unsandboxed_skip(cfg, "scip-full", runs_repo_code=True):
         print(f"skip {ns}: {skip}", file=sys.stderr)
         # An entry added by path is stopped by its own rule, with the sandbox too.
         _note(skipped="path_entry" if skip in PATH_ENTRY_SKIPS else "unsandboxed", reason=skip)
         return 1 if skip == SANDBOX_REQUIRED_SKIP else 0
 
-    print(f"scip-clang full index at {git_head[:12]} (about an hour on a large tree)…")
+    # Held before the checkout is resolved, which writes into it (the mirror's packs).
+    tree = Path(args.checkout or checkout_for(cfg, scip_full.PRODUCER))
     try:
-        stats, out = await scip_full.full_index(
-            repo,
-            cfg,
-            checkout,
-            bare,
-            scip_clang,
-            git_head,
-            timeout_s=settings.code_scip_full_timeout_seconds,
-            jobs=args.jobs or settings.code_scip_clang_jobs,
-            keep_delta=getattr(args, "keep_delta", ""),
-        )
+        async with git_locks.holding(tree, "scip-full", at_once=True):
+            checkout, bare, scip_clang, missing = await asyncio.to_thread(
+                _scip_full_paths, args, cfg
+            )
+            if missing:
+                print(f"missing: {', '.join(missing)}", file=sys.stderr)
+                return 2
+            print(f"scip-clang full index at {git_head[:12]} (about an hour on a large tree)…")
+            stats, out = await scip_full.full_index(
+                repo,
+                cfg,
+                checkout,
+                bare,
+                scip_clang,
+                git_head,
+                timeout_s=settings.code_scip_full_timeout_seconds,
+                jobs=args.jobs or settings.code_scip_clang_jobs,
+                keep_delta=getattr(args, "keep_delta", ""),
+            )
+    except git_locks.CheckoutHeld as e:
+        print(f"skip {ns}: {e} (another process runs git in it)", file=sys.stderr)
+        _note(skipped="checkout_held")
+        return 1
     except scip_full.FullIndexFailed as e:
         await tier_health.record(repo, org, ns, "clang_full", e)
         _write_tail(e.tail)
@@ -237,9 +250,10 @@ _ENTRY_STOP_GRACE_S = 30.0
 
 async def _entry_locked(args: argparse.Namespace) -> int:
     """`loom code entry-lock`: run the command under the entry's lock (this
-    host's file and the deployment's lease), non-blocking. ENTRY_HELD_EXIT when
-    another pass holds the entry, 3 when the lease is lost mid-run (the command's
-    process group is killed then)."""
+    host's file and the deployment's lease), non-blocking, and with `--tier` under that
+    tier's checkout lock too (`_tier_checkout`). ENTRY_HELD_EXIT when another pass holds
+    the entry or the checkout, 3 when the lease is lost mid-run (the command's process
+    group is killed then)."""
     from server.code.app.index.entry_lock import (
         HOLDER_ENV,
         EntryLockHeld,
@@ -247,6 +261,7 @@ async def _entry_locked(args: argparse.Namespace) -> int:
         current_holder,
         entry_lock,
     )
+    from server.code.app.index.git_locks import CheckoutHeld
     from server.core.ch import get_client
 
     command = args.command[1:] if args.command[:1] == ["--"] else list(args.command)
@@ -260,7 +275,7 @@ async def _entry_locked(args: argparse.Namespace) -> int:
     tail = bytearray() if tier else None
     stopped = asyncio.Event()  # set by a SIGTERM to this process: the caller's time limit
     try:
-        async with entry_lock(org, ns, wait=False):
+        async with entry_lock(org, ns, wait=False), _tier_checkout(org, ns, tier):
             # Its uploads name the holder, so the server refuses them once the lease moved.
             rc = await _run_while_held(
                 command, env={HOLDER_ENV: current_holder()}, tail=tail, stopped=stopped
@@ -271,12 +286,28 @@ async def _entry_locked(args: argparse.Namespace) -> int:
     except EntryLockHeld:
         print(f"entry-lock {org}/{ns}: held by another pass")
         return ENTRY_HELD_EXIT
+    except CheckoutHeld:
+        print(f"entry-lock {org}/{ns}: checkout held (another process runs git in it)")
+        return ENTRY_HELD_EXIT
     except EntryLockLost:
         print(f"entry-lock {org}/{ns}: lease lost; the command was killed", file=sys.stderr)
         return 3
     except Exception as e:  # noqa: BLE001 — a lock that could not be asked is a failed step, not a skip
         print(f"entry-lock {org}/{ns}: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
+
+
+def _tier_checkout(org: str, ns: str, tier: str) -> contextlib.AbstractAsyncContextManager[None]:
+    """The `tier`'s checkout lock of the configured entry, held by the wrapper alone: its
+    command does not inherit it, so a build daemon the command leaves behind does not
+    keep the tier's pass out. Nothing without a tier or an entry."""
+    from server.code.app.index import git_locks
+    from server.code.domain.index.repos import checkout_for, repo_for_namespace
+
+    cfg = repo_for_namespace(org, ns) if tier else None
+    if cfg is None:
+        return contextlib.nullcontext()
+    return git_locks.holding(checkout_for(cfg, tier), "entry-lock", at_once=True)
 
 
 # How much of a command's output `entry-lock --tier` keeps for its health record.

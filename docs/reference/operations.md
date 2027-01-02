@@ -466,12 +466,12 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.repo.update`](operations/code.md#coderepoupdate) | Change what a repository added from the page (a registry entry) says about itself without changing what is indexed: where its pull requests are read from, the namespaces it depends on, whether the… | admin | idempotent | hidden | yes |
 | [`code.repo_group.delete`](operations/code.md#coderepo_groupdelete) | A maintainer (admin) of every member deletes a repository group. | viewer | idempotent | hidden | yes |
 | [`code.repo_group.list`](operations/code.md#coderepo_grouplist) | The repository groups the caller can see: those with a member the caller reads. | viewer | read | no |  |
-| [`code.repo_group.set`](operations/code.md#coderepo_groupset) | A maintainer (admin) of every member, old and new, creates or replaces a repository group: a named set of 2 to 16 code namespaces of one org. | viewer | idempotent | hidden | yes |
+| [`code.repo_group.set`](operations/code.md#coderepo_groupset) | A maintainer (admin) of every member, old and new, creates or replaces a repository group: a named set of 2 to 64 code namespaces of one org. | viewer | idempotent | hidden | yes |
 | [`code.repos`](operations/code.md#coderepos) | List readable repositories and permitted request-only or adoption metadata. | viewer | read | yes |  |
 | [`code.review_brief`](operations/code.md#codereview_brief) | A merged PR's review brief: the point read of what the ingest built at merge — touched symbols with callers and fan-in, coverage verdicts, setting facts, regression history, blame of the deleted… | viewer | read | no |  |
 | [`code.scip_ingest`](operations/code.md#codescip_ingest) | Accept one part of a SCIP index upload (compiler-tier symbols and references) for a batch. | writer | idempotent | hidden | yes |
 | [`code.scip_status`](operations/code.md#codescip_status) | Report the progress of a SCIP upload batch: parts received and apply status. | viewer | read | hidden |  |
-| [`code.search`](operations/code.md#codesearch) | Find implementations with `query`. | viewer | read | yes |  |
+| [`code.search`](operations/code.md#codesearch) | For source set `query` (full behavior question), `bodies: 'auto'` and `token_budget: 2400`. | viewer | read | yes |  |
 | [`code.session_timeline`](operations/code.md#codesession_timeline) | One coding-agent session's code calls and code hook decisions in order, across every code namespace you read: every session on a namespace you maintain, your own elsewhere. | viewer | read | hidden |  |
 | [`code.setting_facts`](operations/code.md#codesetting_facts) | One ClickHouse setting, the four places that define it: its declaration and tier (production / important / beta / experimental / obsolete), every default change with the release it shipped in… | viewer | read | no |  |
 | [`code.symbol`](operations/code.md#codesymbol) | Find an exact definition by name or path:line. | viewer | read | yes |  |
@@ -1184,7 +1184,7 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.set_model_calls`](operations/org.md#orgset_model_calls) | An org admin switches the org's model calls off or on; while a platform admin's lock holds, off but not back on. | org_admin | idempotent | hidden | yes |
 | [`org.set_public_grants`](operations/org.md#orgset_public_grants) | Turn the org's public grants on or off. | org_admin | idempotent | hidden | yes |
 | [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | hidden | yes |
-| [`org.sso.delete`](operations/org.md#orgssodelete) | Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it. | org_admin | idempotent | hidden | yes |
+| [`org.sso.delete`](operations/org.md#orgssodelete) | Remove one of the org's OIDC sign-in connections; an org admin on a token of their own may call it. | org_admin | idempotent | hidden | yes |
 | [`org.sso.get`](operations/org.md#orgssoget) | The org's own OIDC sign-in connections, each with whether it signs people in now and never its client secret; for the org's admins. | org_admin | idempotent | hidden |  |
 | [`org.sso.set`](operations/org.md#orgssoset) | A field left out keeps its stored value on a change, or takes its default on a create. | org_admin | idempotent, no replay | hidden | yes |
 | [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, make an account of the org an org admin, revoke an org admin, ending its org admin tokens in the org, or suspend or reactivate… | platform_admin | idempotent, no replay | hidden | yes |
@@ -1320,7 +1320,7 @@ Fields for every `skill` op: [operations/skill.md](operations/skill.md).
 | [`skill.fork`](operations/skill.md#skillfork) | Copy another namespace's published skill into this namespace as its next draft. | writer | idempotent | no | yes |
 | [`skill.get`](operations/skill.md#skillget) | Read one skill: its `SKILL.md`, its frontmatter and the files beside it. | viewer | read | no |  |
 | [`skill.list`](operations/skill.md#skilllist) | List skills: the ones the caller's namespaces hold, then the ones built into the server image. | viewer | read | no |  |
-| [`skill.review`](operations/skill.md#skillreview) | Approve another person's draft or publish your draft after an administrator approved it. | writer | idempotent, no replay | hidden |  |
+| [`skill.review`](operations/skill.md#skillreview) | Approve another person's draft or earlier published revision, or publish it after an administrator approved it. | writer | idempotent, no replay | hidden |  |
 | [`skill.save`](operations/skill.md#skillsave) | Save a skill folder as the next draft revision of the namespace's skill. | writer | idempotent | no | yes |
 | [`skill.usage`](operations/skill.md#skillusage) | Report which revisions of a namespace's skills were fetched, and which skills are stale. | viewer | read | no |  |
 

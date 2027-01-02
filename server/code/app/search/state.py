@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
 
+from server.code.api.models_search import CodeSearchInput
 from server.code.app import history as code_history
 from server.code.app.read import PreviewReader
 from server.code.domain import deadline as code_deadline
@@ -24,6 +25,15 @@ class PreviewPair:
     modifier: str
     detail: frozenset[str]
     model: str
+
+
+@dataclass(frozen=True)
+class DeferredBody:
+    """A whole function that can replace its card after risk annotation."""
+
+    card: CodeUnit
+    source: CodeUnit
+    extra_tokens: int
 
 
 @dataclass
@@ -70,6 +80,9 @@ class CodeSearchResult:
     # budgeted). The continuation cursor stores its ids so the next page is
     # a point read, not a re-search (code/app/search_cursor.py).
     pool: list[CodeUnit] = dc_field(default_factory=list)
+    deferred_body: DeferredBody | None = None
+    # A continuation's declaration is rebuilt from live chunks on a later page.
+    signature_parts: dict[str, tuple[str, ...]] = dc_field(default_factory=dict)
     # Constrained search: a pattern / path filter narrowed both legs' pools;
     # matched_files is the pre-count the cap was read on.
     constrained: bool = False
@@ -130,10 +143,12 @@ class CodeSearchResult:
         )
 
     @property
+    def incomplete_retrieval(self) -> bool:
+        return bool(self.failure_reason or self.legs_timed_out or self.connectivity_gap)
+
+    @property
     def partial(self) -> bool:
-        return bool(self.failure_reason or self.legs_timed_out or self.connectivity_gap) or (
-            self.budget is not None and self.budget.partial
-        )
+        return self.incomplete_retrieval or (self.budget is not None and self.budget.partial)
 
     @property
     def partial_reason(self) -> str:
@@ -147,6 +162,9 @@ class CodeSearchResult:
 
 # Ranked units kept for continuation past the served page.
 _POOL_KEEP = 100
+# A cursor retry asks for the offset plus the page size. Always rank the
+# same prefix, including when a client changes page size between calls.
+_FIRST_PAGE = int(CodeSearchInput.model_fields["top_k"].default)
 
 
 @dataclass(slots=True)
@@ -191,6 +209,27 @@ class _SearchState:
     concept_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     hyde_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    # Use the same symbol IDs for the call path as for the fan-in prior.
+    ranked_symbols: dict[str, list[str]] = dc_field(default_factory=dict)
+    # A unique method can be called through a local variable rather than
+    # its declaring type. None records a collision in the same name lookup.
+    java_methods: dict[str, tuple[str, str] | None] = dc_field(default_factory=dict)
+    # Other unique named functions, retained only until we check the script exports.
+    script_definitions: dict[str, dict[str, Any]] = dc_field(default_factory=dict)
+    # Keep verified source together when it fits on the first page.
+    body_group: tuple[str, ...] = ()
+    # Physical ranges for the two Go helpers that build a result.
+    go_result_windows: dict[str, tuple[int, int]] = dc_field(default_factory=dict)
+    # Only retained through first-page serving, to verify a split factory.
+    script_parts: list[CodeUnit] | None = None
+    # Only the subject check can ignore a verified example's input.
+    group_question: str = ""
+    # These hits explain the same call, but their bodies are optional.
+    supporting_ids: tuple[str, ...] = ()
+    # A function may have a continuation outside the distinct first page.
+    repeated_units: list[CodeUnit] = dc_field(default_factory=list)
+    named_method_id: str = ""
+    imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again
     reranked: frozenset[str] = frozenset()
     # the listwise pick's model client, which writes the cause sentence after the
@@ -202,7 +241,8 @@ class _SearchState:
     kind_explain: str = ""
     tiebreak_applied: bool = False
     saturation_explain: str = ""
-    # what the deadline dropped of the package entries, for the budget once ranking is done
+    # Record each optional lookup the deadline cut once ranking is done.
+    definitions_cut: str = ""
     entries_cut: str = ""
 
 

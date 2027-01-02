@@ -220,6 +220,8 @@ def _keys() -> set[str]:
     return keys | {
         census.OBJECT_RESIDUE,
         census.PART_RESIDUE,
+        f"{census.REACHED_RESIDUE}loom.memory",
+        f"{census.REACHED_RESIDUE}{steps_pg.PG_REACHED['blocks']}",
         NONCURRENT_RESIDUE,
         PROCESS_CACHES,
         MIRRORS,

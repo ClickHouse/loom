@@ -7,14 +7,16 @@ moved while they stay live. A training builds the generation after the newest co
 never generation 0, once its slice is due; it merges every list below the minimum and puts
 about the square root of the lists above them; a recompute sets each list to its rows' unit
 mean, an empty one to zero. A search probes fewer lists of each slice as the slices in scope
-grow and more as the caller's readable share falls, at most every list for any table the
-setting takes, reads every code row of a slice with no complete generation or few rows,
-keeps at most the rescoring limit a shard, and stops rescoring once the best unrescored
-candidate's estimate is below the 10th rescored score; a codes partition merges once its
-rows outside its largest part pass their share."""
+grow and more as the caller's readable share falls, holds a slice below the table's first
+count at that count's probes, probes at most every list for any table the setting takes,
+reads every code row of a slice with no complete generation or few rows, keeps at most the
+rescoring limit a shard, and stops rescoring once the best unrescored candidate's estimate
+is below the 10th rescored score; a codes partition merges once its rows outside its largest
+part pass their share."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import tracemalloc
@@ -413,13 +415,27 @@ def test_a_slice_probes_fewer_lists_as_the_slices_grow_and_more_as_its_share_fal
     assert by_share == sorted(by_share) and by_share[-1] == 492
     # Held at the table's smallest share, a share of 0 too.
     assert probes(share=0.0001) == probes(share=0) == 492
-    # Between two counts in log space, and grown at the slope past the ends.
+    # Between two counts in log space, and grown at the slope past the last.
     assert 31 < probes(lists=181) < 53
     assert probes(lists=4092) == math.ceil(123 * 4**0.75)
-    assert probes(lists=16) == math.ceil(21 * 0.25**0.75)
-    # At least one list and never more than the slice holds.
+    # Never more lists than the slice holds.
     assert probes(lists=2, share=0.001) == 2
     assert vl.probes(TABLE, lists=1, slice_count=1000, share=1.0) == 1
+
+
+def test_a_slice_below_the_tables_first_count_takes_its_probes_capped_at_every_list() -> None:
+    def probes(lists: int, slice_count: int = 1, share: float = 1.0) -> int:
+        return vl.probes(TABLE, lists=lists, slice_count=slice_count, share=share)
+
+    # A lone slice read whole: the first count's 21 probes, at most every list.
+    assert [probes(n) for n in (5, 19, 21)] == [5, 19, 21]
+    assert {probes(n) for n in range(22, 65)} == {21}
+    # The factors still apply: 21 x 0.81 at 12 slices and 21 x 1.26 at a tenth, rounded up.
+    assert [probes(n, slice_count=12) for n in (5, 18, 19, 64)] == [5, 18, 18, 18]
+    assert [probes(n, share=0.1) for n in (20, 30, 64)] == [20, 27, 27]
+    # The slope applies past the last count alone, however steep.
+    steep = dataclasses.replace(TABLE, slope=1e308)
+    assert [vl.probes(steep, lists=n, slice_count=1, share=1.0) for n in (2, 40)] == [2, 21]
 
 
 def test_a_table_the_setting_takes_never_overflows_the_probes() -> None:
@@ -440,8 +456,9 @@ def test_a_table_the_setting_takes_never_overflows_the_probes() -> None:
     huge = {**base, "lists": [[64, 1e300], [1023, 1e308]], "shares": [[1, 1e300], [0.1, 1e301]]}
     assert plan(huge, 512) == 512
     assert plan({**base, "slope": 2000}, 4096) == 4096
-    # Shrunk past a float's range below the table's first count: one list.
-    assert plan({**base, "slope": 1e308}, 2) == 1
+    # Shrunk past a float's range to no probes: one list.
+    tiny = {**base, "lists": [[64, 1e-300]], "shares": [[1, 1e-300]], "slices": [[1, 1e-300]]}
+    assert plan(tiny, 8) == 1
 
 
 def _stats(*, lists: int = 1023, rows: int = 2_000_000, raised: int = 0) -> vl.SliceStats:

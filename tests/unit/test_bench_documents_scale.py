@@ -930,9 +930,9 @@ class _Copies:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """The leg's clock, its waits and `bench._http`'s; documents of six words. The clock
-    starts at the process's own, so the signing keyring the worker's token is minted with
-    reads as fresh."""
-    clock = ManualClock(t=time.monotonic())
+    starts near the process clock so the signing keyring stays fresh. Whole seconds keep
+    the last batch and the turn deadline equal when they meet."""
+    clock = ManualClock(t=round(time.monotonic(), 0))
     monkeypatch.setattr(ds.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(ds.time, "sleep", clock.sleep)
     monkeypatch.setattr(ds, "WORKER_WORDS", 6)

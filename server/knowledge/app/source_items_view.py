@@ -14,9 +14,9 @@ read, read by an older source, stopped) is private. The items and the follow blo
 channels too: a channel item is projected as its channel is, and the follow item and the
 channel names of the follow block of a source of private channels go only to an admin. An
 add's or an update's audit row, which any viewer of the namespace reads, names that follow
-item only by its type (`audit_items`). A channel a propose item offered, until a turn reads
-it, goes only to an admin of the namespace, by name and state alone: an offer is an admin's
-to confirm.
+item, and each channel or team item of a source of member access, only by its type
+(`audit_items`). A channel a propose item offered, until a turn reads it, goes only to an
+admin of the namespace, by name and state alone: an offer is an admin's to confirm.
 
 A tracker team is judged as a channel is: a team of a mirrored source in full to a
 reader its copies admit, counted over those copies, by name and state alone
@@ -26,7 +26,9 @@ private one it reads for them, in full to every reader, counted as its last turn
 it, and a private team it withholds or no longer sees (`linear.team_held`) by name to a
 namespace admin alone. A team item is
 projected as its team is, and on a mirrored source one whose team no turn listed as a
-team whose copies admit no one.
+team whose copies admit no one. An update narrowed to an audience answers a mirrored
+source's team items as to a reader no copy admits: none (`update_team_items`), and its
+probe, as the probe of a recording source in the mirror, empty (`update_probe`).
 
 A mirrored source's counts live in its namespace's mirror. They are read as the catalogue
 reads them (`catalog.read_mirrored`): once the request's mirror plan is prepared, which
@@ -45,8 +47,12 @@ from server.auth import reach
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
 from server.core.request_work import mark_mirrored
-from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
-from server.knowledge.app import source_access
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceChannel,
+    KnowledgeSourceProbe,
+    KnowledgeSourceTeam,
+)
+from server.knowledge.app import source_access, source_passes
 from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain import listing_visibility, slack_follow
 from server.knowledge.domain.catalog_card import (
@@ -63,9 +69,12 @@ from server.knowledge.domain.sources import (
     CHAT_KIND,
     ITEM_FIELDS,
     NAMESPACE_ACCESS,
+    PRIVATE_OPTION,
     KnowledgeSource,
     channel_items,
     linear_mirrored,
+    mirror_synced,
+    names_teams,
     private_access,
     private_slack,
     propose_item,
@@ -83,8 +92,11 @@ class ItemsView:
     copies of each it may count (`documents`), the listing state of a mirrored source's
     access lists ('' for another source), whether its follow item and follow block may
     name channels and patterns (`shows_follow_names`), whether it is shown the channels a
-    propose item offered and their count (`proposals`), and how much it is shown of the
-    team items whose team no turn listed (`unlisted`)."""
+    propose item offered and their count (`proposals`), how much it is shown of the
+    team items whose team no turn listed (`unlisted`), and whether it is shown what the
+    source's walks counted of each channel (`walked`: `oldest_seen`, `beyond_api_window`),
+    given by every view, so a new one cannot show them by default.
+    """
 
     visibility: Mapping[str, Visibility]
     documents: Mapping[str, int]
@@ -92,6 +104,7 @@ class ItemsView:
     shows_follow_names: bool
     proposals: bool = False
     unlisted: Visibility = "full"
+    walked: bool = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,9 +115,14 @@ class Seen:
     degraded read), the mirror plan that judged its counts, and each source's copies per
     channel or team key that it may count (`catalog.may_count`), by source id, absent for
     one whose copies were not counted or could not be read, whether it is shown the
-    channels a propose item offered (`proposals`), and each mirrored tracker source's own
+    channels a propose item offered (`proposals`), each mirrored tracker source's own
     sync state in the mirror, which holds its teams (`team_states`, by source id, absent
-    while there is none or when it could not be read)."""
+    while there is none or when it could not be read), and whether the read counts over
+    every document of the namespace (`counted`, `source_passes.counts_decided`; every
+    constructor gives it): where it does not, a source whose copies live in the namespace
+    shows no figure counted over its documents of a channel or team, by its turns or by
+    the catalogue, since a document they counted can carry a removal entry the caller does
+    not hold."""
 
     admin_of: frozenset[str]
     op: str
@@ -112,6 +130,15 @@ class Seen:
     counts: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
     proposals: bool = False
     team_states: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    counted: bool = field(kw_only=True)
+
+    def turns_shown(self, src: KnowledgeSource) -> bool:
+        """Whether the caller is shown what was counted over every document of `src`'s
+        channels or teams, by its turns or by the catalogue: always for a source whose
+        copies live in a mirror, where its items are judged by the copies that admit the
+        caller, and for any source whose copies live in the namespace only where the read
+        is `counted`, whatever its credential mode."""
+        return self.counted or src.access != NAMESPACE_ACCESS
 
     def view(self, src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel]) -> ItemsView:
         """What the caller is shown of `src`'s `channels`, as `channels_answer` built them."""
@@ -130,7 +157,8 @@ class Seen:
             copies = None if counts is None else counts.get(CHANNEL_ITEM + c.id, 0)
             private = private_item(mirrored=mirrored, private_source=private_source, held=_held(c))
             shown = visibility[c.id] = visible_item(private, mirrored, bool(copies), viewer)
-            if shown == "full" and copies is not None:
+            # A namespace source's copies are counted whole, a hidden one's included.
+            if shown == "full" and copies is not None and self.turns_shown(src):
                 documents[c.id] = copies
         return ItemsView(
             visibility,
@@ -138,14 +166,15 @@ class Seen:
             source_access.listing_state(self.plan, src) if mirrored else "",
             shows_follow_names=not private_source or viewer.namespace_admin,
             proposals=self.proposals,
+            walked=self.turns_shown(src),
         )
 
     def team_view(self, src: KnowledgeSource, teams: Sequence[KnowledgeSourceTeam]) -> ItemsView:
         """What the caller is shown of tracker source `src`'s `teams`: a mirrored source's
         counted from the rows that admit the caller, another's as its last turn counted
-        them. A team item of a mirrored source whose team no turn listed, or whose state
-        could not be read, is private and admits no one, so it is shown as such a team
-        is."""
+        them, and a namespace one's only where the read is `counted` (`turns_shown`). A team
+        item of a mirrored source whose team no turn listed, or whose state could not be
+        read, is private and admits no one, so it is shown as such a team is."""
         mirrored = src.access != NAMESPACE_ACCESS
         counts = self.counts.get(src.source_id)
         viewer = Viewer(namespace_admin=src.source_id in self.admin_of)
@@ -156,7 +185,7 @@ class Seen:
             held = team_held(t.status, t.private)
             private = private_item(mirrored=mirrored, private_source=True, held=held)
             shown = visibility[t.id] = visible_item(private, mirrored, bool(copies), viewer)
-            figure = copies if mirrored else t.documents
+            figure = copies if mirrored else (t.documents if self.turns_shown(src) else None)
             if shown == "full" and figure is not None:
                 documents[t.id] = figure
         return ItemsView(
@@ -165,6 +194,7 @@ class Seen:
             source_access.listing_state(self.plan, src) if mirrored else "",
             shows_follow_names=True,
             unlisted=visible_item(mirrored, mirrored, False, viewer),
+            walked=self.turns_shown(src),
         )
 
 
@@ -176,6 +206,7 @@ async def read(
     admin: Callable[[KnowledgeSource], Awaitable[bool]],
     admin_role: Callable[[KnowledgeSource], Awaitable[bool]],
     plan: ReadPlan | None = None,
+    counted: bool,
     op: str,
 ) -> Seen:
     """What the caller may see of the channels of the chat sources and the teams of the
@@ -186,25 +217,30 @@ async def read(
     holds one), and their copies counted per channel or team: a tracker source's only when
     mirrored, another's teams being counted by its turns, with a mirrored tracker source's
     own sync state, which holds its teams. A mirrored source's counts are judged by `plan`,
-    prepared here when the caller holds none. `op` names a degraded read."""
+    prepared here when the caller holds none. `counted`: the read's one decision on the
+    counts made over every document (`Seen.counted`). `op` names a degraded read."""
     chat = [s for s in sources if s.kind == CHAT_KIND]
     tracker = [s for s in sources if reads_issues(s)]
     judged = [s for s in chat if private_slack(s)] + tracker
     admin_of = frozenset([s.source_id for s in judged if await admin(s)])
-    counted = chat + [s for s in tracker if s.access != NAMESPACE_ACCESS]
-    if not counted:
-        return Seen(admin_of, op, plan)
+    tallied = chat + [s for s in tracker if s.access != NAMESPACE_ACCESS]
+    if not tallied:
+        return Seen(admin_of, op, plan, counted=counted)
     proposing = next((s for s in chat if propose_item(s.items) is not None), None)
     proposals = proposing is not None and await admin_role(proposing)
-    if plan is None and any(s.access != NAMESPACE_ACCESS for s in counted):
+    # The rows of a source whose copies live in the namespace count every copy, shown only
+    # to a read `counted` (`Seen.turns_shown`), and its items' visibility reads no copy:
+    # otherwise they are not read at all.
+    tallied = [s for s in tallied if counted or s.access != NAMESPACE_ACCESS]
+    if plan is None and any(s.access != NAMESPACE_ACCESS for s in tallied):
         plan = await source_access.prepare(org, [namespace])
-    counts = await _counts(org, namespace, counted, plan, op=op)
+    counts = await _counts(org, namespace, tallied, plan, op=op) if tallied else {}
     team_states = await _team_states(org, namespace, [s for s in tracker if linear_mirrored(s)], op)
-    return Seen(admin_of, op, plan, counts, proposals, team_states)
+    return Seen(admin_of, op, plan, counts, proposals, team_states, counted=counted)
 
 
 async def update_view(
-    src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel]
+    src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel], *, figures: bool = True
 ) -> ItemsView:
     """What the admin who sent an update of `src` is shown of its `channels` and the items
     that name them, as list and inspect show them to an admin (`sources._channel_admin`):
@@ -212,7 +248,13 @@ async def update_view(
     shows its channels to that admin, sign-in off included, and a mirrored one where an
     admin may read a listing at all (`source_access.admin_reads_listing`), on a request
     that can be marked. An update narrowed to an audience is shown the channels as a
-    reader who is no admin is; a mirrored source's still marks its request."""
+    reader who is no admin is; a mirrored source's still marks its request. The walk
+    figures of a source whose copies live in the namespace go to that admin where the
+    count decision lets them (`source_passes.counts_decided`, as list and inspect decide),
+    which is made for a source `passes.counts_shown` names, a shared or assigned one, and
+    reads that admin's label scope for it; an answer that carries none of them (`figures`
+    False, as `apply_items` reads the items' visibility alone) makes no decision, loads no
+    scope and is shown none."""
     narrowed = reach.narrowed()
 
     async def admin(s: KnowledgeSource) -> bool:
@@ -225,15 +267,22 @@ async def update_view(
     async def admin_role(s: KnowledgeSource) -> bool:
         return not narrowed  # the update itself asked for the namespace's admin grant
 
+    op = "knowledge.source.update"
+    counted = src.access != NAMESPACE_ACCESS or (
+        figures and await source_passes.counts_decided(src.org, src.namespace, [src], op=op)
+    )
     seen = await read(
-        src.org,
-        src.namespace,
-        [src],
-        admin=admin,
-        admin_role=admin_role,
-        op="knowledge.source.update",
+        src.org, src.namespace, [src], admin=admin, admin_role=admin_role, counted=counted, op=op
     )
     return seen.view(src, channels)
+
+
+def walk_withheld(view: ItemsView) -> bool:
+    """Whether `view` leaves out what the source's walks and the catalogue counted of its
+    channels (`Seen.turns_shown`): a shared source's, to a caller whose labels may hide a
+    document of the namespace. An update answer that carries the channels says so in
+    `counts_withheld`, so their nulls, '' and zeros are not read as counts."""
+    return not view.walked
 
 
 def item_channels(items: Iterable[Mapping[str, Any]]) -> list[KnowledgeSourceChannel]:
@@ -243,15 +292,33 @@ def item_channels(items: Iterable[Mapping[str, Any]]) -> list[KnowledgeSourceCha
     return [KnowledgeSourceChannel(id=str(i["id"])) for i in channel_items(items)]
 
 
+def refusal_channels(
+    sent: Sequence[Mapping[str, Any]], beside: Sequence[Mapping[str, Any]] = ()
+) -> list[dict[str, Any]]:
+    """The `channels` a refusal of an update names: `beside`, the channels the source
+    reads that the call did not send, then `sent`, each as given. On a request narrowed
+    to an audience each of `sent` alone, by its id and, where the entry has one, the
+    `reason` that id is refused for."""
+    if not reach.narrowed():
+        return [dict(c) for c in (*beside, *sent)]
+    return [{k: c[k] for k in ("id", "reason") if k in c} for c in sent]
+
+
 def apply_channels(
     channels: Sequence[KnowledgeSourceChannel], view: ItemsView
 ) -> list[KnowledgeSourceChannel]:
     """`channels` as `view`'s caller is shown them, each with its count and its source's
-    listing state; a hidden one is left out."""
+    listing state, and what its walks counted only where `view.walked`; a hidden one is
+    left out."""
     out = []
+    unwalked = {} if view.walked else {"oldest_seen": "", "beyond_api_window": 0}
     for c in channels:
         shown = view.visibility.get(c.id, "hidden")
-        figures = {"documents": view.documents.get(c.id), "listing_state": view.listing_state}
+        figures = {
+            "documents": view.documents.get(c.id),
+            "listing_state": view.listing_state,
+            **unwalked,
+        }
         if shown == "full":
             out.append(c.model_copy(update=figures))
         elif (entry := listing_visibility.project(c.model_dump() | figures, shown)) is not None:
@@ -309,6 +376,33 @@ def apply_team_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> lis
     return out
 
 
+def update_team_items(
+    src: KnowledgeSource, items: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """`items` of `src`, or the items an update of it added or removed, as that update
+    answers them. A request that is not narrowed is answered them whole. An update
+    narrowed to an audience answers them as a list shows them to a reader who is no admin
+    and whom no copy admits, over no team a turn has listed (`Seen.team_view`): no team
+    item of a mirrored source, and every other item whole. It reads nothing and marks no
+    request. No team is listed, so nothing counted is shown (`counted` False)."""
+    if not reach.narrowed():
+        return [dict(item) for item in items]
+    view = Seen(frozenset(), "knowledge.source.update", counted=False).team_view(src, [])
+    return apply_team_items(items, view)
+
+
+def update_probe(src: KnowledgeSource, probe: KnowledgeSourceProbe) -> KnowledgeSourceProbe:
+    """What the probe of an update of `src` found, as that update answers it: whole on a
+    request that is not narrowed and for a source its namespace reads. An update
+    narrowed to an audience answers the probe of a mirrored source the tail of
+    `sources._update` serves, a tracker or a recording one, as it answers its team items
+    (`update_team_items`), as to a reader no copy admits: empty. It reads nothing and
+    marks no request."""
+    if reach.narrowed() and mirror_synced(src):
+        return KnowledgeSourceProbe()
+    return probe
+
+
 def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dict[str, Any]]:
     """A chat source's `items` as `view`'s caller is shown them: each channel item as its
     channel is, and the follow item, whose patterns name channels, only where
@@ -328,19 +422,33 @@ def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dic
 # Every item type of the chat kind but the channel item (`domain.sources.ITEM_FIELDS`): one
 # the kind takes later is in the set until its author decides how a row names it.
 _PATTERN_ITEMS = frozenset(ITEM_FIELDS[CHAT_KIND]) - {"channel"}
+# The item types that name one container, which a list shows of a source of member
+# access only to the readers its copies admit and to a namespace admin: a chat channel,
+# a tracker team.
+_CONTAINER_ITEMS = frozenset({"channel", "team"})
 
 
 def audit_items(answer: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
     """The items an add's or an update's dumped `answer` names under `key`, as its audit
-    row names them. Any viewer of the namespace reads the row (`audit.list`), and the
-    patterns of a follow item of a source of private channels go to a namespace admin
-    alone (`Seen.view`), so the row names that item by its type, and a propose item with
-    it; so does the row of an answer that states no `kind_options`. Every other item is
-    named as the answer names it."""
+    row names them. Any viewer of the namespace reads the row (`audit.list`). A list
+    shows a channel or a team of a source of member access only to the readers its copies
+    admit and to a namespace admin (`Seen.view`, `Seen.team_view`), so the row names its
+    channel and team items by their type; the patterns of a follow item of a source of
+    private channels go to a namespace admin alone, so the row names that item by its
+    type, and a propose item with it. The row of an answer that states no `kind_options`
+    names all four by their type, and one whose `items` name no team and no workspace,
+    which states none of the team options (`kinds.items_take`), a team item. Every other
+    item is named as the answer names it."""
     options = answer.get("kind_options")
-    private = options is None or bool(private_access(CHAT_KIND, options))
+    by_type: set[str] = set()
+    if options is None or private_access(CHAT_KIND, options):
+        by_type |= _PATTERN_ITEMS
+    if options is None or any(private_access(k, options) == "members" for k in PRIVATE_OPTION):
+        by_type |= _CONTAINER_ITEMS
+    if not names_teams(answer.get("items") or ()):
+        by_type.add("team")
     return [
-        {"type": item["type"]} if private and item.get("type") in _PATTERN_ITEMS else dict(item)
+        {"type": item["type"]} if item.get("type") in by_type else dict(item)
         for item in answer[key]
     ]
 

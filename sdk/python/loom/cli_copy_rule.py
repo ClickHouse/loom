@@ -48,7 +48,8 @@ counts cover every memory either way.
 
 With `--apply` it runs the rule: each new match is written as a proposal under the
 owner's name, for another administrator of the namespace to accept or reject. A rule
-holds at most 25 undecided proposals: a run writes up to that bound and reports the
+holds at most 25 undecided proposals that every reader of the namespace reads, and 25 of
+each label that some readers do not read: a run writes up to those bounds and reports the
 rest as `deferred`. Two callers run a rule, and the server refuses any other:
 
 - The rule's owner, signed in, for an enabled rule. The run names the revision it
@@ -57,8 +58,9 @@ rest as `deferred`. Two callers run a rule, and the server refuses any other:
   schedule that is live and due. It runs without `--revision`; one it passes is checked.
   The run is made on the owner's authority and recorded: the command prints `outcome:`
   with what it was recorded as, and exits 1 for `refused` and `failed`. An account
-  that does not read the rule's source is printed the proposals written and no count
-  over the source.
+  that does not read the rule's source is printed no count over the source, and only
+  the proposals written that every reader of the destination reads: a labelled one is
+  neither listed nor counted in `applied`.
 
 `schedule` stores your consent that the rule may run unattended every `--every` hours
 or days (`1h` to `720h`, `1d` to `30d`) at the revision you previewed, named with
@@ -70,9 +72,9 @@ schedule, and a pause keeps it. Storing a schedule runs nothing.
 `list` prints two lines a rule, by id: its revision, source, whether it is enabled, its
 owner, its schedule, its last run of any kind and when it is next due; then what it
 selects, as JSON. The reason of a last run is printed for the rule's owner and for a
-caller who reads the rule's source. While the deployment makes no unattended run
-(`LOOM_COPY_RULE_RUNS_ENABLED` is off), `list`, `schedule` and `resume` print one line
-that says so, and `list` prints no due time.
+caller who reads the rule's source, and its failed writes for such a caller alone. While
+the deployment makes no unattended run (`LOOM_COPY_RULE_RUNS_ENABLED` is off), `list`,
+`schedule` and `resume` print one line that says so, and `list` prints no due time.
 
 `runs` reads the namespace's audit log (`audit.list`): the previews and runs of the
 last 90 days, newest first, 50 records a page. It takes the op's other fields as
@@ -81,8 +83,9 @@ lists them). A page with more after it ends with the `since=` and `cursor=` that
 the next one: a cursor is refused with any other `since`, and 90 days back from a later
 time is another one. `--rule` prints one rule's records from the page that was read,
 and the count line says how many records the page held. A caller who does not read a
-rule's source is printed `source counts withheld` in place of the counts over that
-source.
+rule's source, or who lacks a removal entry of it, is printed `source counts withheld`
+in place of the counts over that source, as is every caller while the org's removals
+cannot be read or number more than `LOOM_LABEL_REMOVALS_MAX`.
 
 With `--json`, every action but `schedule` prints the op's answer and nothing else on
 standard output. A dry run of `save` or `delete` with `--json` sends no request and
@@ -149,7 +152,7 @@ _REASON_WORDS = {
     "is_a_copy": "already a copy from another namespace",
     "changed": "changed while the rule ran, the next run looks again",
     "blacklisted": "blocked by a guardrail of this namespace",
-    "held": "the key here is locked",
+    "held": "the key here is locked or pinned",
     "label_too_wide": "its copy's label would name too many namespaces",
     "derived_from_mirror": "its copy's label would name an access mirror",
     "kind_row_apart": (
@@ -474,7 +477,7 @@ def render(answer: Mapping[str, Any]) -> str:
     if withheld:
         out = [
             head + "source counts withheld",
-            f"applied {answer.get('applied', 0)}, failed {answer.get('failed', 0)}" + pending,
+            f"applied {answer.get('applied', 0)}" + pending,
         ]
     else:
         out = [
@@ -804,7 +807,9 @@ def _delete(args: argparse.Namespace, base_url: str | None) -> int:
 
 def _last_run(rule: Mapping[str, Any], *, due: bool = True) -> str:
     """What a rule's line says of its last run and, with `due`, of when it
-    is next due. The reason follows the outcome when the server served one."""
+    is next due. The reason follows the outcome when the server served one. The writes
+    that failed are the source's: a rule whose source the server does not name, which the
+    caller does not read, prints none."""
     last = rule.get("last_run")
     words = "; never run"
     if isinstance(last, Mapping):
@@ -815,8 +820,8 @@ def _last_run(rule: Mapping[str, Any], *, due: bool = True) -> str:
         words = (
             f"; last run{by} {_line(last.get('started_at'))} {_line(last.get('outcome'))}{why}: "
             f"proposed {_line(last.get('applied', 0))} that every reader sees, "
-            f"failed {_line(last.get('failed', 0))}, "
-            f"{_line(last.get('pending', 0))} undecided that every reader sees"
+            + (f"failed {_line(last.get('failed', 0))}, " if rule.get("from_namespace") else "")
+            + f"{_line(last.get('pending', 0))} undecided that every reader sees"
         )
     next_due = rule.get("next_due")
     return words + (f"; next due {_line(next_due)}" if due and next_due is not None else "")
@@ -861,8 +866,9 @@ def _past_subject(row: object) -> dict[str, Any] | None:
 def _past_line(row: object) -> str:
     """One record on one line: when, the rule and its revision, whether it was a
     preview or which kind of run, what it counted, and on whose authority. A count the
-    record lacks prints `-`, and the counts over a source the caller does not read
-    print as withheld, never as a zero."""
+    record lacks prints `-`, and the counts over a source the server withholds from the
+    caller, one it does not read or one it does not hold every removal entry of, print
+    as withheld, never as a zero."""
     served: Mapping[str, Any] = row if isinstance(row, Mapping) else {}
     ts, actor = _line(served.get("ts")), _line(served.get("actor"))
     subject = _past_subject(row)
@@ -874,9 +880,9 @@ def _past_line(row: object) -> str:
     if wrote:
         kind = {"schedule": "scheduled run", "request": "requested run"}.get(str(trigger), "run")
     withheld = subject.get("source_counts") == "withheld"
-    names: tuple[str, ...] = ("applied", "failed") if wrote else ()
+    names: tuple[str, ...] = ("applied",) if wrote else ()
     if not withheld:
-        names += ("noop", "refused") if wrote else ("would_apply", "noop", "refused")
+        names += ("failed", "noop", "refused") if wrote else ("would_apply", "noop", "refused")
     counts = [f"{name} {subject[name] if _whole(subject.get(name)) else '-'}" for name in names]
     if withheld:
         counts.append("source counts withheld")

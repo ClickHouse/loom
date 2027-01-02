@@ -299,6 +299,10 @@ export interface WhoAmI {
    *  grants: an org admin's reach, or a `*` claim (`readsOrg`); absent from an older
    *  replica. */
   reads_org?: boolean;
+  /** The token holds an org admin's own reach over its org (`authz.org_reach`): org_admin on a
+   *  token of the org that its principal uses itself, never a scoped, delegated or acting-for
+   *  token or a third-party client's session (`holdsOrgAdmin`). */
+  org_reach?: boolean;
   /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
    *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
   private_notes?: { available: boolean; why: string; fix: string } | null;
@@ -491,10 +495,10 @@ export interface MemoryListResponse {
   total: number;
   // Of `total`, how many were created since UTC midnight today.
   today: number;
-  // The later of the namespace's newest memory version and the newest among the rows of
-  // its derived shadow the caller may read; send it back as `known_version` and, while it
-  // stands, the answer is `unchanged: true` with no rows, total or today. A decimal
-  // string: the value is above 2^53, which a JS number would round.
+  // The newest memory version among the rows of the namespace and of its derived shadow
+  // the caller may read; send it back as `known_version` and, while it stands, the answer
+  // is `unchanged: true` with no rows, total or today. A decimal string: the value is
+  // above 2^53, which a JS number would round.
   namespace_version?: string;
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.
@@ -1093,6 +1097,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   created_at: string | null;
   updated_at?: string | null;
   expires_at?: string | null;
+  /** What happens when `expires_at` passes: `tombstone` (also when empty), `demote` or
+   *  `anonymize`. */
+  on_expire?: string;
   agent?: string;
   user_id?: string;
   session_id?: string;

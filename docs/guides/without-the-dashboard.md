@@ -285,6 +285,8 @@ are on `agent.account` and `agent.deployment`.
 | Health → Sources: Retry failed          | `loom knowledge source sync-now --namespace <ns> --name <source> --retry dependency` (`item`, or `item,dependency`) prints the `requeued` counts; `loom knowledge source list` prints each source's health and failures ([syncing a source](../features/knowledge.md#syncing-a-source))                                                                                                                                                                         | `agent.client.knowledge.source_sync_now(...)` with `retry` (the answer's `requeued`)                                                                               |
 | Check a source's connection             | `loom knowledge source check --namespace <ns> --name <source>` (exit 0 only when the source was reached); `knowledge.source.check`                                                                                                                                                                                                                                                                                                                              | `agent.client.knowledge.source_check(...)`                                                                                                                         |
 | Sources: Worker profiles                | `loom knowledge source worker-profiles --namespace <ns>` lists each profile with the collection's approval; `loom knowledge source worker-approve --namespace <ns> --worker-id <id> --profile-digest <digest> --mode live --expected-generation <n>` sets it and `--revoke` in place of `--mode` ends it, as the collection's administrator at a terminal ([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals))          | `agent.client.knowledge.source_worker_profiles(...)`, `.source_worker_approve(...)`, on an agent built with `declare_session_protection=True`                      |
+| Sources: Worker accounts                | `loom knowledge source worker-accounts --namespace <ns>` lists the approved profiles with your account on each; `loom knowledge source worker-connect` prints where to connect one; `loom knowledge source worker-enroll --namespace <ns> --worker-id <id> --profile-digest <digest> --connection-id <id> --connection-generation <n>` enrolls a connection an operator provisions; `loom knowledge source worker-disconnect` with that profile ends it         | `agent.client.knowledge.source_worker_accounts(...)`, `.source_worker_enroll(...)`, `.source_worker_disconnect(...)`, on an agent built as for Worker profiles     |
+| Sources: a team source's links          | `loom knowledge source worker-link --namespace <ns> --name <source> --connection-id <id>` reads the source with your own account; `loom knowledge source worker-unlink --namespace <ns> --name <source>` ends your link, and with `--reader <subject>` a reader's as the collection's administrator, on a paused source and with team reads off too ([team sources](../architecture/mcp-source-worker-boundary.md#team-sources))                                | `agent.client.knowledge.source_worker_link(...)`, `.source_worker_unlink(...)`, on an agent built with `declare_session_protection=True`                           |
 | Privacy and retention…                  | `loom sources retention --namespace <ns> --name <source> --retention-days 30 --dry-run`, then the command it prints; `--no-retention` turns it off; `--cancel-pending <id>` stops a deletion; the SDK CLI, signed in with `loom login` ([retention](../features/knowledge.md#retention-of-a-source))                                                                                                                                                            | `agent.client.knowledge.source_set_retention(...)`                                                                                                                 |
 | Source details: Privacy and retention   | `loom sources show --namespace <ns> --name <source>` prints the retention or what keeps the documents without one, and each pending deletion                                                                                                                                                                                                                                                                                                                    | `agent.client.knowledge.source_inspect(...)`                                                                                                                       |
 | Add a source: Delete automatically      | `loom knowledge source add ... --retention-days <D>`, with `--retention-scope all` on notion, linear and github; the server package's client, given `--server-url` and a token from `loom mint-token` or signed in with `loom login`                                                                                                                                                                                                                            | `agent.client.knowledge.source_add(...)` with `retention`                                                                                                          |
@@ -1149,14 +1151,14 @@ was posted and its task's id, then the command that reads the task, `loom tasks 
 and, while the reminder waits, the one that closes it, `loom tasks dismiss`. Neither
 command is printed for an inbox the namespace no longer owns.
 
-A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its id, its key, whether its question is still
-kept, or the id of the missing-knowledge report it answers, and the quote check's
-verdict, with the reason of one that is not `found`. A `decided` line under the `drafts` line says
-how many drafts were accepted, rejected and rewritten by their reviewer in the last 30
-days. After the drafts come the commands that read one draft by its id and list them
-all. A namespace where no draft waits prints the first two lines when a draft was
-decided in that time, in every curator mode:
+A namespace in `assist` mode with drafted answers waiting for review also prints a `drafts` line
+with their count, and one line per draft whose cited document the request's label condition keeps:
+its id, its key, whether its question is still kept, or the id of the missing-knowledge report it
+answers, and the quote check's verdict, with the reason of one that is not `found`. The count can
+pass the lines printed. A `decided` line under the `drafts` line says how many drafts were
+accepted, rejected and rewritten by their reviewer in the last 30 days. After the drafts come the
+commands that read one draft by its id and list them all. A namespace where no draft waits prints
+the first two lines when a draft was decided in that time, in every curator mode:
 
 ```console
 drafts: 3 of 20 waiting for review
@@ -1170,10 +1172,11 @@ drafts: 3 of 20 waiting for review
 
 No question, report text, drafted answer or passage is printed. `knowledge.reports.get`
 reads the report a draft answers. `--json` prints the
-[`drafts` section](../architecture/curator.md#drafts), with each draft's question and
-the passage around its quotes, and `learnings.list` serves the drafted answer and its
-hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
-signed in as a person ([drafted answers](../architecture/curator.md#the-review)).
+[`drafts` section](../architecture/curator.md#drafts), with each listed draft's
+question and the passage around its quotes, and `learnings.list` serves the drafted
+answer and its hash. To decide a draft, pass that hash to `learnings.review` as
+`approved_sha256`, signed in as a person
+([drafted answers](../architecture/curator.md#the-review)).
 
 `--section` computes and prints only the sections named, and repeats: `proposals`,
 `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
@@ -1241,6 +1244,14 @@ work stopped early. `--json` holds it under `opinions.request`.
 ```console
 request curq-1799999940: done, 2 of 2 answered, $0.0026
 ```
+
+The curator's worker reads every row of the namespace. When the server withholds the
+figures of the last run from you, its line gives the id, the start, the status and
+`its figures are withheld: your labels may hide a row of the namespace` in place of the
+counts and the cost. When it withholds the request's figures, the line gives the id, the
+state and
+`its figures are withheld: labels in this org may hide a proposal the request counted`
+([withheld figures](../architecture/curator.md#withheld-figures)).
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
@@ -1377,7 +1388,7 @@ labelled_output: 1 waiting, settled by viewer (governance.declassify)
 names_replaced: 12 waiting on 1 decision, settled by writer (memory.verify)
   The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.
   read one with `loom call memory.get_by_id memory_id=REF` (REF: a row's first cell, listed with `--kind names_replaced`; its names_replaced says what was replaced)
-nothing waiting in the other 16 kinds (-v prints each)
+nothing waiting in the other 17 kinds (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed
@@ -1805,7 +1816,8 @@ tagged `runbook` in the source:
 A `null` count is a count the caller may not read, never zero: a script tests
 `source_counts` before it reads `matched`, `would_apply`, `noop`, `refused`,
 `already_copied`, `truncated` or `reasons`. `rows` then holds the proposals the run wrote
-and no other row.
+that every reader of the destination reads and no other row: a labelled proposal is
+neither listed nor counted in `applied`. `failed` is 0: a failed write is the source's.
 
 The same preview and run through the TypeScript SDK, with the request and the answer
 typed (`sdk/typescript/examples/copy-rule-preview-and-run/index.ts`):
@@ -1881,7 +1893,7 @@ the rule. The job needs no revision and no person signed in:
 ```console
 $ loom copy-rule run runbooks --namespace team --apply
 copy rule runbooks revision 3, from withheld: run, source counts withheld
-applied 1, failed 0; 2 undecided before this call
+applied 1; 2 undecided before this call
 outcome: ran
   applied: runbook/deploy
 ```
@@ -1907,17 +1919,19 @@ A 503 is a retry: another run of the rule is writing, or a rolling upgrade is un
 A run that was made answers 200 and is recorded, and the job reads its `outcome`:
 
 - `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
-- `waiting`: the rule holds 25 undecided proposals and nothing was proposed; exit 0.
-  The reviewers of the namespace decide some.
+- `waiting`: the rule already held 25 undecided proposals that every reader of the
+  namespace reads when the run started, so nothing was proposed; exit 0. The reviewers of
+  the namespace decide some.
 - `refused`: the owner lost a grant or was revoked, the source or the destination became
   restricted, the rule became too wide, or this server cannot evaluate its conditions;
   exit 1. The owner or an administrator changes that state.
 - `failed`: the server could not make the run; exit 1. The rule is due again in an hour.
 
 An account that also reads the rule's source is printed every count and the `reason`.
-One that does not is printed `from withheld` and `source counts withheld`, the proposals
-written and no reason: the name of a namespace and the counts over it are told only to a
-reader of it
+One that does not is printed `from withheld` and `source counts withheld`, no reason, and
+only the proposals written that every reader of the destination reads, a labelled one
+neither listed nor counted in `applied`: the name of a namespace and the counts over it
+are told only to a reader of it
 ([what a requester reads](../architecture/copy-rules.md#what-a-requester-reads)).
 
 ## Regression suites

@@ -6,13 +6,22 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.history import _serve_history_anchors
+from server.code.app.search.java_documentation import fit_documentation
+from server.code.app.search.private_result import fit_private
+from server.code.app.search.resolved_method import fit_resolved_method
 from server.code.app.search.routes import _scoped_route
+from server.code.app.search.script_assignments import fit_assignments
+from server.code.app.search.script_declarations import fit_declaration
+from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
-from server.code.app.search.state import _model_name, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, DeferredBody, _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
-from server.code.domain.units import CodeUnit
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit, estimate_unit_tokens, whole_for_card
 from server.code.store.index import CodeRepo
 from server.memory.domain.retrieval_calibration import RetrievalCalibration, finalize_abstain
 
@@ -82,6 +91,77 @@ async def _serve_unfused(
         )
 
 
+def _body_group(st: _SearchState, ranked: list[CodeUnit], top_k: int) -> tuple[int, ...]:
+    """A partial group cannot displace an earlier result on a shorter page."""
+    if group := st.body_group:
+        page = ranked[:top_k]
+        positions = tuple(i for i, u in enumerate(page) if u.unit_id in group)
+        if not all(group) or tuple(page[i].unit_id for i in positions) != group:
+            return ()
+        return positions
+    return ()
+
+
+def _deferred_body(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    question: str,
+    preferred: int | None,
+    group: tuple[int, ...],
+    top_k: int,
+) -> DeferredBody | None:
+    """Complete the named call or its group before considering a supporting function."""
+    from server.code.app.search.function_question import asks_for_behavior_source
+
+    page = st.result.units
+    if len(page) != min(len(ranked), top_k):
+        return None
+    if preferred is not None and page[preferred].elided:
+        index = preferred
+    elif group:
+        missing = [i for i in group if not page[i].body]
+        if not missing:
+            missing = [i for i, u in enumerate(page) if u.elided and u.unit_id in st.supporting_ids]
+        if len(missing) != 1:
+            return None
+        index = missing[0]
+    else:
+        return None
+    # Check the exact card and price the change before annotations alter its metadata.
+    card = page[index]
+    source = whole_for_card(card, ranked[index])
+    if (
+        source is None
+        or source.body.startswith(continuation_prefixes())
+        or any(u.path == card.path and u.symbol == card.symbol for u in st.repeated_units)
+        or retained_source_lines(
+            dict(start_line=source.start_line, end_line=source.end_line, content=source.body)
+        )
+        is None
+        or not asks_for_behavior_source(" ".join(question.split()))
+    ):
+        return None
+    return DeferredBody(card, source, estimate_unit_tokens(source) - estimate_unit_tokens(card))
+
+
+async def _fit_group(
+    st: _SearchState, page: list[CodeUnit], group: tuple[int, ...], budget: int
+) -> tuple[list[CodeUnit], int] | None:
+    """Try smaller source ranges when the complete bodies do not fit."""
+    deadline = st.result.budget
+    if deadline is None or deadline.left_ms():
+        if st.go_result_windows:
+            return fit_result_fields(page, st.go_result_windows, group, budget)
+        if st.group_question:
+            if page[0].path.endswith(".java") and len(group) in (2, 3, _FIRST_PAGE):
+                return fit_documentation(page, group, budget)
+            if len(group) == 2:
+                return fit_private(page, group, budget)
+    if len(group) == 3:
+        return await factory_page(page, group, budget, deadline)
+    return None
+
+
 async def _serve_page(
     repo: CodeRepo,
     org: str,
@@ -94,6 +174,8 @@ async def _serve_page(
     bodies: str,
     track_path: str,
     embedder: Any,
+    question: str = "",
+    defer_body: bool = False,
 ) -> int:
     """Settle the route, pay for the history section, fill the page's
     bodies within the budget and track the named path; returns the
@@ -117,6 +199,54 @@ async def _serve_page(
             section_tokens = int(history_section.get("tokens", 0))
             result.history = history_section
     with code_span("search.bodies", route=result.route):
+        from server.code.app.search.function_question import called_body, group_subject
+        from server.code.app.search.go_callbacks import CALLBACK_STAGE
+        from server.code.app.search_fanout import FANOUT_MEMBER
+
+        prefer = (
+            question
+            and bodies == "auto"
+            and token_budget
+            and not FANOUT_MEMBER.get()
+            and not result.page_offset
+            and not constrained
+            and not st.reranked
+            and not history_rows
+            and not history_section
+            and not result.abstain
+            # Timing out on optional supporting source does not undo a
+            # verified direct call. The reply still discloses the timeout.
+            and (
+                not result.partial
+                or (
+                    st.body_group
+                    and not result.incomplete_retrieval
+                    and result.budget is not None
+                    and result.budget.cut == [CALLBACK_STAGE]
+                )
+            )
+        )
+        preferred = None
+        group: tuple[int, ...] = ()
+        if prefer:
+            allow_group = (st.body_group or st.named_method_id) and group_subject(
+                st.group_question or question,
+                ranked[:top_k],
+                st.body_group + st.supporting_ids or (st.named_method_id,),
+            )
+            if allow_group:
+                group = _body_group(st, ranked, top_k)
+            if (
+                allow_group
+                and st.named_method_id
+                and min(top_k, len(ranked)) > 1
+                and ranked[1].unit_id == st.named_method_id
+            ):
+                preferred = 1
+            elif not result.partial:
+                preferred = called_body(
+                    question, ranked, page_size=top_k, verified_export=st.imported_id
+                )
         await fill_page(
             repo,
             org,
@@ -127,6 +257,30 @@ async def _serve_page(
             bodies=bodies,
             token_budget=token_budget,
             section_tokens=section_tokens,
+            preferred_body=preferred,
+            body_group=group,
+        )
+        if (
+            group
+            and len(result.units) == min(len(ranked), top_k)
+            and any(
+                unit.elided and (i in group or unit.unit_id in st.go_result_windows)
+                for i, unit in enumerate(result.units)
+            )
+        ):
+            if alternative := await _fit_group(st, ranked[:top_k], group, token_budget):
+                result.units, result.tokens_returned = alternative
+        elif prefer and preferred is None and not group:
+            if (
+                alternative := fit_resolved_method(st, ranked, question, token_budget)
+                or await fit_assignments(st, ranked, question, token_budget)
+                or await fit_declaration(st, ranked, question, token_budget)
+            ):
+                result.units, result.tokens_returned = alternative
+        result.deferred_body = (
+            _deferred_body(st, ranked, question, preferred, group, top_k)
+            if defer_body and (group or preferred is not None)
+            else None
         )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
@@ -161,9 +315,10 @@ def _explain_score(
     shortlist_n: int,
 ) -> None:
     """Write `result.score_explanation`: how the answer was reached, from
-    the fusion label through every phase's part, and name the package entries the
+    the fusion label through every phase's part, and name the optional lookups the
     deadline cut."""
     if st.result.budget is not None:
+        st.result.budget.drop(st.definitions_cut)
         st.result.budget.drop(st.entries_cut)
     result, work, constrained, scope = st.result, st.work, st.constrained, st.scope
     lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows

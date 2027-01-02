@@ -34,6 +34,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._authority_reports import (
     REPORTS,
     answered,
@@ -1429,7 +1430,8 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     assert _ch_protector(ch_client, org, ns, kept) == [(name,)]
     assert (await _protectors(org, "knowledge_heads"))[kept] == name
     assert _waits(ch_client, org) == waiting  # and none for the document written later
-    assert api.ok("erasure.status", erasure_id=out["erasure_id"])["held_skipped"] == 2
+    erasure_counts.withheld(api.ok("erasure.status", erasure_id=out["erasure_id"]))
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 2
     written_later = _versions(ch_client, org, ns, later)
     assert _newer(written_later, backed_up)  # the reconcile published the user's version
 
@@ -1980,7 +1982,8 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
             requester="drill",
         )
         assert out["status"] == "completed", out
-        assert out["held_skipped"] == len(held), out
+        erasure_counts.withheld(out)
+        assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == len(held)
         assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
         assert _rows(ch_client, "loom.documents", org, ns, before) == 0
         erasures[scope_type] = (out["erasure_id"], held)
@@ -2022,10 +2025,14 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
         # The kept documents, those committed again among them, and not the later one.
         assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
         status = api.ok("erasure.status", erasure_id=erasure_id)
-        assert status["held_skipped"] == len(held)
+        erasure_counts.withheld(status)
         assert status["waiting_on_holds"] == [
-            {"hold_id": "H-1", "namespace": ns, "documents": len(held), "turns": 0}
+            {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
         ]
+        assert erasure_counts.held_documents(ch_client, org, erasure_id) == (
+            len(held),
+            {(ns, "H-1"): len(held)},
+        )
         preview = api.ok("knowledge.legal_hold.release", hold_id="H-1", dry_run=True)
         assert [(e["erasure_id"], e["documents"]) for e in preview["would_run"]["erasures"]] == [
             (erasure_id, len(held))
@@ -2122,7 +2129,8 @@ async def test_a_clickhouse_restore_replay_keeps_a_users_rows_at_another_writers
     assert head["user_id"] != user and f"source:{_MATTER}" in str(head["tags"])
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
     assert out["status"] == "completed", out
-    assert out["held_skipped"] == 1, out
+    erasure_counts.withheld(out)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
 
     # The restore: the org's rows as the backup held them, the user's version alone.
     for t, rows in backup.items():
@@ -2138,10 +2146,14 @@ async def test_a_clickhouse_restore_replay_keeps_a_users_rows_at_another_writers
     assert _chunks_of(ch_client, org, ns, shared, user) > 0
     assert _waits(ch_client, org) == {(shared, "waiting")}
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
     assert status["waiting_on_holds"] == [
-        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+        {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
     ]
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"]) == (
+        1,
+        {(ns, "H-1"): 1},
+    )
     assert _newer(_versions(ch_client, org, ns, shared), first)  # the next version is published
 
     _release(api, "H-1")
@@ -2519,7 +2531,8 @@ async def test_a_read_before_the_reconcile_leaves_the_head_a_restored_clickhouse
         guarded = api.ok("knowledge.upsert", **text, expected_revision=named)
         assert guarded["outcome"] == "conflict" and not guarded["written"], guarded
         if named == 0:  # the revision a read serves: its note says a fresh read changes nothing
-            assert guarded["note"].startswith(f"Not written: {late} has a newer version"), guarded
+            unserved = f"Not done: {late} has a newer version that a read of the document"
+            assert guarded["note"].startswith(f"{unserved} does not serve"), guarded
         assert await d.unchanged()
 
     rc = await _reconcile_clickhouse(d.point, stores, d.org)
@@ -3919,7 +3932,8 @@ async def test_a_clickhouse_restore_replay_runs_beside_the_holds_written_since(
     assert _rows(ch_client, "loom.documents", org, ns, a) == 0
     assert _waits(ch_client, org) == {(b, "waiting")}
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
     assert [w["hold_id"] for w in status["waiting_on_holds"]] == ["H-2"]
 
 
@@ -3995,7 +4009,8 @@ async def test_a_clickhouse_restore_replay_keeps_and_records_the_documents_its_e
     }
     assert await _held_document(ch_client, case) == kept
     status = case.api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
     assert [w["hold_id"] for w in status["waiting_on_holds"]] == [None]
     assert await blob_gc.sweep_namespace(org, ns, 0) == 0
 
@@ -5034,7 +5049,8 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
     org = unique_org("ledger")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     old = now - timedelta(hours=1)  # past the open-row check's wait
-    ids = {k: str(uuid.uuid4()) for k in ("only_ch", "missed", "ended", "swept")}
+    older = ("older-a", "older-b")
+    ids = {k: str(uuid.uuid4()) for k in ("only_ch", "missed", "ended", "swept", *older)}
 
     def ch_row(
         key: str, *, at: datetime, completed: datetime | None, abandoned: datetime | None
@@ -5050,6 +5066,9 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
         ch_row("missed", at=old + timedelta(seconds=1), completed=old + timedelta(minutes=2), abandoned=None),
         ch_row("ended", at=old + timedelta(seconds=2), completed=None, abandoned=old + timedelta(minutes=3)),
     ]  # fmt: skip
+    # Older open requests can fill the first check before it reaches the missed row.
+    for key in older:
+        await pg_ledger.record(ch_row(key, at=old, completed=None, abandoned=None))
     for key, completed in (("missed", None), ("ended", old + timedelta(minutes=4))):
         row = next(r for r in ch_rows if r["id"] == ids[key])
         await pg_ledger.record(row)
@@ -5076,7 +5095,12 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
     pg_ledger._cursor = None
     await pg_ledger.backfill(2, ch=_Ledger())  # type: ignore[arg-type]
     assert pg_ledger._cursor is not None  # a full page: the walk goes on from its last row
-    await pg_ledger.backfill(2, ch=_Ledger())  # type: ignore[arg-type]
+    # Each check starts at the oldest open request across all orgs, even when the
+    # ClickHouse walk has advanced. Include the rows left by other drills too.
+    open_rows = await pg.fetchval(
+        "SELECT count(*) FROM loom.erasure_ledger WHERE completed_at IS NULL AND abandoned_at IS NULL"
+    )
+    await pg_ledger.backfill(open_rows, ch=_Ledger())  # type: ignore[arg-type]
     assert pg_ledger._cursor is None  # a short page: the next walk starts over
 
     got = {
@@ -5085,6 +5109,8 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
             "SELECT id, completed_at, abandoned_at FROM loom.erasure_ledger WHERE org = $1", org
         )
     }
+    for key in older:
+        assert got[ids[key]]["completed_at"] is None and got[ids[key]]["abandoned_at"] is None
     assert got[ids["only_ch"]]["completed_at"] is not None  # copied in
     # Open here past `_OPEN_CHECK_AFTER`: its completion copied over by the check.
     assert got[ids["missed"]]["completed_at"] is not None

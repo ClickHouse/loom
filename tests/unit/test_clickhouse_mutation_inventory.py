@@ -341,8 +341,9 @@ _LIGHTWEIGHT_UPDATE_CALLERS = {"server/erasure/workers/retention_restamp.py"}
 # above does not see these, so a new statement to one of their tables goes here too.
 _UNREAD_MUTATIONS = Counter(
     {
-        # A KeeperMap key drop, never a part: the org deletion's KeeperMap tables and a
-        # run's claims (`loom.agent_run_claims`), the table each caller passes.
+        # A KeeperMap key drop, never a part: the org deletion's KeeperMap tables, a run's
+        # claims (`loom.agent_run_claims`) and a cell move's removal of the org's decision
+        # move stamps (`loom.control_state`), the table each caller passes.
         ("server/erasure/store/mutations.py", "run_keeper_delete", "DELETE"): 1,
         # ClickHouse-only: a save and an unsave of a turn, on the table its caller passes,
         # one of `SAVED_MESSAGE_TABLES` (`loom.conversations`,
@@ -352,9 +353,11 @@ _UNREAD_MUTATIONS = Counter(
         # A memory expiry's tombstone of the embedding rows no protected memory shares,
         # `loom.memory_embeddings`, which its one caller passes.
         ("server/memory/store/lifecycle.py", "_tombstone_where", "UPDATE"): 1,
-        # memory.redact's caches that quoted the key (`loom.llm_response_cache`,
-        # `loom.memory_ask_precedents`) and a deleted procedure's run ledger
-        # (`loom.procedure_runs`), each the table its caller passes.
+        # The caches that quoted a key (`loom.llm_response_cache`,
+        # `loom.memory_ask_precedents`), which memory.redact deletes, and a deleted
+        # procedure's run ledger (`loom.procedure_runs`), each the table its caller passes;
+        # the decision cascade's purge under a key's other name alone
+        # (`decision_purge._drop_cited`) deletes the precedents too.
         ("server/memory/store/redaction.py", "delete_by_key", "DELETE"): 1,
         # A corpus-statistics rebuild's aggregate table of one namespace (`_REBUILD_SQL`,
         # `spelling_rollup_sql.TABLE`), emptied before it is written again.
@@ -1096,11 +1099,11 @@ _PROJECTED = frozenset(
 
 # Every `DELETE FROM` under server/ whose table the scan cannot name, by module and
 # function, with why. The scan does not see the tables a loop among them walks
-# (`decision_purge._DERIVED_DELETES`). A helper among them deletes from the table its
-# caller passes: the helper test checks each call whose table it reads, and
-# `_UNREAD_HELPER_CALLS` lists each call whose table it cannot read. None of those tables
-# may be `_PROJECTED`: check that before listing a site, adding a list entry, or adding a
-# table to `_PROJECTED`.
+# (`decision_purge._DERIVED_DELETES`, `decision_purge._TARGET_DELETES`). A helper among
+# them deletes from the table its caller passes: the helper test checks each call whose
+# table it reads, and `_UNREAD_HELPER_CALLS` lists each call whose table it cannot read.
+# None of those tables may be `_PROJECTED`: check that before listing a site, adding a
+# list entry, or adding a table to `_PROJECTED`.
 _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
     {
         # Postgres statements with no placeholder of their own: the authority copy's batch
@@ -1168,8 +1171,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # table of the shard's database, which carries no projection: a re-list's or a
         # move's rows of versions that ended, the rows a cut re-list left, a training's
         # rows of every generation but those it keeps, an org's or a namespace's space
-        # under one model, and a move's old rows.
-        ("server/knowledge/store/org_lists.py", ""): 6,
+        # under one model, a move's old rows, and a restore's rows of the orgs it brought
+        # back on the restored shard and of their namespaces on their other shards.
+        ("server/knowledge/store/org_lists.py", ""): 8,
         # The masking pass's deletes on a content shard, tables of the shard's database,
         # none of which carries a projection: its one delete on each table, from the table
         # its caller passes (`mask_sql`), and, module constants, the `placement` rows below
@@ -1185,6 +1189,12 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # constant `forget_done` sends, on `hold_waits`, a table of the shard's database,
         # which carries no projection.
         ("server/knowledge/store/shard_holds.py", ""): 1,
+        # A split's drop on its source shard: the moved buckets' rows of each table its
+        # caller passes that keeps them apart (`drop_sql`), and the originals only the
+        # moved documents name, of `document_blobs` (`drop_blobs_sql`), tables of the
+        # shard's database (`content_passes.DROPPED`), none of which carries a projection.
+        ("server/knowledge/store/content_moves.py", "drop_sql"): 1,
+        ("server/knowledge/store/content_moves.py", "drop_blobs_sql"): 1,
         # A deleted access group's rows and members, on `access_groups` and
         # `access_members`, tables of the shard's database, neither of which carries a
         # projection.
@@ -1203,6 +1213,11 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # Postgres unit's delete inside its copy transaction.
         ("server/cli/cell_move_copy.py", "clear_ch"): 1,
         ("server/cli/cell_move_copy.py", "copy_pg_unit"): 1,
+        # The content cutover's step 9: a migrated namespace's documents-class rows, from
+        # the table its caller passes, a cell table with a `vector_class` column
+        # (`loom.vector_centroids`, `loom.chunk_vector_state`), neither of which carries a
+        # projection.
+        ("server/knowledge/store/content_cutover.py", "delete_documents_class"): 1,
     }
 )
 
@@ -1227,6 +1242,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # from the census: tables of a content shard's database, none of which carries a
         # projection.
         ("server/erasure/app/content_masking.py", "mask_shard", "mask"): 1,
+        # The daily step's delete of a page on each posting table
+        # (`content_passes.DAILY_MASKED`), a dict built from the census: tables of a content
+        # shard's database, neither of which carries a projection.
+        ("server/erasure/app/content_masking.py", "_delete_page", "mask_handed"): 1,
         # The retired-version purge's one delete on each table its caller passes
         # (`content_passes.RETIRED_TABLES`): tables of a content shard's database, none of
         # which carries a projection.
@@ -1267,6 +1286,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # the embedding tables of `reembed._TABLES`.
         ("server/knowledge/workers/retired_purge.py", "purge_document_tombstones", "purge_page"): 1,
         ("server/memory/app/reembed.py", "reembed_all", "delete_off_model"): 1,
+        # Step 9's loop over the census tables with a `vector_class` column, read from the
+        # schema at run time: `loom.vector_centroids` and `loom.chunk_vector_state`, neither
+        # of which carries a projection.
+        ("server/knowledge/app/content_cutover_run.py", "finish", "delete_documents_class"): 1,
     }
 )
 

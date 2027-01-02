@@ -11,7 +11,7 @@ import logging
 import math
 import re
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from typing import Any
 
@@ -91,7 +91,7 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 # drop.
 _NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
 _NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
-_PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|__tests__|__mocks__)(?:/|$)")
+_PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|benches|__tests__|__mocks__)(?:/|$)")
 # Test runners can use any source extension. Also protect mirrored test modules.
 _TEST_SUPPORT = re.compile(
     r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
@@ -120,17 +120,26 @@ def _noise_path(path: str, *, prose: bool = False, preview_match: bool = False) 
     )
 
 
+# A tour is about the repository, not its license, its locale tables or its scripts.
+_ORIENT_PERIPHERAL_RE = re.compile(
+    r"(?:^|/)(?:LICENSE|COPYING|NOTICE|AUTHORS)(?:\.[^/]+)?$"
+    r"|(?:^|/)(?:locales?|i18n|scripts)(?:/|$)",
+    re.I,
+)
 _LOCKFILE_RE = re.compile(
-    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|"
-    r"bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$"
+    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum|"
+    r"(?:yarn|Cargo|poetry|uv|pdm|Pipfile|composer|Gemfile|deno|flake|mix|pubspec)\.lock|"
+    r"Package\.resolved|packages\.lock\.json|gradle\.lockfile)$"
 )
 _LOCK_PENALTY = 0.1
 _AUX_PENALTY = 0.25
 _ORIENT_AUX = 0.1
 _ENTRY_LIFT = 0.2
 _SYMBOL_LIFT = 0.35
-_BENCH_INTENT = frozenset({"bench", "benchmark", "benchmarks", "benchmarking"})
-_LOCK_INTENT = frozenset({"lock", "lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
+_BENCH_INTENT = frozenset({"bench", "benches", "benchmark", "benchmarks", "benchmarking"})
+_LOCK_INTENT = frozenset({"lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
+# Read from the text: `code_tokens` drops "a" and repeated words, so "lock a file" would match.
+_LOCK_FILE_PHRASE_RE = re.compile(r"\block[\s_-]+files?\b", re.IGNORECASE)
 _PROJECT = r"(?:(?:this|the|our|a) )?(?:codebase|repository|repo|project)"
 _ORIENTATION_RE = re.compile(
     rf"(?:please )?(?:(?:can|could) you )?(?:"
@@ -383,14 +392,25 @@ def asks_for_docs(query: str) -> bool:
     return bool(_intent_lexemes(query, code_tokens(query)) & _DOC_INTENT_TOKENS)
 
 
+def _asks_for_lockfile(query: str, intent: frozenset[str]) -> bool:
+    """True for a lockfile. "lock" alone is a mutex, and "file lock" is a lock on a file."""
+    if intent & _LOCK_INTENT:
+        return True
+    joined, phrases = _LOCK_FILE_PHRASE_RE.subn("lockfile", query)
+    return phrases > 0 and bool(_intent_lexemes(joined, code_tokens(joined)) & _LOCK_INTENT)
+
+
+def _asks_for_auxiliary(query: str, intent: frozenset[str]) -> bool:
+    if intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _BENCH_INTENT):
+        return True
+    return _asks_for_lockfile(query, intent)
+
+
 def asks_for_implementation(query: str, intent: frozenset[str] | None = None) -> bool:
     """Explicit requests for a file or auxiliary code keep their order."""
     if intent is None:
         intent = _intent_lexemes(query, code_tokens(query))
-    return not (
-        intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _LOCK_INTENT | _BENCH_INTENT)
-        or query_names_file(query)
-    )
+    return not _asks_for_auxiliary(query, intent) and not query_names_file(query)
 
 
 def package_lookup_allowed(query: str) -> bool:
@@ -409,6 +429,8 @@ def _implementation_factor(
     """Lift an entry file or a named definition once, even when both match."""
     if _LOCKFILE_RE.search(unit.path):
         return _LOCK_PENALTY
+    if orient and _ORIENT_PERIPHERAL_RE.search(unit.path):
+        return _ORIENT_AUX
     if is_ci_or_docs_path(unit.path):
         return _ORIENT_AUX if orient else _AUX_PENALTY
     if unit.symbol and unit.symbol.rsplit("::", 1)[-1].lstrip("_~").lower() in keywords:
@@ -443,7 +465,11 @@ def _apply_fusion_signals(
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
-    implementation = prose and asks_for_implementation(query, intent)
+    eligible = prose and not _asks_for_auxiliary(query, intent)
+    mentions = tuple(_file_mentions(query)) if eligible else ()
+    implementation = eligible and not mentions
+    # A traceback can name both the source and the test that called it.
+    penalize_test_files = implementation or any(_source_mention(name) for name in mentions)
     orient = implementation and _project_question(query)
     # A preview chooses files before declarations. A common word matching one
     # symbol can otherwise displace a better match for the whole question.
@@ -457,7 +483,7 @@ def _apply_fusion_signals(
     scored: list[tuple[CodeUnit, float]] = []
     for u in ranked:
         s = u.score
-        noisy = _noise_path(u.path, prose=implementation, preview_match=u.path in supported)
+        noisy = _noise_path(u.path, prose=penalize_test_files, preview_match=u.path in supported)
         if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
             s *= _ORIENT_AUX if orient else _NOISE_PENALTY
         if implementation and not noisy:
@@ -601,15 +627,28 @@ def _kind_prior_table(requested: str | None) -> dict[str, float] | None:
     return _KIND_PRIOR_TABLES[name]
 
 
+def _file_mentions(query: str) -> Iterator[str]:
+    """Qualified paths with any extension and bare names with a known extension."""
+    for match in _FILE_MENTION_RE.finditer(query):
+        name = match[1]
+        if (
+            "/" in name
+            or lang_for_path(name)
+            or detect_by_extension(name)
+            or name.lower().endswith((".lock", ".lockb", ".sum"))
+            or _LOCKFILE_RE.search(name)
+        ):
+            yield name
+
+
 def query_names_file(query: str) -> bool:
-    """A qualified path with any extension, or a file name with a known extension
-    ("WriteBufferFromS3.cpp", "src/IO/ReadBufferFromS3.h:40")."""
-    return any(
-        "/" in name
-        or lang_for_path(name)
-        or detect_by_extension(name)
-        or name.lower().endswith((".lock", ".lockb", ".sum"))
-        for name in _FILE_MENTION_RE.findall(query)
+    return any(_file_mentions(query))
+
+
+def _source_mention(path: str) -> bool:
+    lang = lang_for_path(path) or detect_by_extension(path)
+    return lang not in {"", "config", "doc"} and not (
+        _noise_path(path, prose=True) or is_test_unit_path(path) or is_ci_or_docs_path(path)
     )
 
 

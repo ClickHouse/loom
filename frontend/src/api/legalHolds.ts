@@ -29,7 +29,8 @@ export interface HoldTarget extends HoldTargetInput {
 export interface TargetCoverage {
   /** `source:<name>`, `repository:<id>` or `document:<address>`. */
   target: string;
-  documents: number;
+  /** Null when the hold withholds its counts (`counts_withheld`). */
+  documents: number | null;
   /** A source synced into the namespace's mirror: the hold keeps its copies there, which
    *  `documents` does not count. Absent from an older server. */
   mirrored?: boolean;
@@ -50,24 +51,27 @@ export interface LegalHold {
   released_by: string;
   released_at: string | null;
   coverage: TargetCoverage[];
-  /** Distinct documents the hold covers. */
-  documents: number;
-  /** cause -> documents whose deletion waits on this hold; null when unread, or on a
-   *  placement's dry run. */
+  /** Distinct documents the hold covers; null when it withholds its counts. */
+  documents: number | null;
+  /** cause -> documents whose deletion waits on this hold; null when unread, withheld, or
+   *  on a placement's dry run. */
   deferred_deletions?: Record<string, number> | null;
-  /** The erasures waiting on documents the hold keeps; null when unread, or on a
-   *  placement's dry run. */
+  /** The erasures waiting on documents the hold keeps; null when unread, withheld, or on
+   *  a placement's dry run. */
   waiting_erasures?: WaitingErasure[] | null;
   /** What the hold keeps that would otherwise be deleted: documents past their source's
    *  retention. Null when the count could not be read; absent from an older server. */
   conflicts?: HoldConflicts | null;
+  /** True when the caller's labels may hide a document of the namespace: every count
+   *  above, which covers documents they may not read, is null. */
+  counts_withheld?: boolean;
 }
 
 /** An erasure waiting on documents a hold keeps: it finishes for them when the hold is
  *  released. */
 export interface WaitingErasure {
   erasure_id: string;
-  /** The reference its requester gave, '' for none. */
+  /** The reference its waiting rows carry, '' for none. */
   reference: string;
   documents: number;
   /** Turns of a speaker erasure the hold keeps. */
@@ -93,22 +97,25 @@ export interface WouldRunErasure {
   documents: number;
 }
 
-/** What a release or a target removal lets run. */
+/** What a release or a target removal lets run; each count null when withheld. */
 export interface WouldRun {
   /** cause -> documents whose deletion waited on the hold. */
-  deferred_deletions: Record<string, number>;
-  decisions_deleted: number;
-  decisions_retired: number;
-  decisions_kept: number;
-  erasures: WouldRunErasure[];
-  still_held: StillHeld[];
+  deferred_deletions: Record<string, number> | null;
+  decisions_deleted: number | null;
+  decisions_retired: number | null;
+  decisions_kept: number | null;
+  erasures: WouldRunErasure[] | null;
+  still_held: StillHeld[] | null;
   truncated: boolean;
   /** Documents the change stops the hold preserving, whether or not anything waits. */
-  documents_let_go: number;
+  documents_let_go: number | null;
   /** Of those, per other active hold, the documents it still preserves. */
-  let_go_kept: StillHeld[];
+  let_go_kept: StillHeld[] | null;
   /** A dry run's hash, '' when nothing would run: sent with `confirm` to apply. */
   preview_sha256: string;
+  /** True when the caller's labels may hide a document of the namespace: the counts are
+   *  null, and the change always needs confirming. */
+  counts_withheld?: boolean;
 }
 
 export interface HeldDocument {

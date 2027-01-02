@@ -19,8 +19,12 @@ from server.core.hashing import sha256_value
 
 SWEEP_REASON_PREFIX = "blacklist.sweep:"
 # The `redaction_reason` prefix the expiry sweep stamps on the shell an `anonymize` expiry
-# leaves; a new value clears it.
+# leaves; a new value clears it, and a redaction of the shell keeps it (`redacted_reason`).
 ANONYMIZED_REASON = "expired:anonymize"
+# The newest version of a key that an expiry anonymized, as an aggregate over the key's
+# stored versions with `ANONYMIZED_REASON` bound as `{anonymized:String}`; 0 for a key
+# with none. A read of the past serves no text of a version of the key at or below it.
+ANONYMIZED_THROUGH_SQL = "maxIf(version, startsWith(redaction_reason, {anonymized:String}))"
 # The `expire_reason` of a private note retired behind the team's memory, its `duplicate_of`.
 MOVED_TO_TEAM = "moved_to_team"
 # The value an `anonymize` expiry writes in place of the row's text, and its content hash.
@@ -32,6 +36,15 @@ def is_anonymized(content_sha256: str, redaction_reason: str) -> bool:
     """A version the sweep anonymized: its marker value and the sweep's redaction reason (a
     write of the marker text has no reason)."""
     return content_sha256 == ANONYMIZED_SHA and redaction_reason.startswith(ANONYMIZED_REASON)
+
+
+def redacted_reason(stored: str, reason: str) -> str:
+    """The `redaction_reason` a redaction leaves on a version whose stored reason is
+    `stored`: `stored` itself, whole, on a version the sweep stamped or a copy of one,
+    whose reason starts with the sweep's marker, and `reason`, the redaction's own, on any
+    other. The statements that stamp a redacted row apply the same rule
+    (`redaction._REDACTED_REASON`, `pg_memory._scrubbed_row`)."""
+    return stored if stored.startswith(ANONYMIZED_REASON) else reason
 
 
 class _Deletable(Protocol):

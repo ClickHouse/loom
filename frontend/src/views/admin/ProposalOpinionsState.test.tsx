@@ -72,6 +72,21 @@ describe("The state of a request for opinions", () => {
     expect(show(request({ state: "running", asked: 1 })).line()).toHaveTextContent("The model is reading 1 proposal.");
   });
 
+  it("a request whose figures are withheld names no count and says why", () => {
+    // Fails when a request the server withholds the counts of reads as one that named or
+    // answered no proposal.
+    const why = "Figures withheld: labels in this org may hide a proposal the request counted.";
+    const withheld = { asked: 0, answered: 0, calls: 0, usd: null, counts_withheld: true };
+    const { line, redraw } = show(request({ state: "running", ...withheld }));
+    expect(line().textContent).toBe(`The model is reading the proposals. ${why}`);
+    redraw(request({ state: "done", ...withheld }));
+    expect(line().textContent).toBe(`The model finished the request. ${why}`);
+    redraw(request({ state: "mode_changed", ...withheld }));
+    expect(line().textContent).toBe(
+      `The namespace left assist mode before the request finished. Opinions are asked for in assist mode. ${why}`,
+    );
+  });
+
   it("done says answered of asked and the model's words when fewer", () => {
     // Fails when a request that stopped early reads as complete, or says why without cause.
     const stopped = "The curator's share of the namespace's daily cost cap is spent";

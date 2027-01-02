@@ -65,6 +65,7 @@ def _controls_row(policy: str, patterns: list[str], source_id: str = "s-zoom") -
         "bot_threads_exclude": 0,
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
+        "bot_threads_keep_channel_prefixes": [],
         "backfill_days": None,
         "disclosure": "",
     }
@@ -266,8 +267,9 @@ async def test_erasing_one_of_two_speakers_retires_its_held_value_and_cuts_the_o
     )
     args = {"org": ORG, "namespace": NS, "source_uri": URI, "chunk_of": lambda _: 0}
     author = {"agent": "-", "user_id": "-", "session_id": "-", "source_class": "imported"}
+    label = held_items.label_of({})
     rows = await screening.held_rows(
-        first, revision=2, author=author, actor="sync", at=_at(), **args
+        first, revision=2, author=author, actor="sync", at=_at(), label=label, scope=None, **args
     )
     stores["held"] = rows
     assert len(rows) == 2 and any(sw.SHIP in r["preview"] for r in rows)
@@ -313,7 +315,7 @@ async def test_erasing_one_of_two_speakers_retires_its_held_value_and_cuts_the_o
     )
     assert second.held == () and _held(OTHER) in second.content
     kept = await screening.held_rows(
-        second, revision=3, author=author, actor="sync", at=_at(), **args
+        second, revision=3, author=author, actor="sync", at=_at(), label=label, scope=None, **args
     )
     stores["held"] = [r for r in stores["held"] if r["match_hmac"] != kept[0]["match_hmac"]] + kept
     await screening.retire_dropped(ORG, NS, {URI: (second, d.row)})

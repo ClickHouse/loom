@@ -1032,7 +1032,10 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(code_renames, "fingerprint_version", lambda: RULES)
     monkeypatch.setattr(code_link_reads, "inputs_now", lambda org, memory: "inputs")
 
-    async def stale_links(org: str, ns: str, keys: Any = None, *, limit: int, states: Any) -> Any:
+    async def stale_links(
+        org: str, ns: str, keys: Any = None, *, limit: int, states: Any, counted: bool
+    ) -> Any:
+        assert counted  # the plan's rows are counted (`namespace.validate`)
         world["asked"] = (keys, limit, tuple(states))
         moved = [
             a for a in world["links"] if a["state"] == "moved" and a["code_namespace"] == "code"
@@ -1272,7 +1275,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         listing["linked"].append(memory)
         made = [
             a | {"state": "fresh", "inputs_hash": memory["inputs"], "former": [], "version": 99}
-            for a in existing[memory["mid"]]
+            for a in existing[code_renames.store.stored_at(memory)]
         ]
         return made, [], listing.get("unparsed", [])
 

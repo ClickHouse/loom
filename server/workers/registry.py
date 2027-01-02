@@ -36,13 +36,13 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
-import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, TypedDict, cast
 
 from server.core.paths import REPO_ROOT
+from server.core.sentence_cut import first_sentence
 from server.settings import settings
 from server.workers.first_pass import OwnedTable, Scope, due_hook
 
@@ -283,6 +283,14 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         3600,
         first_pass_due="first_pass_due",
+    ),
+    # Each pass checks which routes are due (`embedding_route_recheck_interval_s`, a
+    # changed space, a failed check): most passes verify none.
+    _Worker(
+        "embedding_route_recheck",
+        "server.identity.workers.embedding_route_recheck",
+        None,
+        60,
     ),
     # Reads its LIVE switch and interval at each pass; the round runs past the pass.
     _Worker(
@@ -664,6 +672,17 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "entity_redecide",
         "server.memory.workers.entity_redecide",
+        None,
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Always on: once every live process stores an operand's content hash, deletes the
+    # operands stated beside redacted text, a page of keys at a time; once its walk has
+    # passed, a pass reads the newest beat of a process that stores none and the store's
+    # clock, and nothing else.
+    _Worker(
+        "redacted_operand_sweep",
+        "server.memory.workers.redacted_operands",
         None,
         60,
         max_pass_attr="MAX_PASS_SECONDS",
@@ -1124,9 +1143,10 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Recounts the term counts of each content namespace marked after a retried or lost
     # count write, from the postings of its live versions (Postgres authority: content
-    # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
-    # room for the settle wait after the reads (at most 600 s). A pass that runs out of
-    # time in a namespace's first walk is followed by the next after the behind interval.
+    # shards). Its first pass runs at start when a namespace is marked; a pass runs up to
+    # its own setting, which leaves room for the settle wait after the reads (at most
+    # 600 s). A pass that runs out of time in a namespace's first walk is followed by the
+    # next after the behind interval.
     _Worker(
         "content_recount",
         "server.knowledge.workers.content_recount",
@@ -1176,9 +1196,12 @@ _WORKERS: tuple[_Worker, ...] = (
     # Rewrites content shards' parts without the rows deletes masked, removes erased heads
     # past their evidence window and recomputes the centres of slices with an erased version
     # (Postgres authority: content shards): a look every 600 s; a pass starts once a
-    # `content_compaction_interval_hours`, and a shard whose run failed runs at each look.
+    # `content_compaction_interval_hours`, a shard whose run failed runs again at each look,
+    # its daily step and its rewrite only if none went through since the pass started, and
+    # a shard whose rewrite waits for a writer replica runs its rewrite alone at each look.
     # A shard's rewrite of its masked parts waits for its compaction bound
-    # (`compaction_bound.due`).
+    # (`compaction_bound.due`), and while a writer replica is down for up to one interval
+    # past it (`compaction_bound.overdue`).
     _Worker(
         "content_compaction",
         "server.erasure.workers.content_compaction",
@@ -1224,15 +1247,14 @@ _WORKERS: tuple[_Worker, ...] = (
         sharded=True,
     ),
     # Raises the probes of each content slice whose sampled recall@10 fell below the floor
-    # (Postgres authority: content shards), once a day and at start; it writes only those
-    # marks, which its next pass computes again from the recall counts.
+    # (Postgres authority: content shards), once a day; it writes only those marks, which
+    # its next pass computes again from the recall counts.
     _Worker(
         "content_recall",
         "server.knowledge.workers.content_recall",
         None,
         86400,
         runs_under="postgres",
-        first_pass_due="first_pass_due",
     ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
@@ -1681,43 +1703,20 @@ def worker_descriptions() -> dict[str, str]:
 
 @functools.cache
 def _docstring_sentence(module: str, function: str | None) -> str:
-    """The first sentence of `module`'s docstring, or of its top-level `function`'s; ""
-    when the file cannot be read or parsed, or states none."""
+    """The first sentence of `module`'s docstring, or of its top-level `function`'s, as
+    the reference pages cut it (`sentence_cut.first_sentence`); "" when the file cannot be
+    read or parsed, or states none."""
     path = REPO_ROOT / (module.replace(".", "/") + ".py")
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError, ValueError):
         return ""
     if function is None:
-        return _first_sentence(ast.get_docstring(tree))
+        return first_sentence(ast.get_docstring(tree))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == function:
-            return _first_sentence(ast.get_docstring(node))
+            return first_sentence(ast.get_docstring(node))
     return ""
-
-
-def _first_sentence(text: str | None) -> str:
-    """The first sentence of a docstring's first paragraph, on one line and at most 200
-    characters. The rule is the documentation generator's
-    (`scripts/codegen/page_summary.py`, which the server cannot import);
-    tests/unit/test_worker_registry_rows.py holds the two together."""
-    if not text:
-        return ""
-    para = " ".join(text.strip().split("\n\n")[0].split())
-    # Not after "e.g." or "i.e.", which never end a sentence.
-    end = re.search(r"(?<!\.\.)(?<![eE]\.g\.)(?<![iI]\.e\.)(?<=[.!?])\s+(?=[A-Z`*(])", para)
-    sentence = (para[: end.start()] if end else para).replace("**", "")
-    limit = 200
-    if len(sentence) <= limit:
-        return sentence
-    head = sentence[: limit - 1]
-    if sentence[limit - 1] not in " ,;:":  # the cut falls inside a word: drop that word
-        head = head.rsplit(" ", 1)[0]
-    drop = ".,;:—-/ "
-    if head.count("`") % 2 and not sentence.count("`") % 2:
-        # The cut falls inside a code span: end before it and the bracket around it.
-        head, drop = head[: head.rfind("`")], drop + "(["
-    return head.rstrip(drop) + "…"
 
 
 @dataclass(frozen=True)
@@ -1769,6 +1768,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     ),
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
+    "redacted_operand_sweep": (
+        "deletes the operands stated beside redacted text, which its redaction asked for: "
+        "a deletion"
+    ),
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": (
@@ -1812,6 +1815,7 @@ _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
 
 # Every other worker: the reads its pass picks items with, and its per-item checks.
 ORG_PICKS: dict[str, OrgPicks] = {
+    "embedding_route_recheck": _picks("server.identity.workers.embedding_route_recheck.run_pass"),
     "identity_index_reconcile": _picks(
         "server.identity.workers.identity_index_reconcile.run_pass",
         "server.identity.workers.identity_index_reconcile._round",
@@ -1973,7 +1977,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.identity.store.ontology.next_entity_namespace",
         "server.memory.app.entity_suggest_pass.run",
     ),
-    "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
+    "sensitivity_sweep": _picks(
+        (
+            "server.memory.workers.sensitivity_sweep.run_pass",
+            "server.memory.workers.sensitivity_sweep._retire_under_high",
+        )
+    ),
     "conversation_embed_repair": _picks(
         "server.knowledge.workers.conversation_embed_repair.run_pass",
         "server.knowledge.workers.conversation_embed_repair._takes",

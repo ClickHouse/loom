@@ -66,6 +66,10 @@ def _hit(
         "code_state": state,
         "matched_files": list(files),
         "memory_id": f"{ns}/{key}",
+        # with the namespace, key and id, the stored row its links were made from
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
     }
 
 
@@ -158,14 +162,22 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             return rows if params.get("ls_t0") == "mem-home" and "arrayExists" in sql else []
 
-    async def linked(*_args: Any) -> dict[str, list[dict[str, Any]]]:
-        return links
+    def stored(mid: str) -> dict[str, str]:
+        """Where the row `_hit` reads under `mid` is stored, as its links name it."""
+        key = mid.removeprefix("mem-home/")
+        return {"namespace": "mem-home", "agent": "a", "user_id": "-", "session_id": "-"} | {
+            "memory_key": key
+        }
+
+    async def linked(*_args: Any) -> dict[tuple[str, ...], list[dict[str, Any]]]:
+        return {(*stored(mid).values(), mid): held for mid, held in links.items()}
 
     async def all_links(_org: str, ids: list[str]) -> list[dict[str, Any]]:
         assert ids == ["mem-home/other", "mem-home/pending"]
         return [
             {
                 **link,
+                **stored(mid),
                 "code_namespace": "code-repo",
                 "memory_id": mid,
                 "path": "a.py",
@@ -178,6 +190,7 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
             for link in links[mid]
         ] + [
             {
+                **stored("mem-home/pending"),
                 "code_namespace": "code-repo",
                 "memory_id": "mem-home/pending",
                 "path": "",
@@ -536,8 +549,10 @@ async def test_a_file_is_read_first_for_a_lesson_that_is_current_or_still_true(
     async def linked(*_: Any, **kw: Any) -> list[dict[str, Any]]:
         return links
 
-    async def found(org: str, candidates: list[tuple[str, str]], **kw: Any) -> Any:
-        return [heads[mid] | {"mid": mid} for _, mid in candidates]
+    async def found(org: str, candidates: list[tuple[str, ...]], **kw: Any) -> Any:
+        # each head stored where its links say they were made from
+        named = ("namespace", "agent", "user_id", "session_id", "memory_key", "mid")
+        return [heads[at[-1]] | dict(zip(named, at, strict=True)) for at in candidates]
 
     monkeypatch.setattr(path_lessons.code_links, "path_hint_links", linked)
     monkeypatch.setattr(path_lessons.code_links, "path_hint_heads", found)
@@ -552,6 +567,77 @@ async def test_a_file_is_read_first_for_a_lesson_that_is_current_or_still_true(
         timeout_s=5,
     )
     assert first == {"fresh.py", "moved.py", "confirmed.py", "attested.py"}
+
+
+async def test_every_file_gets_its_hint_when_its_links_name_more_rows_than_one_field_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """512 links, the most a hint reads, at definitions in 512 files, each made from a
+    stored row of its own writer with a UUID user and session: one parameter of those rows
+    would pass the field cap, so the heads read binds them a slice at a time, each under
+    the cap, and every file gets its hint."""
+    import uuid
+
+    from server.core import ch_params
+    from server.memory.store import code_links as store
+
+    head = {
+        "sha": "b" * 64,
+        "tags": [],
+        "files": [],
+        "confirmed_at": None,
+        "verified_by": "",
+        "verified_at": None,
+        "verified_sha256": "",
+    }
+    named = ("namespace", "agent", "user_id", "session_id", "memory_key", "mid")
+    stored = [
+        ("mem-home", "claude-code", str(uuid.UUID(int=i)), str(uuid.UUID(int=10**6 + i)))
+        + (f"rule/{i}", str(uuid.UUID(int=2 * 10**6 + i)))
+        for i in range(512)
+    ]
+    links = [
+        _moved_link(
+            path=f"f{i}.py",
+            qualified_name=f"f{i}::load_rows",
+            state="fresh",
+            inputs_hash=path_lessons.inputs_now("acme", head | dict(zip(named, at, strict=True))),
+            **dict(zip(named[:-1], at, strict=False)),
+            memory_id=at[-1],
+            mid=at[-1],
+        )
+        for i, at in enumerate(stored)
+    ]
+    bound: list[list[Any]] = []
+
+    class _Heads:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            bound.append(params["candidates"])
+            return [head | dict(zip(named, at, strict=True)) for at in params["candidates"]]
+
+    async def linked(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return links
+
+    async def held(params: dict[str, Any], org: str, names: Any) -> str:
+        return "1"
+
+    monkeypatch.setattr(store, "path_hint_links", linked)
+    monkeypatch.setattr(store, "_held_heads_condition", held)
+    monkeypatch.setattr(store, "_default_client", lambda: _Heads())
+    paths = [f"f{i}.py" for i in range(512)]
+    hinted = await path_lessons.paths_with_matched_links(
+        "acme",
+        ["mem-home"],
+        "code-repo",
+        paths,
+        {path: {"load_rows"} for path in paths},
+        path_lessons.SourceSpans({}, {path: {"a" * 40} for path in paths}),
+        timeout_s=5,
+    )
+    assert hinted == set(paths)
+    assert not ch_params.fits(sorted(stored)) and len(bound) > 1
+    assert all(ch_params.fits(part) for part in bound)
+    assert sorted(at for part in bound for at in part) == sorted(stored)
 
 
 async def _left_out(paths: list[str]) -> int:
@@ -1520,9 +1606,12 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
     async def namespaces(*_args: Any) -> list[str]:
         return ["code-repo"]
 
-    async def linked(_input: Any, _path: str, nss: list[str]) -> dict[str, list[dict[str, Any]]]:
+    async def linked(
+        _input: Any, _path: str, nss: list[str]
+    ) -> dict[tuple[str, ...], list[dict[str, Any]]]:
         link = LINK_COLS | {"qualified_name": "a::run", "namespace": "code-repo"}
-        return {"code-repo/rule": [link]} if "code-repo" in nss else {}
+        at = ("code-repo", "a", "-", "-", "rule", "code-repo/rule")  # where `row` is stored
+        return {at: [link]} if "code-repo" in nss else {}
 
     monkeypatch.setattr(for_file, "_linked", linked)
     monkeypatch.setattr(for_file, "get_client", _Files)

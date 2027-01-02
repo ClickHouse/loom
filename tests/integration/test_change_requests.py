@@ -25,6 +25,7 @@ from server.core.hashing import hash_text, sha256_text, sha256_value
 from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.memory.domain import change_requests as domain
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.protection import RefusedChange
 from server.memory.store import change_requests as store
 from tests.integration import _in_process
@@ -332,17 +333,22 @@ def test_same_session_twice_is_one_ask(team: _Asked) -> None:
     assert team.ask(mid, session_id="s-2")["asked"] == 2
 
 
-def test_two_calls_without_a_session_are_two_asks(team: _Asked) -> None:
+def test_two_calls_without_a_session_are_one_ask(team: _Asked) -> None:
+    """A caller's calls that name no session are one asker, whose second call rewrites the
+    row of its first in place of adding one."""
     mid = team.set("ann", pinned=True)["memory_id"]
-    assert team.ask(mid)["asked"] == 1
-    said = team.ask(mid)
-    assert (said["asked"], said["agents"]) == (2, 1)
+    assert team.ask(mid, reason="the bank says so")["asked"] == 1
+    said = team.ask(mid, reason="the bank wrote it")
+    assert (said["asked"], said["agents"]) == (1, 1)
     [change] = team.cards()["cards"][0]["suggestions"]
-    assert (change["asked"], change["agents"]) == (2, 1)
+    assert (change["asked"], change["agents"], change["reason"]) == (1, 1, "the bank wrote it")
+    assert len({r["requester"] for r in _stored(team.ch, team.org) if r["requester"]}) == 1
+    assert team.ask(mid, session_id="s-1")["asked"] == 2
 
 
 def _row(org: str, memory_id: str, n: int, **over: Any) -> dict[str, Any]:
-    """Ask `n` of a new text on the memory, each a change of its own."""
+    """Ask `n` of a new text on the memory, each a change of its own, by an asker that read
+    nothing labelled."""
     text = over.pop("value", OTHER)
     change = RefusedChange(org, over.pop("namespace", NS), memory_id, KEY, 1, "text", text)
     made = store.ask_row(
@@ -356,6 +362,7 @@ def _row(org: str, memory_id: str, n: int, **over: Any) -> dict[str, Any]:
         asked_agent="bot",
         asked_session="",
         now=naive_utc_now().replace(microsecond=0) - timedelta(minutes=1),
+        label=LabelSet((), (), "bot", "agent"),
     )
     return made | over
 
@@ -380,14 +387,14 @@ def _stored(ch: Any, org: str) -> list[dict[str, Any]]:
     return [dict(zip(result.column_names, row, strict=True)) for row in result.result_rows]
 
 
-def test_401_settled_groups_do_not_hide_an_open_one(team: _Asked) -> None:
-    """The settled ones, asked later, fill the first page; the list reads past them and
-    closes them."""
+def test_settled_changes_that_fill_a_read_do_not_hide_an_open_one(team: _Asked) -> None:
+    """The settled ones, asked later, fill the first read of the open changes; the list
+    reads past them and closes them."""
     mid = team.set("ann", pinned=True)["memory_id"]
     waits = _row(team.org, mid, 0)
     settled = [
         _row(team.org, mid, n, value=TEXT, asked_at=waits["asked_at"] + timedelta(milliseconds=n))
-        for n in range(1, store.PAGE + 2)
+        for n in range(1, store.OPEN_READ_MAX + 2)
     ]
     _put([waits, *settled])
     listed = team.cards()

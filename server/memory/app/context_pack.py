@@ -23,11 +23,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.auth import namespace_labels, reach
+from server.auth.fail_closed import private_answer
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import stops_when_cut
 from server.core.datetimes import to_naive_utc
-from server.core.diagnostics import private_work
 from server.core.errors import error_code
 from server.core.hashing import served_content_sha256
 from server.core.ifc import UNKNOWN
@@ -72,7 +72,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.api.models_trust import QuoteOut
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app import private_notes
-from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
+from server.memory.app.decision_trust import TrustFields, apply_trust, trust_by_row
 from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.kept_count import kept_count
 from server.memory.app.provenance import writer_actor
@@ -634,7 +634,10 @@ def _start_out_of_date(st: _PackState) -> None:
     """Start the startup slot's read beside the sections, for a startup pack whose hook
     prints the attention section (`attention_slot`) in a checkout (X-Loom-Repo). That
     opt-in alone lets the slot's memories leave the pack: the header alone, which the
-    MCP transport sends too, changes nothing. The read stops at the request's deadline."""
+    MCP transport sends too, changes nothing. The read stops at the request's deadline,
+    and at `_START_READ_TIMEOUT_S`; ClickHouse stops its statements then too, since the
+    task, which copies the context it is started in, sends them read-only
+    (`stops_when_cut`)."""
     from server.memory.app.event_ref_reads import out_of_date_slot
 
     input = st.input
@@ -643,7 +646,8 @@ def _start_out_of_date(st: _PackState) -> None:
         return
     seconds = max(0.0, min(_START_READ_TIMEOUT_S, st.sections_left()))
     read = out_of_date_slot(input.org, input.namespace, repo_tag=f"repo:{tag}")
-    st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
+    with stops_when_cut():
+        st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
 
 
 # not a setting: how long the vocabulary plan may take (a cache hit takes microseconds, a
@@ -2025,10 +2029,10 @@ async def _pack_records(input: ContextPackInput, keys: list[str]) -> dict[str, d
 
 async def _decision_trust(input: ContextPackInput, hits: list[Any]) -> list[TrustFields | None]:
     """Each decision hit's trust fields, with its cited document's links: one read for the
-    section."""
+    section (`trust_by_row`)."""
     rows = [hit_trust_row(h, input.namespace, i) for i, h in enumerate(hits)]
-    trust = await trust_fields(input.org, [r for r in rows if r], with_links=True)
-    return [trust.get(str(r["memory_id"])) if r else None for r in rows]
+    found = iter(await trust_by_row(input.org, [r for r in rows if r], with_links=True))
+    return [next(found) if r else None for r in rows]
 
 
 def _turn_quote(t: TrustFields | None) -> QuoteOut | None:
@@ -2215,7 +2219,14 @@ def _hit_citation(h: Any, home: str) -> str:
 
 
 def _hit_evidence(
-    h: Any, home: str, *, group: str, score: float, author: str, changed_in: str = ""
+    h: Any,
+    home: str,
+    *,
+    group: str,
+    score: float,
+    author: str,
+    changed_in: str = "",
+    keep_move_note: bool = False,
 ) -> EvidenceItem:
     """A search hit as one line of a recalled section. Its section says which group it
     is capped in, the score it is ordered by, how its writer is named and whether the
@@ -2241,10 +2252,12 @@ def _hit_evidence(
         unconfirmed=served_label.unconfirmed_of(h),
     )
     checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
+    moved = _code_now(h, event or label.startswith(served_label.UPSTREAM_MARK))
     return EvidenceItem(
         citation=_hit_citation(h, home),
         whole=served_whole(h),
-        text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
+        text_lead=moved if keep_move_note else "",
+        text=served if keep_move_note else moved + served,
         served_label=label,
         names_lead=replaced_names.lead(h),
         source=getattr(h, "source", "fact") or "fact",
@@ -2607,6 +2620,7 @@ def _put_memories(
             score=float(getattr(h, "rank_score", 0.0) or 0.0),
             author=_hit_author(actors, input, h, label=_writer_label),
             changed_in=session_change.changed_in(tags_of[id(h)]),
+            keep_move_note=input.overflow_pointers,
         )
         section.add(item, h)
     room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
@@ -2628,6 +2642,7 @@ def _put_memories(
     packed = pack_evidence(
         lines,
         char_budget=room,
+        overflow_pointers=input.overflow_pointers,
         # Keep relevance (rank) order in the packed block; the event
         # date rides each line as a label, not as a sort key.
     )
@@ -2713,7 +2728,8 @@ class _MemoryLines:
         for hit, item, detail, lead, claims in zip(
             self.hits, self.items, details, leads, under, strict=True
         ):
-            line = replace(item, text=f"{lead} {item.text}") if lead else item
+            # A lead alone must not revive a claim omitted by snippet fitting.
+            line = replace(item, text_lead=f"{lead} {item.text_lead}") if lead else item
             if detail is not None and disputed(detail):
                 listed = tuple(
                     cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
@@ -2844,8 +2860,8 @@ def _knowledge_item(
             f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
             + (f"#{h.section}" if getattr(h, "section", "") else "")
         ),
-        # a section an open mark ranks lower is led by the note a hit carries
-        text=f"{h.stale_note.strip()}\n{h.content}" if h._lowered_by is not None else h.content,
+        text_lead=f"{h.stale_note.strip()}\n" if h._lowered_by is not None else "",
+        text=h.content,
         source="knowledge",
         group=h.source_uri,
         # The passages come in served order, a stale one already moved below its fresh
@@ -2875,6 +2891,7 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
                 default_section_tokens.get("knowledge", 300),
             )
             - _fence_reserve("knowledge", evidence),
+            overflow_pointers=input.overflow_pointers,
         )
         # A passage is no stored row: the section names no served row, and a receipt
         # for the chunk each printed line came from.
@@ -3704,14 +3721,14 @@ class CheckedPack:
 
     async def ordinary(self) -> ContextPackOutput:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 return await self._fallback()
 
     async def current(self) -> ContextPackOutput:
         from server.knowledge.app.source_corpus import LostCorpus
 
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self._ordinary_mode:
@@ -3790,7 +3807,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         if scopes
         else source_access.ReadPlan(input.org)
     )
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         _start_out_of_date(st)
         _start_vocabulary(st)
         # Under the Postgres authority the search sections' ClickHouse reads, and those of a

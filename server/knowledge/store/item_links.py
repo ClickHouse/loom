@@ -23,7 +23,7 @@ from datetime import datetime
 from itertools import batched
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core import ch_params, governance_journal, label_scope
+from server.core import ch_params, governance_journal, label_scope, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
@@ -528,29 +528,35 @@ async def entity_aliases_by_key(
     return out
 
 
-# The entity mention addresses of a namespace's live links, each with its newest version
-# up to `upto`, past the position `(version, address)` in that order: the entity suggestion
-# pass's window. One write gives its links one version, so the position names the last
-# address read and not its version alone; the version is bound apart too, so
-# `idx_version` prunes.
+# The links every reader of the namespace reads whatever changes later, tested after FINAL:
+# no label set and no removal entry, since a removal can lapse when a grant or setting changes
+# (docs/architecture/labels.md#lapsed-removals).
+_EVERY_READER: Final = "label_set_id = 0 AND empty(reach_removed)"
+# The entity mention addresses of the live links of a namespace's items every reader of it
+# reads (`_EVERY_READER`), each with its newest version up to `upto`, past the position
+# `(version, address)` in that order: the entity suggestion pass's window. One write gives
+# its links one version, so the position names the last address read and not its version
+# alone; the version is bound apart too, so `idx_version` prunes.
 MENTION_FORMS_SINCE: Final = (
     f"SELECT to_address, max(version) AS v FROM {LINK_TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND relation = 'mentions' "
     "AND removed = 0 AND version >= {v:UInt64} AND version <= {upto:UInt64} "
-    "AND startsWith(to_address, 'entity:') "
+    f"AND startsWith(to_address, 'entity:') AND {_EVERY_READER} "
     "GROUP BY to_address HAVING (v, to_address) > ({v:UInt64}, {address:String}) "
     "ORDER BY v, to_address LIMIT {limit:UInt32}"
 )
 CO_MENTIONS_MAX: Final = 1_000  # not a setting: a pair's co-mentions are counted up to it
-# The items of a namespace that mention both ends of each pair, read by `end_key`, the
-# key's prefix after `org`: `ends` holds (pair, side 1 or 2, address key) for every key
-# of every pair, `keys` their distinct set. A pair with no common item is absent.
+# The items of a namespace every reader of it reads (`_EVERY_READER`) that mention both
+# ends of each pair, read by `end_key`, the key's prefix after `org`: `ends` holds (pair,
+# side 1 or 2, address key) for every key of every pair, `keys` their distinct set. A pair
+# with no common item is absent.
 CO_MENTIONS: Final = (
     f"SELECT p, least(count(), {CO_MENTIONS_MAX}) AS n FROM ("
     "SELECT q.p AS p, l.owner_uri AS owner_uri, groupBitOr(q.side) AS sides FROM ("
     f"SELECT owner_uri, end_key FROM {ENDS_TABLE} FINAL "
     "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} AND relation = 'mentions' "
-    "AND direction = 'in' AND namespace = {ns:String} AND removed = 0) AS l "
+    "AND direction = 'in' AND namespace = {ns:String} AND removed = 0 "
+    f"AND {_EVERY_READER}) AS l "
     "INNER JOIN (SELECT e.1 AS p, e.2 AS side, e.3 AS k "
     "FROM (SELECT arrayJoin({ends:Array(Tuple(UInt32, UInt8, UInt64))}) AS e)) AS q "
     "ON q.k = l.end_key GROUP BY p, owner_uri HAVING sides = 3) "
@@ -567,9 +573,10 @@ async def mention_forms_since(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, int]]:
-    """`(to_address, newest version)` of the namespace's live `mentions` links to entity
-    addresses, the version at most `upto`, past `after`, a `(version, address)` position,
-    by position, at most `limit`."""
+    """`(to_address, newest version)` of the live `mentions` links to entity addresses of
+    the namespace's items every reader of it reads (`_EVERY_READER`), the version at most
+    `upto`, past `after`, a `(version, address)` position, by position, at most
+    `limit`."""
     v, address = after
     rows = await (ch or _default_client()).query_all(
         MENTION_FORMS_SINCE,
@@ -593,8 +600,9 @@ async def co_mentions(
     pairs: int,
     ch: _CHClient | None = None,
 ) -> dict[int, int]:
-    """Pair index -> the namespace's items mentioning both of its ends, capped at
-    CO_MENTIONS_MAX; `ends` as `CO_MENTIONS` binds them, for `pairs` pairs."""
+    """Pair index -> the namespace's items every reader of it reads (`_EVERY_READER`)
+    mentioning both of its ends, capped at CO_MENTIONS_MAX; `ends` as `CO_MENTIONS` binds
+    them, for `pairs` pairs."""
     if not ends:
         return {}
     rows = await (ch or _default_client()).query_all(
@@ -1666,13 +1674,16 @@ async def witness_candidates(
     `loom.documents` under the request's label scope over `f.namespaces`, less the
     copies `exclude` leaves out (`copy_freshness.Withheld.sql`). Over mirrors, `f` names
     the sources whose copies the read keeps, the stored keys that may admit the reader and
-    the observed sources whose copies store none."""
+    the observed sources whose copies store none. The read scans the namespaces by their
+    names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     if not f.namespaces:
         return []
     params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}
+    label = await request_work.decided_scope(org, f.namespaces)
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=f.namespaces, prefix="wl"),
+        label_scope.namespaces_sql(label, params, prefix="wl"),
         "superseded_at IS NULL",
         after_named_sql(("namespace", "source_uri"), ("w_ns", "w_uri"), ("String", "String")),
         *_candidate_terms(f, params),

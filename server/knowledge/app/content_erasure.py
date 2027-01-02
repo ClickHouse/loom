@@ -25,7 +25,8 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   and source keys and ends every version no hold keeps (`_drop_held`, `content_holds`),
   which a content restore ends again (`content_holds.rule_after_restore`). A namespace
   being moved has its move aborted first, and what the target holds of it dropped; after
-  the flip, until the move drops its source copy, both copies turn `dropping`
+  the flip, until the move drops its source copy, both copies turn `dropping`, and the
+  transaction that gives the fresh id ends the move `dropped`
   (docs/architecture/content-shards.md#moving-a-namespace).
 
 Holds that cannot be read hold everything: a step answers `HoldsUnreadableError`, and the
@@ -43,14 +44,20 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.auth.grant_claims import account_change
-from server.core import ch, content_directory, content_placement, pg
+from server.core import ch, content_directory, content_placement, org_registry, pg
 from server.core.content_directory import Entry, ShardRefused
-from server.core.errors import BackendUnavailableError, HoldsUnreadableError
+from server.core.errors import (
+    BackendUnavailableError,
+    HoldsUnreadableError,
+    MoveHoldsWriters,
+    NamespaceRestoring,
+)
 from server.core.leases import RowLease
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_holds, content_move_abort, content_writer
+from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import (
     content_moves,
@@ -81,15 +88,14 @@ async def erase_user(org: str, user_id: str, spellings: Sequence[str], *, saga: 
     head of every other version that is not erased, a page of
     `content_erasure_page_versions` versions of a shard at a time; a document an active hold
     names is skipped, with a `hold_waits` row naming the erasure `saga`. The heads written.
-    A namespace being dropped is left to its own erasure; one being restored fails the step,
-    which runs again."""
+    A namespace being dropped is left to its own erasure. Any namespace of the org being
+    restored when the step starts fails the step, which runs again, and so does a namespace
+    being restored when a page that read it is about to write, or one moved since the page
+    read it (`_check_still_placed`), or one whose move holds the writers the page writes
+    through (`MoveHoldsWriters`, whose attempt the saga gives back)."""
     entries = await content_directory.org_entries(org)
     if any(e.state == "restoring" for e in entries):
-        raise BackendUnavailableError(
-            "a content namespace of the org is being restored: the erasure runs again after",
-            reason="namespace_restoring",
-            retry_after_s=30,
-        )
+        raise _restoring("a content namespace of the org")
     by_shard: dict[int, list[Entry]] = defaultdict(list)
     for e in entries:
         if e.state != "dropping":
@@ -113,6 +119,10 @@ async def _erase_user_on(
 ) -> int:
     by_id = {e.ns_id: e for e in entries}
     shard = await content_directory.writer_client(shard_id)
+    # Only the shard that owns a document decides by its heads (`Entry.owned`); the writer
+    # copies the step's heads to a split's source copy
+    # (`content_writer._send_to_source_copies`).
+    owned = content_directory.owned_keys(entries, shard_id)
     holds: dict[int, content_holds.Holds] = {}
     written = 0
     after = shard_erasure.START
@@ -127,6 +137,7 @@ async def _erase_user_on(
             limit,
             after=after,
             doc_keys=doc_keys,
+            owned=owned,
         )
         by_ns: dict[int, list[shard_erasure.Naming]] = defaultdict(list)
         for v in page:
@@ -156,17 +167,64 @@ async def _erase_versions(
         named = await shard_holds.named(
             shard, entry.org_id, entry.ns_id, holds.shard, {v.doc_key for v in versions}
         )
+    # After the page's reads and before its writes, so what it read was the owner's.
+    await _check_still_placed(entry)
     waits = _waits(entry, versions, named, user_id, erasure)
     changes = [_user_entry(v) for v in versions if v.doc_key not in named]
     # A version refused would stay unerased, and a wait refused would never run: the step
     # fails and runs again. The waits go apart: an erasure step's batch holds only its own.
     for part in (waits, changes):
-        if part and any(await content_writer.submit(entry, part)):
+        if not part:
+            continue
+        try:
+            refused = await content_writer.submit(entry, part)
+        except WriterStarting as e:
+            if not await _moving(entry):
+                raise
+            # A move holds the moved buckets' writers from its step 4 to its flip, a split
+            # for its range's recount, longer than the attempts a saga has.
+            raise MoveHoldsWriters(
+                f"content namespace {quoted_name(entry.namespace)} is being moved: the "
+                "erasure runs again once the move hands its writers back"
+            ) from e
+        if any(refused):
             raise BackendUnavailableError(
                 "a content writer refused an erasure entry: the erasure runs again",
                 retry_after_s=5,
             )
     return len(changes)
+
+
+async def _check_still_placed(entry: Entry) -> None:
+    """BackendUnavailableError when `entry`'s namespace is being restored, or is no longer
+    on the shards and at the generation the step read it: a restore keeps both until it
+    ends, and its leases would refuse the page's writes at the writer; a shard a flip since
+    took documents from no longer decides them (`Entry.owned`). The step runs again on the
+    row as it is then. A row renumbered or gone since is the namespace step's."""
+    for now in await content_directory.org_entries(entry.org, [entry.namespace]):
+        if now.ns_id != entry.ns_id:
+            continue
+        if now.state == "restoring":
+            raise _restoring(f"content namespace {quoted_name(entry.namespace)}")
+        if not now.placed_like(entry):
+            raise BackendUnavailableError(
+                f"content namespace {quoted_name(entry.namespace)} moved while an erasure "
+                "read it: the erasure runs again",
+                reason="namespace_moved",
+                retry_after_s=1,
+            )
+
+
+async def _moving(entry: Entry) -> bool:
+    """Whether `entry`'s namespace is being moved now."""
+    rows = await content_directory.org_entries(entry.org, [entry.namespace])
+    return any(now.ns_id == entry.ns_id and now.state == "moving" for now in rows)
+
+
+def _restoring(what: str) -> NamespaceRestoring:
+    return NamespaceRestoring(
+        f"{what} is being restored: the erasure runs again once the restore ends"
+    )
 
 
 def _waits(
@@ -220,16 +278,20 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     whose run fails, is left for a later pass; a shard's or a run's failure is noted on the
     pass. A pass takes the shards, and a shard's namespaces, in an order it draws whole at
     random, and walks the waits of a namespace with more than a page of them from one drawn
-    at random and round once. Every pass reads the waits a hold still names again: a fixed
-    order never reaches what comes after those that outlast its time, and a drawn order has
-    each namespace before one whose waits outlast the pass in half the passes."""
-    entries: dict[str, dict[int, Entry]] = {}
-    for shard_id in _drawn_order(await content_directory.serving_shards()):
-        if time.monotonic() >= stop_at:
+    at random and round once. Every pass reads the waits a hold still names again, so each
+    shard has a share of the time left, and each namespace a share of its shard's
+    (`_share`): a walk stops after the page that passes its share, so the waits that outlast
+    one take no more than that page from the walks after theirs, and a walk from a fixed
+    start would never reach the waits after them. `left` is set for a shard the time ran out
+    before, for a namespace its shard's share ran out before, and by a walk its share cuts
+    over waits no hold names (`_finish_on`)."""
+    shards = _drawn_order(await content_directory.serving_shards())
+    for at, shard_id in enumerate(shards):
+        if (share := _share(stop_at, len(shards) - at)) is None:
             result.left = True
             return
         try:
-            await _finish_shard(shard_id, entries, result, stop_at)
+            await _finish_shard(shard_id, result, share)
         except Exception as e:  # noqa: BLE001 — one shard's failure leaves the rest to run
             pass_context.note_failure(e, "content hold waits shard")
             log.warning("content erasure: waits on shard %d left: %s", shard_id, e)
@@ -246,26 +308,41 @@ def _drawn_order[T](items: Sequence[T]) -> list[T]:
     return order
 
 
-async def _finish_shard(
-    shard_id: int,
-    entries: dict[str, dict[int, Entry]],
-    result: content_holds.Released,
-    stop_at: float,
-) -> None:
-    """`finish_waits` on shard `shard_id`, `entries` caching each org's directory rows."""
+def _share(stop_at: float, walks: int) -> float | None:
+    """The stop time of the next of the `walks` left before `stop_at` (monotonic): the time
+    left split evenly among them as it starts, so a walk that ends early passes its time on
+    to those after it. None once `stop_at` passed."""
+    now = time.monotonic()
+    return None if now >= stop_at else now + (stop_at - now) / walks
+
+
+async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: float) -> None:
+    """`finish_waits` on shard `shard_id` until `stop_at`, the shard's share, with each
+    org's directory rows read once for the shard. A namespace on none of the shard's
+    buckets, such as a whole move's source copy until its drop, keeps its waits there for
+    the shard that holds it. An org a move between cells fences keeps them for the cell that
+    serves it after the flip: both cells reach the shard, and only one runs them. While the
+    cell gate is shut, when this process's listing may be older than such a fence, the walk
+    ends without setting `left`."""
     c = await content_directory.writer_client(shard_id)
-    for listed in _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63))):
-        if time.monotonic() >= stop_at:
+    entries: dict[str, dict[int, Entry]] = {}
+    waiting = _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63)))
+    for at, listed in enumerate(waiting):
+        if (share := _share(stop_at, len(waiting) - at)) is None:
             result.left = True
             return
         org = listed.org
+        if org_registry.gate_shut():
+            return
+        if org_registry.fenced(org):
+            continue
         if org not in entries:
             entries[org] = {e.ns_id: e for e in await content_directory.org_entries(org)}
         entry = entries[org].get(listed.ns_id)
-        if entry is None or entry.state != "active":
+        if entry is None or entry.state != "active" or shard_id not in entry.shard_ids():
             continue
         try:
-            await _finish_on(entry, shard_id, c, result, stop_at, listed)
+            await _finish_on(entry, shard_id, c, result, share, listed)
         except HoldsUnreadableError as e:
             log.warning("content erasure: waits of %s left: %s", log_value(org), e)
             result.unreadable += 1
@@ -284,9 +361,12 @@ async def _finish_on(
     listed: shard_holds.WaitingNamespace,
 ) -> None:
     """`finish_waits` on one namespace's waiting rows on the shard behind `c`, a page of
-    `content_hold_release_page` at a time in key order, until they or `stop_at` run out:
-    from the first where they fit a page, else from past the one `listed` drew, round to
-    the first and on to it."""
+    `content_hold_release_page` at a time in key order, until they or `stop_at`, the
+    namespace's share, run out: from the first where they fit a page, else from past the one
+    `listed` drew, round to the first and on to it. A walk the share cuts sets `left` when
+    the shard's own waits it read last held one no hold names, which those after them in key
+    order may too: waits a hold still names are no work a pass can do at once, and those
+    another shard owns are run by its walk."""
     # in-body: saga_steps imports this module
     from server.erasure.app.saga_steps import folded_spellings
 
@@ -295,15 +375,19 @@ async def _finish_on(
     round_to: tuple[int, UUID, bytes] | None = None
     if listed.count > int(settings.content_hold_release_page):
         after = round_to = listed.drawn
+    freeing = False
     while True:
         page = int(settings.content_hold_release_page)
         waits = await shard_holds.waiting(
             c, entry.org_id, entry.ns_id, page, after=after, upto=upto
         )
+        # A split's source copy keeps the moved buckets' waits: the shard that owns a
+        # document runs its waits (`Entry.owned`).
+        mine = [w for w in waits if entry.shard_of(w.doc_key) == shard_id]
         still = await shard_holds.named(
-            c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in waits}
+            c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in mine}
         )
-        free = [w for w in waits if w.doc_key not in still]
+        free = [w for w in mine if w.doc_key not in still]
         by_run: dict[tuple[UUID, str], set[bytes]] = defaultdict(set)
         for w in free:
             by_run[(w.erasure, w.user_id)].add(w.doc_key)
@@ -320,6 +404,8 @@ async def _finish_on(
             ],
         )
         result.waits += len(free)
+        if mine:  # an empty read, or one of another shard's waits alone, says nothing
+            freeing = bool(free)
         if len(waits) == page:
             last = waits[-1]
             after = (last.hold, last.erasure, last.doc_key)
@@ -328,7 +414,7 @@ async def _finish_on(
         else:  # past the last wait: round to the first, and on to the one drawn
             after, upto, round_to = shard_holds.WAIT_START, round_to, None
         if time.monotonic() >= stop_at:
-            result.left = True
+            result.left |= freeing
             return
 
 
@@ -371,7 +457,8 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
        the old generation included, and no read serves it.
     4. Under the claim again, one Postgres transaction reads the holds again, gives the
        name a fresh `ns_id`, `active`, with its leases released and its key step cleared
-       (`content_directory.renumber`), records the step (`mark`, when given), deletes the
+       (`content_directory.renumber`), ends the old id's flipped move `dropped`
+       (`content_moves.end_renumbered`), records the step (`mark`, when given), deletes the
        namespace's permission feed rows and its source keys, last; then the fresh id's
        `placement` rows go in.
 
@@ -391,10 +478,11 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     serves the namespace, and only the unheld step can finish it."""
     org, namespace = entry.org, entry.namespace
     entry = await stop_move(entry)
-    if entry.state not in ("active", "dropping"):
+    if entry.state == "restoring":
+        raise _restoring(f"content namespace {quoted_name(namespace)}")
+    if entry.state not in ("active", "dropping"):  # a move started since the abort
         raise BackendUnavailableError(
-            f"content namespace {quoted_name(namespace)} is {entry.state}: "
-            "the erasure runs again after",
+            f"content namespace {quoted_name(namespace)} is {entry.state}: the erasure runs again",
             reason=f"namespace_{entry.state}",
             retry_after_s=30,
         )
@@ -512,12 +600,14 @@ async def _end_key_step(entry: Entry, owner: str) -> None:
 async def _renumber(
     w: content_directory.Writing, entry: Entry, mark: Mark | None, saga: str
 ) -> Entry:
-    """Step 4's writes in `w`'s transaction: the fresh `ns_id`, the step's mark, the
-    namespace's permission feed rows deleted, and its source keys deleted, last. The fresh
-    row."""
+    """Step 4's writes in `w`'s transaction: the fresh `ns_id`, the old id's flipped move
+    ended, the step's mark, the namespace's permission feed rows deleted, and its source
+    keys deleted, last. The fresh row."""
     old, fresh = await content_directory.renumber(w, entry.org, entry.namespace)
     if old.ns_id != entry.ns_id:
         raise ShardRefused("the namespace changed while its writers were stopped")
+    # Step 3 marked both copies of the old id `dropping`: the move has nothing left to do.
+    await content_moves.end_renumbered(w.conn, entry.org, entry.namespace, old.ns_id)
     if mark is not None:
         await mark(w.conn)
     await permission_feeds.delete_namespaces(w.conn, entry.org, [entry.namespace])
@@ -525,18 +615,20 @@ async def _renumber(
     return fresh
 
 
-async def stop_move(entry: Entry) -> Entry:
+async def stop_move(entry: Entry, *, left_s: Callable[[], float] | None = None) -> Entry:
     """`entry`'s namespace as its row is now, with no unflipped move: a move found unflipped
     is aborted, and what an aborted move copied to its target is marked `dropping` there
     (`content_move_abort`). A namespace erasure and an org deletion's key step call it
-    before they take the namespace's leases."""
+    before they take the namespace's leases. The org deletion passes its time left
+    (`left_s`): an abort whose lease takes may run longer, or a drop whose wait for the
+    move's last announced write is longer, raises StillSending."""
     entry = await _now(entry)
     if entry.state == "moving":
-        await content_move_abort.abort(entry)
+        await content_move_abort.abort(entry, left_s=left_s)
         entry = await _now(entry)
     found = await content_moves.open_move(entry.org, entry.namespace)
     if found is not None and found.step == content_moves.ABORTED:
-        await content_move_abort.drop_aborted(entry, found)
+        await content_move_abort.drop_aborted(entry, found, left_s=left_s)
     return entry
 
 
@@ -550,7 +642,7 @@ async def _now(entry: Entry) -> Entry:
 async def moved_from(entry: Entry) -> list[int]:
     """The source shards of `entry`'s flipped move whose copy the move has not dropped yet:
     a drop of the namespace drops it there too."""
-    return await content_moves.draining(entry.org, entry.namespace, entry.ns_id)
+    return [r.shard for r in await content_moves.draining(entry.org, entry.namespace, entry.ns_id)]
 
 
 async def moved_shards(org: str) -> set[int]:

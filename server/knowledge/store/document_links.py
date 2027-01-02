@@ -9,11 +9,11 @@ wave under its document's claim. The erasure statements live in
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence, Sized
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
-from server.core import ch_params, ch_writes, label_scope
+from server.core import ch_params, ch_writes, label_scope, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.key_range import after_key_params, after_key_sql, key_range_where
 from server.core.naming import shadow_name_sql
@@ -184,8 +184,8 @@ async def naming(
     *,
     kind: Kind,
     limit: int | None,
-    per_target: int | None = None,
     include_ended: bool = False,
+    declared_under: Sequence[label_scope.LabelScope] | None = None,
     ch: _CHClient | None = None,
 ) -> list[LinkRow]:
     """S2: the live edges of `kind` whose newest version names one of `targets` (or every
@@ -194,14 +194,24 @@ async def naming(
     must reach each document resting on a key it plans; the reverse table's point ranges
     bound the read): keys from those point ranges, decided on this table's newest
     versions, the exact address matched (a key collision names nothing). With
-    `per_target`, at most that many of each target's, the first by declaring address, so
-    one target cannot take another's share of `limit`."""
+    `declared_under`, only the edges whose declaring document, read at the addresses of
+    those ranges and judged on its newest version, one of those scopes admits: an edge
+    they leave out takes no place of `limit`."""
     wanted = [(t, (t[0], rules.target_key(org, *t))) for t in sorted(set(targets))]
     live = "" if include_ended else " AND tombstoned_at IS NULL"
-    each, bound = "", {}
-    if per_target is not None:
-        each = " ORDER BY namespace, source_uri LIMIT {each:UInt32} BY target_namespace, target_uri"
-        bound = {"each": per_target}
+    ranges = _ranges(live)
+    bound: dict[str, Any] = {}
+    declared = ""
+    if declared_under is not None:
+        admitted = " OR ".join(
+            label_scope.namespaces_sql(scope, bound, prefix=f"dc{i}")
+            for i, scope in enumerate(declared_under)
+        )
+        declared = f"""AND (namespace, source_uri) IN (
+                  SELECT namespace, source_uri FROM loom.documents FINAL
+                  WHERE org = {{org:String}}
+                    AND (namespace, source_uri) IN (SELECT namespace, source_uri {ranges})
+                    AND ({admitted or "0"}))"""
     cap = "" if limit is None else "LIMIT {limit:UInt32}"
     out: list[LinkRow] = []
     for part in ch_params.chunks_multi(wanted, widths=_naming_widths):
@@ -211,12 +221,9 @@ async def naming(
             SELECT * FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND kind = {{kind:String}}
               AND (org, namespace, source_uri, kind, edge_id) IN (
-                  SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
-                  WHERE org = {{org:String}}
-                    AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
-                    AND kind = {{kind:String}}{live})
+                  SELECT org, namespace, source_uri, kind, edge_id {ranges})
               AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}{live}
-              {each}
+              {declared}
             {cap}
             """,
             {
@@ -240,12 +247,141 @@ def _naming_widths(pair: tuple[tuple[str, str], tuple[str, int]]) -> tuple[int, 
     return ch_params.rendered_width(key), ch_params.rendered_width(target)
 
 
-async def replaced(
-    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> set[tuple[str, str]]:
-    """S2 for replaces: those of `docs` a live replaces edge names."""
-    edges = await naming(org, docs, kind="replaces", limit=NAMING_MAX, ch=ch)
-    return {(e["target_namespace"], e["target_uri"]) for e in edges}
+def _ranges(live: str) -> str:
+    """S2's point ranges: the reverse table's rows of the statement's `kind` at the keys
+    of `keys`, those of live edges unless `live` is empty."""
+    return f"""FROM {TARGETS_TABLE}
+                  WHERE org = {{org:String}}
+                    AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
+                    AND kind = {{kind:String}}{live}"""
+
+
+async def declaring_namespaces(
+    org: str, targets: Sequence[tuple[str, str]], *, kind: Kind, ch: _CHClient | None = None
+) -> set[str]:
+    """S2's point ranges: the namespaces of the documents that declare a live edge of
+    `kind` naming one of `targets`, read from the reverse table's rows alone, so they may
+    hold one whose edge has since ended or names another target with the same key. Each
+    statement, one per chunk of `targets`, keeps the first `NAMING_MAX` by name: a
+    namespace past them is not returned, so a caller that judges the declaring documents
+    by the namespaces returned (`link_targets.replacing`) counts that namespace's as
+    hidden, with no mark on its answer."""
+    keys = sorted({(t[0], rules.target_key(org, *t)) for t in targets})
+    out: set[str] = set()
+    for part in ch_params.chunks(keys):
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT DISTINCT namespace {_ranges(" AND tombstoned_at IS NULL")}
+            ORDER BY namespace
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "kind": kind, "keys": part, "limit": NAMING_MAX},
+        )
+        out |= {r["namespace"] for r in rows}
+    return out
+
+
+# An edge's key in the reverse table past its target and kind: (namespace, source_uri,
+# edge id as text), the order a reverse read takes them in.
+Declaring = tuple[str, str, str]
+_DECLARING = ("namespace", "source_uri", "edge_id")
+
+
+def _in_order(keys: Sized) -> str:
+    """The settings of a reverse read of `keys`, its target keys: `REVERSE_IN_ORDER` for
+    one, none for several. A read of several here limits each key apart (`reverse_keys`)
+    or sorts their rows by document (`resting_pages`), so it reads every row of each past
+    its cursor however it runs."""
+    return rules.REVERSE_IN_ORDER if len(keys) == 1 else ""
+
+
+async def reverse_keys(
+    org: str,
+    targets: Sequence[tuple[str, str]],
+    *,
+    kind: Kind,
+    per_target: int,
+    after: Declaring | None = None,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], list[Declaring]]:
+    """Of each of `targets`, the first `per_target` keys of `kind` the reverse table files
+    under its target key, in key order, and with `after` only those past it, compared
+    column by column so the primary index reads only the range past it: decided on the
+    reverse table's own newest versions, live ones. A key whose edge `loom.document_links`
+    no longer holds, or whose edge names another address (scrubbed, or a key collision),
+    is taken all the same: a read decides from these keys whether a target has keys left
+    and where the next read starts, so it moves past them, and `edges_at` reads which of
+    them are the target's live edges. Two addresses with one target key take the same
+    keys. A read of one target key reads the keys it takes and up to three granules of
+    each part around them (`REVERSE_IN_ORDER`), so a target's reads on read its keys
+    once, plus up to three granules of each part per read; a read of several reads
+    through each one's keys, as LIMIT BY skips none."""
+    named: dict[tuple[str, int], list[tuple[str, str]]] = {}
+    for t in sorted(set(targets)):
+        named.setdefault((t[0], rules.target_key(org, *t)), []).append(t)
+    params: dict[str, Any] = {"org": org, "kind": kind, "each": per_target}
+    past = ""
+    if after is not None:
+        past = " AND " + after_key_sql(_DECLARING, ("String", "String", "UUID"))
+        params |= after_key_params(after)
+    out: dict[tuple[str, str], list[Declaring]] = {t: [] for ts in named.values() for t in ts}
+    for part in ch_params.chunks(list(named)):
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT target_namespace, target_key, namespace, source_uri, edge_id
+            FROM {TARGETS_TABLE} FINAL
+            WHERE org = {{org:String}}
+              AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
+              AND kind = {{kind:String}} AND tombstoned_at IS NULL{past}
+            ORDER BY target_namespace, target_key, kind, namespace, source_uri, edge_id
+            LIMIT {{each:UInt32}} BY target_namespace, target_key
+            LIMIT {{n:UInt32}}{_in_order(part)}
+            """,
+            params | {"keys": part, "n": per_target * len(part)},
+        )
+        for r in rows:
+            key = (str(r["target_namespace"]), int(r["target_key"]))
+            for t in named[key]:
+                out[t].append((str(r["namespace"]), str(r["source_uri"]), str(r["edge_id"])))
+    return out
+
+
+async def edges_at(
+    org: str,
+    keys: Mapping[tuple[str, str], Sequence[Declaring]],
+    *,
+    kind: Kind,
+    ch: _CHClient | None = None,
+) -> list[LinkRow]:
+    """The live edges of `kind` at the keys `reverse_keys` took for each target whose newest
+    version names that target, by its exact address: a key whose edge is gone, ended or
+    names another address gives none. One statement however many keys, bound as one table
+    (`ch_params.bound_rows`)."""
+    wanted = {(t, k) for t, ks in keys.items() for k in ks}
+    at = sorted({k for _, k in wanted})
+    if not at:
+        return []
+    params: dict[str, Any] = {"org": org, "kind": kind, "n": len(at)}
+    table = ch_params.bound_rows(params, "at", _DECLARING, ("String", "String", "UUID"), at)
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT * FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND kind = {{kind:String}}
+          AND (namespace, source_uri, edge_id) IN ({table})
+          AND tombstoned_at IS NULL
+        LIMIT {{n:UInt32}}
+        """,
+        params,
+    )
+    return [
+        e
+        for e in map(_row, rows)
+        if (
+            (e["target_namespace"], e["target_uri"]),
+            (e["namespace"], e["source_uri"], e["edge_id"]),
+        )
+        in wanted
+    ]
 
 
 # S5's edges: the live replaces edges naming a document of the names a list reads, from
@@ -314,28 +450,44 @@ def resting_term(org: str, namespace: str, key: str) -> Callable[[dict[str, Any]
 
 
 async def resting_pages(
-    org: str, namespace: str, keys: Sequence[str], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    limit: int,
+    after: tuple[str, str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """(namespace, source_uri) of the documents with a live rests_on edge to any of the
-    decisions `keys` of `namespace`, in that order, at most `limit`: a prefix read of the
-    reverse table, decided on its newest versions, as `resting_term` reads one key."""
+    decisions `keys` of `namespace`, in that order, at most `limit`, with `after` only
+    those that sort after it, compared column by column so the primary index reads only
+    the range past it: a prefix read of the reverse table, decided on its newest
+    versions, as `resting_term` reads one key. A read of one key reads the rows it takes
+    and up to three granules of each part around them (`REVERSE_IN_ORDER`), so its reads
+    on from a cursor read its rows once, plus up to three granules of each part per read;
+    a read of several keys reads and sorts every row of each past the cursor."""
     if not keys:
         return []
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "tk": sorted({rules.target_key(org, namespace, k) for k in keys}),
+        "lim": limit,
+    }
+    past = ""
+    if after is not None:
+        past = " AND " + after_key_sql(("namespace", "source_uri"), ("String", "String"))
+        params |= after_key_params(after)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT DISTINCT namespace, source_uri FROM {TARGETS_TABLE} FINAL
         WHERE org = {{org:String}} AND target_namespace = {{ns:String}}
           AND target_key IN {{tk:Array(UInt64)}} AND kind = 'rests_on'
-          AND tombstoned_at IS NULL
+          AND tombstoned_at IS NULL{past}
         ORDER BY namespace, source_uri
-        LIMIT {{lim:UInt32}}
+        LIMIT {{lim:UInt32}}{_in_order(params["tk"])}
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "tk": sorted({rules.target_key(org, namespace, k) for k in keys}),
-            "lim": limit,
-        },
+        params,
     )
     return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
 
@@ -570,7 +722,17 @@ async def insert(rows: Sequence[LinkRow], *, ch: _CHClient | None = None) -> Non
     )
 
 
-async def gone_sources(
+class DerivedSource(TypedDict):
+    """One live `derived_from` edge of a live document and the source it names."""
+
+    source_uri: str  # the document that declares the edge
+    edge_id: str
+    target_namespace: str  # the source's address; '' on a scrubbed edge
+    target_uri: str
+    scrubbed: bool  # an erasure scrubbed the source from the edge (`target_key` 0)
+
+
+async def derived_sources(
     org: str,
     namespace: str,
     *,
@@ -578,14 +740,16 @@ async def gone_sources(
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, str]]:
-    """(source_uri, edge id, state) of each live `derived_from` edge of a live document
-    whose source was deleted or is gone (a scrubbed edge reads gone), after `after`
-    (source_uri, edge id as text) in that order, at most `limit`. The order and the cursor
-    both compare the id as text. A live document the request may not read
-    (`label_scope`) has none: an edge is matched to its document by namespace and address,
-    so a document the request reads under the target or its shadow lends none of its
-    liveness to the edges of a hidden one at the same address."""
+) -> list[DerivedSource]:
+    """Each live `derived_from` edge of a live document and the source it names, whatever
+    the edge's stored state, after `after` (source_uri, edge id as text) in that order, at
+    most `limit`: `derived_from_gone` judges each source for its caller, so which edges it
+    reads never follows a source's state. The order and the cursor both compare the id as
+    text. A live document the request may not read (`label_scope`) has none: an edge is
+    matched to its document by namespace and address, so a document the request reads
+    under the target or its shadow lends none of its liveness to the edges of a hidden one
+    at the same address. The read scans the namespace by its names, so it holds the
+    request's store figures back by its scope (`request_work.decided_scope`)."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     since = (
         f" AND {after_key_sql(('source_uri', 'toString(edge_id)'), ('String', 'String'))}"
@@ -598,13 +762,14 @@ async def gone_sources(
         "limit": int(limit),
         **after_key_params(after or ()),
     }
-    scope = await label_scope.scope(org, [namespace])
+    scope = await request_work.decided_scope(org, [namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, edge_id, state FROM {TABLE} FINAL
+        SELECT source_uri, toString(edge_id) AS edge, target_namespace, target_uri,
+               target_key = 0 AS scrubbed
+        FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
-          AND kind = 'derived_from'
-          AND (state IN ('deleted', 'gone') OR target_key = 0) AND tombstoned_at IS NULL
+          AND kind = 'derived_from' AND tombstoned_at IS NULL
           AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL
                                           WHERE org = {{org:String}}
                                             AND {label_scope.namespaces_sql(scope, params)}{one}
@@ -614,4 +779,13 @@ async def gone_sources(
         """,
         params,
     )
-    return [(str(r["source_uri"]), str(r["edge_id"]), str(r["state"])) for r in rows]
+    return [
+        DerivedSource(
+            source_uri=str(r["source_uri"]),
+            edge_id=str(r["edge"]),
+            target_namespace=str(r["target_namespace"]),
+            target_uri=str(r["target_uri"]),
+            scrubbed=bool(r["scrubbed"]),
+        )
+        for r in rows
+    ]

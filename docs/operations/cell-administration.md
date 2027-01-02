@@ -441,10 +441,28 @@ services](../architecture/content-directory.md#warehouse-services)):
 | Search                                | Read-only  | Every search statement                                                                              | Replicas scaled to the measured search CPU                                                                                                               |
 
 The writer runs two replicas so that replacing or upgrading one never stops its warehouse's
-writes. With one replica lost, writes continue, and merges, masking passes and compaction
-run slower until it returns. Inserts take little of the writer's CPU; the erasure compaction
-and the masking passes take most of it. At the load a hosted cell is sized for, a warehouse
-of four shards of about a billion chunks each takes about 6 vCPU a replica, 12 for the pair.
+writes. Once `loom content shard add` has registered a warehouse, record the least replicas
+the writer service keeps, two here: `loom content warehouse set --warehouse <name>
+--writer-replicas 2 --apply`, and again whenever that least changes. A warehouse is
+registered with one, and a warehouse recorded with one never waits for a replica. With one
+replica lost, writes continue, merges and masking passes run slower, and the erasure
+compaction waits until it returns, at most one interval past each shard's compaction bound,
+then runs on the one replica; `loom doctor` warns of each shard past its bound ([with a
+writer replica down](../architecture/content-shards.md#with-a-writer-replica-down)). Inserts
+take little of the writer's CPU; the erasure compaction and the masking passes take most of
+it. At the load a hosted cell is sized for, a warehouse of four shards of about a billion
+chunks each takes about 8 vCPU a replica, 16 for the two, with each chunk's kept-term pairs
+written beside its postings.
+
+Size a replica's memory apart from its CPU, and take the larger of the two. Every replica of
+either service holds the primary index of each part it has loaded ([content
+shards](../architecture/content-shards.md#settings)), and
+`primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns` sets how much of the key
+each entry keeps. A full shard's `pair_postings` take about 11.5 GB of it, 16 GB where
+common terms' rows span granules and up to 22 GB, and its `postings` 0.9 GB, 1.2 GB and up
+to 1.7 GB. A replica of a warehouse of four full shards holds about 50 GB of index for those
+two tables, 70 GB where common terms' rows span granules and up to 95 GB, beside what its
+merges and searches take.
 
 The search service merges nothing. A merge writes its output through the merging service's
 cache, and on the search service it would evict the parts its searches keep warm. A

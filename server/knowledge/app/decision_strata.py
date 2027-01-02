@@ -27,10 +27,10 @@ when the reader's label condition admits its document, a per-item item when the 
 access list admits its copy now, the exact-address check a get of a mirrored copy runs,
 whose proof the reply's publication checks again, and a decision also while the reader's
 read serves its sampled row by id where it is stored: the miner's live row at the key
-holds the sampled id, the reader's label admits that row, it is not a `high` row past
-its retention, and a decision held in the namespace's live mirror is admitted to the
-reader as it is at a draw. The rest are counted in `hidden_items`. A per-item item reads
-as the namespace with `access: per_item`, never as its mirror.
+holds the sampled id, the reader's label admits that row, it is not past its expiry, and
+a decision held in the namespace's live mirror is admitted to the reader as it is at a
+draw. The rest are counted in `hidden_items`. A per-item item reads as the namespace with
+`access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
 precision from the people's reviews of the precision sample, recall from the labelled
@@ -370,14 +370,15 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
     mined from its per-item items, are candidates beside its own while the caller may be
     admitted to one (`_draw_admission`). A decision stored in the mirror that the current
     list of the item it governs from does not admit the caller to (`Admission.admit`,
-    checked as private work), or a decision whose active record the caller's read does
-    not return, is left out, and its origin reads short: a draw records what a record
-    states only for a record its caller reads. The namespace that stores a decision
-    decides, not its first item's: one moved from the mirror into the namespace is the
-    namespace's, though its first item is a mirror's, and one held in both while it moves
-    is drawn once, as the namespace's. Its reply reads the sampled row by id where it is
-    stored (`admitted`). A draw of no precision share, or with no source to draw from,
-    reads nothing here, so its lists are never asked."""
+    checked as private work), one whose sampled row the caller's read does not serve
+    (`_served`), or one whose active record it does not return, is left out, and its
+    origin reads short: a draw samples only what a listing would show its caller, and
+    records what a record states only for a record its caller reads. The namespace that
+    stores a decision decides, not its first item's: one moved from the mirror into the
+    namespace is the namespace's, though its first item is a mirror's, and one held in
+    both while it moves is drawn once, as the namespace's. Its reply reads the sampled row
+    by id where it is stored (`admitted`). A draw of no precision share, or with no source
+    to draw from, reads nothing here, so its lists are never asked."""
     rule = out.rule
     if not rule.origins or not mining or rule.precision_per_origin <= 0:
         return
@@ -405,6 +406,7 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
             )
         await _require_decided(admission)
         found = [r for r in found if r["namespace"] != mirror or r["memory_key"] in admitted]
+    found = await _served(out, found, mirror)
     stated = await decision_sample.people_stated(
         out.org, [(r["namespace"], r["memory_key"]) for r in found]
     )
@@ -426,6 +428,31 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
             memory_key=r["memory_key"],
             body=json.dumps(people),
         )
+
+
+async def _served(out: _Draw, found: Sequence[dict[str, Any]], mirror: str) -> list[dict[str, Any]]:
+    """The candidates of `found` whose sampled row the caller's read serves where it is
+    stored, the check a listing makes of a drawn item (`admitted`,
+    `decision_sample.served_decisions`). The active record of a key does not answer it:
+    another writer may hold the key with a record the caller reads, while the extractor's
+    row carries a removal the caller does not hold or is past its expiry. The rows
+    `mirror` stores, each admitted already, are read as private work, as that check was."""
+
+    def refs(*, mirrored: bool) -> set[tuple[str, str]]:
+        return {
+            (r["memory_key"], r["memory_id"])
+            for r in found
+            if (r["namespace"] == mirror) is mirrored
+        }
+
+    own = await decision_sample.served_decisions(out.org, out.namespace, refs(mirrored=False))
+    with private_work():
+        held = await decision_sample.served_decisions(out.org, mirror, refs(mirrored=True))
+    return [
+        r
+        for r in found
+        if (r["memory_key"], r["memory_id"]) in (held if r["namespace"] == mirror else own)
+    ]
 
 
 async def _draw_admission(org: str, namespace: str) -> decision_mirror.Admission | None:
@@ -928,16 +955,16 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
     (`known_documents`), whose proof is retained, so the reply is sent only once it holds
     again. A decision, also only while the reader's read serves its sampled row, as
     `memory.get_by_id` serves it: the extractor's live row at the key holds the sampled
-    id, the reader's label scope admits that row, and it is not a `high` row past its
-    retention (`decision_sample.served_decisions`). Its lineage, the key, the id and the
-    document it names, is served only with the row, whose label is the decision's, not
-    its first document's alone, so not once it is purged, whichever writer's record holds
-    the key, nor once the extractor holds the key under a new id. The id is read where
-    the decision may be stored, never only where its first item is: in the namespace, for
-    every one, as for one moved there from the mirror with its id and key; and in the
-    namespace's live mirror, for every one too, whatever its key, as for one a narrowing
-    moved or copied there, only while the current list of the item the decision governs
-    from admits the reader (`decision_sample.served_item_decisions`), as private work."""
+    id, the reader's label scope admits that row, and it is not past its expiry
+    (`decision_sample.served_decisions`). Its lineage, the key, the id and the document it
+    names, is served only with the row, whose label is the decision's, not its first
+    document's alone, so not once it is purged, whichever writer's record holds the key,
+    nor once the extractor holds the key under a new id. The id is read where the decision
+    may be stored, never only where its first item is: in the namespace, for every one, as
+    for one moved there from the mirror with its id and key; and in the namespace's live
+    mirror, for every one too, whatever its key, as for one a narrowing moved or copied
+    there, only while the current list of the item the decision governs from admits the
+    reader (`decision_sample.served_item_decisions`), as private work."""
 
     def sampled(r: Mapping[str, Any]) -> tuple[str, str]:
         return str(r["memory_key"]), str(r["memory_id"])

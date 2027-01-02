@@ -87,6 +87,29 @@ def test_a_query_with_no_scope_reads_the_plain_filter_without_a_loader() -> None
     assert not any("reach_removed" in term for term in where)
 
 
+async def test_a_read_that_skipped_the_load_is_refused_under_a_write_s_binding() -> None:
+    """Fails when a search leg or a read of recorded turns renders the plain filter for a
+    scope never loaded inside `label_scope.judged_as`, in a process with no loader installed
+    (a queued write's replay in the workers child): it would read the rows the binding
+    hides. There the org may hold a row not every reader reads, as the check of a loader
+    installed without one answers."""
+    from server.knowledge.store import session_lexical
+    from tests.unit.session_reach_fakes import everyone
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets)
+
+    turns = session_lexical.TurnFilter(org=ORG, namespaces=[NS], reach=everyone(NS))
+    assert session_lexical._label(turns) == label_scope.every_row(NS)
+    assert not await label_scope.may_hold_labelled_rows(ORG)
+    with label_scope.judged_as(load):
+        with pytest.raises(RuntimeError, match="label scope was not loaded"):
+            _build_where(_q())
+        with pytest.raises(RuntimeError, match="label scope was never loaded"):
+            session_lexical._label(turns)
+        assert await label_scope.may_hold_labelled_rows(ORG)
+
+
 def test_a_query_that_skipped_the_load_is_refused_under_a_loader(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:

@@ -37,14 +37,20 @@ from __future__ import annotations
 
 import functools
 import logging
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.background import gather_or_cancel
-from server.core.ch import caller_shaped, get_client, sequential_reads
+from server.core.ch import (
+    caller_shaped,
+    caller_shaped_read_deadline_s,
+    get_client,
+    sequential_reads,
+)
 from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.core.past_time import Instants, Kind
@@ -53,6 +59,7 @@ from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import vector_index_read
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
 from server.memory.app.past_time import (
@@ -89,7 +96,7 @@ from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
-from server.memory.store.past_time_search import Candidate, SearchSet
+from server.memory.store.past_time_search import Candidate, HeadsToday, SearchSet
 from server.memory.store.pg_memory import MEMORY_ROW
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
@@ -102,6 +109,9 @@ _RRF_K = 60.0
 # The most candidates of a kind one search judges: what one read of keys walks at once.
 # not a setting: bounds the versions one search holds in this process
 _JUDGED_MAX = 4096
+# not a setting: the deadline settings set the margin (`_heads_today_by`); this covers
+# their 0, where the shipped loom_reader profile caps a leg at 30 s, and a shorter one
+_HORIZON_FLOOR_S = 30
 # The kinds memory.search and memory.ask return with no time field and not with one:
 # none. Shared copies are returned at the time asked.
 MEMORY_KINDS: tuple[Kind, ...] = ()
@@ -217,7 +227,10 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
     if input.search_mode == "lexical":
         return None
     try:
-        return await bounded_embed(embedder, input.query)
+        # The search at another time reads the addressed namespace's history alone.
+        return await bounded_embed(
+            embedder, input.query, reads=Reads.of(input.org, (input.namespace,))
+        )
     except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
         log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
         degradations.partial("embedder", "words_leg_only", e)
@@ -254,20 +267,24 @@ async def _legs(
     model: str,
     started_s: int,
     limit: int,
-) -> tuple[list[Candidate], list[Candidate]]:
+) -> tuple[list[Candidate], list[Candidate], int | None]:
     """The candidates of the vector leg and of the words leg among the namespace's own
-    rows, each in its order and at most `limit` of them. Neither leg reads the other's
-    rows, so they run at once: the search waits for the slower one."""
+    rows, each in its order and at most `limit` of them, and the set's horizon
+    (`AsOfSet.due_by_s`). Neither leg reads the other's rows, so they run at once: the
+    search waits for the slower one."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
     as_of = store.as_of_set(
         search,
         instants.record_ns,
+        world=instants.world,
         scope=request_scope(),
         label=label,
         since_s=started_s,
         margin_s=LEDGER_CLOCK_MARGIN_S,
+        today=_heads_today_by(),
     )
 
     async def by_vector() -> list[Candidate]:
@@ -293,7 +310,23 @@ async def _legs(
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
         # A refused vector leg stops the words leg too, so nothing reads on after the 429.
         vectors, words = await gather_or_cancel(by_vector(), by_words())
-    return vectors, words
+    return vectors, words, as_of.due_by_s
+
+
+def _heads_today_by() -> HeadsToday:
+    """What the as-of set judges the readable heads today by: the deployment's window
+    days, and the second it tests the window at, its horizon. The guards judge at their own
+    instant, after the legs (`past_time.read_ranked`), and a head only falls due as time
+    passes, so the horizon is this second plus a margin: the deadline of one attempt of a
+    leg (`ch.caller_shaped_read_deadline_s`), and at least `_HORIZON_FLOOR_S`. No margin
+    bounds when the guards read: a leg waits for its slots before its deadline starts, an
+    attempt may be retried, and the shared legs run after. So the guards refuse a request
+    whose set tested the window when they read past the horizon with a window in force
+    (`search_outlived_horizon`), and otherwise count every key the set could miss. The
+    margin trades those refusals against the keys the set keeps whose head falls due after
+    the guards read, which the label check drops."""
+    margin_s = max(math.ceil(caller_shaped_read_deadline_s()), _HORIZON_FLOOR_S)
+    return HeadsToday(int(time.time()) + margin_s, past_time.window_fallback())
 
 
 def _iso(at: Any) -> str:
@@ -354,6 +387,27 @@ def seats(
     return {seat.key: seat for seat in cap_rows_per_key(ranked, cap)}
 
 
+def _about_the_text(input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow) -> dict[str, Any]:
+    """The fields of a hit that a read by key serves only with the version's text: its
+    excerpt, `temporal_anchor`, `temporal_confidence`, `valid_at`, `source_resource_id`,
+    whether an attestation binds the text, and its tags. A hit whose text is refused
+    carries none of them, as the marker of that read carries none
+    (`get_output.past_output`); `valid_from`, `valid_to` and `valid_basis` stay on both."""
+    if answer.refused:
+        return {"content_excerpt": "", "tags": [] if input.include_tags else None}
+    return {
+        "content_excerpt": _text(row),
+        "temporal_anchor": _iso(row.temporal_anchor),
+        "temporal_confidence": float(row.temporal_confidence or 0.0),
+        "valid_at": _iso(row.valid_at),
+        # whether an attestation binds the text of the version served, which memory.ask
+        # at that time reads for its probation
+        "verified": attests(row.verified_by, row.verified_sha256, row.content_sha256),
+        "source_resource_id": row.source_resource_id or "",
+        "tags": list(row.tags) if input.include_tags else None,
+    }
+
+
 def _hit(
     input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused, seat: Seat
 ) -> _MemorySearchHit:
@@ -369,14 +423,10 @@ def _hit(
     hit = _MemorySearchHit(
         memory_key=row.memory_key,
         memory_type=row.memory_type,
-        content_excerpt="" if answer.refused else _text(row),
         distance=distance,
         similarity=max(0.0, 1.0 - distance),
         rank_score=seat.rank_score,
         score_components=seat.score_components,
-        temporal_anchor=_iso(row.temporal_anchor),
-        temporal_confidence=float(row.temporal_confidence or 0.0),
-        valid_at=_iso(row.valid_at),
         agent=row.agent,
         user_id=row.user_id,
         session_id=row.session_id,
@@ -385,11 +435,6 @@ def _hit(
         version=row.version,
         created_at=_iso(row.created_at),
         source_class=fenced_class(row.source_class),
-        # whether an attestation binds the text of the version served, which memory.ask
-        # at that time reads for its probation
-        verified=attests(row.verified_by, row.verified_sha256, row.content_sha256),
-        source_resource_id=row.source_resource_id or "",
-        tags=list(row.tags) if input.include_tags else None,
         superseded_at=_iso(answer.superseded_at) or None,
         matched_on="vector" if by_vector else "words",
         recorded_at=answer.recorded_at,
@@ -400,8 +445,10 @@ def _hit(
         since="current" if answer.since == "current" else "changed",
         status_dated=decision.status_dated,
         withheld="refused" if answer.refused else None,
+        **_about_the_text(input, answer, row),
     )
-    hit._row_tags = tuple(row.tags)
+    # What a later stage orders and clips by: a hit without its text has no tag there.
+    hit._row_tags = () if answer.refused else tuple(row.tags)
     hit._row_identity = (row.agent, row.user_id, row.session_id)
     hit._row_content_sha256 = str(row.content_sha256)
     return hit
@@ -477,6 +524,7 @@ async def _shared_legs(
         if vector is None:
             return []
         label = await label_scope.scope(org, [namespace])
+        await request_work.withhold_store_parts_under(org, label)
         sql, params = store.shared_vector_leg(
             org, namespace, model, vector, limit, *types, label=label
         )
@@ -551,6 +599,9 @@ class _Ranked:
     # full.
     unseen_private: float | None
     unseen_shared: float | None
+    # The second the set of the namespace's own rows tested the retention window at, which
+    # the guards refuse to read past (`read_ranked`); None where it tested none.
+    horizon_s: int | None
 
     def of(self, key: KeyId) -> _Fused:
         """The judged candidate of `key`."""
@@ -587,8 +638,12 @@ async def _ranked(
     `shared`, ranked by the two legs and fused."""
     limit = _leg_limit(input, instants)
     found: list[list[Candidate]] = [[], []]
+    horizon_s: int | None = None
     if input.scope != "shared":
-        found = list(await _legs(input, instants, search, vector, model, started_s, limit))
+        vectors, words, horizon_s = await _legs(
+            input, instants, search, vector, model, started_s, limit
+        )
+        found = [vectors, words]
     found += await _shared_legs(input, search, shared, vector, model, limit)
     # A candidate is told as a shared copy by its identity, which a row of the namespace's
     # own may carry too: one under that agent with no user and no session. It is not served
@@ -625,6 +680,7 @@ async def _ranked(
         [*rows[:reach], *copies[:reach]],
         unseen_private=unseen(found[:2], of_copies=False),
         unseen_shared=unseen(found[2:], of_copies=True),
+        horizon_s=horizon_s,
     )
 
 
@@ -687,9 +743,12 @@ async def _private_hits(
     started_s: int,
 ) -> tuple[RankedRead, list[_Served]]:
     """The namespace's own rows of `ranked` the guards serve (`past_time.read_ranked`), as
-    hits in rank order. The legs rank rows of the history, so a key whose head the
-    history holds no row of is no candidate: the read counts each such key of the
-    search's scope among those left out (`past_time.heads_behind`)."""
+    hits in rank order. The legs rank rows of the history the request may read, so a key
+    whose history holds none of those is no candidate: the read counts each key of the
+    search's scope with a head it may read whose name's history holds none of those
+    among those left out (`past_time.heads_behind`), unless the guards judged the
+    candidate and the read accounts for its answer (`RankedRead.judged`): a kept candidate
+    the search did not reach counts as a key it never ranked."""
     scores = {c.key: c.score for c in ranked.judged}
     # The cap of a search with no time field: none for a query that reads every row of
     # a key. It runs on the candidates the rule kept, before any text is read.
@@ -711,9 +770,16 @@ async def _private_hits(
         rule=rule,
         matches=_matches(search),
         choose=choose,
+        horizon_s=ranked.horizon_s,
     )
     behind = await past_time.heads_behind(
-        search.query, instants, window=read.window, started_s=started_s, narrow=NARROW_SEARCH
+        search.query,
+        instants,
+        window=read.window,
+        started_s=started_s,
+        narrow=NARROW_SEARCH,
+        list_rule=None,
+        judged=read.judged,
     )
     read = replace(read, left_out=read.left_out + behind)
     served: list[_Served] = []
@@ -808,17 +874,20 @@ async def search_at(
     fusion, and are then served under their own guards (`past_time.serve_shared`).
 
     Under the Postgres authority the search first waits until ClickHouse holds the
-    namespace's committed revisions, or answers 503 PROJECTION_BEHIND; a parked revision
-    is not waited for and is named in `degraded`. A store or a ledger that fails fails
-    the request: there is no partial answer. A scope past a ceiling of one request is
-    refused, never read in part."""
+    namespace's committed revisions that the caller's label scope admits, or answers 503
+    PROJECTION_BEHIND; a parked one is not waited for and is named in `degraded`. A store
+    or a ledger that fails fails the request: there is no partial answer. A scope past a
+    ceiling of one request is refused, never read in part."""
     from server.memory.app.read_receipts import note_row
     from server.observability.budget_shape import note_budget_shape
 
     note_budget_shape("past_time")
     started_s = int(time.time())
     input, ceiling = await _settled(input)
-    await pg_validation.admit(input.org, [input.namespace], owed=MEMORY_ROW, parked="history")
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    await pg_validation.admit(
+        input.org, [input.namespace], owed=MEMORY_ROW, parked="history", scope=scope
+    )
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
         tenant_slots.check_vector_scan(input.org)

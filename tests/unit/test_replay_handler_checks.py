@@ -1926,6 +1926,7 @@ _UNNOTED_CALLERS = {
         "named, whom `owner_completes` admits by the row and the grants of others, records "
         "nothing, so a retry of their completion is served the answer of the call that landed"
     ),
+    ("server/identity/app/embedding_endpoint.py", "_require_reach"): _OWN_ROLE,
     ("server/identity/app/org_admin.py", "own_authority"): _OWN_ROLE,
     ("server/memory/app/blacklist.py", "_require_scope_authority"): _OWN_ROLE,
     ("server/identity/app/scim_groups.py", "_caller"): (
@@ -2063,6 +2064,9 @@ _UNNOTED_CALLERS = {
     ("server/auth/namespace_labels.py", "reach"): (
         "the reach `declassifies` asks for `/v1/whoami`, a route that is no op and stores no answer"
     ),
+    ("server/auth/routes.py", "whoami"): (
+        "reports the token's org reach on a route that stores no answer"
+    ),
     ("server/auth/sharing.py", "holds_own_grant"): (
         "answers `/v1/whoami`, a route that is no op and stores no answer"
     ),
@@ -2143,16 +2147,26 @@ _UNNOTED_CALLERS = {
         "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
         "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
     ),
-    ("server/auth/namespace_labels.py", "_apart_from_request"): (
+    ("server/auth/namespace_labels.py", "apart_from_request"): (
         "builds the scope a write's citation reads a cited namespace's shadow under "
-        "(`citing`), which decides which cited rows the write's label takes, not a "
-        "namespace the call acts on, and keeps none of its checks (`handler_checks_unnoted`), "
-        "so none depends on a cited head the writer may not read; it admits nobody"
+        "(`citing`), which decides which cited rows the write's label takes, and the scopes "
+        "of search validation's private read (`pg_validation._read_apart`), which decide "
+        "which hits fill the places of hidden ones, not a namespace the call acts on, and "
+        "keeps none of their checks (`handler_checks_unnoted`), so none depends on a row the "
+        "caller may not read; it admits nobody"
     ),
     ("server/insights/app/audit_pages.py", "decided"): (
         "decides which of the rows an audit page reads it serves, not a namespace the call "
         "acts on, and keeps none of its checks (`handler_checks_unnoted`); the page's answer "
         "checks the rows it serves again"
+    ),
+    ("server/knowledge/app/link_targets.py", "_held_check"): (
+        "`readable_rows` records the viewer check with `note_admitted` only for a namespace "
+        "with a target the caller can read"
+    ),
+    ("server/memory/app/id_namespace.py", "apart_blocks"): (
+        "the lookup builds scopes even for holders the caller cannot reach. The read that "
+        "serves the row builds its scope again and records its checks"
     ),
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "
@@ -2200,6 +2214,7 @@ _UNNOTED_CALLERS = {
     ("server/code/app/repo_admin.py", "_require_reach_admin"): _OWN_ROLE,
     ("server/code/app/repo_admin.py", "may_turn_on_inheritance"): _OWN_ROLE,
     ("server/code/app/repo_audience.py", "validate_change"): _OWN_ROLE,
+    ("server/erasure/app/count_state.py", "reader"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_administers_any"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_authorize_status_read"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_erasure_list"): _OWN_ROLE,
@@ -2207,6 +2222,7 @@ _UNNOTED_CALLERS = {
     ("server/erasure/app/handlers.py", "_list_scope"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_reads_unnamed"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "handle_erasure_request"): _OWN_ROLE,
+    ("server/erasure/app/hold_waits.py", "_withheld"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "admin_namespaces"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "hold_fields"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "holds_partial"): _OWN_ROLE,
@@ -2299,9 +2315,9 @@ def test_every_function_that_decides_with_a_check_that_keeps_nothing_is_listed()
     token and so keeps nothing (`CachedGate.admits_without_reach`,
     `CachedGate.verdict_without_reach`), are not found. It does not follow a call into
     another function: a handler that admits through a function it finds is not found itself.
-    Nor does it see a handler that admits by a flat org-wide or platform role read off the
-    token (`authz.org_reach`, `authz.is_platform_admin`,
-    `authz.require_platform_admin`), by the token's own role map or write claim
+    The scan includes `authz.org_reach`. It misses a handler that admits by a platform
+    role (`authz.is_platform_admin`, `authz.require_platform_admin`), by the token's
+    own role map or write claim
     (`effective_role`, `can_write`), by the sharing reads (`sharing.readable`,
     `sharing.roles`), by `agents.owns`, by a collection's `owner`, by a rule of the
     namespace (the join rule of `namespace.join`), by a grant map read through

@@ -502,6 +502,23 @@ def test_the_refusal_of_a_key_holding_another_type_quotes_the_key_and_the_type(
     assert world.events == []
 
 
+def test_the_refusal_of_a_key_holding_another_type_shows_no_name_that_cannot_be_listed(
+    world: _World,
+) -> None:
+    """Fails when the refusal of a record at a key that holds a row of another type cuts
+    or repeats a key or a row type no answer lists: a key of the 256 characters a record
+    op takes that is past the bound on a listed name (each character is nine bytes
+    percent-encoded), and an empty type, each read `(name not shown)`."""
+    world.head = _row(["perf"], memory_type="")
+    with pytest.raises(ValidationError) as e:
+        _hypothesis(memory_key="\u952e" * 256)
+    assert e.value.message == (
+        "(name not shown) is a (name not shown) row; record the hypothesis under another key"
+    )
+    assert e.value.extra == {"reason": "field_invalid", "field": "memory_key"}
+    assert world.events == []
+
+
 @pytest.mark.parametrize("head", [None, ["kind-status:supported", "kind-status-by:exp:a"]])
 def test_reserved_caller_tags_are_dropped(world: _World, head: list[str] | None) -> None:
     # Over no live row the write owns the status family; a caller's status tag still goes.

@@ -10,11 +10,12 @@ drop the detail". `on_expire` picks one of three:
     demote     — the expiry is cleared and confidence is scaled by
                `demote_factor` (floor `demote_floor`); the row stays
                retrievable, ranked lower. "Getting stale" without "gone".
-    anonymize  — the value is replaced by a marker, entities dropped, the
-               embeddings tombstoned so search stops returning it; the shell
-               row stays so the fact's existence (key, tags, timestamps,
-               provenance) is still provable. "Forget the detail, keep that
-               there was one."
+    anonymize  — the value is replaced by a marker, the columns a redaction
+               clears with it cleared (evidence, rejection reason, entities,
+               concepts, the set-aside note), the embeddings tombstoned so
+               search stops returning it; the shell row stays so the fact's
+               existence (key, other tags, timestamps, provenance) is still
+               provable. "Forget the detail, keep that there was one."
 
 The sweep runs as a worker (`memory_expiry_sweep`) and as an ADMIN op
 (`memory.sweep_expired`, with dry_run). Between passes the read filter
@@ -37,14 +38,16 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import governance_journal, org_registry, pg
+from server.core import governance_journal, label_scope, org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import caller_text
+from server.core.label_scope import LabelScope
 from server.core.shielded import to_its_end
 from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import lock as _lock
@@ -55,6 +58,8 @@ from server.memory.domain.expire_reasons import (
     ANONYMIZED_VALUE,
     is_anonymized,
 )
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
+from server.memory.domain.sealed_memory import SCRUBBED
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, row_field
 
 log = logging.getLogger(__name__)
@@ -81,6 +86,10 @@ class ExpiryConfig:
     org_filter: str | None = None
     namespace_filter: str | None = None
     dry_run: bool = False
+    # The caller's label scope of `namespace_filter` (`memory.sweep_expired`): a row of the
+    # namespace it leaves out is no candidate, so the answer counts and names none. The
+    # worker sweeps such a row on its own pass.
+    label: LabelScope | None = None
 
 
 @dataclass
@@ -163,12 +172,22 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
                 :512
             ],
         }
-    # anonymize
+    return _anonymized(row, now, reason)
+
+
+def _anonymized(row: Any, now: datetime, reason: str) -> dict[str, Any]:
+    """Column overrides for the shell an `anonymize` expiry leaves of `row`: the columns a
+    redaction clears (`sealed_memory.SCRUBBED`, and the set-aside note among the tags)
+    cleared, with the expiry's marker for the value and the marker's hash; the timer
+    cleared; and the row stamped redacted at `now` with the expiry's reason. Every other
+    column is carried."""
     return {
+        **deepcopy(SCRUBBED),
         "value": json.dumps(ANONYMIZED_VALUE),
-        "value_json": "{}",
         "content_sha256": ANONYMIZED_SHA,
-        "entities": [],
+        "tags": [
+            tag for tag in (getattr(row, "tags", None) or []) if not tag.startswith(SET_ASIDE_NOTE)
+        ],
         "expires_at": None,
         "on_expire": "",
         "redacted_at": now,
@@ -239,14 +258,21 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
             batch_size=cfg.batch_size,
             org_filter=cfg.org_filter,
             namespace_filter=cfg.namespace_filter,
+            label=cfg.label,
             refused=refused,
         )
         now = naive_utc_now()
-        current = await memory_repo.current_heads(rows, lambda _, h: _still_expired(h, now))
-        # Equal-version replacements can renew expiry too; every selected source must
-        # still qualify before planning. Admission checks changes after that selection.
-        current = [head for head in current if _still_expired(head, now)]
-        res.moved_skipped = len(rows) - len(current)
+        pairs = list(zip(rows, await memory_repo.authority_heads(rows), strict=True))
+        if cfg.label is not None:
+            # The Postgres authority's head of a candidate can be a newer version the
+            # caller's scope leaves out: the caller is not served that key, so its row is
+            # no candidate and no count of the answer takes it.
+            pairs = [(r, h) for r, h in pairs if h is None or label_scope.admits(h, cfg.label)]
+        # The authority's head at the version read, or a newer one: equal-version
+        # replacements can renew expiry too, so every selected source must still qualify
+        # before planning. Admission checks changes after that selection.
+        current = [h for _, h in pairs if h is not None and _still_expired(h, now)]
+        res.moved_skipped = len(pairs) - len(current)
         res.scanned += res.moved_skipped
         rows = current
     except Exception as e:  # the pass records a failure; the next pass rescans

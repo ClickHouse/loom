@@ -13,9 +13,12 @@ extractor rows, in key order from the cursor the worker supervisor stores, so a 
 by its deadline continues where it stopped. A namespace is backfilled only when its write
 mark moved, its last run stopped at its row bound, or six hours went by, and swept by the
 cascade only when its write mark or the fingerprint of the documents its edges cite
-moved, its last sweep left work, or six hours went by: a quiet namespace costs no
-statement. One namespace's turn runs under its lease. `decision_cascade_enabled` off
-stops the cascade at the next pass; the backfill goes on.
+moved, its last sweep left work, or six hours went by, and its derived shadow is read for
+what a purge of the namespace's name alone left there (`decision_residue`) at a process's
+first turn, while the last read cut its page or left a key, and every six hours: a
+quiet namespace costs no statement. One namespace's turn runs under its lease.
+`decision_cascade_enabled` off stops the cascade and the residue leg at the next pass; the
+backfill goes on.
 
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
@@ -44,11 +47,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.core import leases, namespace_write_marks, org_registry
+from server.auth import namespace_labels
+from server.core import label_scope, leases, namespace_write_marks, org_registry
 from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, is_shadow
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
@@ -63,6 +67,7 @@ from server.memory.app import (
     decision_lineage_links,
     decision_owners,
     decision_purge,
+    decision_residue,
     decision_review,
 )
 from server.memory.app.decision_cascade_acts import (
@@ -71,13 +76,15 @@ from server.memory.app.decision_cascade_acts import (
     act_deletes,
     act_versions,
     by_version,
+    judged_whole,
     note_gone_whole,
     retire_for_privacy,
     verdict_of,
 )
 from server.memory.domain import protection
 from server.memory.domain.decision_lineage_links import source_address
-from server.memory.domain.delete_marks import is_cascade
+from server.memory.domain.delete_marks import is_cascade, is_cascade_privacy
+from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
     DECIDABLE_STATUSES,
@@ -99,6 +106,7 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.store import MemoryRow, decision_reviews, memory_rows_by_identity_keys
 from server.memory.store import decision_sources as store
 from server.memory.store.decision_sources import Candidate
+from server.memory.store.rows import IdentityKey
 from server.observability import audit, metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
@@ -164,6 +172,9 @@ class _Seen:
     behind: bool = False  # the last sweep left work
     left_since: float | None = None  # the oldest gone document behind a left key
     purge_waiting_since: float | None = None  # the oldest privacy tombstone awaiting purge
+    residue_at: float = 0.0  # the last turn of the shadow's residue leg
+    residue_behind: bool = False  # that turn cut its page or left a key
+    residue_after: str = ""  # the last key that turn read, where the next one starts
 
 
 @dataclass(slots=True)
@@ -198,9 +209,12 @@ class SweepResult:
 
     def wait_version_purge(self, row: Candidate) -> None:
         """`leave([row])` for a served decision whose versions' purge waits for the
-        mutation tables, and lower `purge_waiting_since` to when the oldest gone document
-        behind it left (now with none): its head is not tombstoned, so the removal of
-        that document starts the wait."""
+        mutation tables, or for the purge under the key's other name, which leaves rows
+        there (`decision_cascade_acts._take_beside`), or whose keep of its row stored apart
+        waits for the mutation tables or for that row's history
+        (`decision_cascade_acts._settle_apart`), and lower `purge_waiting_since` to when the
+        oldest gone document behind it left (now with none): its head is not tombstoned, so
+        the removal of that document starts the wait."""
         self.leave([row])
         now = time.time()
         gone = _gone_since(row, now)
@@ -239,15 +253,22 @@ class Backfill(NamedTuple):
 
 async def run(worker: str = WORKER) -> dict[str, Any]:
     """One pass; its outcome counts the edges backfilled, the decisions retired, deleted
-    and kept, the decision makers emptied, and the namespaces reached. A candidate page
-    cut at its bound or a stop at the deadline share marks the pass behind; purges waiting
-    on a mutation do not."""
+    and kept (`retired` also counts a row under a decision's other name that no verdict
+    judges and that a version plan's pass tombstones, so one decision can count under it
+    and under `versions`), the decision makers emptied, and the namespaces reached. A
+    candidate page cut at its bound or a stop at the deadline share marks the pass
+    behind; purges waiting on a mutation do not. The pass has no caller: each write
+    judges its peers as no principal (`label_scope.peers_judged_as`), and reads the
+    decision's own row, held to its hash, as it would outside."""
     from server.workers.registry import pass_deadline_seconds
 
     global _first_pass_at
     if _first_pass_at is None:
         _first_pass_at = time.time()
-    with record_pass(worker) as rec:
+    with (
+        record_pass(worker) as rec,
+        label_scope.peers_judged_as(namespace_labels.unattended_loader()),
+    ):
         started = time.monotonic()
         deadline = pass_deadline_seconds(worker)
         refused = await org_registry.work_refused()
@@ -527,6 +548,19 @@ def _cascade_due(seen: _Seen | None, mark: datetime | None, docs: Docs | None) -
     )
 
 
+def _residue_due(namespace: str, seen: _Seen | None) -> bool:
+    """A namespace's derived shadow never read here, its last read cut its page or left a
+    key, or the forced interval went by; never for a shadow's own name, whose residue its
+    target's turn reads."""
+    if is_shadow(namespace):
+        return False
+    return (
+        seen is None
+        or seen.residue_behind
+        or time.time() - seen.residue_at >= _s(FORCED_SWEEP_EVERY)
+    )
+
+
 def _remember(key: tuple[str, str], entry: _Seen) -> None:
     _SEEN[key] = entry
     _SEEN.move_to_end(key)
@@ -545,15 +579,16 @@ async def sweep_namespace(
     docs: Docs | None = None,
     lags: list[float] | None = None,
 ) -> None:
-    """One namespace's turn: the backfill and the cascade, each when it is due, under the
-    namespace's lease. A namespace another holder keeps is left to it; a failure is
-    noted and retried at the next pass."""
+    """One namespace's turn: the backfill, the cascade and the residue leg, each when it
+    is due, under the namespace's lease. A namespace another holder keeps is left to it;
+    a failure is noted and retried at the next pass."""
     if not org_registry.takes_work(org, refused):
         return
     seen = _SEEN.get((org, namespace))
     backfill = _backfill_due(seen, mark)
     cascade = settings.decision_cascade_enabled and _cascade_due(seen, mark, docs)
-    if not backfill and not cascade:
+    residue = settings.decision_cascade_enabled and _residue_due(namespace, seen)
+    if not backfill and not cascade and not residue:
         if seen is not None:
             seen.checked_at = time.time()  # visited, nothing moved: the lag gauge's bound
         return  # no lease, no statement
@@ -573,6 +608,8 @@ async def sweep_namespace(
                 _swept(entry, res, mark, docs, counts)
                 if lags is not None:
                     lags.append(res.lag_s)
+            if residue:
+                await _residue_leg(org, namespace, entry, counts)
             _remember((org, namespace), entry)
             counts["namespaces"] += 1
     except leases.LeaseBusy:
@@ -580,6 +617,28 @@ async def sweep_namespace(
     except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
         log.warning("%s: %s/%s failed: %s", WORKER, org, namespace, e)
         pass_context.note_failure(e, "namespace")  # not remembered: retried next pass
+
+
+async def _residue_leg(org: str, namespace: str, entry: _Seen, counts: Counter[str]) -> None:
+    """One page of the residue a purge of the namespace's name alone left in its derived
+    shadow (`decision_residue.sweep`), from where the last turn stopped while it was
+    behind; a page cut or a key left is owed at the next pass, and a page cut marks the
+    pass behind, as the cascade's does (`counts["page_cut"]`), so the walk goes on at the
+    worker's behind interval."""
+    after = entry.residue_after if entry.residue_behind else ""
+    try:
+        swept = await decision_residue.sweep(
+            org, namespace, after=after, pass_id=_PASS_ID.get() or uuid.uuid4().hex, counts=counts
+        )
+    except Exception as e:  # noqa: BLE001 — the shadow's residue waits for the next pass; the cascade's sweep stands
+        log.warning("%s: residue of %s/%s failed: %s", WORKER, org, namespace, e)
+        pass_context.note_failure(e, "residue")
+        entry.residue_behind, entry.residue_after = True, after
+        return
+    entry.residue_at = time.time()
+    entry.residue_behind, entry.residue_after = swept.behind, swept.after
+    if swept.cut:
+        counts["page_cut"] += 1  # not public
 
 
 def _swept(
@@ -650,10 +709,14 @@ class _Read(NamedTuple):
 async def _read_batch(
     org: str, namespace: str, rows: Sequence[Candidate], pass_id: str, counts: Counter[str]
 ) -> _Read:
-    """Everything a batch decides on: the keys' edges as stored, their heads, the
-    documents they cite where the last write is (any owner, `facts`), the removal records
-    of the gone ones, each gone edge's cause, the served heads' authors, and for each
-    revive candidate whether another writer holds the key."""
+    """Everything a batch decides on: the keys' edges as stored, their heads where the
+    decisions are stored and the rows beside them under the keys' other name, served or
+    the cascade's tombstone under a privacy cause, and the keys whose other name holds a
+    row the cascade does not judge (`_where_stored`), the documents they
+    cite where the last write is (any owner, `facts`), the removal records of the gone
+    ones, each gone edge's cause, the authors of the served heads and of the served rows
+    beside them (`decision_lineage.content_authors_of`), and for each revive candidate
+    whether another writer holds the key."""
     keys = [(namespace, EXTRACTOR_AGENT, "-", "-", r.memory_key) for r in rows]
     with own_write_reads():
         stored = await store.edges_of_decisions(org, keys)
@@ -661,10 +724,11 @@ async def _read_batch(
         k[4]: sorted((e for e in stored.get(k, ()) if e.state != "deleted"), key=_address)
         for k in keys
     }
-    found = await memory_rows_by_identity_keys(
-        [(org, *k) for k in keys], sequential=True, include_tombstoned=True
-    )
-    heads = {k[5]: row for k, row in found.items()}
+    idents = [(org, *k) for k in keys]
+    found = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
+    where = await _where_stored(idents, found)
+    heads = {k[5]: row for k, row in where.heads.items()}
+    beside = {k[5]: row for k, row in where.beside.items()}
     every = [e for es in edges.values() for e in es]
     facts = await _facts(org, every)
     # Every address with no live head, a PR's too: a privacy record there tells a purged
@@ -684,15 +748,12 @@ async def _read_batch(
     causes = await decision_causes.causes(
         org, [e for e in every if not live(e.address)], facts, removed
     )
-    batch = Batch(org, namespace, pass_id, heads, edges, live, causes, counts)
-    authors = await store.content_authors(
-        org,
-        namespace,
-        [
-            (h.memory_key, row_content_sha256(h))
-            for h in heads.values()
-            if decision_lineage.served(h)
-        ],
+    batch = Batch(org, namespace, pass_id, heads, edges, live, causes, counts, beside=beside)
+    batch.unjudged_there = {k[5]: row for k, row in where.unjudged.items()}
+    served = [h for h in heads.values() if decision_lineage.served(h)]
+    authors = await decision_lineage.content_authors_of(org, namespace, served)
+    batch.beside_authors = await decision_lineage.content_authors_of(
+        org, namespace, [b for b in beside.values() if decision_lineage.served(b)]
     )
     others = {
         key
@@ -700,6 +761,52 @@ async def _read_batch(
         if await decision_lineage.other_writer(org, namespace, key)
     }
     return _Read(batch, removed, authors, others, facts)
+
+
+class _Stored(NamedTuple):
+    heads: dict[IdentityKey, MemoryRow]
+    beside: dict[IdentityKey, MemoryRow]
+    # The row under the other name that is neither the head nor beside it, by the key's
+    # identity.
+    unjudged: dict[IdentityKey, MemoryRow]
+
+
+async def _where_stored(
+    idents: Sequence[IdentityKey], found: Mapping[IdentityKey, MemoryRow]
+) -> _Stored:
+    """Each key's head where its decision is stored, and the row beside it under the
+    key's other name, by the key's identity. Every key is read under its other name
+    (`decision_purge.rows_under_other_name`), in one statement, fewer than the reads that
+    tell whether the org may hold a labelled row
+    (`namespace_labels.may_hold_labelled_rows_now`) would take. The head is the key's
+    newest row under the namespace's name (`found`), or for a key with none there, or
+    whose newest row there is the tombstone a move left (`labels.left_by_a_move`), its
+    row under the other name, unless that is a move's tombstone too, which stands for no
+    row there. Where the head stays under the namespace's name and the other name holds a
+    served row too (a supersede that failed), or the cascade's tombstone under a privacy
+    cause, whose purge is owed, that row is beside it. So a verdict judges the row its
+    readers are served, a person or a process behind the row beside keeps that row from
+    the purge, which otherwise takes a key's rows under both names
+    (`decision_purge.purge_decisions`), and a version plan that takes the version that
+    row states takes it too (`decision_cascade_acts._take_beside`). A row there that is
+    neither (a move back's tombstone, another hand's, a row in a status the cascade does
+    not judge) is one no verdict judged, `unjudged`: a version plan redacts there only
+    the versions that state a text it purges or strips."""
+    elsewhere = await decision_purge.rows_under_other_name(idents)
+    heads, beside, unjudged = dict(found), {}, {}
+    for ident, there in elsewhere.items():
+        here = found.get(ident)
+        if left_by_a_move(there):
+            unjudged[ident] = there
+        elif here is None or left_by_a_move(here):
+            heads[ident] = there
+        elif decision_lineage.served(there) or (
+            there.tombstoned_at is not None and is_cascade_privacy(there.source_trace or "")
+        ):
+            beside[ident] = there
+        else:
+            unjudged[ident] = there
+    return _Stored(heads, beside, unjudged)
 
 
 def _address(e: LineageEdge) -> tuple[str, str]:
@@ -791,8 +898,10 @@ async def _decide_batch(
     version by version first (`act_versions`): its row moves off what goes at once, as a
     delete's phase 1 takes the row out of every read, and its purge waits too while the
     mutation tables are behind. The whole decision's verdict runs only when no version
-    stays. The keys whose act changed what their lineage keeps send their lineage link
-    sets together once every act is done (`_relink`)."""
+    stays. A decision stored apart, under the key's other name, is judged whole
+    (`judged_whole`), and no plan moves its row. The keys whose act changed what their
+    lineage keeps send their lineage link sets together once every act is done
+    (`_relink`)."""
     now = utc_now()
     deletes = []
     relink: list[str] = []
@@ -805,6 +914,8 @@ async def _decide_batch(
         # An orphaned purge takes the whole key, under a privacy cause too: no version is
         # kept for anyone.
         whole = orphan_marked(batch.edges[row.memory_key])
+        if verdict is not None and not whole:
+            verdict = judged_whole(batch, row.memory_key, verdict, frozen)
         if verdict is not None and not whole and by_version(batch, row.memory_key):
             if versions_ready is None:
                 versions_ready = await decision_gates.versions_ready()
@@ -825,10 +936,8 @@ async def _decide_batch(
                         behind=behind,
                         removed=_privately_removed(batch, row.memory_key, verdict),
                     )
-        if verdict is None and row.memory_key in batch.purge_waits:
-            res.wait_version_purge(row)
-        elif verdict is None:
-            res.leave([row])  # an author not read, or a version act left for the next pass
+        if verdict is None:
+            _left(batch, row, res)  # an author not read, or a version act left for the next pass
         elif verdict.action == "delete":
             deletes.append((row, verdict))
         elif verdict.action not in RELINKED:
@@ -836,17 +945,28 @@ async def _decide_batch(
                 res.leave([row])
         elif (removed := _privately_removed(batch, row.memory_key, verdict)) is not None:
             if not await _act_privately(batch, row.memory_key, verdict, removed):
-                res.leave([row])
+                _left(batch, row, res)
         elif await act(batch, row.memory_key, verdict):
             relink.append(row.memory_key)
         else:
-            res.leave([row])
+            _left(batch, row, res)
     await _relink(batch, relink)
     if not deletes:
         return
     # What is mined goes with a source its owner took away, whoever stands behind it.
     with protection.exempt("source_purge"):
         await _delete_batch(batch, deletes, now, res)
+
+
+def _left(batch: Batch, row: Candidate, res: SweepResult) -> None:
+    """Leave the key for the next pass, as one whose purge waits for the mutation tables
+    or for its rows under the other name (`SweepResult.wait_version_purge`) where its act
+    named it in `batch.purge_waits`: a version plan's, or the keep of a decision stored
+    apart (`decision_cascade_acts._settle_apart`)."""
+    if row.memory_key in batch.purge_waits:
+        res.wait_version_purge(row)
+    else:
+        res.leave([row])
 
 
 def _privately_removed(batch: Batch, memory_key: str, verdict: Verdict) -> set[str] | None:

@@ -157,6 +157,13 @@ What each install starts with:
   the chart needs no volume for them; [providers](deployment.md#providers) says where
   another alias's files go. On a running release a change of `embedding.*` does not
   roll ([changing what cannot roll](kubernetes.md#changing-what-cannot-roll)).
+- An embedder that counts with cl100k (an OpenAI, compatible, Gemini or Bedrock model,
+  such as a compatible endpoint on the same network) reads the cl100k file. The image
+  holds it in `/app/tiktoken`. A server from source reads it from the directory
+  `TIKTOKEN_CACHE_DIR` names: fill it while the machine has the network, with
+  `TIKTOKEN_CACHE_DIR=<directory> python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"`.
+  Without the file such a server refuses to start
+  ([input limits](../architecture/llm-architecture.md#input-limits)).
 
 **Hosts to list.** On Loom Lite the document extractor is on loopback, so the allowlist
 stays empty. On the standalone stack the extractor is another host
@@ -410,8 +417,6 @@ What these checks leave unproven:
   a worker whose first send comes later is not seen.
 - **What the checks do not call.** A sender behind an op, a worker or a dashboard page
   that no check reaches is not exercised.
-- **Loom Lite, until the Pillow release it pins is on PyPI.** Until then the `lite`
-  workflow skips its smoke, and the job from source is the evidence.
 - **macOS and Windows.** The fence is a Linux firewall.
 
 ## Related

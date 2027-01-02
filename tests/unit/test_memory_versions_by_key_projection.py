@@ -55,21 +55,22 @@ def test_the_migration_sets_adds_then_materializes() -> None:
     assert "ADD PROJECTION IF NOT EXISTS by_key" in steps[1]
 
 
-def test_the_ladder_takes_only_identities_from_the_projection() -> None:
+@pytest.mark.parametrize("statement", ["_LADDER_SQL", "_READABLE_LADDER_SQL"])
+def test_the_ladder_takes_only_identities_from_the_projection(statement: str) -> None:
     # Fails when the statement serves a version from the read by key, which runs
     # without FINAL: the versions come from the outer read of the table's own order.
-    sql = _squash(store._LADDER_SQL)
+    sql = _squash(getattr(store, statement))
     outer, inner = sql.split(" IN ( SELECT ", 1)
     assert "FROM loom.memory_versions FINAL" in outer
     names, rest = inner.split(" FROM loom.memory_versions WHERE ", 1)
     assert names == "agent, user_id, session_id, memory_key"
     assert rest.startswith("org = {org:String} AND /*key*/ AND memory_key IN")
-    # Both reads are bounded to the caller's read scope and name the namespace alone: the
-    # ladder only names versions, and each one a receipt matches is read again and judged
-    # by its own label columns.
     assert sql.count(store._SCOPE) == 2
     assert "PREWHERE org = {org:String} AND /*key*/ AND" in outer
-    assert "/*label" not in sql
+    # Filtering out a hidden version could make an older one stand in for it.
+    # Only the outer read marks each version's readability.
+    assert "(/*label*/) AS readable," in outer.split(" FROM loom.memory_versions", 1)[0]
+    assert sql.count("/*label") == 1
 
 
 def test_no_restamp_reaches_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
