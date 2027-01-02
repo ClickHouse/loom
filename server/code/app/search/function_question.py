@@ -831,18 +831,24 @@ _INLINE_CALL = re.compile(r"`(?:new )?(?:\w+(?:\.|::))*\w+\([^;`]*\)`")
 
 
 def _example_word(match: re.Match[str]) -> str:
-    if _INLINE_CALL.fullmatch(match[0]):
-        return "call()"
+    from server.code.app.search.preview import _OTHER_INTENT
+
     # A quoted result key is data. Keep ordinary names such as a test or
     # a guide visible to the checks for other requests.
     if match.string[: match.start()].lower().endswith((" under ", " at ")):
         return "it"
     name = match[0][1:-1]
-    return name if re.fullmatch(r"[\w .-]+", name) else "it"
+    if _OTHER_INTENT.search(name.partition("(")[0]):
+        return name
+    if _INLINE_CALL.fullmatch(match[0]):
+        return "call()"
+    return name if re.fullmatch(r"[\w ./-]+", name) else "it"
 
 
 def _example_result(query: str) -> bool:
     """A quoted call can supply a value even when the same words can ask for callers."""
+    from server.code.app.search.preview import _OTHER_INTENT
+
     if "```" in query or "~~~" in query or query_names_file(query):
         return False
     question, mark, tail = " ".join(query.split()).rpartition("?")
@@ -851,7 +857,11 @@ def _example_result(query: str) -> bool:
     if not any(_INLINE_CALL.fullmatch(m[0]) for m in _QUOTED_INPUT.finditer(question)):
         return False
     prose = _QUOTED_INPUT.sub(_example_word, question)
-    setup = re.split(r"\b(?:what|which)\b", prose, maxsplit=1, flags=re.I)[0]
+    # Only reconsider a single request. One question mark can end two questions.
+    requests = re.split(r"\b(?:what|which|how|who|where|why)\b", prose, flags=re.I)
+    if len(requests) != 2:
+        return False
+    setup = requests[0]
     if "?" in prose or any(
         not re.match(r"(?:I|we|the|my|our|in|for|with|using|given|when|after|if)\b", part, re.I)
         for part in re.split(r"(?<=[.!;])\s+", setup.strip())
@@ -879,6 +889,7 @@ def _example_result(query: str) -> bool:
         result = re.sub(r"\bin a separate document\b", "in a separate output", result, flags=re.I)
     if (
         (result == prose and not tail)
+        or _OTHER_INTENT.search(result)
         or _OTHER_TARGET.search(result)
         or _LOCATION.search(result)
         or _LOOKUP.search(result)
