@@ -184,17 +184,43 @@ class _Dispatch:
     owns_job: bool | None = True
 
 
-def _child_types(nodes: list[ast.AST]) -> dict[str, set[str]]:
-    """A method on a separately constructed receiver can use its own handler map."""
-    fields: dict[str, set[str]] = {}
-    for node in nodes:
-        match node:
-            case ast.Assign(
-                targets=[ast.Attribute(attr=field)],
-                value=ast.Call(func=ast.Name(id=owner) | ast.Attribute(attr=owner)),
-            ):
-                fields.setdefault(field, set()).add(owner)
-    return fields
+def _child_type(target: ast.expr | None, bindings: dict[str, tuple[str, str]]) -> str:
+    """Resolve the constructor where the child is built, even if a handler uses it elsewhere."""
+    match target:
+        case ast.Name(id=name):
+            module, owner = bindings.get(name, ("", name))
+        case ast.Attribute(value=obj, attr=owner):
+            module, _ = bindings.get(_module_alias(obj), ("", ""))
+        case _:
+            return ""
+    return f"{module}::{owner}" if owner else ""
+
+
+def _record_child_types(
+    fields: dict[str, set[str]], nodes: list[ast.AST], module: str, imports: _CallImports
+) -> bool:
+    assignments = [
+        (target.attr, node.value)
+        for node in nodes
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Attribute)
+    ]
+    if not assignments:
+        return True
+    resolve = _alias_resolver(nodes, binding_counts(nodes))
+    bindings = None
+    for field, value in assignments:
+        call = resolve(value)
+        if not isinstance(call, ast.Call):
+            continue
+        if bindings is None:
+            bindings = imports.bindings(module, nodes)
+            if bindings is None:
+                return False
+        if owner := _child_type(resolve(call.func), bindings):
+            fields.setdefault(field, set()).add(owner)
+    return True
 
 
 def _alias_resolver(
@@ -232,7 +258,7 @@ def _dispatch_receiver(
     choices: set[ast.BoolOp],
     module: str,
     imports: _CallImports,
-    owns_job: bool | None,
+    current: _Dispatch,
     pending: set[_Dispatch],
 ) -> bool | None:
     """An indexed call must use the registered map. Only the original job owns the callback."""
@@ -250,29 +276,32 @@ def _dispatch_receiver(
     for call in nodes:
         if not isinstance(call, ast.Call):
             continue
+        job = current.owns_job if call.args and original(call.args[0]) else False
         match resolve(call.func):
             case None | ast.BoolOp() | ast.IfExp():
                 return None
             case ast.Name(id=name) if not counts[name] or name in bindings:
-                job = owns_job if call.args and original(call.args[0]) else False
                 owner, symbol = bindings.get(name, (module, name))
                 if symbol:
                     pending.add(_Dispatch(owner, symbol, job))
                 continue
             case ast.Attribute(value=obj, attr=name) if original(obj):
-                if owns_job:
-                    pending.add(_Dispatch("", name))
+                if current.owns_job is not None:
+                    scope = "" if current.owns_job else current.scope
+                    pending.add(_Dispatch(scope, name, current.owns_job))
                 continue
             case ast.Attribute(value=obj, attr=name):
                 child = resolve(obj)
                 if isinstance(child, ast.Attribute) and original(child.value):
                     for owner in children.get(child.attr, ()):
                         pending.add(_Dispatch(owner, name, False))
+                elif isinstance(child, ast.Call) and (
+                    owner := _child_type(resolve(child.func), bindings)
+                ):
+                    pending.add(_Dispatch(owner, name, False))
                 elif (binding := bindings.get(_module_alias(child))) and not binding[1]:
-                    job = owns_job if call.args and original(call.args[0]) else False
                     pending.add(_Dispatch(binding[0], name, job))
                 elif target := handlers.get(name):
-                    job = owns_job if call.args and original(call.args[0]) else False
                     pending.add(_Dispatch(target.scope, name, job))
                 continue
             case ast.Subscript(value=mapping, slice=key):
@@ -285,16 +314,17 @@ def _dispatch_receiver(
                 continue
         table = resolve(mapping)
         source = _copy_source(table) if table is not None else None
-        if source not in choices and not (
+        registered = (
             isinstance(source, ast.Attribute) and source.attr == field and original(source.value)
-        ):
+        )
+        if current.owns_job is False or not (source in choices or registered):
             return None
         index = resolve(key)
         if not isinstance(index, ast.Constant) or index.value not in targets:
             return None
-        if not call.args or not original(call.args[0]):
+        if job is False:
             same_job = False
-        elif owns_job:
+        elif job:
             pending.add(targets[index.value])
     return same_job
 
@@ -306,16 +336,18 @@ def _entry_nodes(
     children: dict[str, set[str]],
     module: str,
     imports: _CallImports,
-    owns_job: bool | None,
+    current: _Dispatch,
     pending: set[_Dispatch],
 ) -> tuple[list[ast.AST], bool] | None:
     """Only a job passed through to the first parameter can own the registered table."""
     nodes = list(ast.walk(fn))
     params = fn.args.posonlyargs + fn.args.args
     counts = binding_counts(nodes)
-    if owns_job is not False and (not params or counts[params[0].arg] != 1):
+    # A child method keeps its receiver for further calls, but never owns the job's map.
+    bound = current.owns_job is not False or "::" in current.scope
+    if bound and (not params or counts[params[0].arg] != 1):
         return None
-    receiver = params[0].arg if owns_job is not False else ""
+    receiver = params[0].arg if bound else ""
     defaults = zip(reversed(params), reversed(fn.args.defaults), strict=False)
     optional = {
         p.arg
@@ -346,7 +378,7 @@ def _entry_nodes(
         choices,
         module,
         imports,
-        owns_job,
+        current,
         pending,
     )
     if same_job is None:
@@ -359,6 +391,7 @@ class _DispatchSources:
     definitions: dict[tuple[str, str], list[ast.FunctionDef | ast.AsyncFunctionDef | None]]
     delegates: dict[tuple[str, str], list[CodeUnit]]
     origins: dict[ast.AST, str]
+    children: dict[str, set[str]]
     nodes: list[ast.AST]
     complete: bool
     remaining: int
@@ -376,7 +409,7 @@ def _neighbors(
     owners = {entry.symbol.rpartition("::")[0], factory.job} - {""}
     scopes = {module, *owners, *(owner.partition("::")[0] for owner in owners)}
     groups: dict[tuple[str, str], list[CodeUnit]] = {}
-    sources = _DispatchSources({}, {}, {}, [], True, 4 * MAX_BODY_CHARS)
+    sources = _DispatchSources({}, {}, {}, {}, [], True, 4 * MAX_BODY_CHARS)
     for unit in units:
         if unit.kind != "function" or unit.symbol == entry.symbol:
             continue
@@ -386,7 +419,8 @@ def _neighbors(
         elif "::" not in prefix and unit.path.endswith(".py"):
             sources.delegates.setdefault((prefix, name), []).append(unit)
         if prefix.count("::") == 1:
-            sources.delegates.setdefault((bare_name(prefix), name), []).append(unit)
+            sources.delegates.setdefault((prefix, name), []).append(unit)
+            sources.delegates.setdefault((f"::{bare_name(prefix)}", name), []).append(unit)
     # A missing piece rules out the callback. Other bodies can still show a table write.
     for part, *rest in groups.values():
         prefix, _, name = unnumbered(part.symbol).rpartition("::")
@@ -408,11 +442,12 @@ def _neighbors(
         sources.origins[fn] = prefix.partition("::")[0]
         if fn.name == "__init__":
             bases = _base_initializers(units, part, imports.bindings(sources.origins[fn], []))
-            sources.nodes.extend(
-                _method_sources(fn, bases=bases, class_field=factory.class_field)[0]
-            )
+            nodes = _method_sources(fn, bases=bases, class_field=factory.class_field)[0]
         else:
-            sources.nodes.extend(ast.walk(fn))
+            nodes = list(ast.walk(fn))
+        if not _record_child_types(sources.children, nodes, sources.origins[fn], imports):
+            return None
+        sources.nodes.extend(nodes)
     return sources
 
 
@@ -440,11 +475,14 @@ def _callback_sources(
             sources.origins[n] = factory_module
     if first:
         definitions.setdefault(("", first.name), []).append(first)
+        if not _record_child_types(sources.children, list(ast.walk(first)), entry_module, imports):
+            return None, False
     elif not _source_intact(entry, hidden, factory.field):
         return None, False
     # Check each receiver once, including handlers known only from the registration.
     handlers = {target.name for target in targets.values()}
-    children = _child_types(sources.nodes + factory.nodes)
+    if not _record_child_types(sources.children, factory.nodes, factory_module, imports):
+        return None, False
     pending = {_Dispatch(module, name, None) for name in handlers}
     pending.add(_Dispatch("", bare_name(entry.symbol)))
     seen: set[_Dispatch] = set()
@@ -475,7 +513,7 @@ def _callback_sources(
                 return None, False
             origin = sources.origins.get(method, current.scope or entry_module)
             checked = _entry_nodes(
-                method, factory.field, targets, children, origin, imports, current.owns_job, pending
+                method, factory.field, targets, sources.children, origin, imports, current, pending
             )
             if not checked:
                 return None, False

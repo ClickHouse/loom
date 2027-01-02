@@ -2482,6 +2482,59 @@ async def test_a_child_delegate_can_select_a_different_handler_table(receiver: s
         assert not state.body_group
 
 
+@pytest.mark.parametrize(
+    ("binding", "setup", "action"),
+    [
+        ("from .children import Child", "self.child: Child = Child()", "self.child.process"),
+        ("from .children import Child as Kid", "self.child = Kid()", "self.child.process"),
+        (
+            "from .children import Child as Kid",
+            "node = Kid(); self.child = node",
+            "self.child.process",
+        ),
+        ("from . import children as kids", "self.child = kids.Child()", "self.child.process"),
+        ("from .children import Child", "self.child = Child()", "self.child.process"),
+        ("from .children import Child as Kid", "pass", "Kid().process"),
+        ("from .children import Child", "pass", "child.process"),
+    ],
+)
+@pytest.mark.parametrize("delegate", ["own", "direct", "nested"])
+async def test_child_methods_keep_their_own_dispatch_table(
+    binding: str, setup: str, action: str, delegate: str
+) -> None:
+    state, rows = _job_case(setup)
+    rows[4] = _unit("children", "fixed_round", "def fixed_round(job, n): return 0", 3)
+    rows.append(_unit("api", "", binding, 1, "other"))
+    rows.append(_unit("plans", "", "from cart.api import Job", 2, "other"))
+    rows.append(
+        _unit(
+            "children",
+            "Child::__init__",
+            "    def __init__(self): self.handlers = {'round': fixed_round}",
+            6,
+        )
+    )
+    dispatch = "return self.handlers['round'](self, data['round'])"
+    if delegate == "own":
+        dispatch = "return data['round']"
+    elif delegate == "nested":
+        rows.append(_unit("children", "Child::run", f"    def run(self, data): {dispatch}", 9))
+        dispatch = "return self.run(data)"
+    rows.append(_unit("children", "Child::process", f"    def process(self, data): {dispatch}", 8))
+    before = "child = Child(); " if action == "child.process" else ""
+    call = f"{action}(self.data)"
+    if delegate == "own":
+        call = f"self.handlers['round'](self, {call})"
+    rows[0].body = f"    def apply_rules(self, data): {before}return {call}\n"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if delegate == "own":
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("field", ["handlers", "meter"])
 @pytest.mark.parametrize(
     "write",
