@@ -673,7 +673,7 @@ def test_a_leg_reads_the_mirror_only_under_a_plan_that_binds_a_source(
         return [SimpleNamespace(memory_key=k, record_json=json.dumps(RECORDS[k])) for k in keys]
 
     reads: list[int] = []
-    # Three decisions, a row of no decision, then one past the leg of a listing of 2.
+    # Three decisions, a row of no decision, then one past a leg of 4.
     rows = [*RECORDS, "", "decision:dddddddddddddddd~1111111111111111"]
 
     async def read(n: int) -> list[str]:
@@ -681,7 +681,7 @@ def test_a_leg_reads_the_mirror_only_under_a_plan_that_binds_a_source(
         return rows[:n]
 
     monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
-    leg = asyncio.run(decision_mirror.read_leg("acme", COLLECTION, MIRROR, 2, read, str))
+    leg = asyncio.run(decision_mirror.read_leg("acme", COLLECTION, MIRROR, read, str, size=4))
     if why != "binds":
         assert (leg, reads, check_plan["asked"]) == (decision_mirror.Leg(), [], [])
         return
@@ -714,7 +714,7 @@ def test_every_read_a_per_item_check_makes_is_private_work(
     monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
     keys = list(REFUSED)
     assert asyncio.run(decision_mirror.admitted_items("acme", COLLECTION, MIRROR, keys)) == {}
-    leg = asyncio.run(decision_mirror.read_leg("acme", COLLECTION, MIRROR, 2, read, str))
+    leg = asyncio.run(decision_mirror.read_leg("acme", COLLECTION, MIRROR, read, str, size=4))
     assert leg.admitted == frozenset() and check_plan["marks"] == 0
     assert private == [True, True, True] and check_plan["private"] == [True, True]
     assert not codes_only()
@@ -748,7 +748,7 @@ def test_a_leg_under_a_plan_whose_read_failed_fails(
         with pytest.raises(BackendUnavailableError):
             asyncio.run(
                 decision_mirror.read_leg(
-                    "acme", COLLECTION, MIRROR, 2, read, str, counting=counting
+                    "acme", COLLECTION, MIRROR, read, str, size=4, counting=counting
                 )
             )
     assert reads == ([] if where == "unread" else [5, 5])

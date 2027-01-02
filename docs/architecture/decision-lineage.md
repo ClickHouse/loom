@@ -2666,10 +2666,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   below).
 - **Writes drawn from them.** Each decision a read serves is noted as a read of its
   governing item (`request_work.note_served_item`), as a read of the item's copy is: on
-  `decision.precedents` once the answer is cut to its `top_k` (`Admission.note_served`),
-  on the `search.query` memory section for each decision the fold admits, and on the other
-  reads for each decision their check admits (`decision_mirror.admit`), a list's or a
-  timeline's before the answer is cut, as a search notes the copies it ranked. A links
+  `decision.precedents` and `memory.timeline` once the answer is cut to its `top_k`
+  (`Admission.note_served`, `decision_mirror.serve_admitted`), since a timeline reads up
+  to 1,000 decisions to count them; on the `search.query` memory section for each
+  decision the fold admits; and on the other reads for each decision their check admits
+  (`decision_mirror.admit`), a list's before its page is cut, for the leg its page sizes,
+  as a search notes the copies it ranked. A list's `applied` count serves none and notes
+  none. A links
   read resolves the decisions that assert its rows before its owner check drops some of
   them, and keeps rows its answer need not serve, so its check notes nothing: its answer
   notes each decision whose link it serves or counts by the item the decision's row
@@ -2836,10 +2839,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   offset pager without `mirror_cursor` folds none, so its offsets keep meaning the
   collection's rows, and its answer names `mirror_cursor` in `applied` (reason
   `per_item_not_folded`) in a collection with a mirror. A list without `include_per_item`
-  reads every matching decision from the same position up to 1,000, whatever its
-  `limit`, in one statement and one admission check, and counts the admitted ones in
-  `applied` as left out, so no refused decision takes an admitted one's place in the
-  count; an admitted decision past that read is not counted. A
+  reads the keys of every matching decision from the same position up to 1,000, whatever
+  its `limit` (the list's locate statement alone, with no preview fetch), checks them in
+  one admission check, and counts the admitted ones in `applied` as left out, so no
+  refused decision takes an admitted one's place in the count; an admitted decision past
+  the first 1,000 decisions it reads, those the caller cannot read included, is not
+  counted. The check decides up to 1,000 items in rounds of 64, at most 16, and rechecks
+  live each admitted copy past its source's recheck age, 50 at a time within
+  `knowledge_live_search_timeout_s` in all. A
   row whose item's copy is past its source's recheck age, with no live answer from that
   source, is neither admitted nor refused, so the entry then names no count
   (`left_out: null`), as after a failed read. The two reads run side by side. The
@@ -2856,9 +2863,11 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   until the page no longer does: at most 1,000 decisions a page, read in three reads on
   at most, each a mirror read, a records read and one admission check, whose count no
   answer states. The trade-off of keeping each page's reads bounded is at that cap: an
-  admitted decision behind more refused ones than that comes on a later page after
-  collection rows older than it, or on none once the collection's rows end first; a
-  narrower filter reaches it. Removing that would take a scan of every refused decision
+  admitted decision past the first 1,000 decisions a page reads, those the caller cannot
+  read included, comes on a later page after collection rows older than it, or on none
+  once the collection's rows end first; a narrower filter reaches it. At a `limit` of 500
+  or more the first read is already at the cap, so such a page never reads on. Removing
+  that would take a scan of every refused decision
   for each page, or an admission decided in the statement, which no predicate over the
   stored row can make. A caller whose plan binds no source reads no leg.
   `memory.timeline` has no pages: it reads the first 1,000 matching mirror decisions in
@@ -2866,8 +2875,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   collection's events and adds them to `total_matching`, and never leaves a collection
   event out for them, so neither its events nor its count depends on a refused decision
   below that many, and a caller admitted to none answers as for a collection without
-  them. An admitted decision past that read is neither served nor counted, and a
-  narrower `since` or `until` reaches it.
+  them. An admitted decision past the first 1,000 decisions it reads, those the caller
+  cannot read included, is neither served nor counted, and a narrower `since` or `until`
+  reaches it.
 - **Links.** `knowledge.get`'s `decided_in` ends that name a mirror decision are shown
   under the collection at its address there (`decision:<collection>/<key>`) with
   `access: per_item`, never the mirror's; a walk reads the decision's own links at its

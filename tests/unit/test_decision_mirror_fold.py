@@ -138,8 +138,8 @@ def test_paging_reaches_every_admitted_row_once_in_order(
     size: int, refused: frozenset[int]
 ) -> None:
     """Fails when paging by both legs' positions serves an admitted row twice, out of order
-    or never, or a refused one at all: a full leg that holds an admitted row bounds its
-    page, and a page that took a full leg of refused rows whole reads on past it."""
+    or never, or a refused one at all: a page that reaches past a full leg reads on,
+    whatever the leg admits, so no mirror row it did not read sorts before its last row."""
     collection = _rows("c", list(range(0, 40, 3)))
     mirror = _rows("m", list(range(1, 40, 2)), refused=refused)
     seen = [name for rows, _, _ in _pages(collection, mirror, 4, size) for name in rows]
@@ -173,6 +173,30 @@ def test_an_admitted_row_past_the_cap_comes_late_or_on_no_page(
         ["c15"],
         ["c0"],
     ]
+
+
+def test_a_page_whose_first_read_is_at_the_cap_reads_no_further(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page whose first read is already `MIRROR_FETCH_MAX` mirror rows (a
+    listing whose `limit` is half the cap or more) reads on, or serves an admitted row
+    past the cap before the collection row its page served instead. Past the first cap
+    rows a page reads, those the caller cannot read included, an admitted row comes after
+    older collection rows; below the cap, or with the refused row gone, in its place."""
+    collection = _rows("c", [1, 2, 3])
+    mirror = _rows("m", [16, 17, 18, 19, 20], refused=frozenset({18}))
+    admitted_only = [r for r in mirror if r.open]
+    in_place = [["m20", "m19", "m17", "m16"], ["c3", "c2", "c1"]]
+    assert [rows for rows, _, _ in _pages(collection, mirror, 4, 4)] == in_place
+    monkeypatch.setattr(decision_mirror, "MIRROR_FETCH_MAX", 4)
+    first = _fold(collection, mirror, 4, 4)
+    leg = decision_mirror.Leg(mirror[:4], True, frozenset({"m20", "m19", "m17"}), _PLAN)
+    assert first.past_leg and not decision_mirror.reads_on(leg, first)
+    assert [rows for rows, _, _ in _pages(collection, mirror, 4, 4)] == [
+        ["m20", "m19", "m17", "c3"],
+        ["m16", "c2", "c1"],
+    ]
+    assert [rows for rows, _, _ in _pages(collection, admitted_only, 4, 4)] == in_place
 
 
 def test_a_page_that_ends_the_collection_reads_on_past_refused_rows_it_did_not_take() -> None:

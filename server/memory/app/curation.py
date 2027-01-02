@@ -1137,7 +1137,7 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
     rows: list[dict[str, Any]]
     legs: _PerItemEvents
     rows, legs = await gather_or_cancel(*reads)
-    mirror, per_item = legs
+    mirror, per_item = legs.mirror, legs.rows
     total = (int(rows[0]["total_matching"]) if rows else 0) + len(per_item)
     if per_item:
         # Merged, never cutting the namespace's events: a timeline has no pages to keep in
@@ -1145,6 +1145,11 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
         desc = input.order == "desc"
         rows = sorted([*rows, *per_item], key=_event_key, reverse=desc)[: int(input.top_k)]
     served_per_item = {id(r) for r in per_item}
+    # Only the decisions the answer holds are noted as served: one the cut left out was
+    # never seen.
+    decision_mirror.serve_admitted(
+        mirror, legs.leg, {_event_memory_key(r) for r in rows if id(r) in served_per_item}
+    )
     for r in rows:  # the run's record takes each served row's label columns
         request_work.note_served_row(
             str(r["namespace"]),
@@ -1184,11 +1189,13 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
 
 
 class _PerItemEvents(NamedTuple):
-    """The per-item decisions a timeline folds in: the namespace's mirror ('' for none)
-    and the events of those the caller is admitted to."""
+    """The per-item decisions a timeline folds in: the namespace's mirror ('' for none),
+    the events of those the caller is admitted to, and the leg they were read and checked
+    in, which names the item each governs from (`decision_mirror.serve_admitted`)."""
 
     mirror: str = ""
     rows: Sequence[dict[str, Any]] = ()
+    leg: decision_mirror.Leg[dict[str, Any]] = decision_mirror.Leg()
 
 
 def _event_key(row: Mapping[str, Any]) -> tuple[datetime, int]:
@@ -1212,12 +1219,15 @@ async def _per_item_events(
     whatever `top_k`, since the answer counts them in `total_matching`: so neither the
     events served nor the count depends on a decision the caller is refused, and the read
     never cuts the namespace's events, so a caller admitted to none answers as for a
-    namespace without them. An admitted decision past the read, in a mirror where more
-    decisions than that match, is neither served nor counted; a narrower `since` or
-    `until` reaches it. Nothing for a namespace with no live mirror read through its
-    items, and for a caller whose read plan binds no source, which reads none of the
-    mirror. A failed read serves none, noted `item_decisions_dropped`, so the namespace's
-    own events are served alone."""
+    namespace without them. An admitted decision past the first that many decisions read,
+    those the caller cannot read included, is neither served nor counted; a narrower
+    `since` or `until` reaches it. The check notes no decision as served: the handler
+    notes those its answer holds once it has cut it to `top_k`
+    (`decision_mirror.serve_admitted`). Nothing for a namespace with no live mirror read
+    through its items, for a caller whose read plan binds no source, which reads none of
+    the mirror, and outside a request, where no decision can be marked served. A failed
+    read serves none, noted `item_decisions_dropped`, so the namespace's own events are
+    served alone."""
     if per_item_scope.current().items is not per_item_scope.Items.ADMITTED:
         return _PerItemEvents()
     try:
@@ -1232,6 +1242,8 @@ async def _admitted_events(
 ) -> _PerItemEvents:
     """`_per_item_events` for a request that serves per-item content, which raises what a
     read of the mirror raises."""
+    if not request_work.bound():
+        return _PerItemEvents()
     mirror = await decision_mirror.item_mirror(input.org, input.namespace)
     if not mirror:
         return _PerItemEvents()
@@ -1239,16 +1251,17 @@ async def _admitted_events(
     async def read(n: int) -> list[dict[str, Any]]:
         return await timeline(namespace=mirror, top_k=n, memory_type="decision", total=False)
 
-    # Every matching decision up to the cap, whatever `top_k`: `leg_size` of the cap is it.
     leg = await decision_mirror.read_leg(
         input.org,
         input.namespace,
         mirror,
-        decision_mirror.MIRROR_FETCH_MAX,
         read,
         _event_memory_key,
+        size=decision_mirror.MIRROR_FETCH_MAX,
+        marks=False,
     )
-    return _PerItemEvents(mirror, [r for r in leg.rows if _event_memory_key(r) in leg.admitted])
+    admitted = [r for r in leg.rows if _event_memory_key(r) in leg.admitted]
+    return _PerItemEvents(mirror, admitted, leg)
 
 
 async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:

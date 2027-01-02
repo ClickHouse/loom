@@ -1210,7 +1210,8 @@ async def _read_leg(
     )
 
     # Only decisions are folded in, so no other row of the mirror takes a place in the read.
-    decisions = {**filters, "memory_type": "decision"}
+    # A count reads their keys alone: the locate, with no preview fetch.
+    decisions = {**filters, "memory_type": "decision", "located_only": not folds}
 
     async def read(skip: int, n: int) -> Sequence[Any]:
         """`n` decisions past the first `skip` from `start`."""
@@ -1221,15 +1222,15 @@ async def _read_leg(
     def key_of(row: Any) -> str:
         return str(row.memory_key)
 
-    # A list that counts reads every matching decision up to the cap, whatever its limit
-    # (`leg_size` of the cap is it), so no refused decision takes an admitted one's place.
+    # A list that counts reads every matching decision up to the cap, whatever its limit,
+    # so no refused decision takes an admitted one's place.
     leg = await decision_mirror.read_leg(
         input.org,
         input.namespace,
         mirror,
-        input.limit if folds else decision_mirror.MIRROR_FETCH_MAX,
         partial(read, 0),
         key_of,
+        size=decision_mirror.leg_size(input.limit) if folds else decision_mirror.MIRROR_FETCH_MAX,
         counting=not folds,
     )
     leg = await _owner_served(input, mirror, leg)

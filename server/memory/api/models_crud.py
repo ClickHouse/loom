@@ -1883,8 +1883,9 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     rows_read: int = 0
     # With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the
     # namespace's per-item decisions in from, beside its `offset`. The decisions you cannot
-    # read change neither the entries of a page nor `truncated`, unless a page reads 1,000
-    # of them first. Left out when the list folds none in.
+    # read change neither the entries of a page nor `truncated`, up to the first 1,000
+    # decisions a page reads, those you cannot read included. Left out when the list folds
+    # none in.
     next_mirror_cursor: str | None = Field(default=None, exclude_if=lambda c: c is None)
     # Total rows matching this scope (ignores `limit`), so callers can show
     # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. It counts the

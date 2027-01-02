@@ -4195,6 +4195,7 @@ async def list_by_namespace(
     include_tombstoned: bool = False,
     ch: _CHClient | None = None,
     preview: bool = False,
+    located_only: bool = False,
     exclude_high_sensitivity: bool = False,
     include_duplicates: bool = True,
     include_superseded: bool = True,
@@ -4339,9 +4340,8 @@ async def list_by_namespace(
 
     # A list reads the stored 2 KB preview and the value's length, never the value column
     # (54 MB per page of 100 on a namespace of large values); a caller that needs the whole
-    # value asks for it.
-    if preview:
-        # Locate, then read — see _locate_then_preview.
+    # value asks for it. `located_only` locates alone (`_locate_then_preview`).
+    if preview or located_only:
         return await _locate_then_preview(
             ch,
             label,
@@ -4350,6 +4350,7 @@ async def list_by_namespace(
             params=params,
             tail=tail,
             own_kept=own_kept,
+            fetch=not located_only,
         )
     columns = f"""
             memory_id,
@@ -4409,10 +4410,11 @@ async def _locate_then_preview(
     params: dict[str, Any],
     tail: str,
     own_kept: OwnKept | None,
+    fetch: bool = True,
 ) -> list[MemoryRow]:
-    """The preview page in two statements. The page's ORDER BY is not the
-    sort key, so under FINAL one statement sees every version of every key
-    before it keeps a page — and `value_preview` would be most of what it
+    """The preview page in two statements (the first alone without `fetch`). The
+    page's ORDER BY is not the sort key, so under FINAL one statement sees every
+    version of every key before it keeps a page — and `value_preview` would be most of what it
     reads (3.8 MB of 4.7 MB, 2,962 rows for 101). The key and card columns
     locate the page (0.7 MB); the previews come by (memory_id, version)
     pairs without FINAL, from the page's own granules.
@@ -4436,6 +4438,8 @@ async def _locate_then_preview(
         """,
         params=params,
     )
+    if not fetch:
+        return [_hydrate({**r, "value": None, "value_unread": True}) for r in located]
     if not located:
         return []
     pairs = [(str(r["memory_id"]), int(r["version"])) for r in located]

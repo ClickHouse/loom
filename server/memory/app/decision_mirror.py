@@ -438,11 +438,12 @@ async def _admitted(
     """The keys of `items` (key -> its governing item in `mirror`) whose copy `plan`
     admits; None when the plan's read failed during the check, which admits none. A check
     that serves them marks the request once one is admitted, and serves none outside a
-    request, where no answer can be marked; one that counts marks nothing. Each key a check
+    request, where no answer can be marked; one that counts, or whose caller marks the ones
+    it serves once it has cut its answer (`serve_admitted`), marks nothing. Each key a check
     that serves them admits is noted as a read of its governing item
     (`request_work.note_served_item`), as `Admission.note_served` notes it, so what the
     reader writes from it reaches only the people that item's list admits; a listing notes
-    those of its leg before its page is cut, as a search notes the copies it ranked."""
+    those of its leg before its page is cut, a leg its page sizes."""
     keys = await _open_keys(plan, collection, mirror, items)
     if _unread(plan):
         return None
@@ -458,6 +459,17 @@ def _marked(mirror: str, admitted: Mapping[str, str]) -> set[str]:
     for item in admitted.values():
         request_work.note_served_item(mirror, item)
     return set(admitted)
+
+
+def serve_admitted(mirror: str, leg: Leg[Any], keys: Iterable[str]) -> set[str]:
+    """The keys of `keys` among those `leg` admitted, a leg checked with no marks
+    (`read_leg` with `marks` false), that its read now serves, each noted as a read of its
+    governing item (`leg.records`) and the request marked once one is, as a check that
+    serves marks them (`_marked`): what the reader writes from them reaches only the people
+    those items' lists admit, and a decision the read left out notes nothing. None outside
+    a request, where no answer can be marked, so its caller then serves none of them."""
+    served = {key: governing_item(leg.records[key]) for key in keys if key in leg.admitted}
+    return _marked(mirror, served)
 
 
 def leg_size(limit: int) -> int:
@@ -616,30 +628,42 @@ async def read_leg[R](
     org: str,
     collection: str,
     mirror: str,
-    limit: int,
     read: Callable[[int], Awaitable[Sequence[R]]],
     key_of: Callable[[R], str],
     *,
+    size: int,
     counting: bool = False,
+    marks: bool = True,
 ) -> Leg[R]:
-    """The leg of a listing of `limit` over `mirror`, the live mirror of `collection`: at
-    most `leg_size(limit)` of its decisions by `read(n)`, which reads at most `n` of them in
-    the listing's order (one past the leg, to tell a full read), and the keys (`key_of`) of
-    those the caller is admitted to, checked in one batch under one plan (`_admitted`, with
-    `counting`). A caller whose plan binds no source, or that has none (a request cut to an
-    audience, a scope that serves no per-item content), reads nothing: it is admitted none,
-    so its answer is the same whatever the mirror holds. Raises BackendUnavailableError
-    when the plan's read failed, before the check or during it, so no caller mistakes an
-    unchecked leg for one that admits nothing. A leg that counts and whose check withheld
-    a copy past its source's recheck age with no live answer names no count
-    (`_read_past`)."""
+    """A leg of at most `size` decisions of `mirror`, the live mirror of `collection`, by
+    `read(n)`, which reads at most `n` of them in the reader's order (one past the leg, to
+    tell a full read), and the keys (`key_of`) of those the caller is admitted to, checked
+    in one batch under one plan (`_admitted`, with `counting`): a listing's page reads
+    `leg_size(limit)`, a read that counts or merges every match `MIRROR_FETCH_MAX`. A check
+    that serves marks the request and notes each admitted decision's item as served, unless
+    `marks` is false: its caller then marks those it serves (`serve_admitted`). A caller
+    whose plan binds no source, or that has none (a request cut to an audience, a scope
+    that serves no per-item content), reads nothing: it is admitted none, so its answer is
+    the same whatever the mirror holds. Raises BackendUnavailableError when the plan's
+    read failed, before the check or during it, so no caller mistakes an unchecked leg for
+    one that admits nothing. A leg that counts and whose check withheld a copy past its
+    source's recheck age with no live answer names no count (`_read_past`)."""
     plan = await _plan(org, collection, counting=counting)
     if plan is not None and _unread(plan):
         raise _unchecked()
     if plan is None or not plan.sources:
         return Leg()
     return await _read_past(
-        org, collection, mirror, plan, Leg(), read, key_of, size=leg_size(limit), counting=counting
+        org,
+        collection,
+        mirror,
+        plan,
+        Leg(),
+        read,
+        key_of,
+        size=size,
+        counting=counting,
+        marks=marks,
     )
 
 
@@ -671,10 +695,12 @@ async def _read_past[R](
     *,
     size: int,
     counting: bool = False,
+    marks: bool = True,
 ) -> Leg[R]:
     """`leg` and at most `size` more rows by `read(n)`, one past them telling a full read,
     with the keys of those the caller is admitted to, checked under `plan` (`_admitted`,
-    with `counting`). The rows and their records are read as private work. A check that
+    with `counting`; a check that serves and does not `marks` marks nothing, as one that
+    counts). The rows and their records are read as private work. A check that
     counts reads what it withholds into a tally of its own (`_unconfirmed`), and a copy
     it withheld leaves the request's count unstated
     (`per_item_scope.note_uncounted`): the decisions governed from it are neither admitted
@@ -692,7 +718,7 @@ async def _read_past[R](
         if _unconfirmed(tally):
             per_item_scope.note_uncounted()
     else:
-        admitted = await _admitted(plan, collection, mirror, items, counting=False)
+        admitted = await _admitted(plan, collection, mirror, items, counting=not marks)
     if admitted is None:
         raise _unchecked()
     held = {**leg.records, **{key: records[key] for key in admitted}}
@@ -955,6 +981,7 @@ __all__ = [
     "read_on_size",
     "reads_on",
     "said_in_item",
+    "serve_admitted",
     "served_address",
     "served_citation",
     "serves_items",

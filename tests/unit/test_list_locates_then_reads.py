@@ -135,6 +135,24 @@ async def test_a_preview_page_locates_without_previews_then_reads_them_by_pairs(
 
 
 @pytest.mark.asyncio
+async def test_a_located_only_read_runs_the_locate_alone() -> None:
+    """Fails when a read of the keys alone (`located_only`, a count of the per-item
+    decisions a list leaves out) fetches the previews it never uses, or returns a located
+    row with a value or unmarked."""
+    ch = _CH([[_located("k2", 20, _M2), _located("k1", 10, _M1)]])
+    ident = memory_repo.Identity(org="o", namespace="n", agent="*", user_id="*", session_id="*")
+    rows = await memory_repo.list_by_namespace(
+        ident, limit=100, preview=True, located_only=True, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    ((locate_sql, _),) = ch.calls
+    assert "FROM loom.memory FINAL" in locate_sql and "value_preview" not in locate_sql
+    assert [(r.memory_key, r.value, r.value_unread) for r in rows] == [
+        ("k2", None, True),
+        ("k1", None, True),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_located_row_the_fetch_did_not_return_is_returned_marked_unread() -> None:
     """The fetch omits a located pair when that version was merged away or erased after
     the locate. The page keeps every located row, so a caller that pages by the rows read

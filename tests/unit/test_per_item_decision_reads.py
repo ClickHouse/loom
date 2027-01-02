@@ -738,17 +738,30 @@ def _decisions(n: int, *, start: datetime = AT) -> list[Any]:
 
 
 def _mirror_rows(monkeypatch: pytest.MonkeyPatch, rows: list[Any]) -> list[dict[str, Any]]:
-    """The mirror holds `rows`; each read's namespace, limit, offset and the one type it
-    reads, which it reads alone."""
+    """The mirror holds `rows`; each read's namespace, limit, offset, the one type it
+    reads, which it reads alone, and whether it read the rows' keys alone
+    (`located_only`)."""
     import server.memory.store as memory_repo
 
     reads: list[dict[str, Any]] = []
 
     async def list_by_namespace(
-        identity: Any, *, limit: int, offset: int, memory_type: str | None = None, **_: Any
+        identity: Any,
+        *,
+        limit: int,
+        offset: int,
+        memory_type: str | None = None,
+        located_only: bool = False,
+        **_: Any,
     ) -> list[Any]:
         reads.append(
-            {"namespace": identity.namespace, "limit": limit, "offset": offset, "type": memory_type}
+            {
+                "namespace": identity.namespace,
+                "limit": limit,
+                "offset": offset,
+                "type": memory_type,
+                "keys": located_only,
+            }
         )
         typed = [r for r in rows if memory_type in (None, r.memory_type)]
         return typed[offset : offset + limit]
@@ -817,10 +830,12 @@ async def test_a_list_that_counts_counts_the_admitted_decisions_of_one_bounded_r
     reads = _mirror_rows(monkeypatch, rows)
     per_item_scope.bind(scope)
     assert await _per_item_leg(_list(limit=5), mode, {}, 0) == _Leg(folds=False)  # type: ignore[arg-type]
-    # Decisions alone, every one up to the cap whatever the limit, and one more to tell a
-    # full read.
+    # Decisions alone, their keys alone, every one up to the cap whatever the limit, and
+    # one more to tell a full read.
     fetched = decision_mirror.MIRROR_FETCH_MAX + 1
-    assert reads == [{"namespace": MIRROR, "limit": fetched, "offset": 0, "type": "decision"}]
+    assert reads == [
+        {"namespace": MIRROR, "limit": fetched, "offset": 0, "type": "decision", "keys": True}
+    ]
     [(collection, mirror, keys, counting)] = calls
     assert (collection, mirror, counting) == (COLLECTION, MIRROR, True)
     assert keys == [r.memory_key for r in decisions]
@@ -850,6 +865,52 @@ async def test_a_list_that_counts_counts_an_admitted_decision_behind_refused_one
         entry = per_item_scope.applied_entry()
         counts.append(entry.left_out if entry is not None else None)
     assert counts == [1, 1]
+
+
+@pytest.mark.parametrize(("scope", "mode"), [(SDK_TRUE, "ask"), (DEFAULT, "count")])
+async def test_a_list_that_counts_notes_no_decision_as_served(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope, mode: str
+) -> None:
+    """Fails when a list that counts its per-item decisions marks the request as a read of
+    a mirror or notes a governing item as served (`request_work.served_items`): it serves
+    none of them, and the reader's later writes in its run would reach only the people
+    those items' lists admit."""
+    from server.core import request_work
+    from server.memory.app.query import _per_item_leg
+
+    rows = _decisions(20)
+    _mirror_of(monkeypatch)
+    _admitting(monkeypatch, {r.memory_key for r in rows}, marks=True)
+    _mirror_rows(monkeypatch, rows)
+    per_item_scope.bind(scope)
+    with request_work.bind(request_work.RequestWork()), request_work.collect_served():
+        await _per_item_leg(_list(limit=5), mode, {}, 0)  # type: ignore[arg-type]
+        assert not request_work.mirror_marked()
+        assert request_work.served_items() == []
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == 10
+
+
+@pytest.mark.parametrize(("scope", "mode"), [(SDK_TRUE, "ask"), (DEFAULT, "count")])
+async def test_a_list_that_counts_reads_to_the_cap_and_counts_no_decision_past_it(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope, mode: str
+) -> None:
+    """Fails when a list that counts reads other than `MIRROR_FETCH_MAX` decisions and one
+    more, checks a decision past them, or counts an admitted one past them."""
+    from server.memory.app.query import _per_item_leg
+
+    monkeypatch.setattr(decision_mirror, "MIRROR_FETCH_MAX", 8)
+    rows = _decisions(40)
+    decisions = [r for r in rows if r.memory_type == "decision"]
+    _mirror_of(monkeypatch)
+    calls = _admitting(monkeypatch, {decisions[5].memory_key, decisions[10].memory_key})
+    reads = _mirror_rows(monkeypatch, rows)
+    per_item_scope.bind(scope)
+    await _per_item_leg(_list(limit=2), mode, {}, 0)  # type: ignore[arg-type]
+    assert [r["limit"] for r in reads] == [9]
+    assert [keys for _, _, keys, _ in calls] == [[r.memory_key for r in decisions[:8]]]
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == 1
 
 
 @pytest.mark.parametrize(
@@ -918,7 +979,9 @@ async def test_a_list_that_folds_reads_from_its_position_and_says_when_the_read_
     reads = _mirror_rows(monkeypatch, _decisions(held))
     per_item_scope.bind(DASHBOARD)
     leg = await _per_item_leg(_list(limit=5, mirror_cursor=""), "fold", {}, 2)
-    assert reads == [{"namespace": MIRROR, "limit": 11, "offset": 2, "type": "decision"}]
+    assert reads == [
+        {"namespace": MIRROR, "limit": 11, "offset": 2, "type": "decision", "keys": False}
+    ]
     assert leg is not None and leg.folds and leg.mirror.full is full and leg.start == 2
     assert list(leg.mirror.rows) == decisions[2:12]
     assert leg.mirror.admitted == {decisions[2].memory_key}
@@ -1667,12 +1730,21 @@ def _timeline_input(top_k: int, **fields: Any) -> Any:
     )
 
 
+async def _timeline_answer(top_k: int, **fields: Any) -> Any:
+    """The timeline's answer inside a request, where a per-item decision it serves can be
+    marked: outside one it serves none."""
+    from server.core import request_work
+    from server.memory.app import curation
+
+    with request_work.bind(request_work.RequestWork()):
+        return await curation.handle_memory_timeline(_timeline_input(top_k, **fields))
+
+
 async def test_a_timeline_merges_the_admitted_decisions_under_the_collection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a per-item decision the caller is not admitted to is served, an admitted
     one is shown under the mirror or out of order, or `total_matching` leaves it out."""
-    from server.memory.app import curation
 
     own = [_event(COLLECTION, i, total=3) for i in (0, 3, 6)]
     mirrored = [_event(MIRROR, i, decision=True) for i in (1, 4)]
@@ -1680,7 +1752,7 @@ async def test_a_timeline_merges_the_admitted_decisions_under_the_collection(
     _mirror_of(monkeypatch)
     _admitting(monkeypatch, {mirrored[0]["memory_key"]})
     per_item_scope.bind(DASHBOARD)
-    out = await curation.handle_memory_timeline(_timeline_input(10))
+    out = await _timeline_answer(10)
     # The mirror's read asks for no total, whose window would hold every matching event,
     # and reads decisions alone.
     # It reads every matching decision up to the cap, whatever `top_k`, and one more.
@@ -1715,7 +1787,7 @@ async def test_a_timeline_serves_a_per_item_decision_with_no_check_flags(
     _mirror_of(monkeypatch)
     _admitting(monkeypatch, {mirrored[0]["memory_key"]})
     per_item_scope.bind(DASHBOARD)
-    out = await curation.handle_memory_timeline(_timeline_input(10))
+    out = await _timeline_answer(10)
     assert [(e.access, len(e.check_flags)) for e in out.events] == [("", 1), ("per_item", 0)]
 
 
@@ -1739,7 +1811,6 @@ async def test_a_timeline_answers_a_caller_admitted_to_none_as_without_them(
     events, or the caller could learn through the timeline's filters how many decisions
     it cannot read match them. A caller whose read plan binds no source reads none of the
     mirror."""
-    from server.memory.app import curation
 
     def asked(events: list[dict[str, Any]]) -> list[tuple[str, int, bool, str]]:
         reads = _timeline(monkeypatch, [_event(COLLECTION, i, total=4) for i in own], events)
@@ -1751,7 +1822,7 @@ async def test_a_timeline_answers_a_caller_admitted_to_none_as_without_them(
     answers = []
     for events in ([_event(MIRROR, i, decision=True) for i in mirrored], []):
         reads = asked(events)
-        out = await curation.handle_memory_timeline(_timeline_input(2, order=order))
+        out = await _timeline_answer(2, order=order)
         answers.append(([e.content_excerpt for e in out.events], out.total_matching))
         assert {r[0] for r in reads} == ({COLLECTION, MIRROR} if binds else {COLLECTION})
     assert answers[0] == answers[1] == ([f"event {own[0]}", f"event {own[1]}"], 4)
@@ -1776,7 +1847,6 @@ async def test_a_timeline_serves_and_counts_an_admitted_decision_behind_refused_
     sized by `top_k` would leave an admitted one behind them out of both, so by varying
     `top_k` a caller admitted to it could count the refused decisions that match ahead of
     it."""
-    from server.memory.app import curation
 
     per_item_scope.bind(DASHBOARD)
     answers = []
@@ -1788,9 +1858,55 @@ async def test_a_timeline_serves_and_counts_an_admitted_decision_behind_refused_
         )
         _mirror_of(monkeypatch)
         _admitting(monkeypatch, {_event(MIRROR, admitted, decision=True)["memory_key"]})
-        out = await curation.handle_memory_timeline(_timeline_input(2, order=order))
+        out = await _timeline_answer(2, order=order)
         answers.append(([e.content_excerpt for e in out.events], out.total_matching))
     assert answers[0] == answers[1] == ([f"event {own[0]}", f"event {admitted}"], 4)
+
+
+@pytest.mark.parametrize(
+    ("top_k", "served"), [(3, ["event 0", "event 1", "event 2"]), (1, ["event 0"])]
+)
+async def test_a_timeline_notes_as_served_only_the_per_item_decisions_it_serves(
+    monkeypatch: pytest.MonkeyPatch, top_k: int, served: list[str]
+) -> None:
+    """Fails when memory.timeline notes as served (`request_work.served_items`) a per-item
+    decision its cut to `top_k` left out, or marks the request as a read of a mirror when
+    it serves none: the reader's later writes in its run would reach only the people every
+    such item's list admits, though it never saw them. `total_matching` counts them all."""
+    from server.core import request_work
+    from server.core.label_scope import ItemRef
+    from server.memory.app import curation
+
+    own = [_event(COLLECTION, i, total=3) for i in (0, 2, 50)]
+    mirrored = [_event(MIRROR, i, decision=True) for i in (1, 3, 5, 7)]
+    _timeline(monkeypatch, own, mirrored)
+    _mirror_of(monkeypatch)
+    _admitting(monkeypatch, {e["memory_key"] for e in mirrored}, marks=True)
+    per_item_scope.bind(DASHBOARD)
+    with request_work.bind(request_work.RequestWork()), request_work.collect_served():
+        out = await curation.handle_memory_timeline(_timeline_input(top_k))
+        items, marked = request_work.served_items(), request_work.mirror_marked()
+    assert [e.content_excerpt for e in out.events] == served and out.total_matching == 7
+    first = mirrored[0]["memory_key"]
+    assert items == ([ItemRef(MIRROR, f"item-{first}")] if top_k == 3 else [])
+    assert marked == (top_k == 3)
+
+
+async def test_a_timeline_reads_to_the_cap_and_serves_or_counts_no_decision_past_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a timeline reads other than `MIRROR_FETCH_MAX` decisions and one more,
+    or serves or counts in `total_matching` an admitted decision past them."""
+    monkeypatch.setattr(decision_mirror, "MIRROR_FETCH_MAX", 4)
+    own = [_event(COLLECTION, i, total=3) for i in (10, 30, 60)]
+    mirrored = [_event(MIRROR, i, decision=True) for i in range(1, 11)]
+    reads = _timeline(monkeypatch, own, mirrored)
+    _mirror_of(monkeypatch)
+    _admitting(monkeypatch, {mirrored[3]["memory_key"], mirrored[6]["memory_key"]})
+    per_item_scope.bind(DASHBOARD)
+    out = await _timeline_answer(1)
+    assert sorted(reads) == [(MIRROR, 5, False, "decision"), (COLLECTION, 1, True, "")]
+    assert ([e.content_excerpt for e in out.events], out.total_matching) == (["event 4"], 4)
 
 
 async def test_a_timeline_whose_per_item_read_fails_serves_the_collections_events(
@@ -1800,7 +1916,6 @@ async def test_a_timeline_whose_per_item_read_fails_serves_the_collections_event
     for every caller, or serves the collection's events without naming the decisions it
     dropped in `degraded`."""
     from server.core.errors import BackendUnavailableError
-    from server.memory.app import curation
     from server.observability import degradations
 
     own = [_event(COLLECTION, i, total=2) for i in (0, 1)]
@@ -1814,7 +1929,7 @@ async def test_a_timeline_whose_per_item_read_fails_serves_the_collections_event
     monkeypatch.setattr(decision_mirror, "read_leg", unread)
     monkeypatch.setattr(degradations, "partial", lambda op, effect, e: noted.append((op, effect)))
     per_item_scope.bind(DASHBOARD)
-    out = await curation.handle_memory_timeline(_timeline_input(10))
+    out = await _timeline_answer(10)
     assert ([e.content_excerpt for e in out.events], out.total_matching) == (
         ["event 0", "event 1"],
         2,
@@ -1825,18 +1940,17 @@ async def test_a_timeline_whose_per_item_read_fails_serves_the_collections_event
 async def test_a_timeline_of_a_collection_with_no_mirror_reads_its_own_events_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.memory.app import curation
 
     own = [_event(COLLECTION, i, total=2) for i in (0, 1)]
     reads = _timeline(monkeypatch, own, [])
     _mirror_of(monkeypatch, "")
     per_item_scope.bind(DASHBOARD)
-    out = await curation.handle_memory_timeline(_timeline_input(10))
+    out = await _timeline_answer(10)
     assert reads == [(COLLECTION, 10, True, "")] and out.total_matching == 2
     per_item_scope.bind(DEFAULT)
     reads.clear()
     _mirror_of(monkeypatch)
-    out = await curation.handle_memory_timeline(_timeline_input(10))
+    out = await _timeline_answer(10)
     assert reads == [(COLLECTION, 10, True, "")] and len(out.events) == 2
 
 
