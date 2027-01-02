@@ -39,6 +39,7 @@ from typing import Any
 import pytest
 
 from server.core import (
+    ch,
     content_directory,
     content_placement,
     leases,
@@ -717,6 +718,12 @@ async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
     )
 
     @asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        calls.append(("begin",))
+        yield "conn"
+        calls.append(("end",))
+
+    @asynccontextmanager
     async def conn() -> AsyncIterator[str]:
         yield "conn"
 
@@ -756,9 +763,10 @@ async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
         return wrapped
 
     async def writer_keys(_conn: Any, org: str, addresses: Any, **_kw: Any) -> dict[Any, Any]:
+        calls.append(("writer_keys",))
         return {a: (0, SourceKey(bytes(32))) for a in addresses}
 
-    monkeypatch.setattr(pg, "transaction", conn)
+    monkeypatch.setattr(pg, "transaction", transaction)
     monkeypatch.setattr(pg, "connection", conn)
     monkeypatch.setattr(content_holds, "read", read)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
@@ -777,9 +785,14 @@ async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
     await content_cutover._verify_holds(entry, read_holds)
     assert calls == [
         ("source_keys",),
+        ("begin",),
         ("make", [("team", 1), ("team", 2), ("team", 3)]),
         ("rewrap", [("team", 1, entry.namespace, source, 1)]),
+        ("end",),
         ("lacking",),
+        ("begin",),
+        ("writer_keys",),
+        ("end",),
         ("lacking",),
         ("source_keys",),
     ]
@@ -1094,6 +1107,24 @@ async def test_step_9_passes_its_checks_once_every_namespace_verified_and_backed
     with pytest.raises(RuntimeError, match="past the checks"):
         await content_cutover_run.finish()
     assert did == ["class_tables"]
+
+
+async def test_step_9_deletes_a_namespaces_documents_class_rows_through_mutate_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when step 9 sends its delete of the documents class's rows from a cell table
+    without `ch.mutate_org`, which checks the delete against a move of the org."""
+    sent: list[tuple[Any, ...]] = []
+
+    async def mutate_org(orgs: Any, sql: str, params: Any = None, **kwargs: Any) -> int:
+        sent.append((list(orgs), sql.split(" WHERE")[0], params, kwargs))
+        return 0
+
+    monkeypatch.setattr(ch, "mutate_org", mutate_org)
+    await cutover_store.delete_documents_class("loom.vector_centroids", "acme", ["b", "a"])
+    assert sent == [
+        (["acme"], "DELETE FROM loom.vector_centroids", {"org": "acme", "ns": ["a", "b"]}, {})
+    ]
 
 
 def _backups_of(
