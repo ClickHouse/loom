@@ -41454,13 +41454,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not list. An N clear of the watermark keeps the attempt in the cleared row's detail, a
       JSON object whose `cleared` is the reason N-1 writes alone. N-1 writes neither `since`
       nor `over` and marks nothing, so such a file of a batch either applied reads current
-      past an N-1 move. An N apply reads only the parts the record counts, where N-1 reads
-      every part stored under the ID, and holds a batch whose parts are no delta of the
-      record's commit for
-      two minutes after its newest part before it fails it, named by the tier's
-      `_applying` key (rule 1506) or not, where N-1 fails one it cannot read at once. Its
-      applied or failed record takes one version past the record it read, so a record an
-      upload wrote meanwhile stays the newest, where N-1's, at its host's clock, hides it.
+      past an N-1 move. An N apply reads only the parts the record counts, where N-1
+      reads every part stored under the ID, and holds a batch whose parts are no delta
+      of the record's commit for two minutes after its newest part before it fails it,
+      named by the tier's `_applying` key (rule 1506) or not, where N-1 fails one it
+      cannot read at once. Its applied or failed record takes one version past the
+      record it read, so a record an upload wrote meanwhile stays the newest, where
+      N-1's, at its host's clock, hides it.
       An N part that replaces one stored of an applied or failed batch makes the batch
       pending again, where N-1 stores it and leaves the batch as it is. Under the ClickHouse
       authority the tier's next N writer then marks the files an applied one wrote, until a

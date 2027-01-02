@@ -9,7 +9,7 @@ for a namespace that has a repository entry. The setting serves `code.paths_inge
 they are experimental, so no listing names them.
 
 The calls go through the MCP endpoint with no token and the real handlers, against a
-store that keeps the parts, and the claim on a new batch's ID, in memory.
+store that keeps the parts, and the claim on the batch's ID, in memory.
 """
 
 from __future__ import annotations

@@ -4036,6 +4036,36 @@ async def test_a_clear_keeps_the_batch_it_takes_the_record_of_for_the_next_write
 
 
 @pytest.mark.asyncio
+async def test_a_batch_applied_again_past_a_clear_keeps_the_rows_of_its_first_apply(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass clears the watermark a batch moved, and the batch is left to apply the same parts
+    again, as by `loom code scip-retry`: it writes no row, as its rows are there. Its move
+    keeps the version its first apply's rows are read from, so the file its parts, replaced
+    after that, leave out is marked."""
+    _no_margin(monkeypatch)
+    key = "scip_commit_ts"
+    org, ns = unique_org("scip-ts-again"), "code-ts-again"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, "web/b.ts"], _ago(300))
+    first, second = (
+        ScipDelta(commit=C1, files=[_symbol_file(path, "f")]) for path in (TS, "web/b.ts")
+    )
+    batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    cfg = repo_config(org=org, namespace=ns, scip_producer="typescript")
+    async with entry_lock.tier_rows(key, org, ns):  # as `run_tier` runs each entry
+        past = (await compiler_tier.read_watermark(repo, cfg, key)).version
+        await entry_lock.check_unmoved(repo, org, ns)
+        await entry_lock.clear_watermark(repo, org, ns, key, detail="a full run", past=past)
+    for delta in (first, second):
+        await _stage(repo, org, ns, delta, producer="scip-typescript", batch=batch)
+        await _apply_uploads(org, monkeypatch, _ago(60))
+        assert await repo.get_state(org, ns, key) == C1
+    assert await repo.scip_stale_paths(org, ns, [TS, "web/b.ts"]) == {TS}
+
+
+@pytest.mark.asyncio
 async def test_a_moved_batch_left_to_apply_the_same_parts_again_marks_nothing(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
