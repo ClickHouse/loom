@@ -1457,6 +1457,39 @@ async def test_the_cloud_api_answers_a_services_backup(monkeypatch: pytest.Monke
     )
 
 
+async def test_the_cloud_api_lists_a_services_backups(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "status": 200,
+        "result": [
+            {"id": "bk-1", "status": "done", "startedAt": "2026-06-01T10:00:00Z"},
+            {"id": "bk-2", "status": "in_progress", "startedAt": "2026-06-02T10:00:00Z"},
+        ],
+    }
+    sent = _api(monkeypatch, httpx.Response(200, json=body))
+    found = await clickhouse_cloud.backups("svc/1")
+    assert found == [
+        clickhouse_cloud.Backup("bk-1", "done", datetime(2026, 6, 1, 10, tzinfo=UTC)),
+        clickhouse_cloud.Backup("bk-2", "in_progress", datetime(2026, 6, 2, 10, tzinfo=UTC)),
+    ]
+    [request] = sent
+    assert str(request.url) == (
+        "https://api.example/v1/organizations/org%201/services/svc%2F1/backups"
+    )
+
+
+@pytest.mark.parametrize(
+    "result", [{}, [{"id": "bk-1", "status": "done"}]], ids=("no list", "no start")
+)
+async def test_a_backup_list_the_cloud_api_does_not_describe_is_a_cloud_api_error(
+    monkeypatch: pytest.MonkeyPatch, result: Any
+) -> None:
+    """Fails when an answer that is no list of backups reads as a service with none, which
+    would keep the cutover waiting for one that already completed."""
+    _api(monkeypatch, httpx.Response(200, json={"result": result}))
+    with pytest.raises(clickhouse_cloud.CloudApiError, match="answered no backup"):
+        await clickhouse_cloud.backups("svc-1")
+
+
 @pytest.mark.parametrize(
     "result",
     [{}, {"id": "bk-1", "status": "done"}, {"id": "bk-1", "status": "done", "startedAt": "x"}],

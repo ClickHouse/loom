@@ -80845,6 +80845,8 @@ pub struct KnowledgeSourceConsolidateOutput {
     pub preview_sha256: String,
     #[serde(default = "default_knowledge_source_consolidate_output_counts_withheld")]
     pub counts_withheld: bool,
+    #[serde(default = "default_knowledge_source_consolidate_output_read_per_item")]
+    pub read_per_item: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

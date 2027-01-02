@@ -4790,10 +4790,11 @@ settings:
   # an estimate. [live]
   # content_cutover_page_documents: 100
 
-  # Members of a source's sync state the content tier's cutover copies from Postgres to
-  # a namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy);
-  # read at each namespace. It bounds one Postgres read and one shard insert. The
-  # default is an estimate. [live]
+  # Rows the content tier's cutover copies to a namespace's shard at once from a store
+  # that holds many of them: a source's sync state members from Postgres, and a
+  # per-document table's rows from the cell
+  # (docs/architecture/content-shards.md#the-cutover-copy); read at each namespace. It
+  # bounds one read and one shard insert. The default is an estimate. [live]
   # content_cutover_page_members: 10000
 
   # JSON: the IVF lists a search probes in a slice
