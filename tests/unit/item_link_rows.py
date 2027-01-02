@@ -96,12 +96,14 @@ def link(
     revision: int = 1,
     removed: bool = False,
     label_set_id: int = 0,
+    reach_removed: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """A version of the link `owner` states to `to`, from the owner's canonical address;
-    `label_set_id` is the owner head's, which the link copies."""
+    `label_set_id` and `reach_removed` are the owner head's, which the link copies."""
     a = LinkAssertion(relation, canonical(owner), to, Basis.STATED, Authority.LEAD, asserter)
+    item = ItemRef(ORG, ns, owner, revision, label_set_id=label_set_id, reach_removed=reach_removed)
     return link_row(
-        ItemRef(ORG, ns, owner, revision, label_set_id=label_set_id),
+        item,
         a,
         writer(user),
         asserted_at=AT,

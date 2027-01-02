@@ -25,6 +25,7 @@ from server.knowledge.domain.slack import (
     BOT_THREAD_KEEPS_MAX,
     EXCLUDE_AUTHOR_RE,
     EXCLUDE_AUTHORS_MAX,
+    bot_thread_prefix,
     excluding_entries,
 )
 from server.knowledge.domain.sources import (
@@ -56,6 +57,12 @@ GITHUB_RETENTION_MIGRATION = 376
 # rule is written only once every live replica runs it, since an older build's controls
 # write leaves its columns to their defaults (schemas/migrations/415_bot_thread_controls.sql).
 BOT_THREADS_MIGRATION = 415
+# The migration that adds the rule's channel name prefixes (`BotThreads.keep_channel_prefixes`):
+# they are written, and a turn keeps a channel by its name, only once every live process
+# runs it, since an older build's controls write leaves the column to its default and its
+# turns leave those channels' bot-only threads out
+# (schemas/migrations/561_bot_thread_channel_prefixes.sql).
+BOT_THREAD_PREFIXES_MIGRATION = 561
 # The migration that adds the first-run backfill window: retention and a window on a source
 # assigned to a worker subject are written only once every live replica runs it, since an
 # older build applies neither (schemas/migrations/421_source_controls_backfill.sql).
@@ -196,21 +203,37 @@ def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:
 class BotThreads:
     """A chat source's rule for threads no person wrote in. With `exclude`, a thread whose
     every message a bot, app, integration or webhook wrote is not copied, unless its
-    channel is one of `keep_channels` or one of its messages is by an author of
+    channel is one of `keep_channels`, its channel's current name starts with one of
+    `keep_channel_prefixes` (casefolded), or one of its messages is by an author of
     `keep_authors` (the entry forms of `Controls.exclude_authors`)."""
 
     exclude: bool = False
     keep_channels: tuple[str, ...] = ()
     keep_authors: tuple[str, ...] = ()
+    keep_channel_prefixes: tuple[str, ...] = ()
 
-    def keeps(self, channel_id: str, messages: Iterable[Mapping[str, Any]]) -> bool:
-        """Whether the rule keeps a thread of `channel_id` whoever wrote it: it is off, the
-        channel is one it keeps such threads in, or one of `messages` is by an author it
-        keeps (`slack.excluding_entries`)."""
+    def keeps_channel(self, channel_id: str, channel_name: str) -> bool:
+        """Whether the rule keeps every thread of the channel `channel_id`: it is off, the
+        channel is one it keeps, or `channel_name`, the name the sync last read for the
+        channel, starts with a prefix it keeps, both casefolded. A name the sync does not
+        know ('') matches no prefix."""
         return (
             not self.exclude
             or channel_id in self.keep_channels
-            or any(excluding_entries(m, self.keep_authors) for m in messages)
+            or (
+                bool(channel_name)
+                and channel_name.casefold().startswith(self.keep_channel_prefixes)
+            )
+        )
+
+    def keeps(
+        self, channel_id: str, channel_name: str, messages: Iterable[Mapping[str, Any]]
+    ) -> bool:
+        """Whether the rule keeps a thread of the channel whoever wrote it: it keeps the
+        channel (`keeps_channel`), or one of `messages` is by an author it keeps
+        (`slack.excluding_entries`)."""
+        return self.keeps_channel(channel_id, channel_name) or any(
+            excluding_entries(m, self.keep_authors) for m in messages
         )
 
 
@@ -353,6 +376,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
             _switch(row["bot_threads_exclude"]),
             _strings_of(row["bot_threads_keep_channels"]),
             _strings_of(row["bot_threads_keep_authors"]),
+            _strings_of(row["bot_threads_keep_channel_prefixes"]),
         )
         raw_backfill = row["backfill_days"]
         backfill = None if raw_backfill is None else int(raw_backfill)
@@ -548,14 +572,17 @@ def _switch(raw: Any) -> bool:
 
 def _check_bot_threads(rule: BotThreads, kind: str) -> None:
     """ControlsUnreadable for a bot thread rule this build does not write: on a kind it
-    does not apply to, or a list past its bound or holding an id of another form."""
+    does not apply to, or a list past its bound or holding an id or a prefix of another
+    form."""
     if rule != BotThreads() and kind not in AUTHORED_KINDS:
         raise ControlsUnreadable("a bot thread rule on a kind this build does not apply")
-    channels, authors = rule.keep_channels, rule.keep_authors
-    if max(len(channels), len(authors)) > BOT_THREAD_KEEPS_MAX:
+    channels, authors, prefixes = rule.keep_channels, rule.keep_authors, rule.keep_channel_prefixes
+    if max(len(channels), len(authors), len(prefixes)) > BOT_THREAD_KEEPS_MAX:
         raise ControlsUnreadable("a bot thread list past its bound")
-    if not all(PRIVATE_CHANNEL_ID_RE.fullmatch(c) for c in channels) or not all(
-        EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors
+    if (
+        not all(PRIVATE_CHANNEL_ID_RE.fullmatch(c) for c in channels)
+        or not all(EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors)
+        or not all(bot_thread_prefix(p) for p in prefixes)
     ):
         raise ControlsUnreadable("a bot thread entry this build does not write")
 

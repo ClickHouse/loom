@@ -123,9 +123,10 @@ async def mention_forms_since(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[MentionForm]:
-    """The entity addresses the namespace's live `mentions` links name, each with its
-    newest version up to `upto`, past `after`, a `(version, address)` position, by
-    position, at most `limit`."""
+    """The entity addresses the live `mentions` links of the namespace's items that every
+    reader of it reads name (no label set, no removal entry), each with its newest version
+    up to `upto`, past `after`, a `(version, address)` position, by position, at most
+    `limit`."""
     rows = await store.mention_forms_since(org, namespace, after, upto=upto, limit=limit, ch=ch)
     return [MentionForm(a, v) for a, v in rows]
 
@@ -147,8 +148,9 @@ async def co_mentions_many(
     ch: _CHClient | None = None,
 ) -> list[int]:
     """For each pair of ends, each the address keys it is named by, the namespace's items
-    that mention both, capped at `item_links.CO_MENTIONS_MAX`: one read per
-    CO_MENTION_PAIRS_MAX pairs, or fewer where their keys outgrow a form field."""
+    that every reader of it reads (no label set, no removal entry) that mention both,
+    capped at `item_links.CO_MENTIONS_MAX`: one read per CO_MENTION_PAIRS_MAX pairs, or
+    fewer where their keys outgrow a form field."""
     out = [0] * len(pairs)
     for batch in batched(enumerate(pairs), CO_MENTION_PAIRS_MAX):
         for part in ch_params.chunks_multi(batch, widths=_pair_widths):

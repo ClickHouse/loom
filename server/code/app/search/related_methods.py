@@ -28,6 +28,7 @@ from server.code.app.search.python_branches import select_python_branch
 from server.code.app.search.python_local_helpers import select_local_helpers
 from server.code.app.search.python_operations import select_operations
 from server.code.app.search.receiver_methods import select_receiver
+from server.code.app.search.rust_conversion import include_parsed_value
 from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
@@ -388,13 +389,23 @@ def place_java_context(
             st.group_question = query
             return order
     if not (selected := select_java_context(ranked, query, duplicates)):
-        documented, request = select_documentation(ranked, query, duplicates, reserved)
+        documented, request = select_documentation(
+            ranked, query, duplicates, reserved, st.java_methods
+        )
         if not documented:
             return ranked
-        if len(documented) == 1:
-            # A single outline needs no change to file decay or cursor order.
-            if st.result.budget is None or st.result.budget.left_ms():
-                st.body_group = (ranked[documented[0]].unit_id,)
+        if len(documented) == 1 or all(ranked[i].kind == "other" for i in documented):
+            # Keep file decay and cursor order. Serving checks that every part
+            # of a split comment still appears on the requested page.
+            group = tuple(ranked[i].unit_id for i in sorted(documented))
+            if (
+                (st.result.budget is None or st.result.budget.left_ms())
+                and all(group)
+                and len({u.unit_id for u in ranked}) == len(ranked)
+            ):
+                st.body_group = group
+                if len(group) > 1:
+                    st.group_question = request
             return ranked
         # Evidence already on the page needs a body, not a new position.
         keep = reserved + tuple(i for i in documented if i < _FIRST_PAGE)
@@ -524,7 +535,7 @@ async def place_related(
             return ranked
         if rust.query:
             st.group_question = rust.query
-        return placed
+        return include_parsed_value(st, placed, rust.duplicates, query)
     if ranked[0].path.endswith(".py") and st.definition_rows:
         defined = {str(row["chunk_id"]) for row in st.definition_rows}
         if branch := select_python_branch(ranked, query, duplicates, defined):
