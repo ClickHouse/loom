@@ -21,12 +21,12 @@ from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.erasure_audit import erasure_rows_shown_by_org
 from server.observability.store.event_reads import MASKED_EVENTS
 
-# The pairs a read leaves out (`admin_routes.hidden_namespaces`), or of the collections it
-# reads.
-Hidden = Sequence[tuple[str, str]]
+# `(org, namespace)` pairs: those a read leaves out (`admin_routes.hidden_namespaces`), or the
+# collections it reads.
+Pairs = Sequence[tuple[str, str]]
 
 
-def _orgs_terms(orgs: Sequence[str], hidden: Hidden) -> tuple[list[str], dict[str, Any]]:
+def _orgs_terms(orgs: Sequence[str], hidden: Pairs) -> tuple[list[str], dict[str, Any]]:
     """The terms and parameters that keep a read to the orgs its caller may read (`orgs`),
     without the namespaces of them it may not (`hidden`, as `(org, namespace)`: a name is
     another org's too). Each list is bound in as many parameters as it needs, the pair
@@ -37,7 +37,7 @@ def _orgs_terms(orgs: Sequence[str], hidden: Hidden) -> tuple[list[str], dict[st
     return [in_orgs, not_hidden], {**params, **pairs}
 
 
-def _orgs_filter(orgs: Sequence[str] | None, hidden: Hidden = ()) -> tuple[str, dict[str, Any]]:
+def _orgs_filter(orgs: Sequence[str] | None, hidden: Pairs = ()) -> tuple[str, dict[str, Any]]:
     """`_orgs_terms` as `AND` terms with their parameters; nothing for None, a read of
     every org, which binds neither list."""
     if orgs is None:
@@ -84,8 +84,8 @@ SUMMARY_LABEL_LISTS_MAX: Final = 50_000
 def _summary_where(
     since_seconds: int,
     orgs: Sequence[str] | None,
-    hidden: Hidden,
-    collections: Hidden | None,
+    hidden: Pairs,
+    collections: Pairs | None,
     namespace: str | None,
 ) -> tuple[str, dict[str, Any]]:
     """The summary's rows: the window's, of `orgs` alone (None: every org), without the
@@ -119,8 +119,8 @@ async def audit_label_lists(
     since_seconds: int,
     *,
     orgs: Sequence[str] | None = None,
-    hidden: Hidden = (),
-    collections: Hidden | None = None,
+    hidden: Pairs = (),
+    collections: Pairs | None = None,
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -140,8 +140,8 @@ async def audit_summary(
     served: Sequence[tuple[str, str]],
     *,
     orgs: Sequence[str] | None = None,
-    hidden: Hidden = (),
-    collections: Hidden | None = None,
+    hidden: Pairs = (),
+    collections: Pairs | None = None,
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -205,7 +205,7 @@ async def events_tail(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
-    hidden: Hidden = (),
+    hidden: Pairs = (),
     filters: dict[str, str | bool] | None = None,
     operator: bool = False,
     ch: _CHClient | None = None,
@@ -271,7 +271,7 @@ async def budget_violations(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
-    hidden: Hidden = (),
+    hidden: Pairs = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The violations of `orgs` (None: every org) without the `hidden` namespaces."""
@@ -318,7 +318,7 @@ async def consumers(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
-    hidden: Hidden = (),
+    hidden: Pairs = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -377,7 +377,7 @@ async def consumer_tagging(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
-    hidden: Hidden = (),
+    hidden: Pairs = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -423,7 +423,7 @@ async def consumer_outcomes(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
-    hidden: Hidden = (),
+    hidden: Pairs = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Outcome feedback per client over a window: the `source` a code.outcome
@@ -538,7 +538,7 @@ async def fleet_cost(
     group_by: str,
     *,
     orgs: Sequence[str] | None = None,
-    hidden: Hidden = (),
+    hidden: Pairs = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:

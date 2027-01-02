@@ -1552,7 +1552,12 @@ export function RetireSourceDialog({
           : said
             ? `Retired ${name}. ${said}`
             : retiredMessage(name, out.documents_pending, enabled, access, inNamespace);
-      toast(withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null), behind ? "error" : "ok");
+      // A removal that keeps every document has none a hold preserves to leave uncounted.
+      const heldWithheld = out.documents_withheld === true && retireDocuments;
+      toast(
+        withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null, heldWithheld),
+        behind ? "error" : "ok",
+      );
       onRetired();
       onOpenChange(false);
     } catch (e) {
@@ -1628,12 +1633,17 @@ export function RetireSourceDialog({
   );
 }
 
-/** A retirement's message, then the documents a legal hold keeps, which its answer counts:
- *  an admin, who sees the holds, reads them as on legal hold; anyone else as preserved by
- *  a namespace admin. */
-function withKept(said: string, held: number, admin: boolean): string {
+/** A retirement's message, then the documents a legal hold keeps. An answer that
+ *  withholds its counts (`documents_withheld`) counts none however many a hold keeps, so
+ *  the message says they stay uncounted, in words every caller may read, rather than let
+ *  the retirement read as taking every copy. An answer that counts them names the hold only
+ *  where the list showed the held count (`holdsShown`), and otherwise says a namespace
+ *  admin preserves them. */
+function withKept(said: string, held: number, holdsShown: boolean, withheld: boolean): string {
+  const end = said.endsWith(".") ? "" : ".";
+  if (withheld) return `${said}${end} Documents a namespace admin preserves stay; their count is not shown.`;
   if (held <= 0) return said;
   const what = `${held.toLocaleString()} ${held === 1 ? "document" : "documents"}`;
-  const by = admin ? "on legal hold" : "preserved by a namespace admin";
-  return `${said}${said.endsWith(".") ? "" : "."} ${what} ${by} ${held === 1 ? "stays" : "stay"}.`;
+  const by = holdsShown ? "on legal hold" : "preserved by a namespace admin";
+  return `${said}${end} ${what} ${by} ${held === 1 ? "stays" : "stay"}.`;
 }

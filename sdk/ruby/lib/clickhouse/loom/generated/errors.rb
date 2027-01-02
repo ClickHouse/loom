@@ -290,7 +290,7 @@ module ClickHouse
       CODE = "CELL_NOT_READY"
     end
 
-    # `CHANGE_REQUEST_LIMIT`: HTTP 429. 429 — the namespace holds 200 changes that agents asked for and no person decided yet.
+    # `CHANGE_REQUEST_LIMIT`: HTTP 429. 429 — 200 changes that agents asked for wait for a person, of those the caller is shown (`memory.change_requests`).
     class ChangeRequestLimit < Error
       CODE = "CHANGE_REQUEST_LIMIT"
     end

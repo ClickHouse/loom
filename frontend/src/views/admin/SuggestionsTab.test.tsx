@@ -18,7 +18,7 @@ import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
-import { HEADING as CHANGES, LOADING as CHANGES_LOADING, THINGS as CHANGES_THINGS } from "./ChangeRequests";
+import { HEADING as CHANGES, LOADING as CHANGES_LOADING, MORE_WAIT, THINGS as CHANGES_THINGS } from "./ChangeRequests";
 import {
   CODE_WORDS,
   EMPTY,
@@ -786,6 +786,29 @@ describe("the changes agents ask for", () => {
     await waitFor(() => expect(screen.getByRole("heading", { level: 3, name: "c" })).toHaveFocus());
     expect(vi.mocked(listChangeRequests).mock.lastCall?.[1]).toMatchObject({ cursor: "c-2" });
     expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["a", "b", "c"]);
+  });
+
+  // Fails if a list that holds fewer memories than wait ends with no sign of the rest, or
+  // says so before its last page or of a list that holds them all.
+  it("says more wait after the last page of a list that holds fewer than wait", async () => {
+    vi.mocked(listChangeRequests)
+      .mockResolvedValueOnce({ ...cards([asked("a")], "c-2", 2), truncated: true })
+      .mockResolvedValue({ ...cards([asked("b")], "", 2), truncated: true });
+    vi.mocked(listSuggestions).mockResolvedValue(page([]));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await screen.findByRole("heading", { level: 3, name: "a" });
+    expect(screen.queryByText(MORE_WAIT)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(MORE_WAIT)).toBeVisible();
+    cleanup();
+
+    vi.mocked(listChangeRequests)
+      .mockReset()
+      .mockResolvedValue(cards([asked("a")]));
+    render(<SuggestionsPanel />);
+    await screen.findByRole("heading", { level: 3, name: "a" });
+    expect(screen.queryByText(MORE_WAIT)).toBeNull();
   });
 
   // Fails if a card stays after the person made its change in the memory drawer.

@@ -4120,7 +4120,9 @@ The To decide tabs, in order:
   after the ask is shown the same way, as a sentence with **Open memory**, and its card
   withholds both texts and the reason. A decision is bound to the version shown: when the
   memory changed since, nothing is written and the card shows the newer text. An accept that
-  a pin on another memory of the key or a lock refuses says so on the card.
+  a pin on another memory of the key or a lock refuses says so on the card. The list holds
+  the 1,000 memories asked about last; past them, its last page says that more wait, and
+  they show as these are decided.
   The second, **Kinds and links Loom suggested**, is what Loom suggested from coding
   sessions ([link suggestions](memory/link-suggestions.md)), grouped by workstream, those of
   no workstream last, then by the memory each was suggested for. An item reads as the

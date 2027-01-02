@@ -323,15 +323,19 @@ def hiding_ch(tmp_path: Path) -> KeptCH:
 
 
 async def _hiding_summary(
-    ch: KeptCH,
+    ch: Any,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    unread_labels: Exception | None = None,
+    unread_collections: Exception | None = None,
     repositories: dict[str, list[str]] | None = None,
     **body: Any,
 ) -> dict[str, int]:
     """Each event type's count a platform admin's summary of `_HIDING_ROWS` answers, naming
     no org unless `body` does: a reader of `READ_SET` in `acme` and of no label set in
     `OTHER`, hidden in each org the repositories `repositories` names there (none by
-    default)."""
+    default). `unread_labels` and `unread_collections` are raised where the default labels
+    or the collections the caller reads are read."""
     from server.auth import namespace_labels, sharing
 
     ops = AuthInfo(
@@ -348,9 +352,13 @@ async def _hiding_summary(
         return READS_ONE if org == ORG else LabelScope(targets=(TARGET,), shadows={})
 
     async def labelled(auth: Any, org: str, among: Any = None) -> list[str]:
+        if unread_labels is not None:
+            raise unread_labels
         return [LABELLED] if org == ORG else []
 
     async def readable(auth: Any, org: str) -> list[str]:
+        if unread_collections is not None:
+            raise unread_collections
         return [OPEN] if org == ORG else []
 
     async def repositories_hidden(auth: Any, org: str) -> list[str]:
@@ -400,6 +408,34 @@ async def test_the_summary_counts_no_erasure_row_that_names_what_it_leaves_out(
     counted, as `audit.list` lists neither (`erasure_rows_shown`)."""
     counted = await _hiding_summary(hiding_ch, monkeypatch)
     assert (counted[_SPEAKER_PREVIEW], counted["erasure.request"]) == (1, 1)
+
+
+@pytest.mark.parametrize("unread", ["unread_labels", "unread_collections"])
+async def test_a_signed_in_summary_answers_503_where_what_it_leaves_out_is_unread(
+    hiding_ch: KeptCH, monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when a signed-in summary counts although the default labels or the collections
+    the caller reads could not be read: it would count the unlabelled rows of the
+    namespaces it must leave out, which `served_labels` serves without a label scope."""
+    failure = (
+        LabelStateUnavailable()
+        if unread == "unread_labels"
+        else BackendUnavailableError("the collection grants cannot be read")
+    )
+    sent: list[str] = []
+
+    class Sent:
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            sent.append(sql)
+            return list(await hiding_ch.query_all(sql, params, **kw))
+
+    with pytest.raises(BackendUnavailableError) as raised:
+        await _hiding_summary(Sent(), monkeypatch, **{unread: failure})
+    assert raised.value is failure
+    assert raised.value.status_code == 503
+    # The window's orgs alone: no label list is read, no row counted.
+    assert len(sent) == 1
+    assert "SELECT DISTINCT org FROM" in sent[0]
 
 
 def _erasure_rows() -> list[str]:
@@ -509,11 +545,13 @@ async def test_the_summary_counts_no_row_of_a_repository_the_callers_reach_does_
     counted, whether the call names the repository or not."""
     ch = KeptCH(tmp_path, ddl("audit_log"), *_REPOSITORY_ROWS)
     hidden = {ORG: [REPO]}
-    assert await _hiding_summary(ch, monkeypatch, hidden) == {
+    assert await _hiding_summary(ch, monkeypatch, repositories=hidden) == {
         "memory.set": 1,
         _SPEAKER_PREVIEW: 1,
     }
-    assert await _hiding_summary(ch, monkeypatch, hidden, org=ORG, namespace=REPO) == {}
+    assert (
+        await _hiding_summary(ch, monkeypatch, repositories=hidden, org=ORG, namespace=REPO) == {}
+    )
     # A caller whose reach covers it counts its rows.
     assert await _hiding_summary(ch, monkeypatch) == {
         "memory.set": 2,
@@ -529,7 +567,7 @@ async def test_the_summary_answers_503_when_the_repository_registry_cannot_be_re
     cannot be told (`repositories_hidden` answers `*`)."""
     ch = KeptCH(tmp_path, ddl("audit_log"), *_REPOSITORY_ROWS)
     with pytest.raises(BackendUnavailableError):
-        await _hiding_summary(ch, monkeypatch, {ORG: ["*"]})
+        await _hiding_summary(ch, monkeypatch, repositories={ORG: ["*"]})
 
 
 # ---- admin.users and the evidence pack ---------------------------------------------
@@ -677,6 +715,31 @@ async def test_the_packs_last_activity_is_the_listings_for_every_actor(
     _scope(monkeypatch, None)
     monkeypatch.setattr(users, "ACTIVITY_LABEL_LISTS_MAX", 50_000)
     assert await users.last_active_by_subject(ORG) is None
+
+
+async def test_collections_that_cannot_be_read_withhold_every_last_activity(
+    users: Any, client: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the last activity is read although the collections the caller reads could
+    not be, where a row of a collection it cannot read could move it: the listing and the
+    pack withhold it, the listing the contacts with it, and no audit row is read."""
+
+    async def unread(org: str) -> list[str]:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(users, "readable_collections", unread)
+    _scope(monkeypatch, READS_ONE)
+    with pytest.raises(LabelStateUnavailable):
+        await users._account_scope(ORG, [])
+    listed, active, notes = await _listed(users)
+    assert listed == {"ann": (None, None), "bob": (None, None)}
+    assert active is None
+    assert [n.split(" (")[0] for n in notes] == [
+        "identity: last_active_unread",
+        "identity: contacts_unread",
+    ]
+    assert await users.last_active_by_subject(ORG) is None
+    assert client.sent == []
 
 
 # What a listing of the org leaves out beside the labels, with what `audit.list` leaves out

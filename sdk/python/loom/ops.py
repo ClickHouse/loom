@@ -11740,6 +11740,7 @@ class AuditListOutput(TypedDict, total=False):
     document_hmacs: NotRequired[Optional[list[str]]]
     document_sha256s: NotRequired[Optional[list[str]]]
     document_sha256_of: NotRequired[Optional[dict[str, str]]]
+    documents_withheld: NotRequired[Optional[bool]]
 
 
 class AuditListRow(TypedDict, total=False):
@@ -38158,6 +38159,7 @@ class MemoryChangeRequestsOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     cards: NotRequired[list["ChangeRequestCard"]]
     total: NotRequired[int]
+    truncated: NotRequired[bool]
     next_cursor: NotRequired[str]
 
 

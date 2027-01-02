@@ -86,7 +86,7 @@ def register_knowledge_cli(sub: Any) -> None:
 def _cmd_sync(args: argparse.Namespace) -> int:
     from server import boot
     from server.core import retirement
-    from server.embedding.embedder import served_refusal
+    from server.embedding.embedder import start_refusal
     from server.knowledge.app import content_sync
     from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
@@ -94,10 +94,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     from server.settings import settings
 
     async def _run(_ch: Any) -> int:
-        # The saved model configuration is loaded: an embedder without its key or package
-        # refuses the command (`one_line_exit`, exit 2), as it refuses the server's start,
-        # where the pass would hold each write as through an embedder outage.
-        if (refused := served_refusal()) is not None:
+        # The saved model configuration is loaded: an embedder without its key or package,
+        # or one that counts with cl100k where that encoding does not load, refuses the
+        # command (`one_line_exit`, exit 2) as it refuses the server's start, where the pass
+        # would hold each write as through an embedder outage.
+        if (refused := start_refusal()) is not None:
             raise refused
         # A crawl source's turn judges its registration on this process's revocation list
         # and signing keyring: both are read before the pass and kept current by their

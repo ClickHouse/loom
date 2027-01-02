@@ -516,18 +516,21 @@ inside the promotion's `reversible_for_days` window, default 7, up to 90). A sea
 promotion. `memory.promote` and `memory.demote` need `admin`. A row written from reads of
 other namespaces, which is served only to a reader of all of them, or one that carries a
 removal ([labels](../architecture/labels.md)), is not promoted (422
-`LABELLED_COPY_REFUSED`): the shared layer carries no label. A row that carries an
-`expires_at` whose `on_expire` is `anonymize` is not promoted either (422
-`ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry.
-`memory.cross_promote` copies a row into another namespace, with provenance and a label
-computed from the row, for a caller who is admin on both.
+`LABELLED_COPY_REFUSED`): the shared layer carries no label. A row past its `expires_at`
+answers as a missing key (404 `RESOURCE_NOT_FOUND`), as `memory.get` answers it. A
+redacted row is not promoted (422 `VALIDATION_FAILED`, `reason` `redacted`): it holds no
+text to share. A row that carries an `expires_at` ahead whose `on_expire` is `anonymize`
+is not promoted either (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer
+carries no expiry. `memory.cross_promote` copies a row into another namespace, with
+provenance and a label computed from the row, for a caller who is admin on both.
 
 A `definition` is promoted only:
 
 - From its live namespace-wide row (agent, user and session `'-'`, `active`, not retired
-  by a supersession and not past its `expires_at` or `valid_to`) under a `definition/`
-  key, to that same key; a row of another type is never promoted under a `definition/`
-  key. Else 422 `DEFINITION_PROMOTION_REFUSED`.
+  by a supersession and not past its `valid_to`) under a `definition/` key, to that same
+  key; a row of another type is never promoted under a `definition/` key. Else 422
+  `DEFINITION_PROMOTION_REFUSED`. A row past its `expires_at` answers 404 as a missing
+  key, as any row does.
 - With the hash it approves (`approved_sha256`, the row's `content_sha256`): refused
   without it (422 `VALIDATION_FAILED`), and with 409 `PRECONDITION_FAILED` when the text
   no longer has it.

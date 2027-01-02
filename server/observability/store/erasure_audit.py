@@ -19,6 +19,8 @@ SAGA_EVENTS = (
     "erasure.recovered",
     "erasure.abandoned",
 )
+# The erasure rows filed under `-`, which the terms here decide.
+_UNDER_DASH = "namespace = '-' AND startsWith(event_type, 'erasure.')"
 _SCOPE_TYPE = "JSONExtractString(subject, 'scope_type')"
 _SCOPE_VALUE = "JSONExtractString(subject, 'scope_value')"
 # The namespaces in `scope_value`: a saga's on `erasure.started`, a person export's on its record.
@@ -113,7 +115,9 @@ def erasure_rows_shown_by_org(
     collections only the pairs `collections` names (None: every one). An erasure row under
     `-` shows as `erasure_rows_shown` decides it for its own org's hidden names and
     collections, and a row of no kind it lists shows only in an org where the reader is
-    hidden no name."""
+    hidden no name. No pair in `hidden` stands for every name, as `"*"` does for
+    `erasure_rows_shown`: a hidden set that could not be read answers 503 before this term
+    is built (`admin_routes._summary_hidden`)."""
     if not hidden and collections is None:
         return "", {}
     in_orgs, bound = one_of("org", list(orgs), "erasure_orgs")
@@ -164,9 +168,6 @@ def erasure_rows_shown_by_org(
         lambda others: f" OR ({hiding} AND {others})",
     )
     return term, params
-
-
-_UNDER_DASH = "namespace = '-' AND startsWith(event_type, 'erasure.')"
 
 
 def _shown(

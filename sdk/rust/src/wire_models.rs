@@ -18477,6 +18477,8 @@ pub struct AuditListOutput {
     pub document_sha256s: Option<Vec<String>>,
     #[serde(default = "default_audit_list_output_document_sha256_of")]
     pub document_sha256_of: Option<std::collections::HashMap<String, String>>,
+    #[serde(default = "default_audit_list_output_documents_withheld")]
+    pub documents_withheld: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109494,6 +109496,8 @@ pub struct ChangeRequestsOutput {
     pub cards: Vec<ChangeRequestCard>,
     #[serde(default = "default_change_requests_output_total")]
     pub total: Integer,
+    #[serde(default = "default_change_requests_output_truncated")]
+    pub truncated: bool,
     #[serde(default = "default_change_requests_output_next_cursor")]
     pub next_cursor: String,
 }

@@ -4,6 +4,7 @@ reinforcement."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -177,6 +178,34 @@ async def test_clear_expiry_on_one_key(stubs: dict[str, Any]) -> None:
     ([(key, ov)],) = stubs["calls"]["reemit_many"]
     assert key[-1] == "a" and ov == {"expires_at": None, "version": out.version}
     assert stubs["calls"]["content_hashes"][key] == "a" * 64
+
+
+@pytest.mark.asyncio
+async def test_a_new_ttl_brings_back_a_row_past_its_expiry(
+    stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A touch reads its row with rows past their expiry included, so a new `ttl_seconds`
+    reaches a `medium` row that a read by key or by id answers as missing, and ends it
+    later. Fails when the touch's read asks for no row past its expiry: it finds no row
+    and writes nothing."""
+    stubs["rows"]["a"] = _row("a", sensitivity="medium", expires_at=datetime(2000, 1, 1))
+    held = memory_repo.get_by_key
+
+    async def keyed(ident: Any, key: str, **sent: Any) -> Any:
+        # As the store's keyed read: a row past its expiry is hidden from a read that
+        # asks for none.
+        return await held(ident, key, **sent) if sent.get("include_expired", True) else None
+
+    monkeypatch.setattr("server.memory.store.get_by_key", keyed)
+    before = datetime.now(UTC)
+    out = await mem_handlers.handle_memory_touch(
+        MemoryTouchInput(org="o", namespace="n", agent="a", memory_key="a", ttl_seconds=3600)
+    )
+    ((table, (row,)),) = stubs["ch"].inserts
+    assert table == "loom.memory" and row["expires_at"] > before
+    assert (row["memory_key"], row["sensitivity"]) == ("a", "medium")
+    # The answer names the new expiry in naive UTC.
+    assert out.touched and out.expires_at == row["expires_at"].replace(tzinfo=None)
 
 
 @pytest.mark.asyncio
@@ -361,7 +390,6 @@ async def test_a_failed_expiry_mirror_is_recorded_and_the_repair_copies_the_new_
     head onto its vectors, through the embeddings store's own copy code: a key with a
     content hash and one without, in one failure for the call."""
     import json
-    from datetime import UTC
     from types import SimpleNamespace
 
     from server.memory.app import projection_failures as pf

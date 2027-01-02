@@ -2273,6 +2273,12 @@ bytes, `doc_key8`. A page holds at most a million keys, a set of about 160 MiB, 
 numbers that fit one form field: runs go side by side while their keys fit, and a run of
 more keys, such as a restage's, goes a key range at a time in key order, each range's last
 key recorded in the run's partition (a `paged` row) once both its deletes have returned.
+Two reads find a range's last key. The first reads the run's keys past the range's start
+in the table's order, which stops a page on, at the namespace of the key after the page.
+The second reads the keys before that namespace, fewer than a page, and each state's first
+page of keys in it apart: a namespace's keys lie state by state, and sorting them all by
+key would read the whole namespace at every range. Each read stops within a few granules
+of its page, in blocks of one granule with no read-ahead, wherever the range starts.
 Each delete leaves a deleted version a restore made live again or can still make live, as a
 run's deletes do, counting the restore markers inserted after the settle time and the orphan
 lag before the shard's clock. Once both deletes of a page of whole runs have returned the
@@ -2336,7 +2342,9 @@ the step fails, and leave storage at that compaction run's rewrite, within the s
 bound; those a step deleted at a look after the pass's rewrite leave at the shard's next
 rewrite. A dropped namespace's postings and pairs go in the hourly run with its other rows:
 an org deletion on a pooled shard and a move's source drop wait for the `dropped` row the
-run writes.
+run writes. With reclaim off the masking pass also deletes, just before the step, the
+shard's finished hold waits (step 5 of [the compaction pass](#the-compaction-pass)), so a
+finished wait's user id goes whether or not reclaim is on.
 
 A restore of a deleted version writes its postings and pairs again, as it writes its chunk
 terms. One that lands before the daily step has deleted the version's own leaves them beside
@@ -2395,7 +2403,8 @@ step](#the-daily-step), then works on the namespaces the masking pass does:
    their nearest remaining lists ([org lists](#org-lists)).
 5. Each user erasure's `hold_waits` rows whose done row is older than 90 days are deleted by
    key, `content_hold_release_page` keys a read, every row of the wait written before then
-   ([holds on content shards](legal-holds.md#holds-on-content-shards)).
+   ([holds on content shards](legal-holds.md#holds-on-content-shards)). With reclaim off the
+   masking pass runs this step with its [daily step](#the-daily-step).
 6. Once the shard's [compaction bound](#the-compaction-bound) is due since its last rewrite,
    each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
    `document_blobs` and `held_keys`, whose masked rows are sealed and leave with merges. A
@@ -2484,10 +2493,10 @@ replicas, and of the shards the cursor had no room for. It reads the registry on
 shard past its bound, and skips one the registry no longer serves, which has nothing left to
 rewrite. While the worker is off (`erasure_reclaim_enabled` false) no look moves the cursor,
 so the line reads nothing and warns that no shard runs the pass: masked rows stay in their
-parts until merges, and erased heads, finished hold waits, unreferenced access groups and
-the centres of slices with an erased version are kept. A waiting shard whose rewrite then
-fails keeps waiting. The pass's worker status lists the waiting shards too (`deferred`), but
-the status row cuts that field at 200 characters, so it names only the first few.
+parts until merges, and erased heads, unreferenced access groups and the centres of slices
+with an erased version are kept. A waiting shard whose rewrite then fails keeps waiting. The
+pass's worker status lists the waiting shards too (`deferred`), but the status row cuts that
+field at 200 characters, so it names only the first few.
 
 ### The space pass
 

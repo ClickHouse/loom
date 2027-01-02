@@ -19,15 +19,16 @@ from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.codegen import content_schema
-from server.core import bm25, ch, ch_params
+from server.core import bm25, ch, ch_params, retention_stamps, rmt_carry
 from server.core.ch_writes import mirrored_insert_settings
+from server.core.vectors import placeholders
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import content_bm25, content_recount
 from server.knowledge.domain import content_postings as postings
@@ -1846,6 +1847,24 @@ async def test_a_term_df_insert_pins_the_view_deduplication() -> None:
     assert [sent for _, _, sent in c.inserts] == [{"insert_deduplication_token": "tok"}, None]
 
 
+async def test_a_shard_insert_sends_a_list_of_dict_rows_as_it_stands() -> None:
+    """No retention stamp, vector padding, carried column or projection reaches a shard
+    table, so the client changes none of its rows: a list of dict rows goes uncopied, and
+    rows with a read-only mapping among them, as a carried row can be, go as dicts of their
+    values."""
+    for table in content_schema.tables():
+        assert not retention_stamps.stamped(table) and not rmt_carry.carries(table)
+        assert not placeholders.placeholder_columns(table) and table not in ch.PROJECTED_TABLES
+    c = FakeShard()
+    rows: list[Any] = [{"term": 7}, {"term": 8}]
+    await shard_writes.insert(c, "postings", rows)
+    rows.append(MappingProxyType({"term": 9}))
+    await shard_writes.insert(c, "postings", rows)
+    (_, kept, _), (_, copied, _) = c.inserts
+    assert kept is rows and copied is not rows
+    assert [type(r) for r in copied] == [dict] * 3 and copied == [{"term": t} for t in (7, 8, 9)]
+
+
 # An insert into a shard's `term_df`: the statement in any case, the table named alone or
 # after its database, or a typed insert naming the table as a literal, with the call it is
 # made through.
@@ -1860,8 +1879,10 @@ def test_every_term_df_insert_goes_through_shard_writes() -> None:
     """Fails on a `term_df` insert, a statement or a call naming the table as a literal,
     that does not go through `shard_writes.insert`, which pins the view's deduplication, and
     on a site this test does not know: a new one is added here once it does, or once it
-    sends the same settings, as a move's summed copy does. A table name held in a constant
-    is not found."""
+    sends the same settings, as a move's summed copy does. A table name that reaches the
+    call in a variable is not found: the content writer's `term_df` deltas reach
+    `shard_writes.insert` in the list of a batch's inserts, as the fake of it in
+    `test_content_writers.py` records."""
     root = Path(__file__).resolve().parents[2]
     sites = {
         path.relative_to(root).as_posix(): found
@@ -1869,7 +1890,6 @@ def test_every_term_df_insert_goes_through_shard_writes() -> None:
         if (found := _TERM_DF_INSERT.findall(path.read_text()))
     }
     assert {path: len(found) for path, found in sites.items()} == {
-        "server/knowledge/app/content_writer.py": 1,
         "server/knowledge/store/content_moves.py": 1,
         "server/knowledge/store/content_postings.py": 1,
     }
