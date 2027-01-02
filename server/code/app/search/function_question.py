@@ -821,6 +821,86 @@ def _collection_result(query: str) -> str:
     return setup + query[request.start() : request.start(1)] + "values" + query[request.end(1) :]
 
 
+_OUTPUT_FORMAT = re.compile(
+    r"(?:please )?(?:(?:preserve|show|keep) (?:the )?(?:white ?space|spacing|spaces|indentation)|"
+    r"(?:for (?:any|each) (?:nested )?(?:error )?(?:map|object|record|item),? )?"
+    r"(?:give|list|show) (?:(?:just|only) )?(?:(?:the|its) )?(?:keys|fields|values))[.!]?",
+    re.I,
+)
+_INLINE_CALL = re.compile(r"`(?:new )?(?:\w+(?:\.|::))*\w+\([^;`]*\)`")
+
+
+def _example_word(match: re.Match[str]) -> str:
+    from server.code.app.search.preview import _OTHER_INTENT
+
+    # A quoted result key is data. Keep ordinary names such as a test or
+    # a guide visible to the checks for other requests.
+    if match.string[: match.start()].lower().endswith((" under ", " at ")):
+        return "it"
+    name = match[0][1:-1]
+    if _OTHER_INTENT.search(name.partition("(")[0]):
+        return name
+    if _INLINE_CALL.fullmatch(match[0]):
+        return "call()"
+    return name if re.fullmatch(r"[\w ./-]+", name) else "it"
+
+
+def _example_result(query: str) -> bool:
+    """A quoted call can supply a value even when the same words can ask for callers."""
+    from server.code.app.search.preview import _OTHER_INTENT
+
+    if "```" in query or "~~~" in query or query_names_file(query):
+        return False
+    question, mark, tail = " ".join(query.split()).rpartition("?")
+    if not mark or (tail and not _OUTPUT_FORMAT.fullmatch(tail.strip())):
+        return False
+    if not any(_INLINE_CALL.fullmatch(m[0]) for m in _QUOTED_INPUT.finditer(question)):
+        return False
+    prose = _QUOTED_INPUT.sub(_example_word, question)
+    # Only reconsider a single request. One question mark can end two questions.
+    requests = re.split(r"\b(?:what|which|how|who|where|why)\b", prose, flags=re.I)
+    if len(requests) != 2:
+        return False
+    setup = requests[0]
+    if "?" in prose or any(
+        not re.match(r"(?:I|we|the|my|our|in|for|with|using|given|when|after|if)\b", part, re.I)
+        for part in re.split(r"(?<=[.!;])\s+", setup.strip())
+        if part
+    ):
+        return False
+    # Keep "which calls to X return a value?" as a request for locations.
+    result = re.sub(
+        r"\b((?:what|which) (?:[\w-]+ ){0,3}(?:does|do|will|would) "
+        r"(?:[\w-]+ ){0,3}calls?) to call\(\) (?=(?:return|yield|produce|emit)\b)",
+        r"\1 ",
+        prose,
+        flags=re.I,
+    )
+    result = re.sub(
+        r"\b((?:map|dictionary|object|result|record) returned by call\(\), )"
+        r"what(?:, if anything,)? is (?=(?:under|at)\b)",
+        r"\1what value is ",
+        result,
+        flags=re.I,
+    )
+    if re.search(
+        r"\bwhat (?:[\w-]+ ){0,3}(?:text|output|bytes) (?:does|will|would) it write\b", result, re.I
+    ):
+        result = re.sub(r"\bin a separate document\b", "in a separate output", result, flags=re.I)
+    if (
+        (result == prose and not tail)
+        or _OTHER_INTENT.search(result)
+        or _OTHER_TARGET.search(result)
+        or _LOCATION.search(result)
+        or _LOOKUP.search(result)
+        or _EVIDENCE.search(result)
+        or re.search(r"\b(?:refs?|call graph|do not|don['’]t|no source)\b", result, re.I)
+        or not _implementation_request(result)
+    ):
+        return False
+    return asks_for_behavior_source(result.replace("call()", "it") + "?")
+
+
 def asks_for_coding_source(query: str) -> bool:
     """A coding client can ask for the value of a field in a supplied example."""
     if ".unwrap()" in query and len(query) <= 2048:
@@ -838,11 +918,11 @@ def asks_for_coding_source(query: str) -> bool:
         return True
     from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 
-    if (
-        ("`" not in query and "~~~" not in query)
-        or len(query) > MAX_BODY_CHARS
-        or not query.rstrip().endswith("?")
-    ):
+    if ("`" not in query and "~~~" not in query) or len(query) > MAX_BODY_CHARS:
+        return False
+    if _example_result(query):
+        return True
+    if not query.rstrip().endswith("?"):
         return False
     outside = query
     block = _BLOCK_INPUT.search(query)
