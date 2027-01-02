@@ -254,7 +254,7 @@ def _judged(name: str, value: Any, clear: bool, snapshot: ro.Snapshot) -> Any:
 
 
 def _rerank_names_kept(name: str, value: Any) -> None:
-    """Refuse a live write of the rerank URL map, its options or the knowledge search's
+    """Refuse a live write of the rerank URL map, its options or a live search
     default reranker that leaves a token or options entry, or a default, naming no
     endpoint (`rerank_unmatched`): a default with none would rerank nothing and name no
     skip. A write of any other setting passes. Not a model validator: the token map is

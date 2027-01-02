@@ -671,6 +671,8 @@
  "conversation_search_excerpt_chars": 240,
  "conversation_search_max_candidates": 50000,
  "conversation_search_min_similarity": 0.3,
+ "conversation_search_rerank_default": "",
+ "conversation_search_rerank_top": 30,
  "conversation_titler_enabled": true,
  "conversation_titler_interval_seconds": 1800,
  "conversation_titler_max_threads_per_pass": 10,

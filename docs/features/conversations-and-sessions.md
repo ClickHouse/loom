@@ -262,6 +262,15 @@ extraction read, are never searched. It fans out over the caller's namespaces by
 - **Both.** `search_mode="hybrid"` (default) fuses the two rankings by reciprocal rank. A
   turn both found is one hit, with `match: "both"`. When the embedder fails, the words
   ranking answers alone and `degraded` names it.
+- **Reranked.** `LOOM_CONVERSATION_SEARCH_RERANK_DEFAULT` names a reranker, of those
+  [document search takes](knowledge.md), that orders the first
+  `LOOM_CONVERSATION_SEARCH_RERANK_TOP` turns (30) of any of these rankings before the page
+  is cut, so a short turn that states a decision can lead the command output that repeats
+  its words. It is off by default: the reranker reads the turns' text, though no turn that
+  reads as high. A page that holds every turn found, a listing newest first and a search
+  with no `query` are not reranked. When the reranker times out or fails, the ranking stays
+  as it was and `degraded` and the coverage's `rerank` say so. `context.pack` and
+  `conversation.search_saved_messages` take no reranker.
 - **An exact phrase.** `phrase` (up to 200 characters) keeps only the turns that hold it,
   case-insensitive, its words in order with any whitespace between them, and word-bounded,
   so `reset` does not match `preset`. It applies in every mode. With `query`, the
@@ -684,6 +693,7 @@ provider the turns are still recorded.
 | `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY`                                   | The cosine floor of `conversation.search` ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                                     |
 | `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS`                                    | How much of a turn a search hit or a saved-message listing shows, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).                        |
 | `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`                                   | The most turns the words ranking scores before it reads only the newest months, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).          |
+| `LOOM_CONVERSATION_SEARCH_RERANK_*`                                         | The reranker of `conversation.search` and how many turns it reads ([Knowledge → Conversations](../reference/configuration.md#conversations)).                             |
 | `LOOM_CONVERSATION_EMBED_REPAIR_*`                                          | The embedding repair worker's switch, cadence and window ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                      |
 | `LOOM_CONVERSATION_TITLER_*`                                                | The titler worker's switch, cadence, window and per-pass cap ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                  |
 | `LOOM_RETENTION_CONVERSATIONS_DAYS`, `LOOM_TIERING_CONVERSATIONS_WARM_DAYS` | Opt-in TTL and warm-volume move for transcripts ([Retention](../reference/configuration.md#retention), [storage tiering](../reference/configuration.md#storage-tiering)). |
