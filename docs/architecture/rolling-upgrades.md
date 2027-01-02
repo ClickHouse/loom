@@ -40027,6 +40027,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_admin_users_restricted_namespace.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1478. **`knowledge.source.consolidate` answers its counts only to a request that reads every
+      copy while a registration it counts is read per item** (no migration, no setting, no
+      stored form; on the wire the answer gains `read_per_item`, and a confirm can answer
+      422 `VALIDATION_FAILED` with reason `read_per_item`; `consolidate._served`,
+      `context.reads_every_copy`). While the survivor, a retiring registration or another
+      registration of the tenant kept without a reason is read per item, whose copies each
+      item's list admits, N answers a request with a principal, or one narrowed to an
+      audience, as one whose counts are withheld (`counts_withheld` and `read_per_item`
+      true, each count null, no outcome that `extend` or `keep_reason` leaves to the counts,
+      no `preview_sha256`, and none of `not_extendable`, `labels_not_repointable` or the
+      readiness's `copies_per_item`), decides the counts without reading a copy or the
+      caller's label state (an offered grant that opens another collection-wide source still
+      reads it for that source's own figure), and refuses its confirm with reason
+      `read_per_item`, whose text gives the steps that finish it by hand, before any count
+      is read. N-1 answers such a caller whose labels hide no copy the counts over every
+      copy, those its item lists do not admit included, and runs its confirm, and answers no
+      `read_per_item`, which a client reads as false. So while both builds serve, a dry run
+      N-1 answers can count such copies and decide `not_extendable`, an outcome or the
+      readiness refusal by them, and a confirm N-1 takes runs; a confirm sent to N after a
+      dry run on N-1 is refused. A dashboard of build N-1 reads N's withheld answer as one
+      the caller's labels withheld, and says an admin whose labels hide no copy can confirm
+      it, which N refuses; N's dashboard shows the steps by hand only where an answer says
+      `read_per_item`, which N-1's never does. N counts a per-item registration's
+      `labelled_rows` only for a request that reads every copy, where N-1 also counted them
+      for a caller in an org that may hold no labelled row. A request that reads every copy
+      is answered and consolidates the same on both builds, and both builds write the same
+      rows. A rollback needs no step. `tests/unit/test_consolidate_per_item_counts.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
