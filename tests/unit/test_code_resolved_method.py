@@ -283,6 +283,18 @@ async def test_an_unrelated_parameter_can_be_a_word_in_the_question(
     assert after[0].elided and after[1] == page[1]
 
 
+async def test_an_ordinary_verb_does_not_request_a_special_method() -> None:
+    st, page, cap = _example(True)
+    page[0].body = page[0].body.replace(
+        "# An unrelated entry in the outline.", "def __call__(self): ...", 1
+    )
+    before, _ = budget_units(page, cap)
+    assert "__call__" in before[0].body and before[1].elided
+    query = "I call Queue.take_one. What does it return?"
+    assert (await _reply(st, page, cap, query))[1] == page[1]
+    assert await _reply(st, page, cap, query + " What about __call__?") == before
+
+
 async def test_a_multiline_signature_keeps_the_field_after_it() -> None:
     parsed = parse_python(
         "stream.py",
