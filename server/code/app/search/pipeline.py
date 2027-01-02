@@ -290,7 +290,16 @@ async def search(
         if preview:
             head = ranked[0] if questions and probe and ranked else None
             set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity, head)
-        section_tokens = await _serve_page(repo, org, ns, st, ranked, **page, question=question)
+        section_tokens = await _serve_page(
+            repo,
+            org,
+            ns,
+            st,
+            ranked,
+            **page,
+            question=question,
+            defer_body=risk_prefetch is not None,
+        )
         # A later page needs the picked order but discards the first page's explanation.
         if not page_offset:
             await _cause_stage(as_sent, ranked, st, omit=omit_pick_cause)
