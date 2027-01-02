@@ -3227,6 +3227,13 @@
           "type": "string",
           "description": "The conflict resolver's judge (memory_conflict_resolver_enabled). Its confidence thresholds were set on this model; a cheaper one is only safe for clears."
         },
+        "conflict_subject_floor": {
+          "default": 0.45,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Active memories that share a write's subject phrase (the words before its copula or value) join its conflict peers down to this cosine, below `conflict_threshold`. Correction wording then supersedes the older row; undo wording restores the superseded value. 0 disables the subject peer read."
+        },
         "conflict_threshold": {
           "default": 0.85,
           "type": "number",

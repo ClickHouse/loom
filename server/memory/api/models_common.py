@@ -245,6 +245,11 @@ def set_next_hint(
         )
     if verdict == "rejected":
         return f"verdict=rejected: {pinned_peer_text(blocker_key)}"
+    if verdict == "reverts":
+        return (
+            "verdict=reverts: the previous value of this subject is active again. "
+            "Nothing was stored for this write."
+        )
     if verdict in ("refines", "conflict") and undo:
         return f"verdict={verdict}: {undo}"
     if verdict != "merge":
