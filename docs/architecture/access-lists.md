@@ -1151,15 +1151,16 @@ holds fewer.
 ## Memory readers
 
 A memory may name principal ids in `readers` on `memory.set` and `memory.bulk_set`.
-The list is stored on the memory row and on each later version. Left out, a later
-version keeps the stored list. Empty, or never set, the row keeps today's reach: the
-user it is filed under, or the whole namespace when that user is the shared one. A
-non-empty list replaces that reach. `memory.search`, `memory.get`, `memory.list` and
-`memory.ask` serve the row only to a caller the list names. A row they hold back is
-counted in `coverage.withheld` under `readers`, and the answer does not contain its
-text or its key. On a server that requires a token, the caller is the token's subject,
-the user id that subject names, and its agent id. Loom Lite, and a server that does
-not require a token, uses the `user_id` the call declares.
+The list is stored on the memory row and on each later version, and the row's search
+document in `loom.memory_embeddings` holds the same list, whichever path writes it.
+Left out, a later version keeps the stored list. Empty, or never set, the row keeps
+today's reach: the user it is filed under, or the whole namespace when that user is
+the shared one. A non-empty list replaces that reach. `memory.search`, `memory.get`,
+`memory.list` and `memory.ask` serve the row only to a caller the list names. A row
+they hold back is counted in `coverage.withheld` under `readers`, and the answer does
+not contain its text or its key. On a server that requires a token, the caller is the
+token's subject, the user id that subject names, and its agent id. Loom Lite, and a
+server that does not require a token, uses the `user_id` the call declares.
 
 `memory.grant` adds a principal and `memory.revoke` removes one, by `memory_key` or by
 `tag`. Each call writes an audit row that names the key or the tag and the principal.
