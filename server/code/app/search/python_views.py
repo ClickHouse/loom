@@ -357,9 +357,11 @@ def _select(
             or (unit.symbol.count("::") == 2 and not _inside(view, unit))
         ):
             return ()
-        # The read runs first. Passing the view to another function could change the deletion.
-        if i == read and (_dependencies(fn, classes) is None or _calls(fn, include_discarded=True)):
-            return ()
+        # A call or descriptor read on the view could change the later deletion.
+        if i == read:
+            reads = _dependencies(fn, classes)
+            if reads is None or reads & counts.keys() or _calls(fn, include_discarded=True):
+                return ()
         if ast.get_docstring(fn) is not None and len(fn.body) > 1:
             start = unit.start_line + fn.body[1].lineno - 1
             if unit.start_line < start <= unit.end_line:

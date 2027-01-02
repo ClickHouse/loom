@@ -185,6 +185,22 @@ def test_unknown_dispatch_preserves_the_ranking(key: str, before: str, after: st
     assert not st.body_group and not st.result.score_explanation_extra
 
 
+@pytest.mark.parametrize(
+    "binding",
+    ["    items = Descriptor()", "    @property\n    def items(self): pass"],
+)
+def test_a_slice_read_can_invoke_a_descriptor_before_deletion(binding: str) -> None:
+    rows = _rows()
+    view = next(u for u in rows if u.unit_id == "Rows")
+    view.body += binding + "\n"
+    view.end_line += binding.count("\n") + 1
+    read = next(u for u in rows if u.unit_id == "Rows.__getitem__")
+    read.body = read.body.replace("self.bag.data[key]", "self.items[key]")
+    st = _named()
+    assert place_python_views(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
 def _fragment(body: str, line: int) -> CodeUnit:
     return CodeUnit(
         unit_id="fragment",
