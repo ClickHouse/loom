@@ -40784,7 +40784,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_entity_kinds.py` and `tests/unit/test_entity_read.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1496. **The ledger row of a call by id filed under the namespace of a labelled row or a
+1497. **The ledger row of a call by id filed under the namespace of a labelled row or a
       per-item decision it reached carries that row's entry, and the readers of the
       ledger's participation columns serve it only to a caller the entry serves** (migration
       `563_ledger_row_labels.sql`, analyst entity version 17, no setting, no wire field;
