@@ -5006,10 +5006,20 @@ The counts go only to an admin served every copy they count: the survivor's, eac
 retiring registration's and those of the upstream's other registrations kept without a
 reason. While one of those registrations is read per item, each item's list decides who
 reads its copies, so a request with a principal, or one narrowed to an audience, is shown
-no counts (`counts_withheld` and `read_per_item`), and its confirm answers
-`VALIDATION_FAILED` (422, `reason: read_per_item`). Only a request with no principal, as
-on a single-user server, consolidates it; the dialog gives the steps that finish it by
-hand:
+no counts (`counts_withheld` and `read_per_item`). With neither `extend` nor
+`keep_reason`, every registration named retires whatever it holds, so the dry run still
+answers `preview_sha256` and the confirm retires them without counting, and the dialog
+offers it. The survivor's copies per item are not checked, and the labels and decisions
+citing their copies of items the survivor holds move to the survivor's copies, as in any
+consolidation. Your labels do not decide it, as they do not decide a removal by hand. The
+confirm answers `VALIDATION_FAILED` (422) with `reason: per_item_into_collection_wide` for
+a registration read per item retiring into a survivor read collection-wide, whatever
+options it sends: a label names only a per-item copy, and only a count finds the labelled
+rows that would be served to nobody. Otherwise it answers `reason: read_per_item` for
+`extend` or `keep_reason`, whose outcome the counts decide. The dry run then answers no
+hash. Pick a
+survivor read per item, consolidate from a request with no principal, as on a single-user
+server, or finish it by hand, as the dialog says:
 
 1. Grant the readers listed as losing reach first, with the grants the dialog offers.
 2. To keep the duplicate's items, add the entries of its item list the survivor's lacks
@@ -5029,9 +5039,11 @@ source. None of the consolidation's checks runs.
 
 Where neither the survivor nor a retiring registration is read per item, the counts were
 withheld for another registration of the upstream kept without a reason, one the call
-does not name. Finish that one first: remove it as above, or record its `duplicate_reason`
-if it stays. The consolidation then runs for an admin whose labels hide no copy, with its
-checks and re-points. `knowledge.source.list` shows each registration's `access`.
+does not name; a confirm with neither option still retires them. To send an option, or to
+have the survivor's readiness counted, finish that one first: remove it as above, or
+record its `duplicate_reason` if it stays. The consolidation then runs for an admin whose
+labels hide no copy, with its counts and checks. `knowledge.source.list` shows each
+registration's `access`.
 
 While none of those registrations is read per item, the counts go only to an admin whose
 labels hide no copy in a namespace the consolidation counts: one that holds every lapsed
@@ -5062,13 +5074,14 @@ step before it runs, and each step is idempotent, so one sent again after a fail
 repeats none a previous attempt finished. It answers `done` per registration, and lists
 no one losing reach: that is the dry run's to say.
 
-Where both copies are read per item, a confirm with no principal moves each labelled or
-kept row's entry for an item both hold to the survivor's copy, whose list then decides
-who reads the row. A label entry names a per-item copy, so a per-item registration whose
-survivor is read collection-wide cannot carry its rows over: while a labelled or kept row
-carries its copy of an item the survivor holds, the dry run and the confirm of a request
-with no principal answer `PRECONDITION_FAILED` (409, `reason: labels_not_repointable`).
-Pick a survivor read per item, or keep the registration with a reason. A row that another
+Where both copies are read per item, the confirm moves each labelled or kept row's entry
+for an item both hold to the survivor's copy, whose list then decides who reads the row.
+A label entry names a per-item copy, so a per-item registration whose survivor is read
+collection-wide cannot carry its rows over: while a labelled or kept row carries its copy
+of an item the survivor holds, the dry run and the confirm of a request with no principal
+answer `PRECONDITION_FAILED` (409, `reason: labels_not_repointable`), and any other
+request's confirm is refused `per_item_into_collection_wide` whatever the rows hold. Pick
+a survivor read per item, or keep the registration with a reason. A row that another
 write moved while the confirm re-pointed its label answers `OVERLOADED` (503, `reason:
 labels_moving`) before the registration is retired: send the same confirm again.
 

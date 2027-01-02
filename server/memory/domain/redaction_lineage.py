@@ -150,7 +150,7 @@ def records_of_versions(
     marks = [v for v in ordered if not gone[v]]
     run: set[int] = set()
     if live is not None:
-        start = _run_start(ordered, seen, live)
+        start = run_start(ordered, seen, live)
         run = {v for v in ordered if v >= start}
     out: list[str] = []
     for r in records:
@@ -163,7 +163,7 @@ def records_of_versions(
             # An erasure emptied a scrubbed record's texts and kept it: it is paired by its
             # stamp alone, and with no version an earlier redaction scrubbed, the erasure's
             # own among them.
-            kept = _scrubbed(r.record_json)
+            kept = record_is_scrubbed(r.record_json)
             written = _written_with(marks, seen, r.first_version, set() if kept else stated)
             named = now if kept else scrubbed
             goes = bool(written) and all(v in named and v not in run for v in written)
@@ -238,7 +238,7 @@ def _written_with(
     return (later,) if later is not None else ()
 
 
-def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int) -> int:
+def run_start(ordered: Sequence[int], hashes: dict[int, str], live: int) -> int:
     """The first version of the unbroken run of copies ending at `live` in `ordered`: its
     own when the version before it holds other text, or it has no content hash."""
     start = live
@@ -250,7 +250,7 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int) -> int
     return start
 
 
-def _scrubbed(record_json: str) -> bool:
+def record_is_scrubbed(record_json: str) -> bool:
     """Whether a record's fields are marked `scrubbed`: an erasure emptied its texts."""
     try:
         fields: Any = json.loads(record_json or "{}")
