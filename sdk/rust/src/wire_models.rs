@@ -14977,6 +14977,12 @@ pub struct MemorySearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub compact_repeats: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -15078,6 +15084,7 @@ impl MemorySearchInput {
             entity_type: None,
             coverage: None,
             snippet_chars: None,
+            compact_repeats: None,
             include_per_item: None,
         }
     }
@@ -15627,6 +15634,10 @@ impl MemorySearchInput {
     }
     pub fn snippet_chars_null(mut self) -> Self {
         self.snippet_chars = Some(None);
+        self
+    }
+    pub fn compact_repeats(mut self, compact_repeats: bool) -> Self {
+        self.compact_repeats = Some(compact_repeats);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

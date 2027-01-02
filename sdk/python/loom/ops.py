@@ -42854,6 +42854,7 @@ class MemorySearchInput(TypedDict, total=False):
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    compact_repeats: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42973,6 +42974,7 @@ class MemorySearchBody(TypedDict, total=False):
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    compact_repeats: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

@@ -17,6 +17,7 @@ from server.memory.app.ask.result import _keys_of
 from server.memory.domain import served_label
 from server.memory.domain.ask_definitions import WindowClaims, window_claims
 from server.memory.domain.prompt_fence import fence, fence_label, new_nonce, printed_key
+from server.memory.domain.repeated_blocks import StepRow, compact_repeated_blocks
 from server.memory.domain.search_types import is_computed_row
 
 logger = logging.getLogger(__name__)
@@ -132,7 +133,37 @@ def _memory_text(m: Any) -> str:
     return served[:_EXCERPT_CHAR_LIMIT]
 
 
-def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
+def _step_of(m: Any) -> int | None:
+    """The row's stored step, when a read attached one. A rank list with no step
+    is not shortened."""
+    raw = getattr(m, "_seq", None)
+    if raw is None:
+        raw = getattr(m, "seq", None)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw
+
+
+def _run_of(m: Any) -> str:
+    """The run the step belongs to. A row that names no run is grouped with the
+    same agent, user and session, which is where an unscoped step was written."""
+    run = str(getattr(m, "_run_id", "") or getattr(m, "run_id", "") or "")
+    if run and run != "-":
+        return "run:" + run
+    agent = str(getattr(m, "agent", "") or "")
+    user = str(getattr(m, "user_id", "") or "-")
+    session = str(getattr(m, "session_id", "") or "-")
+    return f"who:{agent}/{user}/{session}"
+
+
+def _shown_texts(memories: list[Any]) -> list[str]:
+    """The body of each row. In step order, a block of 200 characters or more
+    that repeats the previous step of the same run becomes ``[same as step N]``."""
+    rows = [StepRow(_step_of(m), _run_of(m), _memory_text(m)) for m in memories]
+    return compact_repeated_blocks(rows)
+
+
+def _memory_line(m: Any, *, nonce: str, mark: str = "", body: str | None = None) -> str:
     """One window line: date, key, type, the fenced body. `mark` says how a definition
     stands to another definition of its name in the window. An undecided row, one a
     memory it rests on changed under (`upstream_changed`) and a pull request's or GitHub
@@ -144,7 +175,7 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     label rule (`prompt_fence.fence_label`), as the label inside the marker does: a key
     and a type of the characters that rule keeps print as stored, an empty key prints
     empty, and a citation of the printed key names the row (`result._keys_cited`)."""
-    body = fence(m.memory_key, _memory_text(m), nonce)
+    body = fence(m.memory_key, _memory_text(m) if body is None else body, nonce)
     # A fact about someone else is labelled so the reader
     # does not hand the user another person's preference.
     whose = " (about someone other than the user)" if getattr(m, "about_other", False) else ""
@@ -175,11 +206,14 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
 
 def _window_lines(memories: list[Any], nonce: str, claims: WindowClaims) -> list[str]:
     """Each window row's text, in order: its line and, under a definition, a line for
-    each other definition of its names that is no row of the window."""
+    each other definition of its names that is no row of the window. A repeated
+    block is shortened here, so the prompt and its token accounting read the
+    same text."""
+    bodies = _shown_texts(memories)
     return [
         "\n\n".join(
             [
-                _memory_line(m, nonce=nonce, mark=claims.row_marks.get(i, "")),
+                _memory_line(m, nonce=nonce, mark=claims.row_marks.get(i, ""), body=bodies[i]),
                 *claims.lines(i, nonce),
             ]
         )

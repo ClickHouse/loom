@@ -899,6 +899,17 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
     # hold fewer: the run's record takes every row of the window and every ranked row the
     # window leaves out.
     read_receipts.note_window(str(search_input.namespace), [*run.memories, *_omitted_rows(run)])
+    # The step a repeated block is shortened against. A missed read leaves the
+    # text whole. The answer's results keep the stored text; only the prompt
+    # uses the marker.
+    from server.memory.app.search.compact import attach_step_positions
+
+    await attach_step_positions(
+        str(search_input.org),
+        str(search_input.namespace),
+        [*run.memories, *_omitted_rows(run)],
+        op="memory.ask",
+    )
     record_note = run.superseded_dropped > 0 or run.stale_sentences_masked > 0
     run.summary_hits = sum(
         1 for m in run.memories if str(getattr(m, "source", "") or "") == "summary"
