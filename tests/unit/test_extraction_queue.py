@@ -1262,9 +1262,9 @@ async def test_an_unreachable_provider_spends_no_attempt(
     assert timedelta(seconds=299) < written["lease_until"] - before <= timedelta(seconds=301)
 
 
-def _given_up(cause: BaseException, model: str = "the local model 'm'") -> ProviderUnavailableError:
-    """What a model client raises once its retries end on `cause`."""
-    error = ProviderUnavailableError(f"{model} did not answer after its retries")
+def _given_up(cause: BaseException, what: str = "the local model 'm'") -> ProviderUnavailableError:
+    """What the client of `what` raises once its retries end on `cause`."""
+    error = ProviderUnavailableError(f"{what} did not answer after its retries")
     error.__cause__ = cause
     return error
 
@@ -1809,13 +1809,12 @@ class _ProbedEmbedder:
     def __init__(self, failure: BaseException | None) -> None:
         self.failure = failure
         self.probes = 0
-        # Set, the probe answers only once it is: a probe that waits out the client's retries.
-        self.gate: asyncio.Event | None = None
+        # The seconds a probe takes to answer: one that waits out the client's retries.
+        self.answer_after = 0.0
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         self.probes += 1
-        if self.gate is not None:
-            await self.gate.wait()
+        await asyncio.sleep(self.answer_after)
         if self.failure is not None:
             raise self.failure
         return [[1.0] for _ in texts]
@@ -1961,13 +1960,12 @@ async def test_replays_at_once_send_one_probe_and_wait_for_its_answer(
     probe of an embedder that does not answer waits out the client's retries, and each
     namespace would spend a call on every row it reaches meanwhile."""
     import server.memory.app.pipeline as pipe
-    from server.memory.app import bulk_set as bulk_set_mod
 
     failure = _given_up(httpx.ConnectError("no route"), "the embedder")
     replays = _replays(monkeypatch, embed=failure, probe=failure, namespaces=("n", "n", "m", "m"))
-    replays.embedder.gate = asyncio.Event()
+    # The first bulk write to fail sends the probe; the other namespace's fails while it runs.
+    replays.embedder.answer_after = 0.5
     both_extracting = asyncio.Event()
-    writes = 0
 
     async def _extracted(state: Any, config: Any) -> Any:
         replays.model_calls += 1
@@ -1977,15 +1975,7 @@ async def test_replays_at_once_send_one_probe_and_wait_for_its_answer(
         state.extracted_facts = [{"key": "user_city", "value": "User lives in Lisbon."}]
         return state
 
-    async def _written(bulk_input: Any, **_kw: Any) -> Any:
-        nonlocal writes
-        writes += 1
-        if writes == 2:
-            replays.embedder.gate.set()  # the probe the first failure sent answers now
-        raise failure
-
     monkeypatch.setitem(pipe._REGISTRY, "loom.llm_extract", _extracted)
-    monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", _written)
     cfg = worker.ExtractionQueueConfig(max_attempts=8, namespace_concurrency=2)
 
     async with asyncio.timeout(10):
@@ -1994,28 +1984,81 @@ async def test_replays_at_once_send_one_probe_and_wait_for_its_answer(
     assert (replays.model_calls, replays.embedder.probes, res.unreachable) == (2, 1, 4)
 
 
-@pytest.mark.parametrize(("failure", "calls"), list(zip(_EMBEDDER_DOWN, (0, 3), strict=True)))
+@pytest.mark.parametrize(
+    ("failure", "calls", "probes"),
+    list(zip(_EMBEDDER_DOWN, (0, 3), (1, 0), strict=True)),
+    ids=["cl100k", "no_connection"],
+)
 async def test_a_namespace_its_orgs_route_carries_replays_while_the_deployment_embedder_is_down(
-    monkeypatch: pytest.MonkeyPatch, failure: BaseException, calls: int
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException, calls: int, probes: int
 ) -> None:
     """The route embeds the namespace's texts, so an outage of the deployment's embedder
-    does not hold it; a cl100k file that did not load does, since a routed call counts
-    its texts with it too."""
+    neither holds it nor makes it wait for a probe; a cl100k file that did not load holds
+    it, since a routed call counts its texts with it too. Fails when a routed replay waits
+    out a probe that cannot change its outcome."""
     from server.llm import embedding_route
 
+    # A probe of an earlier pass went unanswered.
+    assert not await worker._embedder.probe(_ProbedEmbedder(failure))
     replays = _replays(monkeypatch, probe=failure)
+    # A replay that waits for this probe runs the case out; the cl100k count fails before
+    # the probe sends anything.
+    replays.embedder.answer_after = 0 if probes else 60
 
     async def _routed(org: str, namespace: str, role: str = "") -> Any:
         return SimpleNamespace(org=org)
 
     monkeypatch.setattr(embedding_route, "lane_of", _routed)
-    worker._embedder.probes_unanswered = 1  # a probe of an earlier pass went unanswered
 
-    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=8))
+    async with asyncio.timeout(10):
+        res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=8))
 
-    assert (replays.model_calls, replays.embedder.probes) == (calls, 1)
+    assert (replays.model_calls, replays.embedder.probes) == (calls, probes)
     assert (res.done_count, res.unreachable) == (calls, 3 - calls)
     assert worker._embedder.down
+
+
+async def test_a_wait_cancelled_on_the_probe_leaves_its_answer_to_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when cancelling one group's wait (its job lost) cancels the probe, and every
+    other group waiting on it raises CancelledError into the pass."""
+    down = _given_up(httpx.ConnectError("no route"), "the embedder")
+    started, answer = asyncio.Event(), asyncio.Event()
+
+    async def _probe() -> ProviderUnavailableError:
+        started.set()
+        await answer.wait()
+        return down
+
+    monkeypatch.setattr(worker, "_probe_embedder", _probe)
+    probe = worker._PassProbe()
+    lost = asyncio.create_task(probe.outcome())
+    kept = asyncio.create_task(probe.outcome())
+    await started.wait()  # both wait on the one probe
+    lost.cancel()
+    answer.set()
+
+    assert await kept is down
+    with pytest.raises(asyncio.CancelledError):
+        await lost
+
+
+async def test_the_probe_bills_no_rows_spend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the probe's embed lands in the accumulator of the row whose replay sent
+    it, and that tenant's ledger row pays for the deployment's probe."""
+    from server.observability import cost_accumulator
+
+    class _Billed:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            cost_accumulator.report_embed("text-embedding-3-small", 7)
+            return [[1.0] for _ in texts]
+
+    monkeypatch.setattr(worker, "get_embedder", _Billed)
+    row = cost_accumulator.begin_op()  # a replay's accumulator, as `_billed_to` binds it
+
+    assert await worker._PassProbe().outcome() is None
+    assert row.embed_tokens == 0
 
 
 @pytest.mark.parametrize("refusal", ["refused_key", "no_key"])
