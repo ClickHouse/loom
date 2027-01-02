@@ -40632,7 +40632,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_graph_expansion_hops.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1492. **A per-item source's mining counts go to no caller, and a read's coverage lists a
+1493. **A per-item source's mining counts go to no caller, and a read's coverage lists a
       source's queued count only where list and inspect would show it** (no migration,
       no setting, no wire field; a per-item source's mining run is booked as a marked
       row; `sources._mining_uncounted`, `coverage_sources._recount`,
