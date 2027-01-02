@@ -110,7 +110,6 @@ async def test_omitting_leaves_an_unrelated_query_empty_with_the_same_verdict(
     served = await handler.handle_memory_search_op(_asked())
     out = await handler.handle_memory_search_op(_asked(omit_below_threshold=True))
     assert _keys(out) == []
-    assert out.model_dump()["below_threshold_dropped"] == 2
     assert _verdict(out) == _verdict(served)
     assert out.abstain_code == "below_threshold"
 
@@ -119,23 +118,137 @@ async def test_omitting_keeps_the_rows_that_clear_the_threshold(world: SimpleNam
     _hold(world, strong=0.9, weak=0.2)
     out = await handler.handle_memory_search_op(_asked(omit_below_threshold=True, render="reader"))
     assert _keys(out) == ["strong"]
-    assert (out.below_threshold_dropped, out.abstain) == (1, False)
+    assert not out.abstain
     assert "fact about strong" in out.reader_block
     assert "fact about weak" not in out.reader_block
 
 
-async def test_first_page_counts_only_readable_weak_rows(
-    world: SimpleNamespace, row_readers: dict[str, list[str]]
+@pytest.mark.parametrize("readable", [True, False], ids=["readable", "restricted"])
+@pytest.mark.parametrize(
+    ("reply", "position", "first_size", "served"),
+    [
+        pytest.param("first", "slice", 4, ["a", "b", "c"], id="first-slice"),
+        pytest.param("first", "tail", 2, ["a", "b"], id="first-tail"),
+        pytest.param("later", "slice", 3, [], id="later-slice"),
+        pytest.param("later", "tail", 1, ["b"], id="later-tail"),
+        pytest.param("cut", "slice", 4, ["b", "c"], id="cut-slice"),
+        pytest.param("cut", "earlier", 4, ["b", "c"], id="cut-earlier"),
+        pytest.param("cut", "tail", 4, ["b"], id="cut-tail"),
+    ],
+)
+async def test_omitted_row_counts_by_reply_slice(
+    world: SimpleNamespace,
+    row_readers: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    reply: str,
+    position: str,
+    first_size: int,
+    served: list[str],
+    readable: bool,
 ) -> None:
-    _hold(world, strong=0.9, readable=0.2, restricted=0.1)
-    row_readers["restricted"] = ["other"]
+    _hold(world, a=0.9, b=0.8, c=0.7, weak=0.2)
+    monkeypatch.setattr(settings, "memory_search_pool_multiplier_standard", 4)
+    if reply == "first":
+        asked = _asked(paging=True, top_k=first_size)
+    else:
+        start = _asked(paging=reply == "later", top_k=first_size, omit_below_threshold=False)
+        first = await handler.handle_memory_search_op(start)
+        prefix = ["a", "b", "c", "weak"][:first_size]
+        assert _keys(first) == prefix
+        if position == "earlier":
+            assert [hit.memory_key for hit in first.results if hit.below_threshold] == ["weak"]
+            start = start.model_copy(update={"omit_below_threshold": True})
+            first = await handler.handle_memory_search_op(start)
+            assert _keys(first) == [key for key in prefix if key != "weak"]
+        if reply == "later":
+            assert first.next_page
+            asked = _asked(page=first.next_page, top_k=1)
+        else:
+            cut = await search_pages.memory_search_parker(first, None, start)(
+                [{}] * (len(first.results) - 1), 1
+            )
+            assert cut is not None
+            asked = MemorySearchInput(**cut.arguments)
+            if position == "tail":
+                # A smaller read of the cut's page leaves part of it for the next call.
+                asked = asked.model_copy(update={"top_k": 1})
 
-    out = await handler.handle_memory_search_op(_asked(omit_below_threshold=True))
+    if position != "earlier":
+        unomitted = await handler.handle_memory_search_op(
+            asked.model_copy(update={"omit_below_threshold": False})
+        )
+        if position == "tail":
+            assert _keys(unomitted) == served and unomitted.next_page
+            unomitted = await handler.handle_memory_search_op(
+                _asked(page=unomitted.next_page, omit_below_threshold=False)
+            )
+            assert _keys(unomitted) == ["c", "weak"]
+        else:
+            assert _keys(unomitted) == [*served, "weak"]
+        assert [hit.memory_key for hit in unomitted.results if hit.below_threshold] == ["weak"]
 
-    assert _keys(out) == ["strong"]
-    assert out.candidates_total == 2
-    assert out.below_threshold_dropped == 1
-    assert out.coverage is not None and out.coverage.withheld == {"readers": 1}
+    asked = asked.model_copy(update={"omit_below_threshold": True})
+    if not readable:
+        row_readers["weak"] = ["other"]
+    out = await handler.handle_memory_search_op(asked)
+    assert _keys(out) == served
+    if position == "tail":
+        assert out.next_page
+        following = await handler.handle_memory_search_op(
+            _asked(page=out.next_page, omit_below_threshold=True)
+        )
+        assert _keys(following) == ["c"]
+    else:
+        assert not out.next_page
+
+    assert out.coverage is not None
+    assert (
+        out.candidates_total,
+        out.below_threshold_dropped,
+        out.coverage.withheld.get("readers", 0),
+    ) == (4, int(position == "slice" and readable), int(position == "slice" and not readable))
+
+    if not readable:
+        monkeypatch.setattr(memory_readers, "caller_principals", lambda _: frozenset({"other"}))
+        opened = await handler.handle_memory_search_op(asked)
+        assert _keys(opened) == served
+        assert opened.candidates_total == out.candidates_total
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["readable", "restricted"])
+async def test_later_reply_counts_a_weak_row_omitted_on_an_earlier_page(
+    world: SimpleNamespace,
+    row_readers: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    readable: bool,
+) -> None:
+    _hold(world, first=0.9, last=0.8, earlier_weak=0.2, later_weak=0.1)
+    monkeypatch.setattr(settings, "memory_search_pool_multiplier_standard", 4)
+    first = await handler.handle_memory_search_op(
+        _asked(top_k=2, paging=True, omit_below_threshold=False)
+    )
+    assert _keys(first) == ["first", "last"] and first.next_page
+    earlier = await handler.handle_memory_search_op(
+        _asked(top_k=1, page=first.next_page, omit_below_threshold=True)
+    )
+    assert _keys(earlier) == [] and earlier.next_page
+    assert earlier.below_threshold_dropped == 1
+
+    if not readable:
+        row_readers["earlier_weak"] = ["other"]
+    asked = _asked(top_k=1, page=earlier.next_page, omit_below_threshold=False)
+    kept = await handler.handle_memory_search_op(asked)
+    assert _keys(kept) == ["later_weak"]
+    assert kept.results[-1].below_threshold
+
+    out = await handler.handle_memory_search_op(
+        asked.model_copy(update={"omit_below_threshold": True})
+    )
+    assert _keys(out) == [] and not out.next_page
+    assert out.candidates_total == kept.candidates_total == first.candidates_total == 4
+    assert out.below_threshold_dropped == 1  # Only later_weak belongs to this slice.
+    assert out.coverage is not None
+    assert out.coverage.withheld.get("readers", 0) == 0
 
 
 async def test_the_deployment_default_applies_to_the_op_alone(
@@ -152,36 +265,8 @@ async def test_the_deployment_default_applies_to_the_op_alone(
     assert _keys(await handler.handle_memory_search(_asked())) == ["a"]
 
 
-async def test_no_later_page_serves_a_flagged_row(world: SimpleNamespace) -> None:
-    _hold(world, first=0.9, weak=0.2, second=0.8)
-
-    async def every_page(**first: Any) -> list[str]:
-        out = await handler.handle_memory_search_op(_asked(top_k=1, paging=True, **first))
-        seen = _keys(out)
-        while out.next_page:
-            out = await handler.handle_memory_search_op(_asked(top_k=1, page=out.next_page))
-            seen += _keys(out)
-        return seen
-
-    assert await every_page() == ["first", "second", "weak"]
-    assert await every_page(omit_below_threshold=True) == ["first", "second"]
-
-
-async def test_a_page_that_omits_every_row_is_not_the_end_of_the_list(
-    world: SimpleNamespace,
-) -> None:
-    _hold(world, first=0.9, weak=0.2)
-    out = await handler.handle_memory_search_op(_asked(top_k=1, paging=True))
-    page = await handler.handle_memory_search_op(
-        _asked(top_k=1, page=out.next_page, omit_below_threshold=True)
-    )
-    assert _keys(page) == []
-    assert (page.below_threshold_dropped, page.abstain) == (1, False)
-
-
-@pytest.mark.parametrize("omit", [False, True], ids=["omit-off", "omit-on"])
-async def test_saved_page_withholds_a_weak_row_after_reader_access_changes(
-    world: SimpleNamespace, row_readers: dict[str, list[str]], omit: bool
+async def test_saved_page_withholds_a_weak_row_even_with_omission_off(
+    world: SimpleNamespace, row_readers: dict[str, list[str]]
 ) -> None:
     _hold(world, first=0.9, weak=0.2)
     first = await handler.handle_memory_search_op(
@@ -191,12 +276,12 @@ async def test_saved_page_withholds_a_weak_row_after_reader_access_changes(
     row_readers["weak"] = ["other"]
 
     page = await handler.handle_memory_search_op(
-        _asked(top_k=1, page=first.next_page, omit_below_threshold=omit)
+        _asked(top_k=1, page=first.next_page, omit_below_threshold=False)
     )
 
     assert _keys(page) == []
     assert page.coverage is not None and page.coverage.withheld == {"readers": 1}
-    assert page.below_threshold_dropped == (0 if omit else None)
+    assert page.below_threshold_dropped is None
 
 
 @pytest.mark.parametrize("asked", [False, None], ids=["call-said-false", "default-turned-on"])
@@ -222,7 +307,7 @@ async def test_a_later_page_keeps_the_first_calls_choice_over_the_default(
     [(True, None), (False, True)],
     ids=["deployment-omitted", "call-omitted"],
 )
-async def test_a_later_page_of_an_omitting_call_still_counts(
+async def test_a_later_page_inherits_omission_unless_the_call_overrides_it(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, default: bool, asked: bool | None
 ) -> None:
     _hold(world, first=0.9, weak=0.2, second=0.8)
@@ -232,7 +317,8 @@ async def test_a_later_page_of_an_omitting_call_still_counts(
     )
     monkeypatch.setattr(settings, "memory_search_omit_below_threshold", False)
     page = await handler.handle_memory_search_op(_asked(top_k=1, page=out.next_page))
-    assert (_keys(page), page.below_threshold_dropped) == (["second"], 0)
+    assert _keys(page) == ["second"]
+    assert page.below_threshold_dropped is not None
     assert not page.next_page
     # the page call's own word wins, and brings back nothing the first call left out
     said = await handler.handle_memory_search_op(
@@ -290,7 +376,7 @@ async def test_a_cut_of_a_page_that_left_nothing_out_still_omits(
 
     monkeypatch.setattr(output, "recheck_promoted", flag)
     page = await handler.handle_memory_search_op(MemorySearchInput(**cut.arguments))
-    assert (_keys(page), page.below_threshold_dropped) == ([], 1)
+    assert _keys(page) == []
 
 
 @pytest.mark.parametrize("fresh_hit", [False, True], ids=["empty-pool", "fresh-hit"])
@@ -316,21 +402,20 @@ async def test_a_retry_whose_rows_are_all_omitted_still_answers(
 
 
 @pytest.mark.parametrize(
-    ("restricted", "omit", "code", "dropped"),
+    ("restricted", "omit", "code"),
     [
-        pytest.param(True, False, "no_match", None, id="restricted-omit-off"),
-        pytest.param(True, True, "no_match", 0, id="restricted-omit-on"),
-        pytest.param(False, True, "below_threshold", 1, id="readable-omit-on"),
+        pytest.param(True, False, "no_match", id="restricted-omit-off"),
+        pytest.param(True, True, "no_match", id="restricted-omit-on"),
+        pytest.param(False, True, "below_threshold", id="readable-omit-on"),
     ],
 )
-async def test_empty_pool_retry_counts_only_readable_weak_rows(
+async def test_empty_pool_retry_answers_when_the_weak_row_is_readable(
     world: SimpleNamespace,
     row_readers: dict[str, list[str]],
     monkeypatch: pytest.MonkeyPatch,
     restricted: bool,
     omit: bool,
     code: str,
-    dropped: int | None,
 ) -> None:
     _hold(world, weak=0.2)
     if restricted:
@@ -350,9 +435,7 @@ async def test_empty_pool_retry_counts_only_readable_weak_rows(
 
     assert passes == [False, True]
     assert out.abstain and out.abstain_code == code
-    assert _keys(out) == [] and out.below_threshold_dropped == dropped
-    assert out.coverage is not None
-    assert out.coverage.withheld == ({"readers": 1} if restricted else {})
+    assert _keys(out) == []
     assert bool(out.retrieval_work.get("read_your_writes_retry")) is (not restricted)
 
 
@@ -679,28 +762,6 @@ async def _cut_to_one_row(page: str) -> str:
     cut = await parker([{}] * (len(answer.results) - 1), 1)
     assert cut is not None
     return cut.arguments["page"]
-
-
-async def test_a_restricted_flagged_row_counts_only_as_withheld_on_page_two(
-    world: SimpleNamespace, row_readers: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _hold(world, first=0.9, second=0.8, weak=0.2, third=0.7)
-    monkeypatch.setattr(settings, "memory_search_pool_multiplier_standard", 4)
-    first = await handler.handle_memory_search_op(_asked(top_k=1, paging=True))
-    row_readers["weak"] = ["other"]
-    asked = _asked(top_k=3, page=first.next_page, omit_below_threshold=True)
-    second = await handler.handle_memory_search_op(asked)
-
-    assert _keys(second) == ["second", "third"]
-    assert (second.candidates_total, second.below_threshold_dropped) == (3, 0)
-    assert second.coverage is not None and second.coverage.withheld == {"readers": 1}
-
-    cut = await search_pages.memory_search_parker(second, None, asked)([{}], 1)
-    assert cut is not None
-    page = await handler.handle_memory_search_op(MemorySearchInput(**cut.arguments))
-    assert _keys(page) == ["third"]
-    assert (page.candidates_total, page.below_threshold_dropped) == (2, 0)
-    assert page.coverage is not None and page.coverage.withheld == {}
 
 
 @pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])

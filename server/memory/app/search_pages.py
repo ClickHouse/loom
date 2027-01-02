@@ -354,17 +354,6 @@ def label_row(row: Mapping[str, Any]) -> ParkedLabelRow | None:
     )
 
 
-def _omitted_scope_row(hit: Any) -> dict[str, Any]:
-    """Store a flagged hit's scope with the fields the next reader's list check needs."""
-    if isinstance(hit, dict):
-        return hit
-    row = first_page_row(hit)
-    for field in ("parent_memory_key", "agent", "user_id"):
-        if value := getattr(hit, field, ""):
-            row[field] = value
-    return row
-
-
 def _row_label(stored: Sequence[Any]) -> RowLabel:
     return int(stored[0]), tuple(map(str, stored[1])), tuple(map(str, stored[2]))
 
@@ -453,7 +442,9 @@ def encode_page(
     if omit_below_threshold is not None:
         page["omit_below_threshold"] = omit_below_threshold
     if omitted:
-        page["omitted_scope"] = [_omitted_scope_row(row) for row in omitted]
+        page["omitted_scope"] = [
+            row if isinstance(row, dict) else first_page_row(row) for row in omitted
+        ]
     if counted_notes:
         page["counted_notes"] = list(counted_notes)
     if op:
@@ -558,13 +549,12 @@ def memory_search_parker(
             input.entity_type,
             tuple(input.demote_tags),
         )
-        total = result._parked_candidates_total
         return await park_cut_hits(
             dropped=result.results[kept:],
             first_page=result.results[:kept],
             input=input,
             query=result._page_query if result._page_filters is not None else input.query,
-            candidates_total=result.candidates_total if total is None else total,
+            candidates_total=result.candidates_total,
             namespaces_searched=result.namespaces_searched,
             namespaces_skipped=result.namespaces_skipped,
             filters=filters,

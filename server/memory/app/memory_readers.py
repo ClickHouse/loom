@@ -292,34 +292,36 @@ async def withheld_in_scope(
     return int(row["n"]) if row else 0
 
 
-async def keep_search_hits(
-    search_input: MemorySearchInput, hits: list[_MemorySearchHit]
-) -> list[_MemorySearchHit]:
-    """Keep the search hits the caller can read and count the ones withheld."""
+async def count_omitted(
+    search_input: MemorySearchInput, hits: Sequence[_MemorySearchHit] | None
+) -> int | None:
+    """Count readable omissions in this slice. Record denied rows here because
+    `hold_search` never sees omitted hits. None means omission was off."""
+    if hits is None:
+        return None
     if not hits:
-        return hits
-    kept, dropped = await _keep_hits(
+        return 0
+    kept, withheld = await _keep_hits(
         search_input.org, hits, caller_principals(search_input.user_id)
     )
-    note_withheld(dropped)
-    return kept
+    note_withheld(withheld)
+    return len(kept)
 
 
-async def search_reader_denied(input: MemorySearchInput, rows: Sequence[Any]) -> set[int]:
-    """Which rows the reader list excludes from a candidate count."""
-    if not rows:
-        return set()
-    return await _denied_hits(input.org, rows, caller_principals(input.user_id))
-
-
-async def hold_search(
-    search_input: MemorySearchInput, out: MemorySearchOutput
-) -> MemorySearchOutput:
+async def hold_search(search_input: Any, out: MemorySearchOutput) -> MemorySearchOutput:
     """Drop hits the caller cannot read and count them. Ask reads the same
     count from `withheld_now`."""
+    principals = caller_principals(getattr(search_input, "user_id", None))
+    dropped = 0
     for name in ("results", "taken_up_results", "private_results"):
-        if hits := getattr(out, name):
-            setattr(out, name, await keep_search_hits(search_input, hits))
+        hits = list(getattr(out, name, None) or [])
+        if not hits:
+            continue
+        kept, n = await _keep_hits(getattr(search_input, "org", ""), hits, principals)
+        dropped += n
+        setattr(out, name, kept)
+    if dropped:
+        note_withheld(dropped)
     return out
 
 
@@ -350,23 +352,22 @@ async def hold_ask(ask_input: Any, out: MemoryAskOutput) -> MemoryAskOutput:
 async def _keep_hits(
     org: str, hits: Sequence[Any], principals: frozenset[str]
 ) -> tuple[list[Any], int]:
-    denied = await _denied_hits(org, hits, principals)
-    return [hit for i, hit in enumerate(hits) if i not in denied], len(denied)
-
-
-async def _denied_hits(org: str, hits: Sequence[Any], principals: frozenset[str]) -> set[int]:
     table = await _reader_table(org, hits)
-    return {i for i, hit in enumerate(hits) if _hit_blocked(hit, table, principals)}
-
-
-def _hit_field(hit: Any, name: str) -> str:
-    """A field of a live hit or its stored omitted scope."""
-    value = hit.get(name) if isinstance(hit, dict) else getattr(hit, name, None)
-    return str(value or "")
+    kept: list[Any] = []
+    dropped = 0
+    for hit in hits:
+        if _hit_blocked(hit, table, principals):
+            dropped += 1
+            continue
+        kept.append(hit)
+    return kept, dropped
 
 
 def _hit_key(hit: Any) -> str:
-    return _hit_field(hit, "parent_memory_key") or _hit_field(hit, "memory_key")
+    parent = str(getattr(hit, "parent_memory_key", "") or "")
+    if parent:
+        return parent
+    return str(getattr(hit, "memory_key", "") or "")
 
 
 def _hit_blocked(
@@ -375,15 +376,15 @@ def _hit_blocked(
     key = _hit_key(hit)
     if not key:
         return False
-    namespace = _hit_field(hit, "namespace")
+    namespace = str(getattr(hit, "namespace", "") or "")
     rows = table.get((namespace, key), [])
     if not rows:
         return False
     # A lookup that failed holds the hit back. The marker names no real row.
     if any(row.get("blocked") for row in rows):
         return True
-    user = _hit_field(hit, "user_id")
-    agent = _hit_field(hit, "agent")
+    user = str(getattr(hit, "user_id", "") or "")
+    agent = str(getattr(hit, "agent", "") or "")
     if user:
         matched = [
             row for row in rows if row["user_id"] == user and (not agent or row["agent"] == agent)
@@ -404,7 +405,7 @@ async def _reader_table(
     by_ns: dict[str, set[str]] = {}
     for hit in hits:
         key = _hit_key(hit)
-        namespace = _hit_field(hit, "namespace")
+        namespace = str(getattr(hit, "namespace", "") or "")
         if key and namespace:
             by_ns.setdefault(namespace, set()).add(key)
     table: dict[tuple[str, str], list[dict[str, Any]]] = {}
