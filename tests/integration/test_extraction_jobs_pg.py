@@ -2,16 +2,16 @@
 server/memory/store/pg_extraction_jobs.py), on a database of the test's own (LOOM_PG_DSN):
 a request is stored as a job, claimed by the worker's claim and read back at each state;
 two claims at once never take one job; a replay whose job is taken mid-way stops and its
-group goes on; an error backs off, then fails, and its owner retries it; a hold defers its
-identity's other jobs; a session waits for the open jobs its caller queued; a request
-waiting too long is dropped with a record, its request kept, at most 500 a pass, and one
-past the queue's TTL is deleted; a session's, a user's and a namespace's erasure delete
-their jobs, which the residue counts, a session's waiting only for what a run may still
-send, and a claimed job they fence before its turn never starts;
-a failover reconcile counts the jobs a session enqueued after its erasure completed; the
-refusal capture refuses a scope's requests; and the first boot copies the open
-ClickHouse requests, whose two reads, and the refusal capture's twin, run against the
-ClickHouse of the run (LOOM_CH_HOST)."""
+group goes on; a job its org's route does not serve is held by the pass's probe, unreplayed;
+an error backs off, then fails, and its owner retries it; a hold defers its identity's other
+jobs; a session waits for the open jobs its caller queued; a request waiting too long is
+dropped with a record, its request kept, at most 500 a pass, and one past the queue's TTL is
+deleted; a session's, a user's and a namespace's erasure delete their jobs, which the
+residue counts, a session's waiting only for what a run may still send, and a claimed job
+they fence before its turn never starts; a failover reconcile counts the jobs a session
+enqueued after its erasure completed; the refusal capture refuses a scope's requests; and
+the first boot copies the open ClickHouse requests, whose two reads, and the refusal
+capture's twin, run against the ClickHouse of the run (LOOM_CH_HOST)."""
 
 from __future__ import annotations
 
@@ -398,6 +398,61 @@ async def test_a_replay_whose_job_is_taken_stops_and_its_group_goes_on(
     assert (await _job(taken))["state"] == "cancelled"
     assert (await _job(taken))["payload"]["users"]["u1"]["messages"]
     assert (await _job(next_up))["state"] == "done"
+
+
+async def test_a_job_whose_route_does_not_serve_is_held_by_its_probe_with_no_replay(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job of a namespace its org's route carries, while the route does not serve with its
+    fallback off: the pass probes the route before the job's turn and holds the job for the
+    route's wait with no replay and no attempt spent."""
+    from server.core.errors import EmbeddingRouteHeld
+    from server.llm import embedding_route
+
+    queue_id = await _enqueue()
+    route = SimpleNamespace(org=ORG, role="served", generation=1)
+    held = EmbeddingRouteHeld("the route is failing", hold_s=120)
+
+    class _Route:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            raise held
+
+    async def _route(org: str, *_: Any) -> Any:
+        return route
+
+    async def _never(row: dict[str, Any]) -> int:
+        raise AssertionError("a job its route does not serve is not replayed")
+
+    @contextlib.contextmanager
+    def _pass(name: str) -> Iterator[Any]:
+        yield SimpleNamespace(outcome=None)
+
+    async def _no_orgs() -> frozenset[str]:
+        return frozenset()
+
+    async def _none_refused() -> list[str]:
+        return []
+
+    # A probe of an earlier pass found the route not serving.
+    monkeypatch.setattr(worker, "_down", {(ORG, "served", 1): held})
+    monkeypatch.setattr(embedding_route, "lane_of", _route)
+    monkeypatch.setattr(embedding_route, "route_of", _route)
+    monkeypatch.setattr(worker, "get_embedder", _Route)
+    monkeypatch.setattr(worker, "_replay", _never)
+    monkeypatch.setattr(worker, "record_pass", _pass)
+    monkeypatch.setattr(worker, "_billed_to", lambda row: contextlib.nullcontext())
+    monkeypatch.setattr(customer, "switched_off_orgs", _no_orgs)
+    monkeypatch.setattr(org_registry, "work_refused", _none_refused)
+
+    result = await asyncio.wait_for(worker.run_pass(worker.ExtractionQueueConfig()), 20)
+
+    assert (result.skipped, result.done_count, result.left) == (1, 0, 0)
+    assert (await _statuses())[queue_id] == "held"
+    job = await _job(queue_id)
+    assert (job["state"], job["summary"]["spent"]) == ("ready", 0)
+    assert job["last_error"].startswith("held: EMBEDDING_ROUTE_HELD: ")
+    assert job["lease_until"] > datetime.now(UTC) + timedelta(seconds=100)
+    assert await _claim() == []  # not due before the route's wait ends
 
 
 async def test_an_error_backs_off_then_fails_and_its_owner_retries_it(
