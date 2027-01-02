@@ -22,5 +22,6 @@
     "agent": "release-notes",
     "mcp_url": "http://127.0.0.1:7777/mcp"
   },
-  "budget": { "max_seconds": 60, "max_calls": 4 }
+  "budget": { "max_seconds": 60, "max_calls": 4 },
+  "usage_file": "/tmp/usage-run-0001.json"
 }
