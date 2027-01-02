@@ -369,23 +369,22 @@ def place_python_registry(
     # Keep competing matches pinned, including names below the page
     # that a cursor may still request.
     mentioned = set(re.findall(r"\b\w+\b", query))
-    # A comparison can name a second public operation without calling
-    # it. The raw identifier in the index still has the registry prefix.
-    method = bare_name(ranked[selected[0]].symbol)
-    prefix = method.removesuffix(name)
+    # A comparison can name another operation without calling it.
+    # A second registry can strip a different prefix from its methods.
+    suffixes = tuple(f"_{word}" for word in mentioned)
     pool = ranked[:_POOL_KEEP]
     competing = tuple(
         i
         for i, u in enumerate(pool)
-        if (other := bare_name(unnumbered(u.symbol))) != method
-        and other.startswith(prefix)
-        and other.removeprefix(prefix) in mentioned
+        if i != selected[0]
+        and u.kind == "function"
+        and u.symbol.count("::") == 2
+        and unnumbered(u.symbol).endswith(suffixes)
     )
     if competing:
-        requested = _requested_names(query, name)
+        requested = tuple(f"_{word}" for word in _requested_names(query, name))
         if competing[0] < max(_FIRST_PAGE, selected[0]) or any(
-            bare_name(unnumbered(pool[i].symbol)).removeprefix(prefix) in requested
-            for i in competing
+            unnumbered(pool[i].symbol).endswith(requested) for i in competing
         ):
             return ranked
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))

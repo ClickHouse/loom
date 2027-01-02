@@ -609,7 +609,8 @@ async def test_direct_bodies_survive_the_cost_of_larger_cards(
         }, cap
 
 
-@pytest.mark.parametrize("name", ["run", "top"])
+@pytest.mark.parametrize("name", ["run", "top", "`top`"])
+@pytest.mark.parametrize("prefix", ["run_", "get_", "_find_by_"])
 @pytest.mark.parametrize(
     "template",
     [
@@ -620,7 +621,7 @@ async def test_direct_bodies_survive_the_cost_of_larger_cards(
     ],
 )
 async def test_the_setup_cannot_take_the_budget_of_a_later_operation(
-    name: str, template: str
+    name: str, template: str, prefix: str
 ) -> None:
     rows = _rows()
     rows[1], rows[7] = rows[7], rows[1]
@@ -629,8 +630,8 @@ async def test_the_setup_cannot_take_the_budget_of_a_later_operation(
         rows[4].model_copy(
             update={
                 "unit_id": "top",
-                "symbol": "filters.runtime::Filters::run_top",
-                "body": "    def run_top(self, rows): return list(sorted(rows, key=lambda x: x['score'], reverse=True)[:3])\n",
+                "symbol": f"filters.runtime::Filters::{prefix}top",
+                "body": f"    def {prefix}top(self, rows): return list(sorted(rows, key=lambda x: x['score'], reverse=True)[:3])\n",
                 "start_line": 31,
                 "end_line": 31,
             }
