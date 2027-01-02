@@ -39849,10 +39849,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads them, and the parts check judges each partition and each table** (no
       migration, no setting, no stored form; one value added, `figures` `withheld` in the
       `data` of the `capacity_class`, `clickhouse_parts` and `workers` checks and of
-      `/v1/health`'s `postgres`, `llm_cache`, `embedding_cache`, `langfuse` and `events`
-      blocks, and one key, `partition_parts` in each `top_tables` entry;
-      `ops._figures_shown`, `capacity_class.uncounted_summary`,
-      `status.figureless_worker_row`, `health._figures_shown`,
+      `/v1/health`'s `postgres`, `llm_cache`, `embedding_cache`, `langfuse`, `events`,
+      `answer_judge` and `mirrors` blocks, one key, `partition_parts` in each
+      `top_tables` entry, and one key, `failing`, in a withheld block in place of its
+      failure counts; `ops._figures_shown`, `capacity_class.uncounted_summary`,
+      `status.figureless_worker_row`, `health._figures_shown`, `health._Cut`,
       `ops_store.active_parts_by_table`). N serves the capacity class's vectors,
       documents, namespaces and share, each table's parts and rows, each failed merge's
       count and each worker row's `last_outcome` to every caller with auth off, to a
@@ -39863,31 +39864,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gets the three checks with their status, a detail that names no count and `figures`
       `withheld`, no `top_tables`, failed merges without `failures`, and worker rows
       without `last_outcome`. N's `/v1/health` serves `last_outcome`
-      (`?include=workers`), the Postgres parked and backlog counts (`?include=postgres`)
-      and the counts of the work a process did for every org (the caches' hits, misses,
-      entries and `saved_usd`, the spans forwarded, scores posted and searches judged, the
-      queue depths) to a platform admin and with auth off alone, and its failure counts to
-      every caller. N-1 serves every figure to every org admin and to any caller of
-      `/v1/health`. N's `clickhouse_parts` compares the most active parts in one partition
-      of a table with `parts_to_throw_insert` and each table's active parts in all with
-      `max_parts_in_total`, where N-1 compares each table's total with
-      `parts_to_throw_insert`, so a table with a part in each of 2,700 partitions fails on
-      N-1 and is `ok` on N, and one past 90,000 parts fails on both. While both serve, an
-      org admin of one org among several reads the figures from an N-1 replica and not
-      from an N one, a status can differ by replica, and an operator reading the Postgres
-      counts or the caches' counts without a platform admin's token gets them from N-1
-      alone. N's dashboard answered by N-1 shows the share as before; N-1's dashboard
-      answered by N with the figures withheld shows a declared class without its share,
-      in the words it uses for no class admitted. For a token that is not a platform
-      admin's, N's `ops.health` sends one statement more, the namespace directory's orgs
-      (the statement `/v1/admin/workers.status` sends), and asks each org's decision
-      until one refuses; with auth off it sends none. N's parts statement groups by
-      partition first and returns every table with active parts where N-1 returned 20: on
-      a store of 303 tables and 4,040 active parts it read the same rows as N-1's,
-      299,340 bytes where N-1 read 165,540, with 2.4 MB of memory where N-1 used 1.4 MB,
-      in 8 ms where N-1 took 6 (median of ten, measured in the change). Nothing is
-      stored, so a rollback needs no step.
-      `tests/unit/test_ops_health_deployment_figures.py`,
+      (`?include=workers`), the Postgres parked and backlog counts (`?include=postgres`),
+      the counts of the work a process did for every org (the caches' hits, misses,
+      entries and `saved_usd`, the spans forwarded and dropped, scores posted, searches
+      judged, the answer judge's answers judged and skipped, the mirrors by state, the
+      queue depths) and the counts of failures and drops, which grow with the work tried
+      for every org while a dependency is down, to a platform admin and with auth off
+      alone. Another caller reads `failing` in place of a block's failure counts, and the
+      audit drops, which the default answer's `audit_writes_dropped` problem names to
+      every caller. N's `/v1/health/ready` reason for a mirror cloning names no count. N-1
+      serves every figure to every org admin and to any caller of `/v1/health`. N's
+      `clickhouse_parts` compares the most active parts in one partition of a table with
+      `parts_to_throw_insert` and the active parts in all of the table with the most with
+      the `max_parts_in_total` ClickHouse applies to it (100,000 when it cannot be read),
+      where N-1 compares each table's total with `parts_to_throw_insert`, so a table with a
+      part in each of 2,700 partitions fails on N-1 and is `ok` on N, and one at 90% of its
+      `max_parts_in_total` fails on both. While both serve, an org admin of one org among
+      several reads the figures from an N-1 replica and not from an N one, a status can
+      differ by replica, and an operator reading the Postgres counts, the caches', the
+      answer judge's or the mirrors' counts or the failure counts without a platform
+      admin's token gets them from N-1 alone. N's dashboard answered by N-1 shows the
+      share as before; N-1's dashboard answered by N with the figures withheld shows a
+      declared class without its share, in the words it uses for no class admitted. For a
+      token that is not a platform admin's, N's `ops.health` sends one statement more, the
+      namespace directory's orgs (the statement `/v1/admin/workers.status` sends), and
+      asks each org's decision until one refuses; with auth off it sends none. N's parts
+      check reads the largest table's `max_parts_in_total`, one statement each process
+      keeps for five minutes. N's parts statement groups by partition first and returns
+      every table with active parts where N-1 returned 20: on a store of 303 tables and
+      4,040 active parts it read the same rows as N-1's, 299,340 bytes where N-1 read
+      165,540, with 2.4 MB of memory where N-1 used 1.4 MB, in 8 ms where N-1 took 6
+      (median of ten, measured in the change). Nothing is stored, so a rollback needs no
+      step. `tests/unit/test_ops_health_deployment_figures.py`,
       `tests/unit/test_ops_health_parts.py` and `tests/unit/test_health_error_text.py`
       check N's side; the mixed-version gate does not check this rule.
 

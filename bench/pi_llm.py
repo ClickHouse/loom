@@ -1445,8 +1445,10 @@ async def server_drops(cl: httpx.AsyncClient, base: str) -> dict[str, Any] | Non
     """The telemetry the server dropped, read when the run ends: the `events`
     block of `GET /v1/health?include=events`, the totals of the process that
     answered. A request whose ledger row was dropped was still served, and
-    these counters are the only record that tells the two apart. None, with a
-    warning, when the server does not answer with the block."""
+    these counters are the only record that tells the two apart. The queues'
+    counts need a platform admin's token or auth off; another token reads a
+    `failing` flag for each queue. None, with a warning, when the server does not
+    answer with the block."""
     try:
         r = await cl.get(base + "/v1/health", params={"include": "events"}, timeout=5.0)
         events = r.json().get("events")

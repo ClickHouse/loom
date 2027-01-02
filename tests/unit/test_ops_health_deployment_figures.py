@@ -106,8 +106,10 @@ def _deployment(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Two orgs, a class of 10m, a caller that reads its org whole, no labelled row, one
     worker that counted and one with a failure streak."""
     import server.core.ch as _ch
+    from server.core.vectors.index import budget
 
     _reach(monkeypatch, "read")
+    monkeypatch.setattr(budget, "_MAX_PARTS", {})  # each table's limit unread: the default
     monkeypatch.setattr(label_scope, "may_hold_labelled_rows", AsyncMock(return_value=False))
     monkeypatch.setattr(settings, "capacity_class", "10m")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -218,7 +220,8 @@ def _assert_withheld(out: OpsHealthOutput, vectors: int) -> None:
     assert parts.data == {"failed_merges": [], "part_log": "read", "figures": "withheld"}
     assert parts.detail == (
         "every partition holds fewer than half of the 3000 active parts, and every table "
-        f"fewer than half of the 100000, at which inserts are refused; {ops_mod.FIGURES_WITHHELD}"
+        "fewer than half of its max_parts_in_total, at which inserts are refused; "
+        f"{ops_mod.FIGURES_WITHHELD}"
     )
 
     assert workers.status == "warn" and "withheld" in workers.detail
@@ -262,7 +265,8 @@ def test_a_withheld_parts_check_keeps_its_status_and_repair_and_names_no_count(
 ) -> None:
     """Fails when a partition near parts_to_throw_insert, or a table near
     max_parts_in_total, changes the withheld check's status or repair, or when its detail
-    or data names a part count; the detail names the table and the limit it nears."""
+    or data names a part count; the detail names the table, the limit it nears and, past
+    90% of it, that it reached that share."""
     import server.core.ch as _ch
 
     monkeypatch.setattr(_ch, "get_client", lambda: _CH(NEAR, hot=hot, chunk_parts=chunk_parts))
@@ -274,7 +278,8 @@ def test_a_withheld_parts_check_keeps_its_status_and_repair_and_names_no_count(
     assert parts.data == {"failed_merges": [], "part_log": "read", "figures": "withheld"}
     assert f"loom.{table}" in parts.detail and "withheld" in parts.detail
     limit = "3000" if table == "memory_embeddings" else "100000 active parts in one table"
-    assert limit in parts.detail
+    share = "has reached 90% of the" if status == "fail" else "holds more than half of the"
+    assert f"{share} {limit}" in parts.detail
     for figure in (hot, chunk_parts, TABLE_ROWS, CHUNK_ROWS):
         assert str(figure) not in parts.detail
 
@@ -377,7 +382,8 @@ def test_with_auth_off_the_answer_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
     # with no partition near it and far from the table's limit.
     assert parts["status"] == "ok"
     assert parts["detail"] == (
-        f"max active parts in one partition of a loom table = 12, in one table = {CHUNK_PARTS}"
+        "max active parts in one partition of a loom table = 12 (loom.memory_embeddings), "
+        f"in one table = {CHUNK_PARTS} (loom.chunk_vectors, inserts refused at 100000)"
     )
     assert out["workers"]["data"] == {"failed_workers": ["knowledge_gaps"]}
     embedded = out["worker_status"]["embedding_worker"]["last_outcome"]

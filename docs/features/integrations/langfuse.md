@@ -44,8 +44,11 @@ and, under `scores` and `retrieval_judge`, how many scores failed or were droppe
 full, breaker open, shutdown). The judge counts apart the searches it drops unjudged
 because `LOOM_LLM_PROVIDER=none` took effect after they were queued
 (`dropped_llm_disabled`). The scores posted, the searches judged, the spans forwarded and
-the queue depths count the work done for every org: they go to a platform admin's token
-and, with auth off, to every caller
+dropped (the span processor drops every span it does not send, in normal work too) and
+the queue depths count the work done for every org, and the failures and drops grow with
+the work tried while Langfuse is down: they go to a platform admin's token and, with auth
+off, to every caller. Any other caller reads the breaker's `state` and, in place of each
+block's failure counts, `failing`
 ([health checks](../../operations/monitoring.md#health-checks)). This is not a remote Langfuse readiness probe. The boot log's
 `mode` token includes `langfuse` when both settings are present.
 

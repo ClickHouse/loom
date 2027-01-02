@@ -239,7 +239,7 @@ async def test_the_mirrors_health_block_names_an_unread_registry(monkeypatch) ->
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(repos, "_registry_loaded", False)
     monkeypatch.setattr("server.code.app.index.mirrors.history_enabled", lambda: True)
-    assert await health._mirrors_block() == {"registry": "unread"}
+    assert await health._mirrors_block(figures=False) == {"registry": "unread"}
 
 
 def test_the_doctor_reads_the_registry_before_its_mirror_checks(monkeypatch) -> None:

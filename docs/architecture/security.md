@@ -3393,11 +3393,14 @@ hold no labelled row, since with one org the figures are that org's and a caller
 reads part of it, by its grants or its labels, could subtract what it reads. It marks
 those checks `data.figures` `withheld` for any other caller. `/v1/health`, which reads no
 token but a platform admin's, serves the outcome's numbers and flags
-(`?include=workers`), the Postgres delivery counts (`?include=postgres`) and the counts
-of the work a process did for every org (the caches' hits and misses, the scores posted,
-the rows queued: `?include=llm_cache,embedding_cache,langfuse,events`) to a platform
-admin and with auth off alone. Its failure counts (errors, drops, the breaker) go to
-every caller, as its problem list reports them. A
+(`?include=workers`), the Postgres delivery counts (`?include=postgres`), the counts
+of the work a process did for every org (the caches' hits and misses, the spans and
+scores, the answers judged, the mirrors by state, the rows queued:
+`?include=llm_cache,embedding_cache,langfuse,events,mirrors` and the default answer's
+`answer_judge`) and its counts of failures and drops, which grow with the work tried for
+every org while a dependency is down, to a platform admin and with auth off alone. Any
+other caller reads a `failing` flag in place of a block's failure counts, and the audit
+drops, which the default answer's `audit_writes_dropped` problem names to every caller. A
 namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every

@@ -13,6 +13,7 @@ from server.core import capacity_class, label_scope, request_work
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
 from server.core.read_envelope import NextCall
+from server.core.vectors.index import budget as part_limits
 from server.insights.api.models_ops import (
     ExtractorRoute,
     OpCapability,
@@ -45,15 +46,17 @@ log = logging.getLogger(__name__)
 
 # The parts check fails before inserts do. ClickHouse refuses an INSERT into a partition
 # at parts_to_throw_insert active parts in it (3000 by default, the Cloud ceiling too),
-# and into a table at max_parts_in_total active parts in all its partitions (100000 by
-# default); a partition or a table at 90 % of its limit is already in trouble, and half of
-# it is `warn`.
+# and into a table at max_parts_in_total active parts in all its partitions (the table's
+# own, else the server's default, read from ClickHouse); a partition or a table at 90 % of
+# its limit is already in trouble, and half of it is `warn`.
+PARTS_FAIL_SHARE = 0.9
+PARTS_WARN_SHARE = 0.5
 PARTS_THROW_DEFAULT = 3000
-PARTS_FAIL_AT = int(PARTS_THROW_DEFAULT * 0.9)
-PARTS_WARN_AT = int(PARTS_THROW_DEFAULT * 0.5)
+PARTS_FAIL_AT = int(PARTS_THROW_DEFAULT * PARTS_FAIL_SHARE)
+PARTS_WARN_AT = int(PARTS_THROW_DEFAULT * PARTS_WARN_SHARE)
+# The max_parts_in_total the check judges a table by when ClickHouse's cannot be read:
+# the engine's default.
 PARTS_TOTAL_DEFAULT = 100_000
-PARTS_TOTAL_FAIL_AT = int(PARTS_TOTAL_DEFAULT * 0.9)
-PARTS_TOTAL_WARN_AT = int(PARTS_TOTAL_DEFAULT * 0.5)
 # The tables `clickhouse_parts` lists to a caller that reads the figures.
 PARTS_TOP_TABLES = 20
 
@@ -376,16 +379,23 @@ _MERGE_REPAIR = (
 )
 
 
+def _table_at(largest: tuple[str, int, int], share: float) -> bool:
+    """Whether the table of `largest` (its name, its active parts and its
+    max_parts_in_total, 0 for none) holds `share` of its limit."""
+    _, parts, limit = largest
+    return bool(limit) and parts >= int(limit * share)
+
+
 def _parts_failure(
     worst: dict[str, Any] | None,
     fullest: tuple[str, int],
-    largest: tuple[str, int],
+    largest: tuple[str, int, int],
     *,
     shown: bool,
 ) -> str:
     """The `fail` detail: the failed merge first, then the partition, then the table at its
     limit. A caller not `shown` the figures reads the table and the limit, no count."""
-    (hot, max_parts), (big, max_total) = fullest, largest
+    (hot, max_parts), (big, max_total, limit) = fullest, largest
     if worst:
         code = int(worst["error_code"])
         if shown:
@@ -401,31 +411,30 @@ def _parts_failure(
                 f"(inserts refused at {PARTS_THROW_DEFAULT})"
             )
         return (
-            f"a partition of {hot} is within 10% of the {PARTS_THROW_DEFAULT} "
+            f"a partition of {hot} has reached 90% of the {PARTS_THROW_DEFAULT} "
             "active parts at which inserts are refused"
         )
     if shown:
-        return (
-            f"{big} has {max_total} active parts in all (inserts refused at {PARTS_TOTAL_DEFAULT})"
-        )
+        return f"{big} has {max_total} active parts in all (inserts refused at {limit})"
     return (
-        f"{big} is within 10% of the {PARTS_TOTAL_DEFAULT} active parts in one "
-        "table at which inserts are refused"
+        f"{big} has reached 90% of the {limit} active parts in one table at which "
+        "inserts are refused"
     )
 
 
 def _parts_within(
-    fullest: tuple[str, int], largest: tuple[str, int], *, shown: bool
+    fullest: tuple[str, int], largest: tuple[str, int, int], *, shown: bool
 ) -> tuple[Literal["ok", "warn"], str, str]:
     """Status, detail and repair below both limits' 90 %: half of either limit is `warn`.
     A caller not `shown` the figures reads the table and the limit, no count."""
-    (hot, max_parts), (big, max_total) = fullest, largest
+    (hot, max_parts), (big, max_total, limit) = fullest, largest
     in_partition = max_parts >= PARTS_WARN_AT
-    in_table = max_total >= PARTS_TOTAL_WARN_AT
+    in_table = _table_at(largest, PARTS_WARN_SHARE)
     if shown:
+        of_table = f"inserts refused at {limit}" if limit else "no max_parts_in_total"
         detail = (
-            f"max active parts in one partition of a loom table = {max_parts}, "
-            f"in one table = {max_total}"
+            f"max active parts in one partition of a loom table = {max_parts} ({hot}), "
+            f"in one table = {max_total} ({big}, {of_table})"
         )
     elif in_partition:
         detail = (
@@ -434,27 +443,38 @@ def _parts_within(
         )
     elif in_table:
         detail = (
-            f"{big} holds more than half of the {PARTS_TOTAL_DEFAULT} active parts "
+            f"{big} holds more than half of the {limit} active parts "
             "in one table at which inserts are refused"
         )
     else:
         detail = (
             f"every partition holds fewer than half of the {PARTS_THROW_DEFAULT} "
-            f"active parts, and every table fewer than half of the "
-            f"{PARTS_TOTAL_DEFAULT}, at which inserts are refused"
+            f"active parts, and every table fewer than half of its max_parts_in_total, "
+            "at which inserts are refused"
         )
     if not (in_partition or in_table):
         return "ok", detail, ""
-    limit = (
+    what = (
         f"parts_to_throw_insert ({PARTS_THROW_DEFAULT})"
         if in_partition
-        else f"max_parts_in_total ({PARTS_TOTAL_DEFAULT})"
+        else f"max_parts_in_total ({limit})"
     )
     repair = (
-        f"half-way to {limit}: review insert batching / async inserts for "
+        f"half-way to {what}: review insert batching / async inserts for "
         "high-part tables, and check system.part_log for merges that fail"
     )
     return "warn", detail, repair
+
+
+async def _table_limit(table: str, ch: Any) -> int:
+    """The max_parts_in_total ClickHouse applies to `table` (`budget.max_parts`, kept for
+    minutes), 0 for none; `PARTS_TOTAL_DEFAULT` when it cannot be read, so the check still
+    judges the table."""
+    try:
+        return await part_limits.max_parts(table, ch=ch)
+    except Exception as e:  # noqa: BLE001 — an unread limit falls back to the default, never fails the check
+        log.info("ops.health: max_parts_in_total of %s not read: %s", table, type(e).__name__)
+        return PARTS_TOTAL_DEFAULT
 
 
 async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
@@ -463,7 +483,9 @@ async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
     parts_to_throw_insert, which ClickHouse applies to each partition, or a table within
     10 % of max_parts_in_total, which it applies to all of a table's partitions, is `fail`
     with the error code and the repair; half of either limit is `warn`; a quiet store is
-    `ok`. A read failure of system.parts is `fail` too — the check that cannot run is not a
+    `ok`. The table judged is the one with the most active parts, against the
+    max_parts_in_total ClickHouse applies to it (`_table_limit`): no Loom table sets its
+    own. A read failure of system.parts is `fail` too — the check that cannot run is not a
     check. system.part_log is replica-local and does not exist on a fresh server
     until its first flush, so its read is guarded on its own: absent means
     "no failures seen", said in `data["part_log"]`, never a failure. A table partitioned
@@ -478,7 +500,11 @@ async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
         top = parts[0] if parts else None
         most = max(parts, key=lambda r: int(r["parts"])) if parts else None
         fullest = (f"loom.{top['table']}", int(top["partition_parts"])) if top else ("", 0)
-        largest = (f"loom.{most['table']}", int(most["parts"])) if most else ("", 0)
+        largest = (
+            (f"loom.{most['table']}", int(most["parts"]), await _table_limit(most["table"], ch))
+            if most
+            else ("", 0, 0)
+        )
         # A merge that keeps failing is the failure, the part count is its
         # symptom: merges dying on a skip index the server cannot build only
         # show up as a part-count "warn" until every INSERT is refused. Failed merges in
@@ -492,7 +518,7 @@ async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
             log.info("ops.health: system.part_log not read: %s: %s", type(e).__name__, e)
             part_log = f"absent: {caller_text(e)}"
         status: Literal["ok", "warn", "fail"]
-        if failed or fullest[1] >= PARTS_FAIL_AT or largest[1] >= PARTS_TOTAL_FAIL_AT:
+        if failed or fullest[1] >= PARTS_FAIL_AT or _table_at(largest, PARTS_FAIL_SHARE):
             worst = failed[0] if failed else None
             status = "fail"
             repair = _MERGE_REPAIR
