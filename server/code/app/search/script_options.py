@@ -246,7 +246,7 @@ def prefer_option_checks(
     supplied = names.union(re.findall(r"\b([a-z]\w*)\s*:", request))
     # A call inside an option supplies the value, not the requested operation.
     outside = re.sub(r"\{[^{}]*\}", " ", request)
-    targets = called_names(outside) or set(re.findall(r"[a-zA-Z_$][\w$]*", outside)) - supplied
+    targets = called_names(outside) | (set(re.findall(r"[a-zA-Z_$][\w$]*", outside)) - supplied)
     choices: dict[str, list[int]] = {}
     tables: dict[str, set[str]] = {}
     reads = 0

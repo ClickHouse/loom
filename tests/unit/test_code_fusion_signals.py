@@ -476,6 +476,8 @@ def test_a_named_reader_keeps_its_options_ahead_of_a_separate_writer(use: str) -
         "What does api.read({limit: 3, fast: true}) return?",
         "I call read with {limit: 3, fast: true}. What does it return?",
         "I call read with {limit: getLimit(), fast: true}. What does it return?",
+        "I call read with {limit: 3, fast: true}. What does it return (if anything)?",
+        "When I call read with {limit: 3, fast: true}, what does console.log(result) print?",
         "What does read({limit: 3, fast: true, save: false}) return?",
     ):
         assert _first_script_hit([table, reader, writer], query).body == table.body
