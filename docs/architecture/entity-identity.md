@@ -763,7 +763,8 @@ still leaves a namespace a full window, is followed by the next after
 
 A namespace's pass reads from its watermark, a `code_index_state` row
 (`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
-mention address it read and the `(version, kind, key)` of the last record. One write gives many
+mention address it read, the `(version, kind, key)` of the last record, and the `(kind, left,
+right)` of the last open suggestion it checked again (below). One write gives many
 rows one version, so a window ends at a row, not at a version, and the next pass reads on from
 that row. A window leaves out rows less than 2 minutes old, since such a row may still land
 behind one already read (a slow insert, a replica behind); they wait for a later pass. The
@@ -802,16 +803,37 @@ A suggestion row and its counts are stored once and served to every admin of the
 worklist's `entity_suggestion` count is computed from the stored rows, so the pass reads only the
 links of the items every reader of the namespace reads whatever changes later: those stored under
 the namespace's own name that carry no label set and no removal entry, which each link copies from
-its owner head. The test is of each link's newest version, so a version that took a removal hides
-the older plain ones. A labelled item lives in the derived shadow, which the pass never reads. Every
-reader reads an item that carries a removal entry while the removal is in force, but the removal can
-lapse when a grant or setting changes ([lapsed removals](labels.md#lapsed-removals)), and no pass
-restates a pair then. So such an item feeds no pair even while the removal is in force: no name it
-alone mentions opens a suggestion, and it counts in no pair's co-mentions. The test reads no label
-state, so no unread state can widen it. A count is of the items as they stood when the pass last
-planned the pair: an item deleted, or given a label or a removal entry, after it was counted stays
-counted until the pair is planned again. `entity.suggestions` reads the mentioning items it shows
-under each caller's own label condition.
+its owner head, a link of an extractor its derive holds included
+([links](links.md#reference-extractors)). The test is of each link's newest version, so a version that took a
+removal hides the older plain ones. A labelled item lives in the derived shadow, which the pass never
+reads. Every reader reads an item that carries a removal entry while the removal is in force, but the
+removal can lapse when a grant or setting changes ([lapsed removals](labels.md#lapsed-removals)), and
+no pass restates a pair then. So such an item feeds no pair even while the removal is in force: no
+name it alone mentions opens a suggestion, and it counts in no pair's co-mentions. The test reads no
+label state, so no unread state can widen it.
+
+Both reads also leave out the copies a read of the namespace withholds from every reader now: a
+worker's copies nobody verified within the bound or past an acknowledgement's deadline, and a native
+source's documents while its withhold applies (`copy_freshness.withheld`, read once a window and
+bound over each link's owner address). A window whose withhold state cannot be read, its stamps,
+withhold cards or clocks, plans nothing: the namespace is noted as failed and keeps its watermark,
+since leaving every copy out would move the watermark past their mentions for good. A mention only a
+withheld copy makes while it is withheld opens no suggestion, then or after the withhold lifts,
+until its link is written again.
+
+A count is of the items as they stood when it was taken, so each window also checks 250 of the open
+suggestions no decision holds again, in key order from where the last check stopped and from the
+first again once it reached the last, one read of them under sequential consistency after the
+window's own writes. A record read per kind finds each `mention_record` pair's mention, its end no
+record of the namespace answers (either end when neither is answered, none when both are). A
+suggestion whose mention no item every reader reads names any more is deleted, every version up to
+the one checked, as the pass's own row (`entity.suggestion_recheck`); one whose count moved takes a
+new version with the count the same reads give now, keeping when it opened. The counts and the
+mentions take one count statement for the page, each mention counted as a pair of itself, and one
+alias read. So a suggestion an earlier build opened from an item that carries a removal entry, a
+count that took in an item given a label or a removal entry since, and an item deleted since, are
+served for at most one lap of the open suggestions: 40 windows at the default cap.
+`entity.suggestions` reads the mentioning items it shows under each caller's own label condition.
 
 The scorer is deterministic and runs no model: two names score 1 when their compact forms are
 equal, else the share of words they hold in common, the best over every pair of names, ties
@@ -829,9 +851,9 @@ of a namespace are capped at `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` (default 10
 oldest are dropped and counted, at most 2,000 a pass, so a lowered cap drains over passes. A dropped
 suggestion keeps its pair from opening again for 90 days; then the pass deletes every version of it,
 and new evidence may open it again. Decisions are never aged. The watermark is written last and only
-when it moved, so a pass cut before it plans the same window again and writes the same rows. A
-namespace that fails is noted and passed, after three tries on a transient store error, so one
-cannot stop the walk; it waits for the next walk.
+when it moved, so a pass cut before it plans the same window again and writes the same rows, and
+checks the same suggestions again. A namespace that fails is noted and passed, after three tries on a
+transient store error, so one cannot stop the walk; it waits for the next walk.
 
 `loom.entity_pairs` is a `ReplacingMergeTree(version)` keyed `(org, namespace, kind,
 left_address, right_address, decision_id)`. Its two ends are canonical addresses, the lesser on the
@@ -978,9 +1000,13 @@ address, which this build lists, searches and writes as one an earlier release s
 fetch with `fresh` with `fresh_unavailable` and never with `fresh.rows`, so it claims no current
 state. A build whose suggestion pass reads every item of the namespace opens a suggestion from a
 name only an item that carries a removal entry mentions and counts such an item in a pair's
-co-mentions; the row stays as written until a decision holds the pair, the cap drops it, a better
-candidate outranks it or a later plan of the pair restates it
-([rule 1471](rolling-upgrades.md#the-rules)). What an older build does with decisions,
+co-mentions ([rule 1471](rolling-upgrades.md#the-rules)); a build that checks no open suggestion
+again leaves such a row as written until a decision holds the pair, the cap drops it, a better
+candidate outranks it or a later plan of the pair restates it, counts the copies a read withholds,
+and writes a watermark without the check's position, so this build's next check starts from the
+first suggestion ([rule 1473](rolling-upgrades.md#the-rules)). A build that leaves a held
+extractor's links on the label columns their owner had leaves them so until this build derives the
+owner again ([rule 1472](rolling-upgrades.md#the-rules)). What an older build does with decisions,
 and what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

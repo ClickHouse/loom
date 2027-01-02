@@ -174,7 +174,7 @@ async def test_the_link_reads_leave_out_the_copies_a_read_of_the_namespace_withh
     forms = await entity_link_reads.mention_forms_since(
         ORG, "eng", (0, ""), upto=UPTO, limit=100, ch=ch
     )
-    assert [f.address for f in forms] == [BILLING, NAMED, WITHHELD_NAME]
+    assert [f.address for f in forms] == [WITHHELD_NAME, BILLING, NAMED]
 
 
 # Fails when the pass opens a suggestion from a name only withheld copies mention, or

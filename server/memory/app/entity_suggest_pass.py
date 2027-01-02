@@ -19,10 +19,10 @@ time, off the event loop. A suggestion row is stored once for every admin of the
 namespace, so the mentions and co-mentions are read only from the items every reader of
 it reads, whatever grants or settings change later: those with no label set and no removal
 entry, less the copies a read of the namespace withholds now (`copy_freshness.withheld`,
-read once a window); a window that cannot learn what is withheld plans nothing. Each window also
-checks a page of the open suggestions again from the position its watermark keeps
-(`_recheck`), so a suggestion or a count those items no longer bear out is served for at
-most one lap of them.
+read once a window); a window that cannot learn what is withheld plans nothing. Each
+window also checks a page of the open suggestions again from the position its watermark
+keeps (`_recheck`), so a suggestion or a count those items no longer bear out is served
+for at most one lap of them.
 """
 
 from __future__ import annotations
@@ -682,8 +682,8 @@ async def _recheck(
     """Check RECHECK_PAGE of the namespace's open suggestions no decision holds again, in
     key order past `after`, against the items every reader of it reads now, less those
     `exclude` leaves out: a suggestion of a mention and a record whose mention no such item
-    names is deleted, every version of it, and any other whose count moved takes a new
-    version with it. A `mention_record` pair's mention is its end no record of the
+    names is deleted, every version up to the one read, and any other whose count moved
+    takes a new version with it. A `mention_record` pair's mention is its end no record of the
     namespace answers; with both ends answered neither is, and with none either may be.
     One read of the page under sequential consistency, so it holds this window's writes,
     one record read per kind, then one alias read and one count: the position the next

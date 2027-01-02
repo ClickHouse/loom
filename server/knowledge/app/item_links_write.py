@@ -604,15 +604,16 @@ async def plan(
     and so does one written under other label columns than the owner head's
     (`_relabelled`) for the links and facet values, which carry them; with `relabel`, a
     write that keeps no record does so for an owner whose live links of `asserters`
-    carry other label columns than its own (`_links_relabelled`). A live link of a held
-    asserter (`Entry.held`) written under other label columns than the owner head's is
-    written again as stored with the head's, at a new version and counted nowhere, since
-    no equal statement of it writes anything: so a derive that relabels its owner, or the
-    next one after a build that left it so, leaves no link of the owner on old label
-    columns. An owner with no
-    stored row takes its record's (`_headed`). With `retract` a live row of a retired
-    relation is tombstoned too. Only decision lineage passes `lineage`, which lets its
-    assertions state the decision relations. It writes nothing: a preview runs it alone."""
+    carry other label columns than its own (`_links_relabelled`). With `records`, a live
+    link of a held asserter (`Entry.held`) written under other label columns than the
+    owner head's is written again as stored with the head's, at a new version and counted
+    nowhere, since no equal statement of it writes anything: so a derive that relabels its
+    owner, or the next one after a build that left it so, leaves no link of the owner on
+    old label columns. Without, held links are left as they are, as a closing owner's
+    document leaves the code plane's (`_at_closing_owner`). An owner with no stored row
+    takes its record's (`_headed`). With `retract` a live row of a retired relation is
+    tombstoned too. Only decision lineage passes `lineage`, which lets its assertions
+    state the decision relations. It writes nothing: a preview runs it alone."""
     now, now_ns = naive_utc_now_ms(), time.time_ns()
     owners = [e.item.owner_uri for e in entries]
     reads_links = bool(asserters) or any(e.links for e in entries)
@@ -729,7 +730,7 @@ async def plan(
                 facets=facet,
                 facets_live=held_facets,
                 dropped=dropped,
-                held=tuple(r for r in held.values() if other_label(r, e.item)),
+                held=tuple(r for r in held.values() if records and other_label(r, e.item)),
             )
         )
     return Plan(org, namespace, tuple(planned), now, now_ns)

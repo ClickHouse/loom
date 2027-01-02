@@ -5019,8 +5019,10 @@ carry its head's label:
   `item_link_ends` takes them through its view, and a source removal's facet tombstone
   takes them from the item's record, since the item-keyed facet copy holds none. An owner
   whose head took other label columns since its record was written writes its links and
-  facet values again, and a board listing writes again a member link whose owner's label
-  columns changed. A finding's links, which a typed record owns, copy the removals of the
+  facet values again, a derive writes again each link of an extractor it holds (one its
+  scan stopped at the item's budget, or one the build does not run) that carries other
+  label columns than the head's, and a board listing writes again a member link whose
+  owner's label columns changed. A finding's links, which a typed record owns, copy the removals of the
   record version the namespace itself holds with `label_set_id = 0`, the agent's link and
   a person's confirmation alike: a record write and a confirmation write again each row of
   the finding that carries others ([links](links.md#resolution-and-visibility)). A link
@@ -5102,10 +5104,15 @@ carry its head's label:
   items that mention both, and serves it to every admin of the namespace, and the worklist
   counts those rows. It reads the mentions and co-mentions of the namespace's own items that
   carry no label set and no removal entry alone, on the newest version of each link
-  (`item_links.MENTION_FORMS_SINCE`, `CO_MENTIONS`). A removal in force can lapse when a
-  grant or setting changes ([lapsed removals](#lapsed-removals)), and no pass restates a pair
-  then, so an item that carries one opens no suggestion and counts in none, even while every
-  reader reads it ([the suggestion pass](entity-identity.md#the-suggestion-pass)).
+  (`item_links.MENTION_FORMS_SINCE`, `CO_MENTIONS`), less the copies a read of the namespace
+  withholds now (`copy_freshness.withheld`, once a window), and plans no window while it
+  cannot read what is withheld. A removal in force can lapse when a grant or setting changes
+  ([lapsed removals](#lapsed-removals)), and no pass restates a pair then, so an item that
+  carries one opens no suggestion and counts in none, even while every reader reads it. Each
+  window checks a page of the open suggestions again against the same items, so a count that
+  took in an item given a removal since, or a suggestion whose mention only such an item
+  names, is served for at most one lap of them
+  ([the suggestion pass](entity-identity.md#the-suggestion-pass)).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not
