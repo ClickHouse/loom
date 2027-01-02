@@ -25,6 +25,7 @@ import pytest
 from bench.agent_command import (
     MAX_OUTPUT_BYTES,
     UNREACHABLE_BASE_URL,
+    USAGE_EXCERPT_CHARS,
     ReplyError,
     build_request,
     child_environment,
@@ -191,8 +192,24 @@ def test_a_usage_file_outside_the_replys_shape_is_refused_naming_it(
 ) -> None:
     written = tmp_path / "usage.json"
     written.write_text(text)
-    with pytest.raises(ReplyError, match=f"^usage file {written}: "):
+    with pytest.raises(ReplyError, match=f"^usage file {written}: ") as e:
         read_usage(str(written))
+    if len(text) <= MAX_OUTPUT_BYTES:
+        assert str(e.value).endswith(f": it holds {text[:USAGE_EXCERPT_CHARS]!r}")
+
+
+def test_a_refused_usage_file_is_quoted_up_to_the_excerpt_with_each_token_replaced(
+    tmp_path: Path,
+) -> None:
+    written = tmp_path / "usage.json"
+    # Not a document, and AGENT straddles the excerpt's end.
+    text = f"{ADMIN} " + "x" * (USAGE_EXCERPT_CHARS - 20) + AGENT + "y" * 500
+    written.write_text(text)
+    with pytest.raises(ReplyError) as e:
+        read_usage(str(written), ["", ADMIN, AGENT])
+
+    quoted = ("*** " + "x" * (USAGE_EXCERPT_CHARS - 20) + "***" + "y" * 500)[:USAGE_EXCERPT_CHARS]
+    assert str(e.value) == f"usage file {written}: not one JSON document: it holds {quoted!r}"
 
 
 async def test_a_command_killed_at_its_budget_leaves_the_usage_it_wrote(tmp_path: Path) -> None:

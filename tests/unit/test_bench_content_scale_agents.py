@@ -8,7 +8,6 @@ import json
 import shlex
 import socket
 import sys
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,13 +30,6 @@ from server.settings import settings
 
 MODEL = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
 ROOT = Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture
-def temp(tmp_path, monkeypatch) -> Path:
-    """Where the runs' usage directories go: the test's own directory."""
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    return tmp_path
 
 
 def test_the_agents_verdict_passes_fails_and_stays_unresolved_under_the_tasks_asked() -> None:
@@ -147,7 +139,7 @@ async def test_a_run_that_ends_with_no_reply_is_priced_from_its_usage_file(
     assert spent == pytest.approx([one, one])
 
 
-async def test_a_replys_usage_is_the_one_of_record_over_its_usage_file(temp, monkeypatch) -> None:
+async def test_a_replys_usage_is_the_one_of_record_over_its_usage_file(monkeypatch) -> None:
     async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
         # The file holds a model call more than the reply says the run made.
         _used(usage_file, calls=2)
@@ -161,11 +153,10 @@ async def test_a_replys_usage_is_the_one_of_record_over_its_usage_file(temp, mon
 
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=1)
     assert spent == pytest.approx([one, one])
-    assert list(temp.iterdir()) == []  # the usage files are gone once the tasks end
 
 
 async def test_the_shipped_agent_refused_its_search_is_a_broken_run_that_spent_nothing(
-    temp, monkeypatch
+    monkeypatch,
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", str(ROOT))
     args: Any = SimpleNamespace(
@@ -190,11 +181,11 @@ async def test_the_shipped_agent_refused_its_search_is_a_broken_run_that_spent_n
 
 @pytest.mark.parametrize(
     ("kept", "why"),
-    [(None, " and no usage file"), ("[]", r": usage file \S+: not a JSON object")],
+    [(None, " and no usage file"), ("[]", r": usage file \S+: not a JSON object: it holds '\[\]'")],
     ids=["none", "not-the-contract"],
 )
 async def test_a_run_with_no_reply_and_no_usage_file_stops_the_tasks(
-    kept, why, temp, monkeypatch
+    kept, why, monkeypatch
 ) -> None:
     async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
         if served.base_url.startswith("today"):
@@ -209,18 +200,13 @@ async def test_a_run_with_no_reply_and_no_usage_file_stops_the_tasks(
     spent: list[float] = []
 
     run = "task arguana/q0's run on the today path ended with no reply"
-    with pytest.raises(agents.Unread, match=f"^{run}{why}: its spend cannot be counted$") as e:
+    with pytest.raises(agents.Unread, match=f"^{run}{why}: its spend cannot be counted$"):
         await agents.paired_runs(_tasks(1), 1, SERVED, ARGS, spent.append, _unrecorded)
     assert len(spent) == 1  # the shard run's reply
-    # The file the message names is left for the operator to read.
-    [usage_dir] = temp.iterdir()
-    if kept is not None:
-        assert f"usage file {usage_dir / '0-today.json'}: " in str(e.value)
-        assert (usage_dir / "0-today.json").read_text() == kept
 
 
 async def test_the_runs_a_stop_cancels_hand_the_dollars_of_their_usage_files_to_record(
-    temp, monkeypatch, capsys
+    monkeypatch, capsys
 ) -> None:
     in_flight: list[str] = []
     all_in_flight = asyncio.Event()

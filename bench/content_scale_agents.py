@@ -14,7 +14,6 @@ import argparse
 import asyncio
 import contextlib
 import os
-import shutil
 import socket
 import sys
 import tempfile
@@ -166,14 +165,14 @@ class Unread(ValueError):
     spend could not be counted."""
 
 
-def unreplied_usd(task: Task, path: str, usage_file: str) -> float:
+def unreplied_usd(task: Task, path: str, usage_file: str, held: Sequence[str]) -> float:
     """The model dollars of `task`'s run on `path` that ended with no reply, priced from
-    the usage file it kept (`agent_command.read_usage`): Unread when it kept none, or one
-    outside the contract, since under the contract every command writes it first, before
-    anything else."""
+    the usage file it kept (`agent_command.read_usage`, which quotes a file it refuses with
+    the tokens `held` replaced): Unread when it kept none, or one outside the contract,
+    since under the contract every command writes it first, before anything else."""
     run = f"task {task.set}/{task.query_id}'s run on the {path} path ended with no reply"
     try:
-        usage = agent_command.read_usage(usage_file)
+        usage = agent_command.read_usage(usage_file, held)
     except agent_command.ReplyError as e:
         raise Unread(f"{run}: {e}: its spend cannot be counted") from e
     if usage is None:
@@ -181,11 +180,13 @@ def unreplied_usd(task: Task, path: str, usage_file: str) -> float:
     return reply_usd(usage)
 
 
-def _cancelled(task: Task, path: str, usage_file: str, record: Callable[[float], None]) -> None:
+def _cancelled(
+    task: Task, path: str, usage_file: str, held: Sequence[str], record: Callable[[float], None]
+) -> None:
     """The dollars of `task`'s run on `path`, cancelled in flight, handed to `record`; a run
     whose usage file prices nothing is named on stderr, as the tasks are stopping anyway."""
     try:
-        usd = unreplied_usd(task, path, usage_file)
+        usd = unreplied_usd(task, path, usage_file, held)
     except ValueError as e:  # Unread or Unpriced
         print(f"model dollars not counted: {e}", file=sys.stderr)
         return
@@ -273,12 +274,10 @@ async def paired_runs(
     go to `spent` as it ends: its reply's, else its usage file's (`unreplied_usd`, Unread
     for a run with neither). A run cancelled in flight, as the others are once one raises,
     hands its usage file's dollars to `record`, which must not raise. The usage files are in
-    a temporary directory, removed once the tasks end and left in place when they stop on an
-    error, whose message may name a file there."""
+    a temporary directory, removed once the tasks end or stop."""
     held = [s.token for s in served.values()]
     outcomes: dict[int, dict[str, bool | None]] = {}
     unreplied = unanswered = 0
-    usage_dir = tempfile.mkdtemp(prefix="agents-usage-")
 
     async def one(i: int) -> None:
         nonlocal unreplied, unanswered
@@ -291,11 +290,11 @@ async def paired_runs(
                 result = await agent_run(tasks[i], reached, held, args, usage_file)
             except asyncio.CancelledError:
                 # The command's process group is killed by now, so its file is final.
-                _cancelled(tasks[i], path, usage_file, record)
+                _cancelled(tasks[i], path, usage_file, held, record)
                 raise
             if result.reply is None:
                 unreplied += 1
-                spent(unreplied_usd(tasks[i], path, usage_file))
+                spent(unreplied_usd(tasks[i], path, usage_file, held))
             else:
                 spent(reply_usd(result.reply))
             found[path] = cited(result, tasks[i].relevant)
@@ -311,13 +310,13 @@ async def paired_runs(
         return broken() <= BROKEN_MAX * want
 
     paired = 0
-    while paired < want and len(outcomes) < len(tasks) and within():
-        start = len(outcomes)
-        more = range(start, min(start + want - paired, len(tasks)))
-        # A task is taken as a slot frees (`load.bounded`): none starts past the share.
-        await load.bounded((one(i) for i in more if within()), args.agent_concurrency)
-        paired = len(outcomes) - broken()
-    shutil.rmtree(usage_dir)
+    with tempfile.TemporaryDirectory(prefix="agents-usage-") as usage_dir:
+        while paired < want and len(outcomes) < len(tasks) and within():
+            start = len(outcomes)
+            more = range(start, min(start + want - paired, len(tasks)))
+            # A task is taken as a slot frees (`load.bounded`): none starts past the share.
+            await load.bounded((one(i) for i in more if within()), args.agent_concurrency)
+            paired = len(outcomes) - broken()
     ran = [outcomes[i] for i in range(len(outcomes))]
     pairs = [(bool(o["shard"]), bool(o["today"])) for o in ran if None not in o.values()]
     row = agents_row(pairs, broken(), want)

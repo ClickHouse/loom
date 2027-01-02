@@ -2815,8 +2815,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     request names (`usage_file`); the row's `unreplied_runs` counts those runs. A run with
     no reply and no usage file, usage with no price, or usage by model that holds fewer
     tokens than its totals stops the run. The usage files are in a temporary directory,
-    removed once the tasks end and left in place when they stop on an error, so a file the
-    message names can still be read.
+    removed once the tasks end or stop.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -5238,9 +5237,10 @@ output is this one document, surrounding whitespace aside.
 | `usage`         | Required: `calls`, `input_tokens` and `output_tokens` (integers, 0 or more) and an optional `by_model` map from model name to `{"input_tokens", "output_tokens"}`. `calls` is the agent's own count: a harness cannot count a child's requests. |
 
 A reply's `usage` is its run's usage of record, and a usage file prices a run that ended
-without a reply. `read_usage(path)` reads the file as the reply's fields are read, and reads
-no more of it than of standard output: `None` when the command wrote none, and `ReplyError`
-naming the file for anything else.
+without a reply. `read_usage(path, secrets)` reads the file as the reply's fields are read,
+and reads no more of it than of standard output: `None` when the command wrote none, and
+`ReplyError` naming the file for anything else. The error quotes the first 200 characters
+of a file outside the reply's shape, with every token of `secrets` replaced by `***`.
 
 `bench/fixtures/agent_command/request.json` and `reply.json` hold one sample of each
 document, with made-up names. An implementation of the contract tests against these two
@@ -5303,6 +5303,10 @@ is the example of one:
 PYTHONPATH=$PWD .venv/bin/python -m bench.knowledge_outcomes_agent \
   < bench/fixtures/agent_command/request.json
 ```
+
+The sample request names the usage file `/tmp/usage-run-0001.json`, which the agent writes
+before its first call. On a host where another user already holds that file, run it on a
+copy of the request with another `usage_file`.
 
 As a command it takes its token from `LOOM_API_KEY` and posts to `endpoint.base_url`;
 `run_agent(request, post, token)` is the same agent in process.

@@ -24,7 +24,7 @@ holds one sample of each document, which any implementation tests against.
     run_command(cmd, request, env,           runs the command once: a reply, an
         max_seconds, secrets=...)            `agent_error` or `over_budget`
     parse_reply(text)                        validates a reply
-    read_usage(path)                         the usage a command kept in its usage file
+    read_usage(path, secrets=...)            reads the usage file a command kept
 
 A token never reaches an argument or a document: `run_command` refuses a
 command line or a request that holds one before the command starts. The module
@@ -51,6 +51,8 @@ CONTRACT = 1
 MAX_OUTPUT_BYTES = 1 << 20
 # The end of standard error kept in a result's detail.
 STDERR_TAIL_CHARS = 2000
+# The start of a usage file outside the contract, quoted in the error that refuses it.
+USAGE_EXCERPT_CHARS = 200
 # Between the termination signal and the kill signal of a command past its budget.
 KILL_GRACE_S = 2.0
 # `LOOM_BASE_URL` of a task with no endpoint: an address that refuses connections.
@@ -200,10 +202,23 @@ def parse_reply(text: str) -> dict[str, Any]:
     }
 
 
-def read_usage(path: str) -> dict[str, Any] | None:
+def _usage_document(data: bytes) -> dict[str, Any]:
+    try:
+        # A UnicodeDecodeError is a ValueError, and a document nested too deep raises
+        # RecursionError.
+        document = json.loads(data.decode())
+    except (ValueError, RecursionError):
+        raise ReplyError("not one JSON document") from None
+    if not isinstance(document, dict):
+        raise ReplyError("not a JSON object")
+    return {"models": _models(document.get("models")), "usage": _usage(document.get("usage"))}
+
+
+def read_usage(path: str, secrets: Iterable[str] = ()) -> dict[str, Any] | None:
     """The usage a command kept in the usage file its request named, `{"models", "usage"}`
     read as a reply's are, and no more of it than of standard output; None when the command
-    wrote none. Raises `ReplyError` naming the file for one that holds anything else."""
+    wrote none. Raises `ReplyError` naming the file for one that holds anything else, and
+    quoting the start of one outside the reply's shape with each of `secrets` replaced."""
     where = f"usage file {path}"
     try:
         with open(path, "rb") as f:
@@ -215,17 +230,11 @@ def read_usage(path: str) -> dict[str, Any] | None:
     if len(data) > MAX_OUTPUT_BYTES:
         raise ReplyError(f"{where}: more than {MAX_OUTPUT_BYTES} bytes")
     try:
-        # A UnicodeDecodeError is a ValueError, and a document nested too deep raises
-        # RecursionError.
-        document = json.loads(data.decode())
-    except (ValueError, RecursionError):
-        raise ReplyError(f"{where}: not one JSON document") from None
-    if not isinstance(document, dict):
-        raise ReplyError(f"{where}: not a JSON object")
-    try:
-        return {"models": _models(document.get("models")), "usage": _usage(document.get("usage"))}
+        return _usage_document(data)
     except ReplyError as e:
-        raise ReplyError(f"{where}: {e}") from None
+        # Replaced before the cut, so no part of a token is left at its end.
+        text = _redacted(data.decode("utf-8", "replace"), [s for s in secrets if s])
+        raise ReplyError(f"{where}: {e}: it holds {text[:USAGE_EXCERPT_CHARS]!r}") from None
 
 
 def child_environment(
