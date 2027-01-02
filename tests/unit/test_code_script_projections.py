@@ -324,6 +324,26 @@ async def test_a_call_can_reject_an_absent_key(statement: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("binding", "guard"),
+    [
+        ("const max = 6;", "if (isOutOfRange(opts.seed, { max })) throw RangeError();"),
+        ("const { max = 6 } = limits;", "if (opts.seed > max) throw RangeError();"),
+    ],
+)
+async def test_preview_keeps_limits_passed_or_bound_by_shorthand(binding: str, guard: str) -> None:
+    rows = _rows(large=True)
+    _replace(rows[0], "var seed", f"const fold = false;\n    {binding}\n    {guard}\n    var seed")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2, 3), 650)
+    assert page
+    check = page[0][0]
+    assert check.granularity == "preview"
+    assert guard in check.body and binding in check.body
+    assert "const fold" not in check.body
+
+
+@pytest.mark.parametrize(
     ("original", "consumer"),
     [
         ("var mode", "if (settings.max < 7) return [];\n    var mode"),

@@ -33,6 +33,8 @@ from server.code.domain.extract.ts_call_sites import _FUNCTIONS
 from server.code.domain.units import CodeUnit
 
 _EXITS = {"return_statement", "throw_statement"}
+_SHORTHAND = {"shorthand_property_identifier", "shorthand_property_identifier_pattern"}
+_LOCAL_NAMES = {"identifier", *_SHORTHAND}
 # Object literals inherit these members even when the caller omits them.
 _INHERITED = {
     b"constructor",
@@ -84,12 +86,12 @@ def _dependencies(nodes: list[Any], roots: set[Any], shared: set[bytes]) -> set[
     references: dict[bytes, list[Any]] = {}
     for node in nodes:
         for ref in named_descendants(node):
-            if ref.type == "identifier" and ref.text not in shared:
+            if ref.type in _LOCAL_NAMES and ref.text not in shared:
                 references.setdefault(ref.text, []).append(node)
     pending = list(roots)
     while pending:
         for ref in named_descendants(pending.pop()):
-            if ref.type == "identifier":
+            if ref.type in _LOCAL_NAMES:
                 for node in references.pop(ref.text, ()):
                     if node not in roots:
                         roots.add(node)
@@ -109,10 +111,7 @@ class _Procedure(NamedTuple):
         calls = self.function.calls
         uses = []
         for site in calls._occurrences(name.text) or []:
-            if site.type in {
-                "shorthand_property_identifier",
-                "shorthand_property_identifier_pattern",
-            }:
+            if site.type in _SHORTHAND:
                 return []
             if site.type != "identifier" or site == name:
                 continue
