@@ -39890,7 +39890,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_audit_counts.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1469. **`knowledge.source.consolidate` answers its counts only to a request that reads every
+1474. **`knowledge.source.consolidate` answers its counts only to a request that reads every
       copy while a registration it counts is read per item** (no migration, no setting, no
       stored form; on the wire the answer gains `read_per_item`, and a confirm can answer
       422 `VALIDATION_FAILED` with reason `read_per_item`; `consolidate._served`,
