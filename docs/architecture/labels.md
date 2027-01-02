@@ -640,15 +640,23 @@ admin's org-wide view (`org_view.org_wide_view`), a speaker erasure's included;
 `namespace.list`, `admin.users` and the unread sources an erasure's status names
 (`context.listing_hidden_from`); `namespace.list_mine`, a member's own grant or request
 included; the caller API's `/v1/me/sharing-summary`, which reads nothing of such a
-namespace; and `namespace.browse`, before its page's `LIMIT`. Each one the gate would
-refuse at the label step alone is noted as withheld with reason `labelled_namespace`.
-`namespace.join`, which the gate does not check, answers such a namespace in the words of
-one that does not exist, to a member too, as `namespace.list_mine` does not list it.
+namespace; `namespace.browse`, before its page's `LIMIT`; and the platform-admin
+diagnostics that leave out restricted namespaces (`admin_routes.hidden_namespaces`):
+`/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
+`vector_search.report` before a group, a sum or a limit, `audit.summary` named or not,
+and the repositories of `workers.status` before its cap. In another org than
+its token's, a platform admin holds a namespace a label names only through a platform
+grant there, so it reads no figure of a labelled namespace there without one on each.
+Each one the gate would refuse at the label step alone is noted as withheld with reason
+`labelled_namespace`. `namespace.join`, which the gate does not check, answers such a
+namespace in the words of one that does not exist, to a member too, as
+`namespace.list_mine` does not list it.
 Where only a check whose grant could not be read stands in the way
 (`namespace_labels.admits` answers None), the join and an org admin's erasure that names
 the namespace answer the gate's retryable 403 instead, never the answer for a missing
 name. Each of these reads the org's label state and is refused 503 when it cannot be
-read, never answered as if no namespace had a label. Where `namespace_labels.admits`
+read, never answered as if no namespace had a label; `workers.status` leaves its
+repositories out instead and answers the rest. Where `namespace_labels.admits`
 admits a labelled namespace, the stored answer of the join or of an org admin's erasure
 records the caller's read, at viewer, of each namespace the label names; an erasure of a
 namespace that is not a collection records the namespace itself instead where it is

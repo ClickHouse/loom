@@ -77,11 +77,21 @@ def test_a_supported_hop_tests_the_pairs_of_the_seeds_in_their_own_namespace() -
 
 def test_a_dated_supported_hop_tests_a_pair_as_a_past_time_walk_does() -> None:
     # Fails when a hop at the query's date holds a pair with a recorded end to a row
-    # that is live now.
+    # that is live now, counts the link of a version the stored versions hold as
+    # redacted or at or below its key's newest anonymized version, reads those versions
+    # outside the tested namespaces, or reads them when the hop has no date.
     sql = _norm(expansion_hop_sql(g._edge_validity(True, "2026-01-01"), supported=True, past=True))
     assert "countIf(valid_to IS NULL) AS open_rows" in sql
     assert "(open_rows > 0 AND (namespace, least(src, dst), greatest(src, dst)) IN" in sql
     assert "OR (ended_rows > 0 AND (namespace, least(src, dst), greatest(src, dst)) IN" in sql
+    tested = "org = {org:String} AND namespace IN {tested:Array(String)}"
+    assert sql.count(f"FROM loom.memory_versions WHERE {tested}") == 1  # the marked keys
+    assert "INNER JOIN marked AS m USING (namespace, agent, user_id, session_id," in sql
+    assert sql.count(tested) == 4  # the links, the marks, their versions and the rows
+    assert "FROM redacted) GROUP BY namespace, entity_a, entity_b" in sql
+    assert "{anonymized:String}" in sql and "{ns:String}" not in sql
+    undated = expansion_hop_sql(g._edge_validity(True, None), supported=True)
+    assert "memory_versions" not in undated and "{anonymized:String}" not in undated
 
 
 def test_a_supported_triple_match_returns_the_keys_of_the_rows_that_state_the_relation() -> None:
