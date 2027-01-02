@@ -2,18 +2,20 @@
 Drive change list the permissions suite drains, refusing an expired token and every token of
 an earlier sequence, its unchanged files sharing one list; the migration suite's fixture
 shares in the org and in each namespace, its superseded versions, its guarded rows' keys,
-its writer processes' runs of the load's documents read from its deal, the documents the
-run's erasure leg deleted left out, a short deal and one not the run's refused before any
-write, a failed writer stopping the others, a failed beat that does not stop the heartbeat
-and a delivery that waits once after a pass that publishes nothing; the leakage suite's run
-with its section's plugin and the left-out cases deselected; each suite refused without the
-kept services, the Postgres authority or what it needs itself, or when its estimated spend
-passes what the run's cap leaves; and the suite command naming a spend file not written yet
-and wiring the process before a suite runs."""
+its writer processes' runs of the load's documents read from its deal, every document the
+run left live written by default, the documents its erasure leg deleted left out, a short
+deal and one not the run's refused before any write, a writer stopping at the first batch
+that holds a document the load lost, a failed writer stopping the others, a failed beat
+that does not stop the heartbeat and a delivery that waits once after a pass that publishes
+nothing; the leakage suite's run with its section's plugin and the left-out cases
+deselected; each suite refused without the kept services, the Postgres authority or what it
+needs itself, or when its estimated spend passes what the run's cap leaves; and the suite
+command naming a spend file not written yet and wiring the process before a suite runs."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import multiprocessing
 import os
@@ -21,7 +23,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Collection
+from collections.abc import AsyncIterator, Callable, Collection
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,10 +38,12 @@ from bench import content_scale_load as load
 from bench import content_scale_loaders as loaders
 from bench import content_scale_main as cm
 from bench import content_scale_suites as suites
+from bench.content_scale_corpus import uri_of
 from server.clients import gdrive
 from server.core import pg, retention_stamps
 from server.identity.app import retention_stamp
 from server.knowledge.app import pg_delivery
+from server.knowledge.domain.content_seal import doc_address
 from server.settings import settings
 
 pytest_plugins = ("pytester",)
@@ -197,6 +201,10 @@ def test_the_documents_the_erasure_leg_deleted_are_left_out(tmp_path: Path, proc
     lengths = [len(run) for run in read]
     assert max(lengths) - min(lengths) <= 1
     assert all(p.first not in gone for p in found)
+    # Each writer is told the ones its own run holds, to skip them.
+    assert [sorted(p.deleted) for p in found] == [
+        [d for d in gone if p.first <= d < p.end] for p in found
+    ]
     with pytest.raises(RuntimeError, match="holds 996 documents the run left live, fewer"):
         suites.pieces(folder, results, 997, processes)
 
@@ -214,14 +222,47 @@ def test_a_deal_other_than_the_runs_is_refused(tmp_path: Path) -> None:
     path = _corpus(tmp_path, 1_100, _EMPTY)
     folder, results = _dealt(tmp_path, path, 6, 1_000)
     ns, b, n = results["deal"]["sizes"][0]
+    size = n * loaders.PAIR.size
     # Another run's deal: a bucket the run dealt more documents than its file holds.
     results["deal"]["sizes"][0] = [ns, b, n + 1]
-    with pytest.raises(RuntimeError, match=f"holds {n:,} documents, not the {n + 1:,}"):
+    with pytest.raises(
+        RuntimeError, match=f"holds {size:,} bytes, not the {size + loaders.PAIR.size:,}"
+    ):
         suites.pieces(folder, results, 10, 2)
     results["deal"]["sizes"][0] = [ns, b, n]
+    # A file with part of a record past its documents.
+    with loaders.deal_path(folder, (ns, b)).open("ab") as f:
+        f.write(b"stray")
+    with pytest.raises(RuntimeError, match=f"holds {size + 5:,} bytes, not the {size:,} of"):
+        suites.pieces(folder, results, 10, 2)
     loaders.deal_path(folder, (ns, b)).unlink()
     with pytest.raises(RuntimeError, match=f"{ns}-{b}.deal is missing"):
         suites.pieces(folder, results, 10, 2)
+
+
+class _Written(Exception):
+    """The suite's writes, stopped where they would start."""
+
+
+def _migration_writes(monkeypatch: pytest.MonkeyPatch) -> list[suites.Piece]:
+    """The runs the migration suite hands its writers, which raise `_Written` in place of
+    any write; none where it stops before."""
+    runs: list[suites.Piece] = []
+
+    async def fresh_directory() -> None:
+        pass
+
+    async def register_source(org: str, namespace: str, name: str) -> None:
+        pass
+
+    async def write_main(main: Any, services: Any, args: Any, found: list[suites.Piece]) -> Any:
+        runs.extend(found)
+        raise _Written
+
+    monkeypatch.setattr(suites, "fresh_directory", fresh_directory)
+    monkeypatch.setattr(cm, "register_source", register_source)
+    monkeypatch.setattr(suites, "write_main", write_main)
+    return runs
 
 
 async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
@@ -229,22 +270,31 @@ async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
 ) -> None:
     path = _corpus(tmp_path, 100)
     _dealt(tmp_path, path, -1, 50)
-    registered: list[str] = []
-
-    async def fresh_directory() -> None:
-        pass
-
-    async def register_source(org: str, namespace: str, name: str) -> None:
-        registered.append(org)
-
-    monkeypatch.setattr(suites, "fresh_directory", fresh_directory)
-    monkeypatch.setattr(cm, "register_source", register_source)
+    runs = _migration_writes(monkeypatch)
     args = SimpleNamespace(
         documents=51, processes=2, deal_dir="", results=str(tmp_path / "h1.json")
     )
     with pytest.raises(RuntimeError, match="holds 50 documents the run left live, fewer"):
         await suites.migration(KEPT_SERVICES, args)
-    assert registered == []
+    assert runs == []
+
+
+async def test_the_migration_suite_writes_every_document_the_run_left_live_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _corpus(tmp_path, 100)
+    _, results = _dealt(tmp_path, path, -1, 50)
+    results[hosted.ERASURE_ENDS] = {"superseded": [], "deleted": [7]}
+    (tmp_path / "h1.json").write_text(json.dumps(results))
+    runs = _migration_writes(monkeypatch)
+    args = SimpleNamespace(
+        documents=None, processes=2, deal_dir="", results=str(tmp_path / "h1.json")
+    )
+    with pytest.raises(_Written):
+        await suites.migration(KEPT_SERVICES, args)
+    read = [i for run in _read(path, runs) for i in run if i != 7]
+    assert read == [i for i in range(50) if i != 7]
+    assert [sorted(p.deleted) for p in runs] == [[7], []]
 
 
 def test_a_guarded_row_keys_its_document_apart_where_the_sort_key_names_no_address() -> None:
@@ -335,6 +385,65 @@ async def test_a_failed_writer_process_stops_the_others_at_once() -> None:
             await suites.run_all(pool, calls)
     assert time.monotonic() - started < 60
     assert multiprocessing.active_children() == []
+
+
+def _stub_writes(monkeypatch: pytest.MonkeyPatch, lost: set[int]) -> list[int]:
+    """The documents the migration suite's writers hand main's writer, on a kept shard whose
+    load landed each document whole but those of `lost`, read at each batch."""
+    written: list[int] = []
+
+    @contextlib.asynccontextmanager
+    async def kept_shard(services: Any) -> AsyncIterator[tuple[Any, dict[str, Any]]]:
+        yield None, {ns: (1, n) for n, ns in enumerate(load.NAMESPACES)}
+
+    async def copy_types() -> dict[str, str]:
+        return {}
+
+    async def landed(c: Any, ns: Any, keys: list[bytes]) -> dict[bytes, suites.Landed]:
+        lost_keys = {doc_address(uri_of(i)) for i in lost}
+        return {k: suites.Landed(1, 1, 8) for k in keys if k not in lost_keys}
+
+    class Writer:
+        def __init__(self, org: str, embedder: Any) -> None:
+            pass
+
+        async def write(self, namespace: str, docs: list[Any], *_: Any) -> cm.Written:
+            written.extend(d.i for d in docs)
+            return cm.Written(documents=Counter({namespace: len(docs)}))
+
+    async def beat() -> None:
+        pass
+
+    monkeypatch.setattr(suites, "kept_shard", kept_shard)
+    monkeypatch.setattr(suites, "copy_types", copy_types)
+    monkeypatch.setattr(suites, "landed", landed)
+    monkeypatch.setattr(suites, "get_embedder", lambda: None)
+    monkeypatch.setattr(cm, "Writer", Writer)
+    monkeypatch.setattr(cm, "_beat", beat)
+    return written
+
+
+async def test_a_writer_skips_the_deleted_documents_and_stops_at_any_other_the_load_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _corpus(tmp_path, 30)
+    lost = {3}
+    written = _stub_writes(monkeypatch, lost)
+    main = suites.Main("org-w", 8, 16, "ladder")
+    args = SimpleNamespace(texts=str(path), batch=4, in_flight=1)
+    piece = suites.Piece(0, 0, 30, frozenset({3}))
+
+    out = await suites.write_part(main, KEPT_SERVICES, args, piece)
+    assert sorted(written) == [i for i in range(30) if i != 3]
+    assert sum(out.documents.values()) == 29
+
+    # Document 1, which the erasure leg did not delete, is lost too: the first batch, the
+    # first namespace's four documents, holds it, and nothing is written.
+    written.clear()
+    lost.add(1)
+    with pytest.raises(RuntimeError, match="did not land line 1 of --texts whole"):
+        await suites.write_part(main, KEPT_SERVICES, args, piece)
+    assert written == []
 
 
 def test_only_a_piece_s_lines_of_the_corpus_are_parsed(tmp_path: Path) -> None:

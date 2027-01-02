@@ -138,8 +138,8 @@ def refusal(args: argparse.Namespace) -> str | None:
                 "the migration suite writes the documents the run's load landed: --results "
                 "names a run whose load of the real corpus ended"
             )
-        # The suite takes the deal's documents in order and cannot tell which of them the
-        # load did not land whole.
+        # Refused before any spend; a document lost another way stops its writer at its
+        # batch (`write_part`).
         if lost := [f"{loaded[k]:,} {k}" for k in UNLANDED if loaded.get(k)]:
             return (
                 "the migration suite writes the documents the run's load dealt, and the load "
@@ -712,11 +712,12 @@ class ShardVectors:
 @dataclass(frozen=True)
 class Piece:
     """A writer process's documents: the corpus's lines from `first`, which starts at byte
-    `offset`, up to `end`."""
+    `offset`, up to `end`, and those of them the run's erasure leg deleted."""
 
     first: int
     offset: int
     end: int
+    deleted: frozenset[int]
 
 
 @contextlib.asynccontextmanager
@@ -768,10 +769,11 @@ def deal_files(folder: Path, sizes: Sequence[Sequence[Any]]) -> list[loaders.Buc
         path = loaders.deal_path(folder, key)
         if not path.is_file():
             raise RuntimeError(f"{path} is missing: --deal-dir names the --results run's deal")
-        found = path.stat().st_size // loaders.PAIR.size
-        if found != n:
+        size = path.stat().st_size
+        if size != n * loaders.PAIR.size:
             raise RuntimeError(
-                f"{path} holds {found:,} documents, not the {n:,} the --results run dealt it"
+                f"{path} holds {size:,} bytes, not the {n * loaders.PAIR.size:,} of the "
+                f"{n:,} documents the --results run dealt it"
             )
         keys.append(key)
     return keys
@@ -784,8 +786,8 @@ def pieces(folder: Path, results: Mapping[str, Any], count: int, parts: int) -> 
     (`content_scale_loaders.deal_texts`, `deal_files`): merged, they are the load's
     documents in that order, and a run's lines that hold none are those the load skipped,
     blank or with no text. The documents the run's erasure leg deleted are not counted
-    (`deleted`): a run's lines hold them, and its writer skips them, as it skips each
-    document with no live version. RuntimeError where the deal holds fewer."""
+    (`deleted`): a run's lines hold them, and each piece names its own for its writer to
+    skip. RuntimeError where the deal holds fewer."""
     gone = deleted(results)
     keys = deal_files(folder, results["deal"]["sizes"])
     dealt = (
@@ -808,7 +810,10 @@ def pieces(folder: Path, results: Mapping[str, Any], count: int, parts: int) -> 
         )
     runs = [firsts[n] for n in starts]
     ends = [i for i, _ in runs[1:]] + [last + 1]
-    return [Piece(i, offset, end) for (i, offset), end in zip(runs, ends, strict=True)]
+    return [
+        Piece(i, offset, end, frozenset(d for d in gone if i <= d < end))
+        for (i, offset), end in zip(runs, ends, strict=True)
+    ]
 
 
 async def write_part(
@@ -816,9 +821,9 @@ async def write_part(
 ) -> cm.Written:
     """The documents of `piece`'s lines written into main's tables as the fixture's
     documents (`content_scale_main`), `args.batch` of a namespace's a write and
-    `args.in_flight` writes at once; a document with no live version the load landed whole,
-    such as one the erasure leg deleted, is skipped. Only the piece's lines of the corpus
-    are read."""
+    `args.in_flight` writes at once, skipping those the erasure leg deleted. Only the
+    piece's lines of the corpus are read. RuntimeError at the first batch that holds any
+    other document whose live version the load did not land whole."""
     async with kept_shard(services) as (c, placed):
         types = await copy_types()
         writer = cm.Writer(main.org, get_embedder())
@@ -829,6 +834,13 @@ async def write_part(
             docs = {doc_address(uri_of(i)): (i, t) for i, t in read}
             ns = placed[namespace]
             whole = await landed(c, ns, list(docs))
+            # A lost document fails the suite here, in its first minutes, rather than at the
+            # count once every process has written for hours.
+            if lost := {i for k, (i, _) in docs.items() if k not in whole} - piece.deleted:
+                raise RuntimeError(
+                    f"the load did not land line {min(lost)} of --texts whole "
+                    f"({len(lost):,} documents of a batch of {namespace})"
+                )
             found = sorted((docs[k], k, d) for k, d in whole.items())
             if any(d.width != main.dims for *_, d in found):
                 # The cutover cuts the served vector to the content width: only a loaded

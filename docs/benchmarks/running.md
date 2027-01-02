@@ -2760,7 +2760,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     corpus ended with each document it dealt landed whole, with no `refused`,
     `vectors_dropped` or `left_out` in its `loaded` figures, and stops before any write when
     a file of the deal is missing or holds other than the documents the run recorded, or
-    when fewer documents are left than `--documents`. Each process writes one run of those
+    when fewer documents are left than `--documents`. A document the erasure leg did not
+    delete whose live version the load did not land whole, which its figures can miss,
+    stops the suite at the first batch that holds it. Each process writes one run of those
     documents, the runs' lengths within one of each other, and reads only its own run of
     `--texts`. The org holds every kind of row the copy carries, in each namespace at its
     share: one document in ten with a superseded version (its text without its last window),
