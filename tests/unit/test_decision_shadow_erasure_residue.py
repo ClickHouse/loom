@@ -38,6 +38,8 @@ from server.erasure.store.speaker_items import key_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_lineage, decision_purge, decision_residue
+from server.memory.app.pg_admission import ProjectionBehindError
+from server.memory.app.search import pg_validation
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
 from server.memory.store import decision_sources
@@ -806,19 +808,42 @@ async def test_a_row_mined_again_after_the_page_s_read_is_left_with_its_new_edge
     assert "decision:k1" in world.here
 
 
+class _Deliveries:
+    """The memory rows the Postgres authority committed under the namespace's name that
+    ClickHouse's history does not hold yet (`owed`, statements on clickhouse-local), and
+    the wait at the namespace's delivery barrier (`pg_validation.admit_review_rows`) a
+    turn makes: it publishes them, or refuses while one is `parked`. With `sends` False the
+    wait passes and they stay owed. `waits`: the names each wait was for."""
+
+    def __init__(self, world: _Pass, owed: list[str]) -> None:
+        self.world, self.owed = world, owed
+        self.parked, self.sends = False, True
+        self.waits: list[list[str]] = []
+
+    async def admit_review_rows(self, org: str, namespaces: Sequence[str], **kw: Any) -> bool:
+        assert org == ORG and "scope" not in kw  # every revision: the pass has no caller
+        self.waits.append(list(namespaces))
+        if self.parked:
+            raise ProjectionBehindError("A memory delivery is parked.")
+        if self.sends:
+            self.world.local.setup += self.owed
+            self.owed = []
+        return False
+
+
 def _restored_under_postgres(
-    monkeypatch: pytest.MonkeyPatch, actor: str
-) -> tuple[_Pass, list[str]]:
+    monkeypatch: pytest.MonkeyPatch, actor: str, *, published: int = 0
+) -> tuple[_Pass, _Deliveries]:
     """Under the Postgres authority: k1 of `_SAGA_K1`, whose memory a person brought back
     under the namespace's name after the saga took it whole, a version at SINCE, then a
     version by `actor` at SINCE + 1, the row in Postgres, nothing freezing it. ClickHouse's
-    history there holds neither version, as before the commits are published; answers the
-    world and the statements that publish them."""
-    published = [
+    history there holds the last `published` of the two versions; the others are owed."""
+    versions = [
         _version("decision:k1", M1, namespace=NS, version=SINCE, actor=PERSON, sha=MINED),
         _version("decision:k1", M1, namespace=NS, version=SINCE + 1, actor=actor, sha=MINED),
     ]
-    world = _world(monkeypatch, records=_SAGA_K1)
+    cut = len(versions) - published
+    world = _world(monkeypatch, records=[*_SAGA_K1, *versions[cut:]])
     monkeypatch.setattr(decision_lineage, "content_authors_of", CONTENT_AUTHORS_OF)
     row = world.moved_here("decision:k1", M1, content_sha256=MINED, value="Decided.")
     row.version, row.actor = SINCE + 1, actor
@@ -831,44 +856,73 @@ def _restored_under_postgres(
         return [r for r in items if r["eid"] in args[1] and r["key"] in args[3]]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    return world, published
+    deliveries = _Deliveries(world, versions[:cut])
+    monkeypatch.setattr(pg_validation, "admit_review_rows", deliveries.admit_review_rows)
+    return world, deliveries
+
+
+# What the turn keeps of k1 of `_restored_under_postgres`: every version in the shadow
+# redacted, a saga having taken the key whole
+_KEPT_K1 = [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD])]
 
 
 async def test_under_postgres_a_row_a_person_brought_back_before_its_publication_stays(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The restore's row, the person's, is in Postgres and ClickHouse's history under the
-    namespace's name holds none of its versions yet. Fails when the pass reads the row as
-    no person's, since no version there shows one, reads its author from the shadow, the
+    """The restore's row, the person's, is in Postgres, and its delivery to ClickHouse is
+    parked, so the history under the namespace's name holds none of its versions. Fails
+    when the pass reads the row as no person's, reads its author from the shadow, the
     extractor, and purges it; or when it waits rather than keeps it, its history in the
-    shadow left unredacted: the row's own writer is a person."""
-    world, _published = _restored_under_postgres(monkeypatch, PERSON)
+    shadow left unredacted: the row's own writer is a person, and no wait is needed."""
+    world, deliveries = _restored_under_postgres(monkeypatch, PERSON)
+    deliveries.parked = True
     await world.run()
     assert world.purged == [] and world.purged_both == [] and world.audited == []
-    assert world.redacted == [
-        ((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD])
-    ]
+    assert world.redacted == _KEPT_K1 and deliveries.waits == []
     assert world.author_reads == [] and "decision:k1" in world.here and world.failures == []
 
 
-async def test_under_postgres_a_worker_s_row_over_a_restore_waits_for_its_publication(
+async def test_under_postgres_a_worker_s_row_over_a_restore_is_judged_once_published(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A worker wrote the row over the person's restore, and ClickHouse's history under the
-    namespace's name holds neither version: the key waits, the turn behind. Once both are
-    published, the next turn reads the person's version and keeps the row. Fails when the
-    first turn judges the row by the history it has, which shows no person, and purges it
-    as the extractor's."""
-    world, published = _restored_under_postgres(monkeypatch, WORKER)
+    namespace's name holds neither version. The turn waits at the namespace's delivery
+    barrier, which publishes both, reads the person's version and keeps the row. Fails when
+    the pass reads the history without that wait: it shows no person, and the row is
+    purged as the extractor's. Where the history still lacks the row's version after the
+    wait, the key waits for the next turn."""
+    world, deliveries = _restored_under_postgres(monkeypatch, WORKER)
+    deliveries.sends = False
     await world.run()
     assert world.purged == [] and world.purged_both == [] and world.redacted == []
-    assert world.author_reads == [] and world.failures == []
-    world.local.setup += published
+    assert deliveries.waits == [[NS]] and world.author_reads == [] and world.failures == []
+    deliveries.sends = True
     await world.run()
     assert world.pages == ["", ""] and world.purged_both == [] and world.audited == []
-    assert world.redacted == [
-        ((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD])
-    ]
+    assert world.redacted == _KEPT_K1 and deliveries.waits == [[NS], [NS]]
+    assert "decision:k1" in world.here and world.failures == []
+
+
+async def test_under_postgres_a_restore_whose_delivery_is_parked_keeps_the_row_a_worker_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's restore of the row under the namespace's name, whose delivery to
+    ClickHouse is parked, then a worker's version of the row, published: ClickHouse's
+    history there holds the row's version and not the person's. The wait at the
+    namespace's delivery barrier refuses while the delivery is parked, so the key waits
+    and nothing is purged; once the delivery is released, the next turn publishes it,
+    reads the person's version and keeps the row. Fails when the pass judges the history
+    it has: the row's version is there and no person's, so the row reads as the
+    extractor's and is purged."""
+    world, deliveries = _restored_under_postgres(monkeypatch, WORKER, published=1)
+    deliveries.parked = True
+    await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert world.redacted == [] and world.author_reads == [] and world.failures == []
+    deliveries.parked = False
+    await world.run()
+    assert world.pages == ["", ""] and world.purged_both == [] and world.audited == []
+    assert world.redacted == _KEPT_K1 and deliveries.waits == [[NS], [NS]]
     assert "decision:k1" in world.here and world.failures == []
 
 

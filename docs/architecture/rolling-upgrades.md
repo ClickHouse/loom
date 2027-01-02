@@ -40144,16 +40144,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `speaker_items.recorded_decisions`, `speaker_items.page`,
       `hold_waits.speaker_decision_keys`, `decision_sources.erasure_purges_audited`,
       `decision_sources.written_by_people`, `decision_sources.histories_here`,
-      `decision_residue._brought_back`). A build whose decision purge takes the namespace's
-      name alone (one before rule 1437) purges under the erasure cause, in the speaker
-      saga, in a speaker erasure's release or mining of a held document, and in the cascade
-      after an erasure removed a document, by deleting every edge of the key, with no
-      address-less row, and leaves the rows a labelled write stored in the shadow. While
-      such an N-1 replica serves beside N, its erasure purges keep leaving those rows,
-      served to the shadow's readers, and its worker, where it reads the shadow at all
-      (rule 1448), does not find them. N's worker reads, for each key of the shadow with no
-      edge under the namespace whose newest version there is over an hour old, three
-      records. A completed speaker erasure's `decision` item for it
+      `decision_residue._brought_back`, `decision_residue._published_here`). A build whose
+      decision purge takes the namespace's name alone (one before rule 1437) purges under
+      the erasure cause, in the speaker saga, in a speaker erasure's release or mining of a
+      held document, and in the cascade after an erasure removed a document, by deleting
+      every edge of the key, with no address-less row, and leaves the rows a labelled write
+      stored in the shadow. While such an N-1 replica serves beside N, its erasure purges
+      keep leaving those rows, served to the shadow's readers, and its worker, where it
+      reads the shadow at all (rule 1448), does not find them. N's worker reads, for each
+      key of the shadow with no edge under the namespace whose newest version there is over
+      an hour old, three records. A completed speaker erasure's `decision` item for it
       (`loom.speaker_erasure_items` under a speaker erasure `loom.erasure_requests` holds
       completed, within its live 89 days; under the Postgres authority also
       `loom.erasure_ledger` and its copy of the items, an erasure either ledger holds
@@ -40180,9 +40180,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that row was written since, and one that, or a version of which there, neither the
       extractor nor a worker wrote is kept as restored, as a namespace's restore of a
       snapshot taken before the purge brings the memory back with its id. Under the
-      Postgres authority N reads that row from Postgres, and leaves its key for a later
-      turn while ClickHouse's history there, which a commit reaches once published, lacks
-      the row's version; a row there written within the hour before the read leaves its key
+      Postgres authority N reads that row from Postgres, then waits at the namespace's
+      delivery barrier until ClickHouse's history there, which a commit reaches once
+      published, holds every memory row committed under that name, and leaves the key for a
+      later turn while a delivery is parked or owed past the wait, or the history lacks the
+      row's version; a row there written within the hour before the read leaves its key
       too, since a mining writes its row before its edge. Where N keeps that row, the
       history in the shadow of a key the saga takes whole loses every version, that row's
       text and the move's tombstone's among them, in place

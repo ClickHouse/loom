@@ -113,7 +113,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core import audit_label
+from server.core import audit_label, pg
 from server.core.ch import decision_reads
 from server.core.naming import shadow_of
 from server.erasure.app import ledger_reads
@@ -599,15 +599,20 @@ async def _brought_back(
     its id, under the restoring person's name. A move's version there names the last writer
     before the move, a pinner among them, so such a row reads as restored too: the pass
     keeps more than it must rather than purge a row a person brought back. Answers those,
-    and the other keys asked whose history there does not hold the row's version yet, which
-    wait: under ClickHouse the history is read at sequential consistency, as the row is,
-    but under the Postgres authority the row is read from Postgres and its version reaches
-    ClickHouse's history once its commit is published, so a version a person wrote before
-    the row's could be missing from it too."""
+    and the other keys asked, which wait, while the history can lack a version: under the
+    Postgres authority the row is read from Postgres and a version reaches ClickHouse's
+    history once its commit is published, in no fixed order, so the history is read only
+    once ClickHouse holds every memory row committed under that name (`_published_here`),
+    and a key whose history there still lacks the row's version waits too. The history is
+    read at sequential consistency, as the row is under ClickHouse."""
     asked = {k: row for k, row in here.items() if residues[k].recorded and not residues[k].restored}
     brought = {k for k, row in asked.items() if store.by_a_person(row.actor)}
     rest = [k for k in asked if k not in brought]
-    history = await store.histories_here(org, namespace, rest) if rest else {}
+    if not rest:
+        return brought, set()
+    if not await _published_here(org, namespace):
+        return brought, set(rest)
+    history = await store.histories_here(org, namespace, rest)
     brought |= {k for k in rest if k in history and history[k].people}
     unread = {
         k
@@ -615,6 +620,27 @@ async def _brought_back(
         if k not in brought and (k not in history or history[k].newest < int(asked[k].version))
     }
     return brought, unread
+
+
+async def _published_here(org: str, namespace: str) -> bool:
+    """Whether ClickHouse holds every memory row committed under the namespace's name so
+    far: under the Postgres authority, after the wait at the namespace's delivery barrier
+    (`pg_validation.admit_review_rows`), for every revision, as a pass with no caller
+    takes it. A person's version whose commit is not published while a later one is
+    would read as missing from the history there, and the row as no person's. A delivery
+    owed past the wait, a parked one, or an authority that does not answer answers False:
+    the keys wait for a later turn, and nothing is purged. True under ClickHouse alone."""
+    if not pg.enabled():
+        return True
+    from server.memory.app.search import pg_validation
+
+    try:
+        # Every revision, whatever a caller reads: the pass has none, and a version a
+        # person wrote keeps the row.
+        await pg_validation.admit_review_rows(org, [namespace])
+    except pg_validation.UNPUBLISHED_ERRORS:
+        return False
+    return True
 
 
 async def _authors(
