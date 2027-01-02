@@ -35,8 +35,9 @@ figure.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
-from collections.abc import Awaitable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
@@ -397,6 +398,15 @@ def _withheld(reach: ItemReach, spec: StoreSpec, namespace: str, address: str) -
 # --- similar items: Loom's search ----------------------------------------------------
 
 
+def _searched(cfg: TrackerNamespace, scope: ReadScope) -> list[str]:
+    """The read namespaces `scope`'s caller reads whose items `cfg`'s binding may serve:
+    a restricted one only when the tracker namespace is restricted and declares an
+    audience, as `ItemReach.admits` serves no item stored there otherwise, so none of its
+    hits takes a place in the search's page."""
+    reach = _reach(cfg, scope)
+    return [ns for ns in scope.namespaces if ns not in reach.private or reach.audience]
+
+
 def similar_request(
     cfg: TrackerNamespace,
     spec: StoreSpec,
@@ -408,13 +418,14 @@ def similar_request(
     families: Iterable[Family],
     top_k: int,
 ) -> SearchInput:
-    """The search.query a similar read sends: naming the read namespaces the caller reads (a
-    non-empty set) and addressed to the first of them, the search checking each other one
-    as a name it is sent; the item's title and body, the caller's text and frames as the
-    query, cut at `SIMILAR_QUERY_CHARS`; the knowledge section alone, so the search never
-    reads the tracker back and runs neither the memory nor the tracker section, which ask
-    models; the families' source kinds; with an item, only documents created no later than
-    it; the query rewrite off and no reranker, the knowledge section's model calls, so the
+    """The search.query a similar read sends: naming the read namespaces the caller reads
+    whose items the binding may serve (`_searched`, a non-empty set) and addressed to the
+    first of them, the search checking each other one as a name it is sent; the item's
+    title and body, the caller's text and frames as the query, cut at
+    `SIMILAR_QUERY_CHARS`; the knowledge section alone, so the search never reads the
+    tracker back and runs neither the memory nor the tracker section, which ask models;
+    the families' source kinds; with an item, only documents created no later than it;
+    the query rewrite off and no reranker, the knowledge section's model calls, so the
     search asks no model (it still embeds the query); no literal pass or preference; no
     similarity floor, as the tracker's own legs keep a candidate at any similarity; copies
     folded and one hit per document; twice the items asked for and one, within
@@ -423,10 +434,11 @@ def similar_request(
     query = "\n".join(p for p in (*head, text, *frames) if p.strip())[:SIMILAR_QUERY_CHARS]
     kinds = spec.kinds or {}
     until = as_aware_utc(item.get("created_at")) if item else None
+    searched = _searched(cfg, scope)
     return SearchInput(
         org=cfg.org,
-        namespace=scope.namespaces[0],
-        namespaces=list(scope.namespaces[:NAMED_NAMESPACES_MAX]),
+        namespace=searched[0],
+        namespaces=searched[:NAMED_NAMESPACES_MAX],
         query=query,
         sections=["knowledge"],
         kinds=sorted({kinds[f].kind for f in families if f in kinds}),
@@ -460,18 +472,21 @@ class Similar:
 
 
 async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
-    """tracker.similar on `source`, a binding on Loom's store: one in-process search.query
+    """tracker.similar on `source`, a binding on Loom's store: an in-process search.query
     (`similar_request`), its knowledge hits kept in order when the address is an item of a
-    family asked for in the binding's containers that the caller reads, other than the
-    query item, and each read through the item projection as the tracker's own legs'
-    candidates are (`similar._hydrate`). The k-th kept hit scores `1 / (RRF_K + k)`, as the
-    k-th candidate of one tracker leg scores, so a repository's fan-out over several
-    trackers ranks it among a single leg's candidates. Beside the search, an issue's record
-    is read as on any binding (`similar._similar_record`): `query.record` is its status.
-    A caller who reads no read namespace, a query with no word or no family asked for
-    searches nothing; past `NAMED_NAMESPACES_MAX` read namespaces the rest are not
+    family asked for that the binding serves the caller (`ItemReach.admits`), other than
+    the query item, and each read through the item projection as the tracker's own legs'
+    candidates are (`similar._hydrate`). A read namespace none of whose items the binding
+    serves is not searched (`_searched`), and when an item it does not serve took a place
+    among too few kept hits the search is read on once at its cap (`_read_on`). The k-th
+    kept hit scores `1 / (RRF_K + k)`, as the k-th candidate of one tracker leg scores, so
+    a repository's fan-out over several trackers ranks it among a single leg's candidates.
+    Beside the search, an issue's record is read as on any binding
+    (`similar._similar_record`): `query.record` is its status. A caller who reads no read
+    namespace the binding serves from, a query with no word or no family asked for
+    searches nothing; past `NAMED_NAMESPACES_MAX` such namespaces the rest are not
     searched, and `query.namespaces_unsearched` counts them. Raises `TrackerUnavailable`
-    when the item cannot be read or the search's knowledge section did not run to its end
+    when the item cannot be read or a search's knowledge section did not run to its end
     (failed, cut by the deadline or skipped)."""
     from server.memory.app.loom_search.handler import handle_search  # it imports this plane
     from server.tracker.app import similar as tracker_similar  # it imports this module
@@ -494,9 +509,10 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     if "incident" in kinds:
         query["not_served"] = ["incident"]
     scope = await source.read_scope()
-    if not scope.namespaces or not families:
+    searched = _searched(cfg, scope)
+    if not searched or not families:
         return Similar([], "empty", query)
-    if (unsearched := len(scope.namespaces) - NAMED_NAMESPACES_MAX) > 0:
+    if (unsearched := len(searched) - NAMED_NAMESPACES_MAX) > 0:
         query["namespaces_unsearched"] = unsearched
     item = await source.similar_item(cfg.org, source.namespace, number) if number > 0 else None
     request = similar_request(
@@ -526,20 +542,10 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     if isinstance(record, BaseException):
         raise record
     query["record"] = record["status"]
-    if (unserved := _knowledge_unserved(answer)) is not None:
-        raise TrackerUnavailable(f"the search's knowledge section did not finish: {unserved}")
-    own = _own_address(spec, item)
-    reach = _reach(cfg, scope)
-    wanted = set(families)
-    kept: dict[tuple[Family, str], float] = {}
-    for hit in (answer.knowledge or {}).get("results") or []:
-        address = str(hit.get("source_uri") or "")
-        parsed = store_loom.ref_of_address(spec, address)
-        if parsed is None or address == own or parsed[0] not in wanted:
-            continue
-        score = hit.get("score")
-        if reach.admits(str(hit.get("namespace") or ""), parsed[1]):
-            kept.setdefault(parsed, float(score) if isinstance(score, int | float) else 0.0)
+    keep = functools.partial(
+        _kept, spec, _reach(cfg, scope), _own_address(spec, item), frozenset(families)
+    )
+    kept = await _read_on(answer, request, keep, int(input.top_k))
     head: list[dict[str, Any]] = []
     for rank, ((family, ref), score) in enumerate(list(kept.items())[: int(input.top_k)], start=1):
         repo, hit_number = split_source_id(ref)
@@ -559,6 +565,56 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     if status["search"] == "tracker_unavailable":
         return Similar([], "tracker_unavailable", query)
     return Similar(rows, "served" if rows else "empty", query, record["relations"])
+
+
+# The items a similar search's hits name that the binding serves, in the hits' order, each
+# with its hit's score.
+type Kept = dict[tuple[Family, str], float]
+
+
+def _kept(
+    spec: StoreSpec, reach: ItemReach, own: str, wanted: frozenset[Family], answer: SearchOutput
+) -> tuple[Kept, bool]:
+    """The items of `answer`'s knowledge hits that are of a family in `wanted`, other than
+    the query item at `own`, that `reach` admits, first hit first; and whether an item of a
+    family in `wanted` that `reach` refuses took a place among the hits. Raises
+    `TrackerUnavailable` when the search's knowledge section did not run to its end."""
+    if (unserved := _knowledge_unserved(answer)) is not None:
+        raise TrackerUnavailable(f"the search's knowledge section did not finish: {unserved}")
+    kept: Kept = {}
+    refused = False
+    for hit in (answer.knowledge or {}).get("results") or []:
+        address = str(hit.get("source_uri") or "")
+        parsed = store_loom.ref_of_address(spec, address)
+        if parsed is None or address == own or parsed[0] not in wanted:
+            continue
+        if not reach.admits(str(hit.get("namespace") or ""), parsed[1]):
+            refused = True
+            continue
+        score = hit.get("score")
+        kept.setdefault(parsed, float(score) if isinstance(score, int | float) else 0.0)
+    return kept, refused
+
+
+async def _read_on(
+    answer: SearchOutput,
+    request: SearchInput,
+    keep: Callable[[SearchOutput], tuple[Kept, bool]],
+    top_k: int,
+) -> Kept:
+    """The items `keep` keeps of `answer`, the reply to `request`. When it kept fewer than
+    `top_k` and an item it refuses took a place, the search is sent again once at
+    `search_top_k_max` and that reply's items answer, in its order: which items answer,
+    and whether any does, follow from the items the binding serves rather than from those
+    it does not serve ranked above them, up to the search's cap."""
+    from server.memory.app.loom_search.handler import handle_search  # it imports this plane
+
+    kept, refused = keep(answer)
+    cap = int(settings.search_top_k_max)
+    if len(kept) >= top_k or not refused or request.top_k >= cap:
+        return kept
+    wider = request.model_copy(update={"top_k": cap})
+    return keep(await _in_own_context(handle_search(wider)))[0]
 
 
 def _knowledge_unserved(answer: SearchOutput) -> str | None:

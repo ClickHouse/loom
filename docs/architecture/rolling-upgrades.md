@@ -40763,6 +40763,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **`tracker.similar` on a binding on Loom's store fills its answer with the items the
+      binding serves the caller** (no migration, no setting, no stored form, no wire field;
+      `loom_reads._searched`, `loom_reads._read_on`). N searches no restricted read
+      namespace unless the tracker namespace is restricted and declares an audience, and
+      when an item the binding does not serve took a place among fewer kept hits than
+      requested, sends the search again once at `search_top_k_max`. N-1 searches every read
+      namespace the caller reads, counts each in `query.namespaces_unsearched` past the
+      search's limit, and keeps what its one page admits. So the same call can be answered
+      fewer items, or `empty`, by N-1 and more items by N, by the replica it reaches; each
+      holds for every call once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_tracker_loom_reads.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

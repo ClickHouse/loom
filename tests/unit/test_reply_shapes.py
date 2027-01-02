@@ -166,6 +166,10 @@ NO_MODEL_CALL = {
         "no reranker (`similar_request`, pinned by tests/unit/test_tracker_loom_reads.py); the "
         "memory and tracker sections, which ask models, are not run"
     ),
+    (
+        "server.tracker.app.loom_reads._read_on",
+        "server.memory.app.loom_search.handler.handle_search",
+    ): "sends the search `similar_request` built again with a wider `top_k` and nothing else",
 }
 # The ops that continue by replaying a read that costs more than a keyed read, each with
 # why the replay stands: a page costs what the first call cost, an answer that changed
