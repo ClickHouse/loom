@@ -842,9 +842,11 @@ async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
     async def waiting_counts(_org: str, _namespace: str) -> dict[str, int]:
         return {wait["scope_type"]: 2}
 
-    async def heads_of(_c: Any, _org_id: int, _ns_id: int, keys: Any) -> list[cb.StoredHead]:
+    async def version_keys(
+        _c: Any, _org_id: int, _ns_id: int, keys: Sequence[bytes]
+    ) -> dict[bytes, list[cutover_store.VersionKey]]:
         read.extend(keys)
-        return [_copied_head(k, version) for k in keys for version in (9, 4)]
+        return {k: [_copied_version(v) for v in (9, 4)] for k in keys}
 
     async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
         assert table == "hold_waits"
@@ -852,7 +854,7 @@ async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
 
     monkeypatch.setattr(cutover_store, "waiting", waiting)
     monkeypatch.setattr(cutover_store, "waiting_counts", waiting_counts)
-    monkeypatch.setattr(shard_writes, "heads_of", heads_of)
+    monkeypatch.setattr(cutover_store, "version_keys", version_keys)
     monkeypatch.setattr(shard_writes, "insert", insert)
     entry = _row((RUN_MODEL,))
     expected = content_cutover.Expected()
@@ -866,25 +868,60 @@ async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
         (hold, wait["erasure_id"], wait["user_id"], wait["scope_type"], versions, 0)
         for hold in (1, 2)
     ]
-    # A user's step reads the document's heads at the release: the copy reads none for it.
-    assert read == ([] if wait["scope_type"] == "user_id" else [KEY])
+    # Only a namespace's or a list's wait takes the versions the copy wrote: a user's step
+    # reads the heads at the release, and a label reach's row names its versions.
+    whole = wait["scope_type"] in ("namespace", "namespace_list")
+    assert read == ([KEY] if whole else [])
     assert expected.hold_waits == {wait["scope_type"]: 2}
 
 
-def _copied_head(doc_key: bytes, version: int) -> cb.StoredHead:
-    return cb.stored_head(
-        {
-            "doc_key": doc_key,
-            "content_version": version,
-            "head_version": version,
-            "state": "superseded",
-            "revision": 1,
-            "content_sha256": "",
-            "erased_hashes": [],
-            "tags": [],
-            "source_uri": "doc://a",
-        }
-    )
+def _copied_version(version: int) -> cutover_store.VersionKey:
+    return cutover_store.VersionKey(version, 1, uuid.UUID(int=0), 0, b"")
+
+
+async def test_the_waits_are_carried_a_page_of_documents_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copy reads the copied versions of every waited document at once, so a
+    namespace erasure under a namespace-wide hold, which waits on every document of the
+    namespace, holds them all in memory; or when a page's rows take another page's
+    versions."""
+    uris = {doc_address(u): u for u in ("doc://a", "doc://b", "doc://c")}
+    keys = sorted(uris)
+    versions = {k: [_copied_version(n + 1)] for n, k in enumerate(keys)}
+    waiting = [_wait("namespace", source_uri=uris[k]) for k in keys]
+    # A second erasure waits on the first document: its rows go in with that document's page.
+    waiting.append(_wait("namespace_list", source_uri=uris[keys[0]]))
+    reads: list[list[bytes]] = []
+    inserts: list[list[tuple[bytes, str, list[int]]]] = []
+
+    async def version_keys(
+        _c: Any, _org_id: int, _ns_id: int, wanted: Sequence[bytes]
+    ) -> dict[bytes, list[cutover_store.VersionKey]]:
+        reads.append(list(wanted))
+        return {k: versions[k] for k in wanted}
+
+    async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
+        assert table == "hold_waits"
+        inserts.append(sorted((r["doc_key"], r["scope_type"], r["versions"]) for r in rows))
+
+    async def waiting_counts(_org: str, _namespace: str) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(settings, "content_cutover_page_documents", 2)
+    monkeypatch.setattr(cutover_store, "version_keys", version_keys)
+    monkeypatch.setattr(cutover_store, "waiting_counts", waiting_counts)
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    entry = _row((RUN_MODEL,))
+    await content_cutover._waits(None, entry, waiting, content_cutover.Expected())  # type: ignore[arg-type]
+    assert reads == [keys[:2], keys[2:]]
+    # A row per hold the wait names, (1, 2).
+    first = [
+        (keys[0], "namespace", [1]),
+        (keys[0], "namespace_list", [1]),
+        (keys[1], "namespace", [2]),
+    ]
+    assert inserts == [sorted(2 * first), 2 * [(keys[2], "namespace", [3])]]
 
 
 async def _refused_before_placing(monkeypatch: pytest.MonkeyPatch, *rows: Any) -> str:

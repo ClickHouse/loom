@@ -136,6 +136,8 @@ _TEXT = ("content", "hidden_json", "hidden_visible", "hidden_reviewed", *cc.SEAL
 _WHO = ("agent", "user_id", "session_id")
 # The most addresses a refusal names.
 _NAMED = 5
+# The erasure scopes whose carried wait ends every version the copy wrote of its document.
+_WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
 
 
 class CutoverMismatch(RuntimeError):
@@ -953,50 +955,62 @@ async def _waits(
 ) -> None:
     """Carry each of main's waiting rows `waiting` of the namespace as a `hold_waits` row
     per (hold, erasure, document), its document keyed by its address, naming the row's scope
-    and the versions the shard's release ends (`_carried_versions`), read from the heads the
-    copy wrote. Main's rows stay `waiting` until step 9, so a shard rebuilt before its
-    backup verifies reads them again."""
-    keys = {
-        content_seal.doc_address(str(r["source_uri"]))
-        for r in waiting
-        if r["scope_type"] != content_holds.USER_SCOPE
-    }
-    copied: dict[bytes, set[int]] = defaultdict(set)
-    for h in await shard_writes.heads_of(c, entry.org_id, entry.ns_id, keys):
-        copied[h.doc_key].add(h.content_version)
-    rows = []
+    and the versions the shard's release ends (`_carried_versions`), a page of
+    `content_cutover_page_documents` documents at a time, each page's versions read from the
+    heads the copy wrote. Main's rows stay `waiting` until step 9, so a shard rebuilt before
+    its backup verifies reads them again."""
+    by_doc: dict[bytes, list[Mapping[str, Any]]] = defaultdict(list)
     for r in waiting:
-        doc_key = content_seal.doc_address(str(r["source_uri"]))
-        erasure = UUID(str(r["erasure_id"]))
-        who = {"agent": str(r["agent"]), "session_id": str(r["session_id"])}
-        versions = _carried_versions(r, copied[doc_key])
-        for hold in sorted({int(h) for h in r["hold_ids"]}):
-            row = content_holds.wait_row(
-                entry,
-                hold,
-                erasure,
-                doc_key,
-                str(r["user_id"]),
-                done=False,
-                scope_type=str(r["scope_type"]),
-                versions=versions,
-            )
-            rows.append({**row, **who})
-    await shard_writes.insert(c, "hold_waits", rows)
+        by_doc[content_seal.doc_address(str(r["source_uri"]))].append(r)
+    docs = sorted(by_doc)
+    limit = settings.content_cutover_page_documents
+    for start in range(0, len(docs), limit):
+        page = docs[start : start + limit]
+        whole = [k for k in page if any(r["scope_type"] in _WHOLE_SCOPES for r in by_doc[k])]
+        copied = await store.version_keys(c, entry.org_id, entry.ns_id, whole)
+        rows = []
+        for doc_key in page:
+            versions = [v.content_version for v in copied.get(doc_key, [])]
+            for r in by_doc[doc_key]:
+                rows += _wait_rows(entry, doc_key, r, versions)
+        await shard_writes.insert(c, "hold_waits", rows)
     expected.hold_waits = await store.waiting_counts(entry.org, entry.namespace)
+
+
+def _wait_rows(
+    entry: Entry, doc_key: bytes, row: Mapping[str, Any], copied: Collection[int]
+) -> list[dict[str, Any]]:
+    """The `hold_waits` rows of main's waiting row `row` of the document `doc_key`, whose
+    versions the copy wrote are `copied`: one per hold the row names."""
+    who = {"agent": str(row["agent"]), "session_id": str(row["session_id"])}
+    versions = _carried_versions(row, copied)
+    rows = []
+    for hold in sorted({int(h) for h in row["hold_ids"]}):
+        wait = content_holds.wait_row(
+            entry,
+            hold,
+            UUID(str(row["erasure_id"])),
+            doc_key,
+            str(row["user_id"]),
+            done=False,
+            scope_type=str(row["scope_type"]),
+            versions=versions,
+        )
+        rows.append({**wait, **who})
+    return rows
 
 
 def _carried_versions(row: Mapping[str, Any], copied: Collection[int]) -> Collection[int]:
     """The versions the shard's release ends for main's waiting row `row`, whose document's
-    versions the copy wrote are `copied`: none for a user's, whose step reads the heads
-    then; those a label reach's row names (`label_reach.named_versions`); and every one
-    copied for a namespace's or a list's, which the cell's release takes whole. A version
-    written on the shard after the copy is no erasure's and stays."""
-    if row["scope_type"] == content_holds.USER_SCOPE:
-        return ()
+    versions the copy wrote are `copied`: every one copied for a namespace's or a list's
+    (`_WHOLE_SCOPES`), which the cell's release takes whole; those a label reach's row names
+    (`label_reach.named_versions`); and none for a user's, whose step reads the heads then.
+    A version written on the shard after the copy is no erasure's and stays."""
+    if row["scope_type"] in _WHOLE_SCOPES:
+        return copied
     if row["scope_type"] == label_reach.WAIT_SCOPE:
         return label_reach.named_versions(row)
-    return copied
+    return ()
 
 
 async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:

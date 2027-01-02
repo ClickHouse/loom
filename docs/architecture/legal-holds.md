@@ -1415,7 +1415,7 @@ record lives, and at debug by the later ones. A pass cut short runs again to the
 The [compaction pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the
 user's id with them, 90 days after its done row, and with `erasure_reclaim_enabled` off the
 masking pass does, with its daily step. A done row goes to the shard alone: a restore that
-loses it leaves the wait to a later pass, whose user step finds nothing left to end.
+loses it leaves the wait to a later pass, whose step finds nothing left to end.
 
 The leg marks the pass behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later, only for work a pass can do at
