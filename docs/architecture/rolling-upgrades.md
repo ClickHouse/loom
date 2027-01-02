@@ -39890,7 +39890,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_audit_counts.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1182. **An audit row of one document's removal, deferral, purge, rewrite or held erasure
+1474. **An audit row of one document's removal, deferral, purge, rewrite or held erasure
       goes only to a reader whose label scope leaves no row of its namespace out, and a
       listing of one namespace says when it left them out** (no migration, no setting, no
       stored form; one optional output field, `documents_withheld`, on `AuditListOutput`
