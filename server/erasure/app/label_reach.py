@@ -683,16 +683,18 @@ def _named_drafts(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
     }
 
 
+def named_versions(row: Mapping[str, Any]) -> frozenset[int]:
+    """The versions the wait row `row` names (`VERSION_KEY`)."""
+    return frozenset(
+        int(str(k).removeprefix(VERSION_KEY))
+        for k in row.get("decision_keys") or ()
+        if str(k).startswith(VERSION_KEY)
+    )
+
+
 def _named_versions(rows: Sequence[Mapping[str, Any]]) -> dict[str, frozenset[int]]:
-    """address -> the versions each wait row of `rows` names (`VERSION_KEY`)."""
-    return {
-        str(r["source_uri"]): frozenset(
-            int(str(k).removeprefix(VERSION_KEY))
-            for k in r.get("decision_keys") or ()
-            if str(k).startswith(VERSION_KEY)
-        )
-        for r in rows
-    }
+    """address -> the versions each wait row of `rows` names (`named_versions`)."""
+    return {str(r["source_uri"]): named_versions(r) for r in rows}
 
 
 async def release_reached(
