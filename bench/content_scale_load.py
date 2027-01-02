@@ -329,9 +329,12 @@ class Loaded:
         self.vectors_dropped += other.vectors_dropped
 
 
-async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
+async def bounded(
+    jobs: Iterable[Awaitable[None]] | AsyncIterator[Awaitable[None]], in_flight: int
+) -> None:
     """`jobs` run with at most `in_flight` at once, each started as a slot frees, and taken
-    from `jobs` only then; the first to fail cancels the others and raises."""
+    from `jobs`, awaited where they come from an asynchronous iterator, only then; the first
+    to fail cancels the others and raises."""
     running: set[asyncio.Future[None]] = set()
 
     async def settle() -> None:
@@ -340,12 +343,12 @@ async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
         for f in finished:
             f.result()
 
-    waiting = iter(jobs)
+    waiting = jobs if isinstance(jobs, AsyncIterator) else _each(jobs)
     try:
         while True:
             while len(running) >= in_flight:
                 await settle()
-            job = next(waiting, None)
+            job = await anext(waiting, None)
             if job is None:
                 break
             running.add(asyncio.ensure_future(job))
@@ -355,6 +358,11 @@ async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
         for f in running:
             f.cancel()
         await asyncio.gather(*running, return_exceptions=True)
+
+
+async def _each[T](items: Iterable[T]) -> AsyncIterator[T]:
+    for item in items:
+        yield item
 
 
 async def past_start[T](send: Callable[[], Awaitable[T]]) -> T:

@@ -51,7 +51,7 @@ import math
 import time
 import uuid
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -109,7 +109,7 @@ def cloud_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
 
-FEED = generator_batches(SPEC, 40, 8)
+FEED = generator_batches(SPEC, 40)
 
 
 def _run(**args: Any) -> hosted.Run:
@@ -122,6 +122,7 @@ def _run(**args: Any) -> hosted.Run:
         "burst_seconds": 0.1,
         "burst_concurrency": 3,
         "in_flight": 2,
+        "batch": 8,
         "training_wait": 60.0,
         "neighbour_documents": 0,
     }
@@ -311,7 +312,7 @@ def _sources(rows: list[list[tuple[int, int]]]) -> tuple[hosted.Batches, list[st
 
         return hosted.Batch(chunks, documents)
 
-    def batches(wanted: hosted.Wanted) -> Any:
+    async def batches(wanted: hosted.Wanted, size: Callable[[], int]) -> Any:
         for n, part in enumerate(rows):
             log.append(f"batch {n}")
             yield batch(n, [(i, k) for i, k in part if wanted(i)])
@@ -319,10 +320,20 @@ def _sources(rows: list[list[tuple[int, int]]]) -> tuple[hosted.Batches, list[st
     return batches, log
 
 
+def _feed(*found: hosted.Batch) -> hosted.Batches:
+    async def batches(wanted: hosted.Wanted, size: Callable[[], int]) -> Any:
+        for batch in found:
+            yield batch
+
+    return batches
+
+
 async def test_the_load_writes_in_flight_and_drains_at_each_checkpoint(monkeypatch) -> None:
     # Documents 0, 1 and 2 of each ten go to the first namespace (`load.DEAL`).
     run = _run(in_flight=2)
-    batches, log = _sources([[(0, 3), (3, 1)], [(1, 3), (4, 1)], [(2, 3)], [(10, 3)]])
+    batches, log = _sources(
+        [[(0, 3), (3, 1)], [(1, 3), (4, 1)], [(2, 3), (5, 1)], [(10, 3)], [(11, 3)]]
+    )
     running: list[str] = []
     most = [0]
 
@@ -340,76 +351,79 @@ async def test_the_load_writes_in_flight_and_drains_at_each_checkpoint(monkeypat
 
     monkeypatch.setattr(load, "write_batch", write_batch)
 
-    loaded = await hosted.load_corpus(run, batches, (6, 100), at_mark)
+    loaded = await hosted.load_corpus(run, batches, (9, 100), at_mark)
 
-    assert loaded["documents"] == 6 and loaded["chunks"] == 14
-    assert run.rows[hosted.FIXED] == 12 and run.rows[load.namespace_of(3)] == 1
-    # Two batches, each over its two namespaces at once, while the next is drawn; the
-    # second takes the rows sent past 6, so no batch follows before the mark.
+    assert loaded["documents"] == 8 and loaded["chunks"] == 18
+    assert run.rows[hosted.FIXED] == 15 and run.rows[load.namespace_of(3)] == 1
+    # The first batch alone, its writes done before the next is drawn; then two batches,
+    # each over its two namespaces at once, the second drawn while the first writes. The
+    # third takes the rows sent past 9, so no batch follows before the mark.
+    assert log.index("batch 1") > log.index(f"write {hosted.FIXED} [0]")
     assert most[0] == 4
-    mark = log.index("mark 6 at 6")
-    assert log[:mark].count("batch 2") == 0
-    assert log.index("draw 1") < log.index(f"write {hosted.FIXED} [0]")
-    assert [line for line in log if line.startswith("mark")] == ["mark 6 at 6"]
+    mark = log.index("mark 9 at 9")
+    assert log[:mark].count("batch 3") == 0
+    assert log.index("draw 2") < log.index(f"write {hosted.FIXED} [1]")
+    assert [line for line in log if line.startswith("mark")] == ["mark 9 at 9"]
 
 
-def test_a_loaders_writes_in_flight_hold_its_loop_under_half_the_postgres_timeout(
+def test_a_loaders_batches_and_writes_in_flight_hold_its_loop_under_half_the_pg_timeout(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
     assert hosted.lag_bound_s() == 2.5
-    # At least one, however long a batch took of the loop, and at most eight.
-    cpu = (0.5, 1.0, 3.0, 0.3, 0.0)
-    assert [hosted.in_flight_for(s) for s in cpu] == [5, 2, 1, 8, 8]
+    # At least one, however long a batch holds the loop at a time, and at most eight.
+    longest = (0.5, 1.0, 3.0, 0.3, 0.0)
+    assert [hosted.in_flight_for(s) for s in longest] == [5, 2, 1, 8, 8]
+    # A batch holds the loop for half the bound at the first batch's block a document: 50
+    # documents where 20 held it 0.5 s. At most --batch and at least one.
+    assert hosted.batch_for(0.5, 20, 200) == 50
+    assert hosted.batch_for(0.5, 20, 30) == 30
+    assert hosted.batch_for(0.01, 20, 200) == hosted.batch_for(0.0, 20, 200) == 200
+    assert hosted.batch_for(60.0, 20, 200) == 1
 
 
-@pytest.mark.parametrize("neighbours", [0, max(gates.NEIGHBOUR_COUNTS)])
-async def test_with_no_in_flight_the_first_batch_writes_alone_and_its_cpu_sets_the_rest(
-    monkeypatch, neighbours
+async def test_the_first_batch_writes_alone_and_its_longest_loop_block_sizes_the_rest(
+    monkeypatch,
 ) -> None:
-    run = _run(in_flight=None)
-    # The first batch copied into each neighbour org, one org after another: its copies'
-    # CPU is no part of what one batch holds the loop for.
-    run.copy_below = 1
-    run.neighbours = {
-        load.neighbour(k): {ns: SimpleNamespace(namespace=ns) for ns in load.NAMESPACES}
-        for k in range(1, neighbours + 1)
-    }
-    batches, log = _sources([[(i, 1)] for i in (0, 1, 2, 10, 11, 12, 20)])
-    running: list[int] = []
-    most: list[int] = []
-    measured: list[float] = []
+    # A bound of half a second. The first batch holds the loop four times, 50 ms each, and
+    # gives it up between them: its longest block is 50 ms, not the 200 ms of them all.
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 1000)
+    run = _run(in_flight=None, batch=200)
+    feed = generator_batches(SPEC, 400)
+    asked: list[int] = []
+    drawn_by: list[int] = []
+
+    def batches(wanted: hosted.Wanted, size: Callable[[], int]) -> Any:
+        def asked_for() -> int:
+            asked.append(size())
+            return asked[-1]
+
+        return feed(wanted, asked_for)
 
     async def write_batch(entry, docs, layout):
-        running.append(docs[0].index)
-        most.append(len(running))
+        drawn_by.append(len(asked))
         if docs[0].index == 0:
-            ends = time.thread_time() + 0.02
-            while time.thread_time() < ends:  # a batch's build, on the loop
-                pass
-        await asyncio.sleep(0)
-        running.remove(docs[0].index)
-        log.append(f"wrote {docs[0].index}")
-        return load.Loaded(documents=len(docs), chunks=1)
-
-    def in_flight_for(batch_cpu_s: float) -> int:
-        measured.append(batch_cpu_s)
-        return 3
-
-    async def at_mark(n: int) -> None:
-        raise AssertionError("no mark")
+            for _ in range(4):
+                ends = time.perf_counter() + 0.05
+                while time.perf_counter() < ends:  # a step of a batch's build, on the loop
+                    pass
+                await asyncio.sleep(0)
+        return load.Loaded(documents=len(docs), chunks=len(docs))
 
     monkeypatch.setattr(load, "write_batch", write_batch)
-    monkeypatch.setattr(hosted, "in_flight_for", in_flight_for)
 
-    loaded = await hosted.load_corpus(run, batches, (), at_mark)
+    loaded = await hosted.load_corpus(run, batches, (), _no_mark)
 
-    assert loaded["documents"] == 7 and sum(run.mirrored.values()) == neighbours
-    [cpu] = measured
-    assert 0.02 <= cpu < 0.04 and loaded["batch_cpu_s"] == cpu and loaded["in_flight"] == 3
-    # The second batch is drawn once the first landed; three write at once after it.
-    assert log.index("wrote 0") < log.index("batch 1")
-    assert most[0] == 1 and max(most) == 3
+    assert loaded["documents"] == 400
+    longest, batch = loaded["longest_block_s"], loaded["batch"]
+    assert 0.05 <= longest < 0.15
+    # 20 documents first, written before the next batch is drawn; then as many as hold the
+    # loop a quarter of a second at four times the first's block a document, two at once.
+    assert asked[0] == hosted.FIRST_BATCH and set(asked[1:]) == {batch}
+    assert drawn_by[: len(load.NAMESPACES)] == [1] * len(load.NAMESPACES)
+    block = hosted.BLOCK_MARGIN * longest
+    assert batch == hosted.batch_for(block, hosted.FIRST_BATCH, 200) and 8 <= batch <= 25
+    assert loaded["in_flight"] == 2
 
 
 def test_a_resumed_load_measures_each_mark_the_run_it_resumes_saved_no_measure_at() -> None:
@@ -585,10 +599,10 @@ async def test_the_directory_namespace_deals_a_generated_document_by_its_topic(
 
     monkeypatch.setattr(load, "write_batch", write_batch)
     monkeypatch.setattr(hosted, "DEAL_SAMPLE", 2)
-    run = _run()
+    run = _run(batch=50)
     run.layouts = hosted.layouts(400)
 
-    await hosted.load_corpus(run, generator_batches(SPEC, 400, 50), (), at_mark)
+    await hosted.load_corpus(run, generator_batches(SPEC, 400), (), at_mark)
 
     docs = written[hosted.DIRECTORY]
     layout = run.layouts[hosted.DIRECTORY]
@@ -649,7 +663,7 @@ async def test_the_deal_counts_the_lowest_numbered_groups_in_any_file_order(
         batch = hosted.Batch([(d.index, list(d.texts)) for d in docs], documents)
         run = _run()
         run.layouts = hosted.layouts(10**6)
-        await hosted.load_corpus(run, lambda wanted: iter([batch]), (), at_mark)
+        await hosted.load_corpus(run, _feed(batch), (), at_mark)
         return run.directories
 
     both = {groups[low]: Counter({low: 2}), groups[mid]: Counter({mid: 2})}
@@ -3186,7 +3200,7 @@ async def test_the_load_keeps_the_documents_the_statements_and_erasure_legs_read
     # Documents 0 to 2 of each ten go to the first namespace, 8 to the directory one.
     docs = [(i, f"dir{i % 3}") for i in (0, 1, 2, 8, 18, 28, 38, 10)]
 
-    def batches(wanted: hosted.Wanted) -> Any:
+    async def batches(wanted: hosted.Wanted, size: Callable[[], int]) -> Any:
         vectors = np.zeros((1, 2), dtype=np.float32)
         part = [corpus.Document(i, -1, vectors, ("t",), directory=d) for i, d in docs]
         chunks = [(d.index, list(d.texts)) for d in part]

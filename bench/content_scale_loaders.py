@@ -8,13 +8,13 @@ deal folder, as its index and the byte offset of its line, and hashes the bytes 
 (`deal_texts`); the generator's documents are dealt by index (`deal_indices`). The buckets
 go to the loaders largest first, each to the loader with the fewest documents so far
 (`assigned`). Each loader writes its buckets' documents in the corpus's order as
-`content_scale_hosted.load_corpus` writes them, reading a real document's line at its
-offset and embedding its own batches, and keeps a record for each bucket of the documents
-it sent and of those that landed, saved in a thread so its loop never waits on the disk
-(`Records`). Where each namespace has a shard of its own (H2), a loader takes no more of a
-namespace's documents once its batches hold its share of a full shard's rows (`caps`). A
-loader copies each document among the load's first `--neighbour-documents` into each
-neighbour org.
+`content_scale_hosted.load_corpus` writes them, reading a real document's line at its offset
+and chunking each batch in a thread, embedding its own batches, and keeps a record for each
+bucket of the documents it sent and of those that landed, saved in a thread so its loop
+never waits on the disk (`Records`). Where each namespace has a shard of its own (H2), a
+loader takes no more of a namespace's documents once its batches hold its share of a full
+shard's rows (`caps`). A loader copies each document among the load's first
+`--neighbour-documents` into each neighbour org.
 
 A growth, org or sweep mark is a barrier (`barriers`): each loader holding documents of the
 first namespace stops at its share of the mark once its writes drained and lets go of the
@@ -55,7 +55,16 @@ import sys
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.process import BaseProcess
@@ -493,8 +502,8 @@ class Job:
     shares: tuple[int, ...] = ()
     caps: dict[str, int] = field(default_factory=dict)
     copy_below: int = 0  # documents of a lower index are copied into each neighbour org
-    batch: int
-    in_flight: int | None  # None: from its first batch's CPU (`hosted.load_corpus`)
+    batch: int  # the most documents a batch holds (`hosted.load_corpus`)
+    in_flight: int | None  # None: from its first batch's longest loop block
     training_wait: float
     spec: corpus.Spec | None = None  # the generator's; None for the real corpus
     texts: str = ""  # the real corpus's file
@@ -577,23 +586,25 @@ async def _landed(
     told()
 
 
-def _job_batches(
+async def _job_batches(
     job: Job,
     reader: Reader,
     streams: Mapping[BucketKey, Iterator[Pair]],
     records: Records,
     told: Callable[[], None],
     wanted: hosted.Wanted,
-) -> Iterator[hosted.Batch]:
+    size: Callable[[], int],
+) -> AsyncIterator[hosted.Batch]:
     """The job's buckets' documents left to write, in the corpus's order, those the load
-    wants alone (`wanted`), `--batch` at a time, each batch's recorded as sent as it is
-    drawn, saved before its documents are drawn, and as written once it landed, saved
-    before `told` is called."""
+    wants alone (`wanted`), `size()` at a time, each batch read and chunked in a thread,
+    recorded as sent as it is drawn, saved before its documents are drawn, and as written
+    once it landed, saved before `told` is called."""
     merged = heapq.merge(*(zip(s, itertools.repeat(key)) for key, s in streams.items()))
-    while taken := list(itertools.islice(merged, job.batch)):
+    while taken := list(itertools.islice(merged, size())):
         if not (kept := [(pair, key) for pair, key in taken if wanted(pair[0])]):
             continue
-        batch = reader.batch([pair for pair, _ in kept])
+        # A batch of long text takes seconds to chunk, which the loop would wait out.
+        batch = await asyncio.to_thread(reader.batch, [pair for pair, _ in kept])
         chunks = dict(batch.chunks)
         rows: dict[BucketKey, list[int]] = defaultdict(list)
         for (i, _), key in kept:
@@ -637,10 +648,12 @@ async def _caught_up(
                 for org in job.neighbours:
                     run.mirrored[org] += 1
                     run.copies += chunks
+    # At the first batch's size, as the load's batches are sized from its block.
     for part in itertools.batched(
-        itertools.islice(stream, record.sent - record.written), job.batch
+        itertools.islice(stream, record.sent - record.written),
+        min(job.batch, hosted.FIRST_BATCH),
     ):
-        docs = await reader.batch(part).documents()
+        docs = await (await asyncio.to_thread(reader.batch, part)).documents()
         got = await load.write_again(job.entries[ns], docs, run.layouts[ns])
         copies = [d for d in docs if d.index < job.copy_below]
         for org, entries in job.neighbours.items() if copies else ():
@@ -665,7 +678,7 @@ async def load_buckets(
     checkpoint, and `at_mark` runs with the mark's number and the namespace's rows."""
     folder = Path(job.folder)
     streams = {key: dealt_pairs(folder, key) for key in job.buckets}
-    args = argparse.Namespace(in_flight=job.in_flight)
+    args = argparse.Namespace(batch=job.batch, in_flight=job.in_flight)
     with reading(job) as reader, contextlib.closing(Records(folder, job.buckets)) as records:
 
         def landed() -> None:
@@ -727,7 +740,11 @@ async def load_buckets(
         "ended": run.ended,
         "mirrored": dict(run.mirrored),
         "copies": run.copies,
-        "loader": {"in_flight": fresh["in_flight"], "batch_cpu_s": fresh["batch_cpu_s"]},
+        "loader": {
+            "in_flight": fresh["in_flight"],
+            "batch": fresh["batch"],
+            "longest_block_s": fresh["longest_block_s"],
+        },
     }
 
 
@@ -963,9 +980,9 @@ async def in_processes(
 
 def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float) -> dict[str, Any]:
     """What the loaders loaded, in `run` as the legs read it and as the load's figures: with
-    each loader's writes in flight, first batch's CPU, lag p99 and peak RSS (`by_loader`),
-    the lag p99 over every loader's wakes beside its bound, the largest peak RSS, and the
-    fewest writes in flight."""
+    each loader's writes in flight, batch, first batch's longest loop block, lag p99 and
+    peak RSS (`by_loader`), the lag p99 over every loader's wakes beside its bound, the
+    largest peak RSS, and the fewest writes in flight and the smallest batch."""
     loaded: Counter[str] = Counter()
     late: Counter[int] = Counter()
     run.rows, run.mirrored, run.copies = Counter(), Counter(), 0
@@ -998,6 +1015,7 @@ def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float)
         "loaders": len(found),
         "cpu_s_a_document": round(cpu_s / written, 4) if written else None,
         "in_flight": min((b["in_flight"] for b in by_loader if b["in_flight"]), default=None),
+        "batch": min((b["batch"] for b in by_loader), default=None),
         "lag_p99_s": lag_p99_s(late),
         "lag_bound_s": hosted.lag_bound_s(),
         "peak_rss_mb": max((b["peak_rss_mb"] for b in by_loader), default=None),

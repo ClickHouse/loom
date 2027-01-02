@@ -78,7 +78,7 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
         exhaustive_rows=settings.content_exhaustive_rows,
     )
     async with load.writing():
-        await hosted.load_corpus(h1, generator_batches(spec, total, total // 2), [], _no_mark)
+        await hosted.load_corpus(h1, generator_batches(spec, total), [], _no_mark)
     texts = tmp_path / "corpus.jsonl"
     lines = [
         {"text": f"document {i} holds these words " * 8, "path": f"d/{i}"} for i in range(total)

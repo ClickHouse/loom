@@ -28,14 +28,16 @@ parent for a real text, its topic for the generator's. The rest deal them into t
 fixed count.
 
 The load runs over `--loaders` processes (`content_scale_loaders`), each writing the
-documents of its writer buckets. A loader writes `--in-flight` batches at once, by default
-as many as its first batch's CPU on its loop fits in half the Postgres statement timeout,
-each batch's namespaces at once, and draws and embeds the next batches while those write
-(`load_corpus`), each namespace's chunks embedded as text stored in it, so the org's content
-embedding route carries them. A growth, org or sweep mark is a barrier: each loader with
-documents of the first namespace stops at its share of the mark, and the mark runs once they
-all have. Each bucket's record of its documents sent and written lets `--resume` continue a
-run that stopped, measuring each mark whose measure that run did not save (`marks_left`).
+documents of its writer buckets. A loader writes its first batch alone, and the longest its
+loop was held at a time meanwhile, at four times that, sizes its batches after it, at most
+`--batch`, and the `--in-flight` batches it writes at once, by default as many as that block
+at a batch's size fits in half the Postgres statement timeout. It writes each batch's
+namespaces at once, and draws and embeds the next batches while those write (`load_corpus`),
+each namespace's chunks embedded as text stored in it, so the org's content embedding route
+carries them. A growth, org or sweep mark is a barrier: each loader with documents of the
+first namespace stops at its share of the mark, and the mark runs once they all have. Each
+bucket's record of its documents sent and written lets `--resume` continue a run that
+stopped, measuring each mark whose measure that run did not save (`marks_left`).
 
 The legs (`--leg`, every one of the rung's by default):
 - growth: as the load passes each checkpoint (the first namespace's rows at 10^5 to 10^8 at
@@ -258,7 +260,15 @@ DEAL_SAMPLE = 4096
 FAILED_PAUSE_S = 1.0  # a neighbour's wait after a failed search
 NEIGHBOUR_POLL_S = 0.5  # how often the victim checks its neighbours have started
 PROGRESS_S = 60.0
-MOST_IN_FLIGHT = 8  # a loader's writes in flight when a batch takes little of its loop
+MOST_IN_FLIGHT = 8  # a loader's writes in flight when a batch holds its loop briefly
+# Documents of a loader's first batch, written alone, whose longest loop block sizes the
+# batches after it: on text of about 10 windows a document, under half a second.
+FIRST_BATCH = 20
+# How much later a wake may come in a later batch than its first batch's block a document
+# projects: a wake can wait out the rest of one loop pass and the whole next one, and the
+# other loaders share the host's cores.
+BLOCK_MARGIN = 4
+BLOCK_TICK_S = 0.01  # how often the first batch's heartbeat wakes (`longest_block`)
 # `content_retrain_growth` while a slice is trained on its rows: one that grew by a row
 # since its training is due, and one trained at the rows it holds is not.
 AT_ITS_ROWS = 1 + 1e-9
@@ -409,8 +419,9 @@ class Source:
     spec: corpus.Spec | None = None
 
 
-# A loader's batches of the documents left to write, those the load still wants alone.
-Batches = Callable[[Wanted], Iterator[Batch]]
+# A loader's batches of the documents left to write, those the load still wants alone, each
+# of as many documents as the load asks for when it is drawn.
+Batches = Callable[[Wanted, Callable[[], int]], AsyncIterator[Batch]]
 
 
 async def _drawn(docs: list[corpus.Document]) -> list[corpus.Document]:
@@ -958,14 +969,47 @@ def lag_bound_s() -> float:
     return settings.pg_statement_timeout_ms / 2000
 
 
-def in_flight_for(batch_cpu_s: float) -> int:
-    """The writes a loader keeps in flight once its first batch, written alone, took
-    `batch_cpu_s` of its loop's CPU: as many as hold the loop no longer than `lag_bound_s`
-    should their batches' work on it come due at once, as after a wait every write in flight
-    shared, at least one and at most `MOST_IN_FLIGHT`."""
-    if batch_cpu_s * MOST_IN_FLIGHT <= lag_bound_s():
+def in_flight_for(longest_s: float) -> int:
+    """The writes a loader keeps in flight when a batch holds its loop at most `longest_s`
+    at a time: as many as hold it no longer than `lag_bound_s` should a block of each come
+    due at once, as after a wait every write in flight shared, at least one and at most
+    `MOST_IN_FLIGHT`. A write gives the loop up at each await, so the others hold one that
+    waits for about a block each, not for their whole batches."""
+    if longest_s * MOST_IN_FLIGHT <= lag_bound_s():
         return MOST_IN_FLIGHT
-    return max(1, int(lag_bound_s() / batch_cpu_s))
+    return max(1, int(lag_bound_s() / longest_s))
+
+
+def batch_for(longest_s: float, documents: int, most: int) -> int:
+    """The documents of each batch a loader writes after its first, of `documents`, held its
+    loop at most `longest_s` at a time: as many as hold it for half of `lag_bound_s` at that
+    block a document, at least one and at most `most`. A write encodes its batch's inserts
+    on the loop, so the block grows with the batch."""
+    if longest_s * most <= documents * lag_bound_s() / 2:
+        return most
+    return max(1, int(documents * lag_bound_s() / (2 * longest_s)))
+
+
+async def longest_block[T](work: Awaitable[T]) -> tuple[T, float]:
+    """`work`'s result, and the latest a heartbeat that wakes every `BLOCK_TICK_S` woke
+    while it ran: the longest the loop was held at a time."""
+    loop = asyncio.get_running_loop()
+    longest = 0.0
+
+    async def beat() -> None:
+        nonlocal longest
+        while True:
+            due = loop.time() + BLOCK_TICK_S
+            await asyncio.sleep(BLOCK_TICK_S)
+            longest = max(longest, loop.time() - due)
+
+    ticking = asyncio.create_task(beat())
+    try:
+        got = await work
+    finally:
+        ticking.cancel()
+        await asyncio.gather(ticking, return_exceptions=True)
+    return got, longest
 
 
 async def load_corpus(
@@ -975,19 +1019,23 @@ async def load_corpus(
     its namespace in its layout's group: `--in-flight` batches at once (`load.bounded`),
     each batch's namespaces at once, the next batch drawn and embedded while those write,
     and each of index below `Run.copy_below` into each neighbour org's namespace of the same
-    name. With no `--in-flight`, the first batch is written alone and the CPU it took of the
-    loop's thread, its copies' left out, sets how many go at once after it
-    (`in_flight_for`): a content write builds its batch on the loop, and a batch's copies
-    are written one org after another after it. Once the batches sent take the first
-    namespace's rows past each of `marks`, the writes in flight drain and `at_mark` runs
-    with the mark, the load waiting; a mark the load never reaches is left out. A namespace
-    takes no documents once the batches sent hold its cap's rows (`Run.caps`), and those
-    left out are counted. The cap counts the ladder's own rows: the neighbours' copies of a
-    namespace are on its shard beside them."""
+    name. The first batch, of `FIRST_BATCH` documents or `--batch` if fewer, is written
+    alone, and the longest the loop was held at a time while it ran (`longest_block`), at
+    `BLOCK_MARGIN` times, sizes the batches after it, at most `--batch` (`batch_for`): a
+    write encodes its batch's inserts on the loop, in steps that grow with the batch. With
+    no `--in-flight`, that block, at the batch's size, also sets how many go at once
+    (`in_flight_for`), so a block of each held at once stays within `lag_bound_s` at the
+    margin. Once the batches sent take the first namespace's rows past each of `marks`, the
+    writes in flight drain and `at_mark` runs with the mark, the load waiting; a mark the
+    load never reaches is left out. A namespace takes no documents once the batches sent
+    hold its cap's rows (`Run.caps`), and those left out are counted. The cap counts the
+    ladder's own rows: the neighbours' copies of a namespace are on its shard beside
+    them."""
     pending = sorted(marks)
     in_flight: int | None = run.args.in_flight
-    batch_cpu_s: float | None = None
-    copies_cpu_s = 0.0  # the loop's CPU while the first batch's copies were written
+    size = min(run.args.batch, FIRST_BATCH)
+    first = 0  # the first batch's documents
+    longest: float | None = None  # the longest the loop was held while the first batch ran
     done, started = load.Loaded(), time.monotonic()
     shown = started
     # Each namespace's rows in the batches sent, from the rows the run holds already: a
@@ -1004,10 +1052,10 @@ async def load_corpus(
         left_out += 1
         return False
 
-    drawn = batches(wanted)
+    drawn = batches(wanted, lambda: size)
 
     async def write(batch: Batch) -> None:
-        nonlocal shown, copies_cpu_s
+        nonlocal shown
         docs = await batch.documents()
         by = _by_namespace(docs)
         found = await asyncio.gather(
@@ -1019,42 +1067,44 @@ async def load_corpus(
             for d in written:
                 run.count(ns, d.index, d.directory, len(d.texts))
         run.chunks = done.chunks
-        cpu = time.thread_time()
         await mirror(run, [d for d in docs if d.index < run.copy_below])
-        if in_flight is None:  # the first batch, written alone
-            copies_cpu_s = time.thread_time() - cpu
         await batch.landed()
         done.seconds = time.monotonic() - started
         if time.monotonic() - shown > PROGRESS_S:
             shown = time.monotonic()
             print(f"loaded {done.documents:,} documents, {done.chunks:,} chunks", flush=True)
 
-    def writes() -> Iterator[Awaitable[None]]:
+    async def writes() -> AsyncIterator[Awaitable[None]]:
         """The next batches' writes, up to the one that takes the first namespace's rows
-        sent past the next mark, or the first alone while the writes in flight are not
-        known."""
-        nonlocal ended
-        for batch in drawn:
+        sent past the next mark, or the first alone while the batches after it are not
+        sized."""
+        nonlocal ended, first
+        async for batch in drawn:
             for ns in load.NAMESPACES:
                 sent[ns] += batch.rows(ns)
+            first = first or len(batch.chunks)
             yield write(batch)
-            if in_flight is None or pending and sent[FIXED] >= pending[0]:
+            if longest is None or pending and sent[FIXED] >= pending[0]:
                 return
         ended = True
 
     while not ended:
-        cpu = time.thread_time()
-        await load.bounded(writes(), in_flight or 1)
-        if in_flight is None and not ended:
-            batch_cpu_s = time.thread_time() - cpu - copies_cpu_s
-            in_flight = in_flight_for(batch_cpu_s)
+        if longest is None:
+            _, longest = await longest_block(load.bounded(writes(), 1))
+            if not ended:
+                block = BLOCK_MARGIN * longest
+                size = batch_for(block, first, run.args.batch)
+                in_flight = in_flight or in_flight_for(block * size / first)
+        else:
+            await load.bounded(writes(), in_flight or 1)
         while pending and run.rows[FIXED] >= pending[0]:
             await at_mark(pending.pop(0))
     return {
         **{k: v for k, v in vars(done).items() if k != "counts"},
         "left_out": left_out,
         "in_flight": in_flight,
-        "batch_cpu_s": batch_cpu_s,
+        "batch": size,
+        "longest_block_s": longest,
     }
 
 

@@ -119,7 +119,13 @@ def _found(documents: int = 1, **more: Any) -> dict[str, Any]:
         "ended": [],
         "mirrored": {},
         "copies": 0,
-        "loader": {"in_flight": 2, "batch_cpu_s": 0.1, "lag_p99_s": 0.0, "peak_rss_mb": 100},
+        "loader": {
+            "in_flight": 2,
+            "batch": 4,
+            "longest_block_s": 0.1,
+            "lag_p99_s": 0.0,
+            "peak_rss_mb": 100,
+        },
         "lag_ms": {0: 1},
         **more,
     }
@@ -330,10 +336,19 @@ async def test_the_real_corpus_is_chunked_as_drawn_and_embeds_only_what_the_load
     records = loaders.Records(folder, keys)
     with loaders.reading(job) as reader, contextlib.closing(records):
         assert isinstance(reader, loaders.Texts)
+        read, on_loop = reader.batch, []
+
+        def batch(pairs: Any) -> Any:
+            on_loop.append(threading.current_thread() is threading.main_thread())
+            return read(pairs)
+
+        monkeypatch.setattr(reader, "batch", batch)
         # The second document is left out: never chunked, embedded or recorded as sent.
-        batches = list(
-            loaders._job_batches(job, reader, streams, records, landed, lambda i: i != 2)
+        feed = loaders._job_batches(
+            job, reader, streams, records, landed, lambda i: i != 2, lambda: job.batch
         )
+        batches = [b async for b in feed]
+        assert on_loop == [False]  # read and chunked off the loop
         assert [b.chunks for b in batches] == [[(1, ["first document"]), (3, ["third document"])]]
         assert events == []  # saved as sent and embedded once its documents are awaited
         docs = await batches[0].documents()
@@ -865,8 +880,20 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
     )
     one["loaded"] |= {"written": 2, "cpu_s": 1.0}
     two["loaded"] |= {"written": 2, "cpu_s": 0.5}
-    one["loader"] = {"in_flight": 3, "batch_cpu_s": 0.5, "lag_p99_s": 0.2, "peak_rss_mb": 900}
-    two["loader"] = {"in_flight": 2, "batch_cpu_s": 0.7, "lag_p99_s": 0.9, "peak_rss_mb": 700}
+    one["loader"] = {
+        "in_flight": 3,
+        "batch": 40,
+        "longest_block_s": 0.5,
+        "lag_p99_s": 0.2,
+        "peak_rss_mb": 900,
+    }
+    two["loader"] = {
+        "in_flight": 2,
+        "batch": 60,
+        "longest_block_s": 0.7,
+        "lag_p99_s": 0.9,
+        "peak_rss_mb": 700,
+    }
     # 99 wakes at most 10 ms late and one 900 ms late: one in a hundred is past the p99.
     one["lag_ms"], two["lag_ms"] = {10: 60, 900: 1}, {10: 39}
 
@@ -882,6 +909,7 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
         "loaders": 2,
         "cpu_s_a_document": 0.375,
         "in_flight": 2,
+        "batch": 40,
         "lag_p99_s": 0.01,
         "lag_bound_s": settings.pg_statement_timeout_ms / 2000,
         "peak_rss_mb": 900,
