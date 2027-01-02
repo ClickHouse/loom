@@ -665,13 +665,17 @@ CFG = TrackerNamespace(
 )
 
 
+def _request(cfg: TrackerNamespace, scope: ReadScope, item: Any, **kw: Any) -> Any:
+    """The search.query a similar read of `cfg`'s binding sends for `scope`'s caller."""
+    return loom_reads.similar_request(cfg, SPEC, *loom_reads.similar_scope(cfg, scope), item, **kw)
+
+
 def test_a_similar_search_reads_the_knowledge_section_alone_with_the_fixed_options() -> None:
     from server.memory.api.models_loom_search import SearchInput
 
     item = {"title": "Crash on start", "body": "x" * 5000, "created_at": datetime(2026, 1, 5)}
-    request = loom_reads.similar_request(
+    request = _request(
         CFG,
-        SPEC,
         _scope("team", "vault"),
         item,
         text="pasted",
@@ -687,14 +691,14 @@ def test_a_similar_search_reads_the_knowledge_section_alone_with_the_fixed_optio
     # standard tracker namespace serves none of its items
     assert (request.namespace, request.namespaces) == ("team", ["team"])
     audience = dataclasses.replace(CFG, restricted=True, aud_containers=(REPO,))
-    private = loom_reads.similar_request(
-        audience, SPEC, _scope("vault", "team"), None, text="a", frames=[], families=[], top_k=1
+    private = _request(
+        audience, _scope("vault", "team"), None, text="a", frames=[], families=[], top_k=1
     )
     assert (private.namespace, private.namespaces) == ("vault", ["vault", "team"])
     # an audience that holds none of the binding's containers serves none of them either
     elsewhere = dataclasses.replace(audience, aud_containers=("acme/incidents",))
-    assert loom_reads.similar_request(
-        elsewhere, SPEC, _scope("vault", "team"), None, text="a", frames=[], families=[], top_k=1
+    assert _request(
+        elsewhere, _scope("vault", "team"), None, text="a", frames=[], families=[], top_k=1
     ).namespaces == ["team"]
     assert request.query.startswith("Crash on start\nxxx")
     assert len(request.query) == loom_reads.SIMILAR_QUERY_CHARS
@@ -707,8 +711,8 @@ def test_a_similar_search_reads_the_knowledge_section_alone_with_the_fixed_optio
     ]
 
     def prefixes(cfg: TrackerNamespace, families: list[str], *names: str) -> list[str]:
-        return loom_reads.similar_request(
-            cfg, SPEC, _scope(*names), None, text="a", frames=[], families=families, top_k=1
+        return _request(
+            cfg, _scope(*names), None, text="a", frames=[], families=families, top_k=1
         ).uri_prefix
 
     two = dataclasses.replace(CFG, repos=(REPO, "acme/tools"))
@@ -752,13 +756,9 @@ def test_a_similar_search_reads_the_knowledge_section_alone_with_the_fixed_optio
     assert SearchInput.model_validate(sent) == request
     # a creation time read back with an offset is the same instant in UTC
     east = {**item, "created_at": datetime(2026, 1, 5, 2, tzinfo=timezone(timedelta(hours=2)))}
-    shifted = loom_reads.similar_request(
-        CFG, SPEC, _scope("team"), east, text="", frames=[], families=["issue"], top_k=10
-    )
+    shifted = _request(CFG, _scope("team"), east, text="", frames=[], families=["issue"], top_k=10)
     assert shifted.until == datetime(2026, 1, 5, tzinfo=UTC)
-    pasted = loom_reads.similar_request(
-        CFG, SPEC, _scope("team"), None, text="a", frames=[], families=["issue"], top_k=50
-    )
+    pasted = _request(CFG, _scope("team"), None, text="a", frames=[], families=["issue"], top_k=50)
     assert (pasted.until, pasted.date, pasted.query) == (None, None, "a")
     assert pasted.top_k == 100  # search_top_k_max
 
@@ -1095,6 +1095,31 @@ async def test_the_binding_s_item_prefixes_keep_other_documents_off_the_page(sea
     assert ([r["number"] for r in found.rows], found.status) == ([7], "served")
     (request,) = searched.sent
     assert (request.uri_prefix, request.top_k) == (["github://acme/widgets/issues/"], 3)
+
+
+async def test_a_restricted_search_keeps_to_the_audience_s_item_prefixes(searched) -> None:
+    # private items of acme/tools, a container of the binding the audience does not hold,
+    # rank first in the one restricted namespace searched
+    searched.knowledge = {
+        "results": [*_hidden(5), {"source_uri": issue(7), "namespace": "vault", "score": 0.4}]
+    }
+    src = LoomSource(
+        _scope("vault"),
+        None,
+        CANDIDATES,
+        containers=(REPO, "acme/tools"),
+        restricted=True,
+        audience=(REPO,),
+    )
+    found = await loom_reads.similar(src, _similar(text="crash on start", top_k=1))
+    # the search keeps to the audience's item addresses: its one page of 3 serves issue 7
+    assert ([r["number"] for r in found.rows], found.status) == ([7], "served")
+    (request,) = searched.sent
+    assert (request.namespaces, request.uri_prefix, request.top_k) == (
+        ["vault"],
+        ["github://acme/widgets/pull/", "github://acme/widgets/issues/"],
+        3,
+    )
 
 
 async def test_a_read_namespace_whose_items_the_binding_never_serves_is_not_searched(

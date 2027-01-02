@@ -400,16 +400,17 @@ def _withheld(reach: ItemReach, spec: StoreSpec, namespace: str, address: str) -
 # --- similar items: Loom's search ----------------------------------------------------
 
 
-def _searched(cfg: TrackerNamespace, scope: ReadScope) -> list[str]:
-    """The read namespaces `scope`'s caller reads whose items `cfg`'s binding may serve:
-    none when the binding binds no container, and a restricted one only when the tracker
-    namespace is restricted with an audience that holds one of its containers, as
-    `ItemReach.admits` serves no item stored there otherwise, so none of its hits takes a
-    place in the search's page."""
+def similar_scope(cfg: TrackerNamespace, scope: ReadScope) -> tuple[ItemReach, list[str]]:
+    """What a similar read of `cfg`'s binding reaches for `scope`'s caller, built once per
+    call: the items it may serve (`_reach`) and the read namespaces the caller reads whose
+    items it may serve. None of those when the binding binds no container, and a
+    restricted one only when the tracker namespace is restricted with an audience that
+    holds one of its containers, as `ItemReach.admits` serves no item stored there
+    otherwise, so none of its hits takes a place in the search's page."""
     reach = _reach(cfg, scope)
     if not reach.containers:
-        return []
-    return [
+        return reach, []
+    return reach, [
         ns
         for ns in scope.namespaces
         if ns not in reach.private or reach.audience & reach.containers
@@ -417,16 +418,20 @@ def _searched(cfg: TrackerNamespace, scope: ReadScope) -> list[str]:
 
 
 def _item_prefixes(
-    cfg: TrackerNamespace, spec: StoreSpec, scope: ReadScope, families: Sequence[Family]
+    repos: Sequence[str],
+    spec: StoreSpec,
+    reach: ItemReach,
+    searched: Sequence[str],
+    families: Sequence[Family],
 ) -> list[str]:
-    """The address prefixes of the items of `families` the binding may serve from the
-    namespaces it searches (`_searched`), when they fit a search's `uri_prefix`
-    (`URI_PREFIXES_MAX`): those of its containers, and of only its audience's when each
-    of those namespaces is restricted, as `ItemReach.admits` serves no other item stored
-    there. None when they do not fit, and the search keeps documents of every address."""
-    reach = _reach(cfg, scope)
-    private = all(ns in reach.private for ns in _searched(cfg, scope))
-    containers = [c for c in cfg.repos if not private or c in reach.audience]
+    """The address prefixes of the items of `families` that `reach` admits from the
+    namespaces `searched`, when they fit a search's `uri_prefix` (`URI_PREFIXES_MAX`):
+    those of the binding's containers `repos`, and of only its audience's when each of
+    those namespaces is restricted, as `ItemReach.admits` serves no other item stored
+    there. No prefix when they do not fit, and the search keeps documents of every
+    address."""
+    private = all(ns in reach.private for ns in searched)
+    containers = [c for c in repos if not private or c in reach.audience]
     kinds = spec.kinds or {}
     prefixes = [
         p for f in families for p in store_loom.address_prefixes(kinds[f].address, containers)
@@ -437,7 +442,8 @@ def _item_prefixes(
 def similar_request(
     cfg: TrackerNamespace,
     spec: StoreSpec,
-    scope: ReadScope,
+    reach: ItemReach,
+    searched: Sequence[str],
     item: Mapping[str, Any] | None,
     *,
     text: str,
@@ -445,34 +451,32 @@ def similar_request(
     families: Iterable[Family],
     top_k: int,
 ) -> SearchInput:
-    """The search.query a similar read sends: naming the read namespaces the caller reads
-    whose items the binding may serve (`_searched`, a non-empty set) and addressed to the
-    first of them, the search checking each other one as a name it is sent; the item's
-    title and body, the caller's text and frames as the query, cut at
+    """The search.query a similar read sends: naming the read namespaces `searched`, those
+    the caller reads whose items the binding may serve (`similar_scope`, a non-empty set),
+    and addressed to the first of them, the search checking each other one as a name it is
+    sent; the item's title and body, the caller's text and frames as the query, cut at
     `SIMILAR_QUERY_CHARS`; the knowledge section alone, so the search never reads the
-    tracker back and runs neither the memory nor the tracker section, which ask models;
-    the families' source kinds and, where they fit, the address prefixes of the families'
-    items the binding may serve (`_item_prefixes`), so no other document takes a place in
-    the page; with an item, only documents created no later than it;
-    the query rewrite off and no reranker, the knowledge section's model calls, so the
-    search asks no model (it still embeds the query); no literal pass or preference; no
-    similarity floor, as the tracker's own legs keep a candidate at any similarity; copies
-    folded and one hit per document; twice the items asked for and one, within
-    `search_top_k_max`."""
+    tracker back and runs neither the memory nor the tracker section, which ask models; the
+    families' source kinds and, where they fit, the address prefixes of the families' items
+    the binding may serve (`_item_prefixes`), so no other document takes a place in the
+    page; with an item, only documents created no later than it; the query rewrite off and
+    no reranker, the knowledge section's model calls, so the search asks no model (it still
+    embeds the query); no literal pass or preference; no similarity floor, as the tracker's
+    own legs keep a candidate at any similarity; copies folded and one hit per document;
+    twice the items asked for and one, within `search_top_k_max`."""
     head = [str(item.get("title") or ""), str(item.get("body") or "")] if item else []
     query = "\n".join(p for p in (*head, text, *frames) if p.strip())[:SIMILAR_QUERY_CHARS]
     kinds = spec.kinds or {}
     wanted = sorted(f for f in families if f in kinds)
     until = as_aware_utc(item.get("created_at")) if item else None
-    searched = _searched(cfg, scope)
     return SearchInput(
         org=cfg.org,
         namespace=searched[0],
-        namespaces=searched[:NAMED_NAMESPACES_MAX],
+        namespaces=list(searched[:NAMED_NAMESPACES_MAX]),
         query=query,
         sections=["knowledge"],
         kinds=sorted({kinds[f].kind for f in wanted}),
-        uri_prefix=_item_prefixes(cfg, spec, scope, wanted),
+        uri_prefix=_item_prefixes(cfg.repos, spec, reach, searched, wanted),
         until=until,
         date="created" if until is not None else None,
         order="relevance",
@@ -508,10 +512,10 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     family asked for that the binding serves the caller (`ItemReach.admits`), other than
     the query item, and each read through the item projection as the tracker's own legs'
     candidates are (`similar._hydrate`). A read namespace none of whose items the binding
-    serves is not searched (`_searched`), the search keeps to the binding's item addresses
-    where they fit its prefixes (`_item_prefixes`), and when hits that added no item took
-    places among too few kept ones the search is read on once, wider by those places
-    (`_read_on`). The k-th kept hit scores `1 / (RRF_K + k)`, as the k-th candidate of one
+    serves is not searched (`similar_scope`), the search keeps to the binding's item
+    addresses where they fit its prefixes (`_item_prefixes`), and when hits that added no
+    item took places among too few kept ones the search is read on once, wider by those
+    places (`_read_on`). The k-th kept hit scores `1 / (RRF_K + k)`, as the k-th candidate of one
     tracker leg scores, so a repository's fan-out over several trackers ranks it among a
     single leg's candidates. Beside the search, an issue's record is read as on any binding
     (`similar._similar_record`): `query.record` is its status. A binding with no
@@ -540,8 +544,7 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     }
     if "incident" in kinds:
         query["not_served"] = ["incident"]
-    scope = await source.read_scope()
-    searched = _searched(cfg, scope)
+    reach, searched = similar_scope(cfg, await source.read_scope())
     if not searched or not families:
         return Similar([], "empty", query)
     if (unsearched := len(searched) - NAMED_NAMESPACES_MAX) > 0:
@@ -550,7 +553,8 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     request = similar_request(
         cfg,
         spec,
-        scope,
+        reach,
+        searched,
         item,
         text=input.text,
         frames=input.frames,
@@ -574,9 +578,7 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     if isinstance(record, BaseException):
         raise record
     query["record"] = record["status"]
-    keep = functools.partial(
-        _kept, spec, _reach(cfg, scope), _own_address(spec, item), frozenset(families)
-    )
+    keep = functools.partial(_kept, spec, reach, _own_address(spec, item), frozenset(families))
     kept = await _read_on(answer, request, keep, int(input.top_k))
     head: list[dict[str, Any]] = []
     for rank, ((family, ref), score) in enumerate(list(kept.items())[: int(input.top_k)], start=1):
@@ -866,4 +868,5 @@ __all__ = [
     "item_documents",
     "similar",
     "similar_request",
+    "similar_scope",
 ]
