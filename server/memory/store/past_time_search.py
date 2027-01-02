@@ -41,7 +41,7 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.patch_parts import fact_codes_first
 from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_THROUGH_SQL
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.search_sql import EMBEDDINGS, _build_where, names_key_sql
 from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
@@ -140,8 +140,9 @@ class AsOfSet:
     sql: str
     params: dict[str, Any]
     # The second the statement tests the retention window of the readable heads today at
-    # (`HeadsToday.now_s`); None where it tests no head today against the window: a scope
-    # with nothing to leave out, whose statement reads none, or no window can apply.
+    # (`HeadsToday.now_s`), and, for a reader of the shadow, the life of each name's head
+    # at the bound; None where it tests no head today against the window: a scope with
+    # nothing to leave out, whose statement reads none, or no window can apply.
     due_by_s: int | None = None
 
     def by_hash(self) -> str:
@@ -256,7 +257,9 @@ def as_of_set(
     )
     where += unkept + _UNFENCED
     heads_of = _HeadsOf(keys, unkept)
-    head, lowest, passes = _head_test(search, params)
+    tested, passes = _head_test(search, params)
+    state = _state(tested)
+    head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
     if label_scope.reads_shadows(label, [search.query.namespace], table="loom.memory_versions"):
         return _by_name(
             where,
@@ -319,7 +322,7 @@ def as_of_set(
                maxIf(version, {deleted}) AS newest_delete,
                {_EVER_HIGH},
                max({consolidated}) AS ever_consolidated,
-               maxIf(version, {anonymized}) AS anonymized_through{selected}
+               {ANONYMIZED_THROUGH_SQL} AS anonymized_through{selected}
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND /*key*/{where}
               AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
@@ -353,11 +356,12 @@ def as_of_set(
     )
 
 
-def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[str, str, list[str]]:
-    """The head test of `as_of_set` and the orders that find a key's head version and tell
-    whether its rows differ: the head order, the same order over the opposite state of the
-    columns the test reads, and the test's conditions, which bind their parameters in
-    `params`."""
+def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The head test of `as_of_set` for `search`: the columns a row's state covers beside
+    its status, delete stamp and content hash (`store.past_time._state`), and the tests a
+    head passes (`head_passes`), with their parameters set in `params`. About a world time
+    (`search.served` is None) the status, the expiry and the validity end are left to the
+    rule."""
     tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
     passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
     if search.served is not None:
@@ -384,9 +388,7 @@ def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[str, str, lis
         tested.append("run_id")
         passes.append("run_id = {run:String}")
         params["run"] = search.run_id
-    state = _state(tested)
-    head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
-    return head, lowest, passes
+    return tested, passes
 
 
 def _due_by_s(today: HeadsToday) -> int | None:
@@ -534,11 +536,12 @@ def _by_name(
     version though the namespace's is newer, and where the shadow's head at the bound is a
     delete it judges the namespace's. About a world time it judges each name by the version
     that decides then, below any that starts later, so `_found` reads that version; the key
-    still carries the chosen name's head at the bound. The check and the window are judged
-    at `today.now_s`, at or after the guards' instant, so a head that falls due between the
-    two counts as removed here and served there. The anonymizing expiry is tested against
-    the highest of the heads of the names that count, which that order does not move, as
-    the one-name statement tests it against the key's head.
+    still carries the name's head at the bound. The check and the window are judged at
+    `today.now_s`, at or after the guards' instant, so a head that falls due between the
+    two, or a head at the bound or a version that decides of a life the window passes
+    between the two, counts as removed here and served there. The anonymizing expiry is
+    tested against the highest of the heads of the names that count, which that order does
+    not move, as the one-name statement tests it against the key's head.
 
     Each name's head at the bound, its rows, whether they differ and their count are
     those of the versions the request may read, and a name gives the key a head only

@@ -125,10 +125,10 @@ _Seen = tuple[int, int]
 @dataclass(frozen=True, slots=True)
 class Affected:
     """A kept decision a narrowing splits that has a version that moves or is stated
-    again: its key, its scenario ('' for a sensitive one, whose text a list never shows,
-    and for one the caller's label condition leaves out), and the record ids of its
-    versions that move, that stay and that are stated again from the collection's other
-    sources."""
+    again: its key, its scenario ('' for a sensitive one, whose text a list never shows),
+    and the record ids of its versions that move, that stay and that are stated again from
+    the collection's other sources. Listed only to a caller served every row of the
+    collection (`preview`)."""
 
     memory_key: str
     scenario: str
@@ -252,26 +252,34 @@ def _retires(found: Found, read: _Read | None) -> bool:
     return read is None or bool(read.plan.moving or read.plan.rederived)
 
 
-async def preview(org: str, collection: str, source_name: str) -> tuple[MoveCounts, list[Affected]]:
+async def preview(
+    org: str, collection: str, source_name: str
+) -> tuple[MoveCounts, list[Affected]] | None:
     """What a narrowing of `source_name` does with the decisions of `collection`, from one
     read of their lineage (`decision_moves.narrowing_preview`): how many move whole and
     how many retire, the unreviewed ones another source supports that it retires
     (`_retires`) among them, and the kept decisions it splits that have a version that
     moves or is stated again, by key: one whose every version stays as it is reads the
-    same to every reader of the collection after the split, so it is not listed. The
-    heads are read whatever the caller may read (`decision_moves.extractor_heads`), so a
-    decision whose head the caller's label condition leaves out is listed and counted with
-    no scenario. A preview of this moment: mining changes it."""
+    same to every reader of the collection after the split, so it is not listed. A
+    preview of this moment: mining changes it.
+
+    The heads are read whatever the caller may read (`decision_moves.extractor_heads`),
+    and a decision is stored only in the collection itself, carrying the removal entries
+    of the documents it was mined from. So None, before any read, for a caller whose
+    label scope leaves a row of the collection out (`LabelScope.leaves_out`), its removals
+    unread included: a count or a key could be of a decision it is not served, and which
+    versions of another move depends on the copies it is not served. A caller served
+    every row is answered every decision, a sensitive one with no scenario."""
+    held = await label_scope.scope(org, [collection])
+    if held.leaves_out(collection):
+        return None
     counts, found = await decision_moves.narrowing_preview(org, collection, source_name)
     reads = await _read(org, collection, source_name, found) if found else {}
     retiring = sum(1 for k, f in found.items() if _retires(f, reads.get(k)))
-    held = await label_scope.scope(org, [collection])
     affected = [
         Affected(
             k,
-            _scenario(r.versions)
-            if r.head.sensitivity != "high" and label_scope.admits(r.head, held)
-            else "",
+            _scenario(r.versions) if r.head.sensitivity != "high" else "",
             r.plan.moving,
             r.plan.staying,
             r.plan.rederived,

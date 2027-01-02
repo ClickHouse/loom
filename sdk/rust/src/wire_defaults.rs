@@ -2864,7 +2864,7 @@ fn default_admin_users_output_truncated() -> bool {
 fn default_admin_users_output_total_pending_elevations() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_admin_users_output_total_active_last_7d() -> Integer {
+fn default_admin_users_output_total_active_last_7d() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_admin_users_output_org_admin_count() -> Option<Integer> {
@@ -3220,6 +3220,9 @@ fn default_audit_list_output_document_sha256s() -> Option<Vec<String>> {
 }
 fn default_audit_list_output_document_sha256_of(
 ) -> Option<std::collections::HashMap<String, String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_list_output_documents_withheld() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_audit_reads_output_coverage() -> Option<Coverage> {
@@ -13230,6 +13233,9 @@ fn default_knowledge_source_consolidate_output_preview_sha256() -> String {
 fn default_knowledge_source_consolidate_output_counts_withheld() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_consolidate_output_read_per_item() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_exclude_output_excluded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -18655,6 +18661,9 @@ fn default_change_requests_output_cards() -> Vec<ChangeRequestCard> {
 }
 fn default_change_requests_output_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_change_requests_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_change_requests_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
