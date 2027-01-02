@@ -1695,7 +1695,8 @@ async def test_a_flagged_summary_written_since_the_delete_is_named_once_no_sourc
     assert (await o.call("memory.delete", {**k, "memory_key": key}))["tombstoned"]
     columns = backup["memory"].column_names
     at, version = columns.index("memory_key"), columns.index("version")
-    (gone,) = [r for r in _rows(ch_client, o.org, "memory").result_rows if r[at] == key]
+    since = _rows(ch_client, o.org, "memory").result_rows
+    gone = max((r for r in since if r[at] == key), key=lambda r: r[version])
     (held,) = [list(r) for r in backup["memory"].result_rows if r[at] == summary]
     held[version] = gone[version] + 1
     ended = datetime.now(UTC)
@@ -1721,6 +1722,79 @@ async def test_a_flagged_summary_written_since_the_delete_is_named_once_no_sourc
         (line,) = [x for x in out.splitlines() if f"/{o.ns} {source_id} " in x]
         assert f": not carried: summaries built from the key, {summary}, were written" in line
         assert (await o.call("memory.get", k))["found"], out
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+async def test_two_deletes_of_a_summarys_sources_leave_no_doubt_of_it(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    cleared: bool,
+) -> None:
+    """The first delete flags a summary for its other source, which then goes too: by a
+    delete, whose tombstone the copy holds and whose judgement it missed, or by a clear
+    after the backup. The flag is the first delete's own, since the other source lived when
+    it was written. So no run names the summary or exits 3: the second delete's entry
+    removes it, and a clear leaves it flagged, as both did in the store."""
+    from server.cli import restore_carry
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    _quiet_workers(monkeypatch)
+    o = _Org(control_plane_url, mint_test_token)
+    tag = uuid.uuid4().hex[:8]
+    key, other, summary = f"source-{tag}", f"other-{tag}", f"summary-{tag}"
+    owner = "v" if cleared else "u"  # a clear takes every row of its user
+    await o.set("u", key, _DELETED)
+    await o.set(owner, other, "the vault is on the third floor")
+    k = {"agent": "a", "user_id": "u", "memory_key": summary}
+    tags = ["consolidated", f"src:{key}", f"src:{other}"]
+    text = "The vault on the third floor opens with a code."  # a quote refuses the flag
+    await o.call("memory.set", {**k, "value": text, "tags": tags, "memory_type": "semantic"})
+    await asyncio.sleep(1.1)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    assert (await o.call("memory.delete", {**k, "memory_key": key}))["tombstoned"]
+    assert (await o.call("memory.get", k))["status"] == "conflicted"
+    columns = backup["memory"].column_names
+    at = columns.index("memory_key")
+    memory = _rows(ch_client, o.org, "memory").result_rows
+    if cleared:
+        ended = datetime.now(UTC)
+        await asyncio.sleep(1.1)
+        clear = {"agent": "a", "user_id": "v", "confirm_subject": "v"}
+        assert (await o.call("memory.clear", clear))["rows_affected"]["loom.memory"] == 1
+    else:
+        assert (await o.call("memory.delete", {**k, "memory_key": other}))["tombstoned"]
+        since = _rows(ch_client, o.org, "memory").result_rows
+        memory = [r for r in memory if r[at] != other] + [r for r in since if r[at] == other]
+        ended = datetime.now(UTC)
+    stands = (await o.call("memory.get", k))["found"]
+    assert stands is cleared
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        held = memory if t == "memory" else rows.result_rows
+        _put_back(ch_client, o.org, t, held, rows.column_names)
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert summary not in out
+        head = await o.call("memory.get", k)
+        assert head["found"] is (stands or not apply), (head, out)
+        if head["found"]:
+            assert head["status"] == "conflicted", (head, out)
+    assert not await o.served(owner, other)
 
 
 async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_its_text(

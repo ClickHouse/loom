@@ -35,7 +35,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.memory_types import KIND_TYPES
-from server.memory.domain.protection import MemoryProtectedError, protected_sql
+from server.memory.domain.protection import MemoryProtectedError, is_protected, protected_sql
 from server.memory.domain.record_kinds import KINDS, planned_experiment
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.review_policy import holds_fact
@@ -1247,13 +1247,7 @@ async def live_source_keys(
         return await pg_memory.live_keys(org, names, keys)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "names": names, "keys": keys}
-    since = ""
-    if removed is not None:
-        since = (
-            "AND (agent, user_id, session_id, memory_key) != "
-            "({agent:String}, {uid:String}, {sid:String}, {key:String})"
-        )
-        params |= dict(zip(("agent", "uid", "sid", "key"), removed[2:], strict=True))
+    since = "" if removed is None else _but(removed, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
@@ -1266,29 +1260,73 @@ async def live_source_keys(
     return {str(r["memory_key"]) for r in rows}
 
 
+def _but(removed: IdentityKey, params: dict[str, Any]) -> str:
+    """The condition that leaves out the rows at the identity's key `removed`, under either
+    name of its namespace, its values bound in `params`."""
+    params |= dict(zip(("agent", "uid", "sid", "key"), removed[2:], strict=True))
+    return (
+        "AND (agent, user_id, session_id, memory_key) != "
+        "({agent:String}, {uid:String}, {sid:String}, {key:String})"
+    )
+
+
 def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
     return frozenset(str(t)[4:] for t in (tags or []) if str(t).startswith("src:"))
 
 
+async def _orphaned(
+    org: str,
+    namespace: str,
+    cited: Mapping[IdentityKey, frozenset[str]],
+    *,
+    ch: _CHClient,
+    removed: IdentityKey | None,
+) -> list[IdentityKey]:
+    """The summaries of `cited`, the sources each cites, none of whose sources lives
+    (`live_source_keys`)."""
+    sources = sorted(set().union(*cited.values()))
+    live = await live_source_keys(org, namespace, sources, ch=ch, removed=removed)
+    return [k for k, srcs in cited.items() if not srcs & live]
+
+
 async def deleted_with_source(
-    removed: IdentityKey, summaries: Collection[IdentityKey], *, ch: _CHClient
+    removed: IdentityKey, summaries: Mapping[IdentityKey, int], *, ch: _CHClient
 ) -> set[IdentityKey]:
-    """Those of the live `summaries` a delete of their source `removed` would tombstone, not
-    flag, as the store stands (`_judge_dependents`): none of their sources lives, a row
-    written at `removed` since no source of them, and no person stands behind them where
-    only people change such memories. `loom restore-carry` asks it, under the ClickHouse
-    authority."""
+    """Those of the live `summaries`, by key the version each is at, which the last delete of
+    their source `removed` may have tombstoned and did not flag: no other source of theirs
+    lives, or lived at that version and was removed since, and no person stands behind them
+    where only people change such memories. A row written at `removed` since is no source of
+    them. `loom restore-carry` asks it of a restored copy, under the ClickHouse authority."""
     if not summaries:
         return set()
     org, namespace, *_, source_key = removed
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
     cited = {k: _sources(row["tags"]) for k, row in found.items() if k in summaries}
-    sources = sorted(set().union(*cited.values()))
-    live = await live_source_keys(org, namespace, sources, ch=ch, removed=removed)
-    orphaned = [k for k, srcs in cited.items() if not srcs & live]
-    leaves = await protection_gate.skipper(org, namespace, "delete", counted=False, ch=ch)
-    heads = await memory_rows_by_identity_keys(orphaned, ch=ch, sequential=True)
-    return {k for k, head in heads.items() if not leaves(head)}
+    orphaned = await _orphaned(org, namespace, cited, ch=ch, removed=removed)
+    if not orphaned:
+        return set()
+    params: dict[str, Any] = {
+        "org": org,
+        "names": key_names(namespace),
+        "keys": sorted(set().union(*(cited[k] for k in orphaned))),
+    }
+    rows = await ch.query_all(
+        f"""
+        SELECT memory_key, max(version) AS last FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NOT NULL
+          {_but(removed, params)}
+        GROUP BY memory_key
+        {_SEQUENTIAL}
+        """,
+        params=params,
+    )
+    gone = {str(r["memory_key"]): int(r["last"]) for r in rows}
+    taken = {k for k in orphaned if all(gone.get(s, 0) <= summaries[k] for s in cited[k])}
+    if not taken or not await protection_gate.of(org, namespace, ch=ch):
+        return taken
+    heads = await memory_rows_by_identity_keys(sorted(taken), ch=ch, sequential=True)
+    return {k for k, head in heads.items() if not is_protected(head)}
 
 
 class CarriedDelete(NamedTuple):
@@ -1427,11 +1465,10 @@ async def _judge_dependents(
     }
     if not judged:
         return set(), set(), counted, False
-    sources = sorted(set().union(*judged.values()))
     removed = None if carried is None else carried.removed
-    live = await live_source_keys(org, namespace, sources, ch=ch, removed=removed)
-    orphaned = [k for k, srcs in judged.items() if not srcs & live]
-    stale = [k for k, srcs in judged.items() if srcs & live]
+    orphaned = await _orphaned(org, namespace, judged, ch=ch, removed=removed)
+    sourced = judged.keys() - orphaned
+    stale = [k for k in judged if k in sourced]
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
     kept: list[IdentityKey] = []

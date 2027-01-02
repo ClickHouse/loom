@@ -2476,11 +2476,11 @@ the key had flagged included, and the dry run counts it. One written above it, w
 live value of the key in the copy it could be built from, may repeat an older one's text
 or be one written since, which the store kept: the apply leaves it, names it on the line
 of its key's delete and exits 3; delete it if its text came from the deleted value. One
-flagged for the key already is named only when the delete would remove it from the copy as
-it stands: another live source of it, or a person's pin or verification under
-`memory_protection`, is why the store kept it flagged. The apply does so for each delete
-the file proves that is later than eight times the write limit and the clocks' skew before
-the point: an older one judged its summaries before the backup.
+flagged for the key already is named only when no other source of it lived when it was
+written and no person's pin or verification keeps it under `memory_protection`: with
+either, the store kept it flagged. The apply does so for each delete the file proves that
+is later than eight times the write limit and the clocks' skew before the point: an older
+one judged its summaries before the backup.
 
 The shared copies of its key the store's redaction scrubbed, as the file names them, are
 scrubbed too, whatever that head keeps, and no other copy of the text: one promoted after

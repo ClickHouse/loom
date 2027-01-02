@@ -3666,15 +3666,15 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     left: bool,
 ) -> None:
     """The copy holds the store's tombstone of the key at v10, or a later value, and a live
-    summary built from it. Written before the delete, whatever an earlier delete of the key
-    flagged it, a backup copied it between the two: the carry judges it as the delete did.
+    summary built from it. Written before the delete, flagged by an earlier one or not, a
+    backup copied it between the two: the carry judges it as the delete did.
     Written after the delete, it may be a later value's of the key, a live row of which says
     so, or a copy of the deleted text, or a write the store kept: with no such row it is
     named and left, and the run exits 3. So is a flagged one, a copy of one an earlier delete
-    flagged maybe, unless the delete would flag it too: another of its sources is live, or a
-    person stands behind it where only people change such memories. A delete from before the
-    backup's window judged its summaries before the backup, and a clear judges none."""
-    import server.memory.store as memory_repo
+    flagged maybe, unless the delete would flag it too: another of its sources lived when it
+    was written, or a person stands behind it where only people change such memories. A
+    delete from before the backup's window judged its summaries before the backup, and a
+    clear judges none."""
     from server.memory.app import handlers
     from server.memory.store import lifecycle
 
@@ -3698,17 +3698,19 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     ])  # fmt: skip
     sources = [{"memory_key": "k2"}] if "another source" in case else []
     ch.on("SELECT DISTINCT memory_key FROM loom.memory FINAL", sources)
+    ch.on("SELECT memory_key, max(version) AS last FROM loom.memory FINAL", [])
     copy = _Copy(monkeypatch, _copy(ch))
     asked: list[dict[str, Any]] = []
 
     async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
         return {k: _head(12) for k in keys}
 
-    async def skipper(*_: Any, **__: Any) -> Any:
-        return lambda _head: "a person" in case
+    async def rule(*_: Any, **__: Any) -> frozenset[Any]:
+        return frozenset({("o", "n")})
 
     monkeypatch.setattr(lifecycle, "memory_rows_by_identity_keys", heads)
-    monkeypatch.setattr(memory_repo.lifecycle.protection_gate, "skipper", skipper)
+    monkeypatch.setattr(lifecycle.protection_gate, "of", rule)
+    monkeypatch.setattr(lifecycle, "is_protected", lambda _head: "a person" in case)
 
     async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
         asked.append(kwargs)
@@ -3738,6 +3740,58 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
         named = "not carried: summaries built from the key, s, were written after the store's"
         assert (named in captured.out) is left, captured.out
         assert ("1 summaries of deleted keys are left" in captured.err) is left
+
+
+@pytest.mark.parametrize(
+    ("held", "taken"),
+    [
+        ([], True),
+        ([{"memory_key": "k2", "version": 5}], False),
+        ([{"memory_key": "k2", "version": 5, "gone": True}], True),
+        ([{"memory_key": "k2", "version": 15, "gone": True}], False),
+        ([{"memory_key": "k1", "version": 15}], True),
+        ([{"memory_key": "k1", "version": 15, "namespace": "n~derived"}], True),
+        ([{"memory_key": "k1", "version": 5, "user_id": "u2"}], False),
+        ([{"memory_key": "k1", "version": 15, "user_id": "u2", "gone": True}], False),
+        ([{"memory_key": "k1", "version": 5, "user_id": "u2", "gone": True}], True),
+    ],
+)
+def test_a_delete_takes_a_flagged_summary_no_other_source_of_which_lived_when_it_was_written(
+    monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]], taken: bool
+) -> None:
+    """A delete of k1 at v10 flagged the summary, written at v12, if another source of it
+    lived then: one live in the copy, or one removed after v12, whose own delete judges the
+    summary. A second user's value of k1 is another source. A later write at the deleted
+    value's identity is none, under either name of the namespace."""
+    import server.memory.store as memory_repo
+    from server.memory.store import protection_gate
+    from tests.unit import clickhouse_local
+
+    if clickhouse_local.CLICKHOUSE is None:
+        pytest.skip("no clickhouse binary on PATH")
+    base = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+    base |= {"memory_type": "semantic", "value": '"v"'}
+    at = {"tombstoned_at": "2026-01-01 00:00:00"}
+    tags = ["consolidated", "src:k1", "src:k2", "stale-source:k1"]
+    rows = [base | {"memory_key": "s", "version": 12, "tags": tags}]
+    rows += [
+        base | {k: v for k, v in r.items() if k != "gone"} | (at if r.get("gone") else {})
+        for r in [{"memory_key": "k1", "version": 10, "gone": True}, *held]
+    ]
+    setup = [clickhouse_local.ddl("memory"), *(_insert("memory", json.dumps(r)) for r in rows)]
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+            return clickhouse_local.run(setup, sql, params)
+
+    async def unprotected(*_: Any, **__: Any) -> frozenset[Any]:
+        return frozenset()
+
+    monkeypatch.setattr(protection_gate, "of", unprotected)
+    removed = ("o", "n", "a", "u1", "-", "k1")
+    summary = (*removed[:5], "s")
+    got = asyncio.run(memory_repo.deleted_with_source(removed, {summary: 12}, ch=Local()))
+    assert got == ({summary} if taken else set())
 
 
 def test_the_summaries_of_a_key_are_read_with_the_mark_of_a_delete_of_it() -> None:

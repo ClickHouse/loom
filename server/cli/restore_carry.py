@@ -1796,7 +1796,7 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         if _called(r, at, deletes.get(key, []), named_only=named_only):
             return "memory.delete"
         tombstone = (int(r["version"]), agent, str(r["session_id"]))
-        # Whatever user the call names, of a kept version alone: one of another row names its user.
+        # A call need not name the user of a kept version it removed; of any other row it does.
         named = label_scope.holds_kept(r.get("input_namespaces") or ())
         if named and any(c >= at and t == tombstone for c, t in kept.get((key[0], key[2]), [])):
             return "memory.delete"
@@ -3950,8 +3950,8 @@ async def _unjudged(
     summaries before the backup, and what it left the store serves too. An entry the record
     does not prove a delete of leaves them. A flag on a summary written before the delete is
     an earlier one's. On one written since it may be either's: the delete flagged each
-    summary it kept, so one it would delete as the copy stands (`deleted_with_source`) may
-    be a copy of one it deleted."""
+    summary it kept, for another source that lived, so one with no such source
+    (`deleted_with_source`) may be a copy of one it deleted."""
     import server.memory.store as memory_repo
     from server.core.naming import key_names, target_of
     from server.core.repo_base import query_all_sliced
@@ -3990,7 +3990,7 @@ async def _unjudged(
     unjudged: dict[tuple[Any, ...], _Unjudged] = {}
     for at, (key, version, named) in found.items():
         since = [s for s in named if s.version >= version and not sourced(s, key, version)]
-        flagged = {s.key for s in since if s.flagged}
+        flagged = {s.key: s.version for s in since if s.flagged}
         doubtful = await memory_repo.deleted_with_source(key, flagged, ch=run.ch)
         unjudged[at] = _Unjudged(
             frozenset(s.key for s in named if s.version < version),
