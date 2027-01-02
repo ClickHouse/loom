@@ -28,6 +28,7 @@ from server.code.app.search.python_branches import select_python_branch
 from server.code.app.search.python_local_helpers import select_local_helpers
 from server.code.app.search.python_operations import select_operations
 from server.code.app.search.receiver_methods import select_receiver
+from server.code.app.search.rust_conversion import include_parsed_value
 from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
@@ -534,7 +535,7 @@ async def place_related(
             return ranked
         if rust.query:
             st.group_question = rust.query
-        return placed
+        return include_parsed_value(st, placed, rust.duplicates, query)
     if ranked[0].path.endswith(".py") and st.definition_rows:
         defined = {str(row["chunk_id"]) for row in st.definition_rows}
         if branch := select_python_branch(ranked, query, duplicates, defined):

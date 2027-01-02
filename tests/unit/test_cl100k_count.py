@@ -1,6 +1,7 @@
 """The hosted embedders' token count: cl100k exactly, from the file in TIKTOKEN_CACHE_DIR,
 with no other count standing in. Where the encoding cannot load, a process serving one of
-them refuses to start and `loom doctor` fails, naming the variable."""
+them refuses to start, `loom doctor` fails, naming the variable, and
+`loom code backfill --embed` refuses before it indexes."""
 
 from __future__ import annotations
 
@@ -15,8 +16,6 @@ from pathlib import Path
 
 import pytest
 import tiktoken
-import tiktoken.load
-import tiktoken.registry
 import tiktoken_ext.openai_public
 
 from server import boot
@@ -32,6 +31,8 @@ from server.embedding.local import LocalEmbedder
 from server.embedding.openai import OpenAIEmbedder
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.test_cli_backfill_second_pass import _backfill
+from tests.unit.test_cli_code_backfill_fake_embedder import _world
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,26 +61,6 @@ def cl100k() -> None:
     puts it there: the tests that need no file run without it."""
     if (refused := _provider.encoder_refusal()) is not None:
         pytest.fail(f"{refused}. Fetch it first: {FETCH}", pytrace=False)
-
-
-@pytest.fixture
-def fresh_load(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list[str]]:
-    """A first load of the encoding from `tmp_path` as TIKTOKEN_CACHE_DIR, empty, with no
-    fetch: the fetches tried are listed, each failing as with no network."""
-    fetched: list[str] = []
-
-    def unreachable(blobpath: str) -> bytes:
-        fetched.append(blobpath)
-        raise OSError("Network is unreachable")
-
-    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
-    monkeypatch.setattr(tiktoken.load, "read_file", unreachable)
-    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
-    monkeypatch.setattr(_provider, "_loaded", None)
-    monkeypatch.setattr(_provider, "_failed", None)
-    _provider._token_chars.cache_clear()
-    yield fetched
-    _provider._token_chars.cache_clear()
 
 
 @pytest.mark.usefixtures("cl100k")
@@ -194,6 +175,25 @@ def test_the_doctor_fails_naming_the_variable(fresh_load: list[str]) -> None:
     name, grade, detail = doctor._doctor_token_encoder_check(ch_ok=False)
     assert (name, grade) == ("token_encoder", doctor.FAIL)
     assert "TIKTOKEN_CACHE_DIR" in detail
+
+
+@pytest.mark.usefixtures("openai_served")
+def test_a_backfill_that_embeds_refuses_before_it_indexes(
+    fresh_load: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Each chunk's count would fail and the chunk be stored as a stub, and the credential
+    check lets the embedder through, as its failed call refuses no credential. Fails with
+    the backfill checking only the fake embedder and the credentials: every batch is indexed
+    and the run exits 0."""
+    plan, phases = _world(monkeypatch, tmp_path, OpenAIEmbedder(model="text-embedding-3-large"))
+    assert _backfill(embed=True) == 2
+    (line,) = capsys.readouterr().err.strip().splitlines()
+    assert line == str(_provider.encoder_refusal())
+    assert "TIKTOKEN_CACHE_DIR" in line and fresh_load == [_provider.CL100K_URL]
+    assert plan["batches"] == [] and phases == []
 
 
 @pytest.mark.usefixtures("openai_served")
