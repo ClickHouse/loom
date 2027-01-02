@@ -326,3 +326,98 @@ async def test_annotations_and_the_two_previews_must_fit_together(shortfall: int
     else:
         assert res.units == expanded and res.tokens_returned == needed
         assert res.units[2].amp == 5 and res.units[2].callees == original[2].callees
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "options.report = { ...options.report };",
+        "delete options.report;",
+        "delete options['report'];",
+        "const alias = options; alias.report = {};",
+        "rewrite(options);",
+        "Object.assign(options, { report: {} });",
+        "options.report ||= {};",
+        "options[which] = {};",
+        "options.report.refused = true;",
+    ],
+)
+async def test_the_options_must_reach_the_unpacking_unchanged(prefix: str) -> None:
+    rows = _rows(long=True)
+    entry = rows[2]
+    entry.body = entry.body.replace("    const { report }", f"    {prefix}\n    const {{ report }}")
+    entry.end_line += 1
+    assert not (await _reply(rows, _LONG, long=True)).result.deferred_source
+
+
+@pytest.mark.parametrize(
+    ("index", "old", "new"),
+    [
+        (2, "submit(n, options)", "submit(this: Queue, options: any, n: any)"),
+        (2, "submit(n, options)", "submit(n, ...options)"),
+        (2, "submit(n, options)", "submit(n, [options])"),
+        (2, "submit(n, options)", "submit(n, options, x = (n = 1))"),
+        (2, "submit(n, options)", "submit(n, options, x = (options.report = {}))"),
+        (1, "#accept(n, options, report)", "#accept(n, options, ...report)"),
+        (1, "#accept(n, options, report)", "#accept(n, options, {report})"),
+    ],
+)
+async def test_a_binding_must_refer_to_the_actual_argument(index: int, old: str, new: str) -> None:
+    rows = _rows(long=True)
+    assert old in rows[index].body
+    rows[index].body = rows[index].body.replace(old, new)
+    assert not (await _reply(rows, _LONG, long=True)).result.deferred_source
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        "n = Math.min(n, 1);",
+        "if (n > 1) n = 1;",
+        "n--;",
+        "this.limit = n;",
+        "normalize(options);",
+        "const alias = options; alias.limit = n;",
+    ],
+)
+async def test_a_hidden_transformation_cannot_change_the_previewed_guard(transform: str) -> None:
+    rows = _rows(long=True)
+    entry = rows[2]
+    entry.body = entry.body.replace("    const reply", f"    {transform}\n    const reply")
+    entry.end_line += 1
+    assert not (await _reply(rows, _LONG, long=True)).result.deferred_source
+
+
+async def test_a_type_only_receiver_does_not_consume_an_argument() -> None:
+    rows = _rows(long=True)
+    rows[2].body = rows[2].body.replace(
+        "submit(n, options)", "submit(this: Queue, n: number, options: any)"
+    )
+    rows[1].body = rows[1].body.replace(
+        "#accept(n, options, report)", "#accept(this: Queue, n: number, options: any, report: any)"
+    )
+    assert (await _reply(rows, _LONG, long=True)).result.deferred_source
+
+
+async def test_recording_unrelated_metadata_can_precede_the_private_call() -> None:
+    rows = _rows(long=True)
+    entry = rows[2]
+    entry.body = entry.body.replace(
+        "const { report } = options;",
+        "const { report = active.events ? {} : undefined } = options;\n"
+        "    if (report) { report.queue = this; if (n !== undefined) report.count = n; }",
+    )
+    entry.end_line += 1
+    assert (await _reply(rows, _LONG, long=True)).result.deferred_source
+
+
+@pytest.mark.parametrize("use", ["reset(options);", "const alias = options; alias.report = {};"])
+async def test_the_private_method_can_also_replace_an_output_before_unpacking(use: str) -> None:
+    rows = _rows(long=True)
+    rows[1].body = rows[1].body.replace(
+        "options, report) {",
+        f"options, previous) {{\n    {use}\n    const {{ report = previous }} = options;",
+    )
+    rows[1].end_line += 2
+    rows[0].end_line += 2
+    assert not (await _reply(rows, _LONG, long=True)).result.deferred_source

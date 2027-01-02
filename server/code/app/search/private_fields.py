@@ -165,6 +165,28 @@ def _pair(page: list[CodeUnit], pool: list[CodeUnit]) -> tuple[int, int] | None:
     return callers[0], helpers[0]
 
 
+def _parameters(method: _Function) -> list[Any]:
+    """Only a simple parameter names the corresponding runtime argument."""
+    params = _children(method.body.parent.child_by_field_name("parameters"))
+    result = []
+    names: set[bytes] = set()
+    for i, param in enumerate(params):
+        pattern = param.child_by_field_name("pattern") or param
+        if not i and pattern.type == "this":
+            continue
+        if pattern.type != "identifier" or pattern.text in names:
+            return []
+        # A default runs before the body and can change earlier inputs.
+        default = param.child_by_field_name("value")
+        if default and (
+            default.text in names or not re.fullmatch(rb"(?:\w+(?:\.\w+)?|\{\s*\})", default.text)
+        ):
+            return []
+        names.add(pattern.text)
+        result.append(param)
+    return result
+
+
 def _input(method: _Function, site: Any, obj: str) -> tuple[int, bool] | None:
     """Parameter position and whether the object was unpacked from that parameter."""
     if site.type != "identifier":
@@ -188,21 +210,91 @@ def _input(method: _Function, site: Any, obj: str) -> tuple[int, bool] | None:
             )
         ):
             return None
+        # An earlier use can replace or delete the field, even through an
+        # alias. The first use in the body must be the unpacking itself.
+        refs = method.calls._occurrences(value.text)
+        if not refs or any(
+            method.body.start_byte < ref.start_byte < value.start_byte for ref in refs
+        ):
+            return None
         site = value
         binding = method.calls._binding(site)
         unpacked = True
-    params = _children(method.body.parent.child_by_field_name("parameters"))
+    params = _parameters(method)
     if binding not in params or method.calls._written(site):
         return None
     return params.index(binding), unpacked
+
+
+def _plain_setup(call: _Return, obj: str) -> bool:
+    """Do not hide input transformations behind the call and return lines."""
+    if not call.arguments or any(a.type not in {"identifier", "undefined"} for a in call.arguments):
+        return False
+    for step in _children(call.method.body):
+        if step.end_byte > call.arguments[0].start_byte:
+            break
+        if step.type == "lexical_declaration":
+            # An options field with a default can be read into a local.
+            decl = _only(step)
+            if (
+                not decl
+                or decl.type != "variable_declarator"
+                or step.child_by_field_name("kind").type != "const"
+                or not (pattern := _only(decl.child_by_field_name("name")))
+                or pattern.type
+                not in {"object_assignment_pattern", "shorthand_property_identifier_pattern"}
+                or pattern.text.decode().partition("=")[0].strip() != obj
+                or not (value := decl.child_by_field_name("value"))
+                or value.type != "identifier"
+            ):
+                return False
+        elif step.type == "if_statement":
+            guard = _only(step.child_by_field_name("condition"))
+            if not guard or guard.type != "identifier" or guard.text.decode() != obj:
+                return False
+        else:
+            return False
+        for node in named_descendants(step):
+            if node.type == "assignment_expression":
+                # Recording metadata is independent of the inputs to the guard.
+                left = node.child_by_field_name("left")
+                if node.parent.type != "expression_statement" or not re.fullmatch(
+                    rf"{obj}\.\w+", left.text.decode()
+                ):
+                    return False
+            elif node.type not in {
+                "variable_declarator",
+                "object_pattern",
+                "object_assignment_pattern",
+                "shorthand_property_identifier_pattern",
+                "ternary_expression",
+                "object",
+                "if_statement",
+                "parenthesized_expression",
+                "statement_block",
+                "expression_statement",
+                "binary_expression",
+                "member_expression",
+                "identifier",
+                "property_identifier",
+                "this",
+                "string",
+                "string_fragment",
+                "number",
+                "true",
+                "false",
+                "null",
+                "undefined",
+                "comment",
+            }:
+                return False
+    return True
 
 
 def _writes(
     method: _Function, fields: set[str], obj: str, call: _Return, slot: int
 ) -> dict[str, list[Any]]:
     """Each write must trace back to the options argument in the example."""
-    if any(arg.type == "spread_element" for arg in call.arguments):
-        return {}
     writes: dict[str, list[Any]] = {field: [] for field in fields}
     for site in method.calls._occurrences(obj.encode()) or ():
         member = site.parent
@@ -346,7 +438,11 @@ async def defer_private_fields(
         if slot is None:
             return ()
         returned = _returned(entry, bare_name(source.symbol), st)
-        if not returned or not (parsed := _parse(source, st.result.budget)):
+        if (
+            not returned
+            or not _plain_setup(returned, obj)
+            or not (parsed := _parse(source, st.result.budget))
+        ):
             return ()
         if not (writes := _writes(parsed, fields, obj, returned, slot)):
             return ()
