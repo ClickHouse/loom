@@ -189,6 +189,54 @@ fn memory_set() {
     );
 }
 #[test]
+fn memory_grant() {
+    let value: clickhouse_loom::MemoryReadersInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"principal\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryReadersOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["updated"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.grant:updated"
+    );
+    assert_eq!(
+        encoded["readers"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.grant:readers"
+    );
+    assert_eq!(
+        encoded["memory_keys"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.grant:memory_keys"
+    );
+}
+#[test]
+fn memory_revoke() {
+    let value: clickhouse_loom::MemoryRevokeInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"principal\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryReadersOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["updated"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.revoke:updated"
+    );
+    assert_eq!(
+        encoded["readers"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.revoke:readers"
+    );
+    assert_eq!(
+        encoded["memory_keys"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.revoke:memory_keys"
+    );
+}
+#[test]
 fn memory_pin() {
     let value: clickhouse_loom::MemoryPinInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"memory_key\":\"sample\",\"value\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
