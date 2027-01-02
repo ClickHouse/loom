@@ -20,11 +20,13 @@ from server.memory.api.models_search import MemorySearchOutput
 from server.memory.domain.memory_readers import (
     READERS_MIGRATION,
     blocks,
+    caller_is_shared,
     caller_principals,
     can_change,
     declared_principals,
     grant_list,
     install_principal_resolver,
+    install_shared_caller,
     kept_caller,
     normalize_readers,
     readers_of,
@@ -96,14 +98,16 @@ async def _change(input: Any, *, grant: bool) -> Any:
 
     principal = _principal(input.principal)
     principals = caller_principals(input.user_id)
-    rows = await _rows(input, principals, get_by_key_for_write, get_shared_by_key)
+    shared = caller_is_shared(input.user_id)
+    rows = await _rows(input, principals, shared, get_by_key_for_write, get_shared_by_key)
     if input.memory_key and (
-        not rows or not can_change(readers_of(rows[0]), principals, rows[0].user_id)
+        not rows
+        or not can_change(readers_of(rows[0]), principals, rows[0].user_id, shared_caller=shared)
     ):
         raise NotFoundError("memory not found")
     changed: list[tuple[Any, list[str]]] = []
     for row in rows:
-        if not can_change(readers_of(row), principals, row.user_id):
+        if not can_change(readers_of(row), principals, row.user_id, shared_caller=shared):
             continue
         current = readers_of(row)
         try:
@@ -158,7 +162,9 @@ async def _fleet() -> None:
     await require_fleet_cached(READERS_MIGRATION)
 
 
-async def _rows(input: Any, principals: frozenset[str], by_key: Any, shared: Any) -> list[Any]:
+async def _rows(
+    input: Any, principals: frozenset[str], shared_caller: bool, by_key: Any, shared: Any
+) -> list[Any]:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.rows import Identity
 
@@ -183,10 +189,10 @@ async def _rows(input: Any, principals: frozenset[str], by_key: Any, shared: Any
         if other is not None and other.tombstoned_at is None:
             return [other]
         return []
-    return await _tagged(input, principals)
+    return await _tagged(input, principals, shared_caller)
 
 
-async def _tagged(input: Any, principals: frozenset[str]) -> list[Any]:
+async def _tagged(input: Any, principals: frozenset[str], shared_caller: bool) -> list[Any]:
     from server.core.ch import get_client
     from server.memory.store.rows import _hydrate
     from server.memory.store.sql import _MEMORY_FINAL_PROJECTION
@@ -210,7 +216,7 @@ async def _tagged(input: Any, principals: frozenset[str]) -> list[Any]:
     admitted = []
     for raw in rows:
         row = _hydrate(raw)
-        if can_change(readers_of(row), principals, row.user_id):
+        if can_change(readers_of(row), principals, row.user_id, shared_caller=shared_caller):
             admitted.append(row)
     return admitted
 
@@ -432,4 +438,26 @@ def _principal_resolver(declared_user_id: str | None) -> frozenset[str]:
     return declared_principals(declared_user_id)
 
 
+def _caller_is_shared(declared_user_id: str | None) -> bool:
+    """The shared identity, by the same trust rule as `_principal_resolver`.
+
+    A required token is shared when its pin is the shared identity, or when it
+    has no pin and is a service account. A pin to a person is that person, so
+    a body `user_id` of `-` does not make the call shared.
+    """
+    from server.auth.context import current_auth
+    from server.settings import settings
+
+    auth = current_auth()
+    if settings.storage != "chdb" and settings.auth_actually_required() and auth is not None:
+        pinned = (auth.read_user_id or "").strip()
+        if pinned == "-":
+            return True
+        if pinned:
+            return False
+        return bool(auth.is_service_account)
+    return (declared_user_id or "").strip() in {"", "-"}
+
+
 install_principal_resolver(_principal_resolver)
+install_shared_caller(_caller_is_shared)

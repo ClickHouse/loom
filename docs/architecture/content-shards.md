@@ -2281,11 +2281,11 @@ housekeeping path: no search embeds with the space they remove. A namespace that
 
 ## Erasure
 
-Two steps of the erasure saga reach content shards, under the Postgres authority alone
-(`server/knowledge/app/content_erasure.py`, run from `server/erasure/app/saga_steps.py`):
-a step finds a namespace's shard only through its directory row, and ClickHouse-only and
-Loom Lite run neither. A session erasure has no step here, as documents have none in the
-cell.
+Three steps of the erasure saga reach content shards, under the Postgres authority alone
+(`server/knowledge/app/content_erasure.py`, run from `server/erasure/app/saga_steps.py` and
+`server/erasure/app/label_reach.py`): a step finds a namespace's shard only through its
+directory row, and ClickHouse-only and Loom Lite run none. A session erasure has no step
+here, as documents have none in the cell.
 
 `content_shards.erase_by_user`, a user erasure's step after `pg_knowledge.delete`, reads on
 each shard, `content_erasure_page_versions` at a time, the versions of the org's namespaces
@@ -2318,6 +2318,27 @@ recount, up to an hour. The earlier head rows that still name the user, among th
 batch's row below a user's `withdrawn` version that the erasure stripped, and an erased
 version's segments, vectors and code rows, stay on the shard, refused by the head check,
 until the masking pass deletes them ([the masking pass](#the-masking-pass)).
+
+`label_reached.erase`, the step that erases what an erasure of a label namespace reaches
+([labels](labels.md#erasure)), runs on each reached namespace that has a directory row,
+right after its cell documents (`content_erasure.end_label_reached_on_shards`). It reads on
+each shard, `content_label_reach_page_documents` documents at a time in key order, the
+documents with a version whose newest head row holds a reached label set or removal entry
+that the erasure's plan admits. A version whose newest head is `erased` is not read again,
+nor is a `withdrawn` one whose newest row an erasure stripped. A document whose latest
+version the plan takes has every version ended, and one whose latest version stays has the
+taken versions alone ended; a `withdrawn` version never heads its document, so it is not the
+latest version here. Each ended version gets an `erased` head, which the namespace's writers
+write as for a user's version, `content_erasure_page_versions` a batch; a `withdrawn` one
+stays `withdrawn` with the same columns stripped. A document an active hold names is
+skipped, with a `hold_waits` row per hold of the scope `label_reached` naming those
+versions. A page fails the step as it fails the user step. After the step it counts the
+reached versions its plan leaves into the erasure's outside count, less those a held
+document's waits name, and the residue census counts as `label_reached:content.heads` the
+versions the step would end now, one stored after its read among them, which fails the
+saga's try and runs the step again. Document drafts stay in the cell. The originals the
+ended versions name stay in `document_blobs`, as those of a user's versions do: the masking
+pass leaves originals to the namespace's drop ([the masking pass](#the-masking-pass)).
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:
@@ -2358,15 +2379,16 @@ release runs ends it. The user step skips each document an active hold names, wi
 `hold_waits` row per hold naming the erasure's scope, `user_id`. The release leg runs each
 wait once no hold names its document, by the scope the row names: the user step for a
 user's, and for a namespace's, a list's or a label reach's, whose waits [the cutover
-copy](#the-cutover-copy) carries from the cell, an `erased` head on each version the row
-names, `content_erasure_page_versions` a batch; a version written after those stays ([holds
-on content shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be read hold
-everything: the step fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a
-key, and the saga runs it again without counting the attempt. A namespace step that fails
-after it set `key_step` clears it in a transaction of its own under the same claim, and so
-does a first hold read that cannot read the holds, so a hold can be placed while the step
-waits or after the saga stops retrying; but not once step 3 turned the shards' rows
-`dropping`: from there no read serves the namespace, and only the unheld step can finish it.
+copy](#the-cutover-copy) carries from the cell or the label reach step writes, an `erased`
+head on each version the row names, `content_erasure_page_versions` a batch; a version
+written after those stays ([holds on content
+shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be read hold everything:
+the step fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and the
+saga runs it again without counting the attempt. A namespace step that fails after it set
+`key_step` clears it in a transaction of its own under the same claim, and so does a first
+hold read that cannot read the holds, so a hold can be placed while the step waits or after
+the saga stops retrying; but not once step 3 turned the shards' rows `dropping`: from there
+no read serves the namespace, and only the unheld step can finish it.
 
 ## The masking pass
 
