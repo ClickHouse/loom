@@ -80,12 +80,13 @@ class NeutralText(TestCase):
     def test_a_cut_ends_the_sentence_nearest_the_length(self):
         text = (
             "# Title\n\nOne two three. Four, e.g. five, six. E.g. seven, a.k.a. eight. "
-            'Ask "why?" once. Nine?\n\n# Next\n\nTen eleven.'
+            'Ask "why?" once. Nine?\n\nIn this order:\n\n1. Standard imports.\n\n'
+            "# Next\n\nTen eleven."
         )
         ends = neutral_guidance.sentence_ends(text)
         self.assertEqual(
             [text[:end][-5:] for end in ends],
-            ["hree.", " six.", "ight.", "once.", "Nine?", "even."],
+            ["hree.", " six.", "ight.", "once.", "Nine?", "orts.", "even."],
         )
         self.assertEqual(neutral_guidance.cut(text, 30), "# Title\n\nOne two three.\n")
         self.assertEqual(neutral_guidance.cut(text, len(text)), text + "\n")
@@ -418,7 +419,7 @@ class StubMeasurement:
     freezes a record of the shape `HookMeasurement.freeze` returns."""
 
     def __init__(self, plan, agent, output, *, runner):
-        self.output, self.runner = output, runner
+        self.output = output
 
     def match(self, task_id, images, build_baseline):
         folder = self.output / task_id / "common"
@@ -502,6 +503,7 @@ class PrepareMeasures(TestCase):
             return {"source_sha256": "a" * 64}, {"agent": image, "verifier": "sha256:verifier"}
 
         task = SimpleNamespace(problem="Fix the bug.")
+        self.measurement = mock.Mock(side_effect=StubMeasurement)
         for name, value in (
             ("verified_input_files", mock.Mock(return_value=set())),
             ("verify_catalog", mock.Mock()),
@@ -513,21 +515,33 @@ class PrepareMeasures(TestCase):
             ("task_inputs", mock.Mock(return_value=(None, None, task, None))),
             ("agent_settings", mock.Mock(return_value="")),
             ("env_settings", mock.Mock(return_value="")),
-            ("HookMeasurement", StubMeasurement),
+            ("HookMeasurement", self.measurement),
         ):
             patcher = mock.patch.object(study, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def prepare(self, runner):
+    def prepare(self, runner, **options):
         output = self.root / "study"
         return study.read(
-            study.prepare(self.previous, output, build_owned_image=None, measurement_runner=runner)
+            study.prepare(
+                self.previous,
+                output,
+                build_owned_image=None,
+                measurement_runner=runner,
+                **options,
+            )
         ), output
 
     def test_the_measurement_is_frozen_published_and_hashed(self):
         self.snapshots.append({"rows": 1})
-        protocol, output = self.prepare(runner=object())
+        runner = object()
+        protocol, output = self.prepare(runner=runner, workspace_ids=("wrkspc_a", "wrkspc_b"))
+        # The measurement gets the runner it was given and, unlike the live attempts with
+        # their workspaces, a session with no key template.
+        (_, agent, _), options = self.measurement.call_args
+        self.assertIs(options["runner"], runner)
+        self.assertNotIn("${", json.dumps(agent["env"]))
         record = protocol["neutral_guidance"]
         self.assertEqual(record["tasks"]["task"]["target_request_chars"], 15000)
         public = protocol["public_reproduction"]["neutral_guidance"]

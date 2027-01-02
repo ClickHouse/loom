@@ -17,10 +17,12 @@ MANIFEST = FOLDER / "source.json"
 FORBIDDEN = re.compile(r"\b(loom|mcp|claude|anthropic|plugin|hook)s?\b", re.IGNORECASE)
 # A sentence ends at `.`, maybe inside a closing quote or bracket, or at `!` or `?`,
 # maybe inside a closing bracket, before whitespace or the end of its paragraph. An
-# abbreviation's period ends none, and neither does a question quoted in a sentence.
+# abbreviation's period ends none, and neither does a question quoted in a sentence or
+# the period of a numbered list item's marker.
 SENTENCE_END = re.compile(
-    r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\ba\.k\.a)(?:\.[\"')]?|[!?]\)?)(?=\s|$)",
-    re.IGNORECASE,
+    r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\ba\.k\.a)(?<!^\d)(?<!^\d\d)"
+    r"(?:\.[\"')]?|[!?]\)?)(?=\s|$)",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 

@@ -97,8 +97,8 @@ sessions send nothing to the provider. It runs the solver's own command in the t
 images against a stand-in for the provider on the container's loopback, which saves the
 session's first main request and never answers it, so the session stops before its end
 hook. The container holds a placeholder provider key: the measurement refuses an env
-that holds the provider key or the gateway token, and refuses unless it saved exactly
-one main request. A Loom session there uses a token of its own with the grants of the
+that holds the provider key, the gateway token or another provider credential Harbor
+reads, and refuses unless it saved exactly one main request. A Loom session there uses a token of its own with the grants of the
 arm's attempts; the memory arm's names a namespace that setup seeds and certifies like a
 history slot, so no attempt's namespace changes, the index audit runs again after the
 measurement, and the namespace goes with the run's ClickHouse volume. A model request

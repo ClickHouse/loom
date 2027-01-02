@@ -157,7 +157,8 @@ with the memory keys and files it named; an attempt with no Loom tool call and n
 such text is no Loom use. A Loom attempt whose session shows no loaded plugin is a
 failed treatment, not a result, and stops the run. The report marks a baseline
 attempt whose first-prompt input tokens are more than 15% off a Loom arm's mean for
-the task as unmatched.
+the task as unmatched. The provider's count includes the tool definitions, so a Loom
+arm's also counts the Loom server's tools.
 
 The trusted controller retains the dataset's evaluator and reference patches.
 Runtime outputs and task tokens belong outside version control. The resource

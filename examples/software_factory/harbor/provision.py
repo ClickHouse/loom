@@ -48,11 +48,14 @@ CH_IMAGE = (
 )
 IDENTITY = dict(agent="factory-pilot", user_id="-", session_id="-")
 # Provider credentials besides the solver's key that Harbor's Claude Code agent reads
-# from the controller's environment.
+# from the controller's environment, the AWS ones under Bedrock.
 OTHER_PROVIDER_CREDENTIALS = (
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
 )
 
 

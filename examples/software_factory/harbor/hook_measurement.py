@@ -102,7 +102,8 @@ def first_request(folder: Path, instruction: str, model: str) -> dict:
     return {
         "request_chars": request_chars(body),
         "system_chars": text_chars(body.get("system")),
-        # Not sized, but the provider's input count for a Loom arm includes them.
+        # Not sized, but every arm's provider input count includes them, and a Loom
+        # arm's includes the Loom server's.
         "tool_chars": len(json.dumps(body["tools"])),
         "request_file": str(found[0]),
         "request_sha256": sha256(raw),

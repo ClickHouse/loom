@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.build_recipe import PYTHON_IMAGE
-from examples.software_factory.harbor.provision import Provisioner
+from examples.software_factory.harbor.provision import OTHER_PROVIDER_CREDENTIALS, Provisioner
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -302,7 +302,7 @@ class ProvisioningContracts(unittest.TestCase):
                     self.assertRaisesRegex(PermissionError, "no provider credential"),
                 ):
                     measure({"ANTHROPIC_CUSTOM_HEADERS": value})
-            for name in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+            for name in OTHER_PROVIDER_CREDENTIALS:
                 with (
                     self.subTest(name),
                     self.assertRaisesRegex(PermissionError, "no provider credential"),
