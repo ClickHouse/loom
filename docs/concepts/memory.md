@@ -910,9 +910,9 @@ otherwise, as over a range that is not searched.
 The link worker starts no git for a repository whose git mirror is not on its host
 (still cloning, or `LOOM_GIT_HISTORY=none`): the repository's links stay at the commit
 they were last checked at, memories written since wait to be linked, and a pass on a host
-that has the mirror takes both up. The pass outcome names what it left alone under
-`skipped`, the linking or the recheck of that repository with the reason, the first five
-of a pass.
+that has the mirror takes both up. The pass outcome counts what it left alone under
+`skipped`, and the server log names each, the linking or the recheck of that repository
+with the reason.
 
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
 files its own pass followed, not those a `code.refresh` call followed first. It counts in
