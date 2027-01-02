@@ -60,6 +60,34 @@ async def test_audit_summary_optional_filters() -> None:
     # No org/namespace filter when not supplied.
     for sql in (lists, summary):
         assert "{orgs:" not in sql and "{p_ns:" not in sql
+        assert "{col_readable:" not in sql and "{erasure_orgs:" not in sql
+
+
+@pytest.mark.asyncio
+async def test_both_summary_statements_leave_out_the_same_rows() -> None:
+    """The lists the bound counts and the rows counted are read under one filter: the
+    orgs, the hidden pairs, the collections read and the erasure rows under `-`."""
+    ch = StubCH()
+    ch.query_all_returns += [[], []]
+    orgs, hidden, collections = ["acme"], [("acme", "d")], [("acme", "col-open")]
+    await admin_repo.audit_label_lists(
+        3600, orgs=orgs, hidden=hidden, collections=collections, namespace="c", ch=ch
+    )
+    await admin_repo.audit_summary(
+        3600,
+        [("acme", "")],
+        orgs=orgs,
+        hidden=hidden,
+        collections=collections,
+        namespace="c",
+        ch=ch,
+    )
+    (lists, lists_params), (summary, summary_params) = ch.query_all_calls
+    assert lists_params == {**summary_params, "lists": admin_repo.SUMMARY_LABEL_LISTS_MAX + 1}
+    where = lists[lists.index(" WHERE ") : lists.index(" LIMIT ")]
+    assert where.strip() in " ".join(summary.split())
+    for name in ("orgs", "ns_hidden", "col_readable", "erasure_orgs", "erasure_hidden", "p_ns"):
+        assert f"{{{name}:" in lists
 
 
 @pytest.mark.asyncio

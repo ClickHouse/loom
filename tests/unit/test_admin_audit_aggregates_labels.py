@@ -18,6 +18,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -70,12 +71,17 @@ READS_BOTH = LabelScope(targets=(TARGET,), shadows={SHADOW: (READ_SET, OTHER_SET
 
 
 def _row(
-    ts: str, event: str, actor: str = "a", subject: dict[str, Any] | None = None, org: str = ORG
+    ts: str,
+    event: str,
+    actor: str = "a",
+    subject: dict[str, Any] | None = None,
+    org: str = ORG,
+    namespace: str = TARGET,
 ) -> str:
     body = json.dumps(subject or {"k": "plain"})
     return (
         "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, request_id)"
-        f" VALUES ({ts}, '{event}', '{org}', '{TARGET}', '{actor}', '{body}', 'r')"
+        f" VALUES ({ts}, '{event}', '{org}', '{namespace}', '{actor}', '{body}', 'r')"
     )
 
 
@@ -270,8 +276,6 @@ async def test_a_platform_admin_summarises_another_org_under_that_orgs_label_sta
             raise LabelStateUnavailable()
         return READS_ONE
 
-    from unittest.mock import AsyncMock
-
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(admin_routes, "admit_org", AsyncMock())
     monkeypatch.setattr(admin_repo, "_default_client", lambda: ch)
@@ -283,6 +287,194 @@ async def test_a_platform_admin_summarises_another_org_under_that_orgs_label_sta
         set_current_auth(None)
     assert [(r.event_type, r.count) for r in out.rows] == [("memory.set", 2)]
     assert loaded == {(other, "ops")}
+
+
+# What an org-wide `audit.list` leaves out beside the labels: in `acme` the namespace
+# `LABELLED` carries a default label the caller does not hold and `SHUT` is a collection it
+# cannot read, while it reads `OPEN`; in `OTHER` it is hidden nothing. An erasure row under
+# `-` counts only where it names nothing hidden, and one whose names are kept only as a hash
+# only in an org where nothing is. Each case counts one event type.
+OTHER, LABELLED, OPEN, SHUT = "globex", "d", "col-open", "col-shut"
+_SPEAKER_PREVIEW = "erasure.speaker_preview"
+_NAMESPACE_REQUEST = {"scope_type": "namespace", "scope_value": "0f" * 32}
+_HIDING_ROWS = (
+    _row(_ago(5), "memory.set"),
+    _row(_ago(6), "memory.set", namespace=LABELLED),
+    _row(_ago(5), "memory.get", namespace=OPEN),
+    _row(_ago(6), "memory.get", namespace=SHUT),
+    _row(_ago(5), _SPEAKER_PREVIEW, subject={"namespaces": [TARGET]}, namespace="-"),
+    _row(_ago(6), _SPEAKER_PREVIEW, subject={"namespaces": [LABELLED]}, namespace="-"),
+    _row(_ago(7), _SPEAKER_PREVIEW, subject={"namespaces": [SHUT]}, namespace="-"),
+    _row(_ago(5), "erasure.request", subject=_NAMESPACE_REQUEST, namespace="-"),
+    _row(_ago(6), "erasure.request", subject=_NAMESPACE_REQUEST, org=OTHER, namespace="-"),
+    # The same label list in both orgs, served in `acme` alone.
+    _row(_ago(5), "memory.update", subject=READ),
+    _row(_ago(6), "memory.update", subject=READ, org=OTHER),
+)
+
+
+@pytest.fixture
+def hiding_ch(tmp_path: Path) -> KeptCH:
+    return KeptCH(tmp_path, ddl("audit_log"), *_HIDING_ROWS)
+
+
+async def _hiding_summary(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, **body: Any
+) -> dict[str, int]:
+    """Each event type's count a platform admin's summary of `_HIDING_ROWS` answers, naming
+    no org unless `body` does: a reader of `READ_SET` in `acme` and of no label set in
+    `OTHER`."""
+    from server.auth import namespace_labels, sharing
+
+    ops = AuthInfo(
+        subject="ops",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        caller = context.current_auth()
+        assert caller is not None and caller.subject == "ops"
+        return READS_ONE if org == ORG else LabelScope(targets=(TARGET,), shadows={})
+
+    async def labelled(auth: Any, org: str, among: Any = None) -> list[str]:
+        return [LABELLED] if org == ORG else []
+
+    async def readable(auth: Any, org: str) -> list[str]:
+        return [OPEN] if org == ORG else []
+
+    async def admitted(info: Any, orgs: Any) -> list[str]:
+        return sorted(set(orgs))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(namespace_labels, "hidden_names", labelled)
+    monkeypatch.setattr(sharing, "readable", readable)
+    monkeypatch.setattr(admin_routes, "admitted_orgs", admitted)
+    monkeypatch.setattr(admin_routes, "admit_org", AsyncMock())
+    monkeypatch.setattr(admin_repo, "_default_client", lambda: ch)
+    try:
+        out = await admin_routes.admin_audit_summary(
+            AuditSummaryInput(since_seconds=3600, **body), ops
+        )
+    finally:
+        set_current_auth(None)
+    return {r.event_type: r.count for r in out.rows}
+
+
+async def test_the_summary_counts_no_row_of_a_namespace_whose_default_label_is_not_held(
+    hiding_ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rows of a namespace whose default label the caller does not hold are
+    counted, whether the call names it or not."""
+    assert (await _hiding_summary(hiding_ch, monkeypatch))["memory.set"] == 1
+    assert await _hiding_summary(hiding_ch, monkeypatch, org=ORG, namespace=LABELLED) == {}
+
+
+async def test_the_summary_counts_no_row_of_a_collection_the_caller_cannot_read(
+    hiding_ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rows of a collection the caller cannot read are counted."""
+    assert (await _hiding_summary(hiding_ch, monkeypatch))["memory.get"] == 1
+    assert await _hiding_summary(hiding_ch, monkeypatch, org=ORG, namespace=SHUT) == {}
+
+
+async def test_the_summary_counts_no_erasure_row_that_names_what_it_leaves_out(
+    hiding_ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an erasure row under `-` that names a namespace the caller may not read,
+    or whose names are kept only as a hash in an org where a name is hidden from it, is
+    counted, as `audit.list` lists neither (`erasure_rows_shown`)."""
+    counted = await _hiding_summary(hiding_ch, monkeypatch)
+    assert (counted[_SPEAKER_PREVIEW], counted["erasure.request"]) == (1, 1)
+
+
+def _erasure_rows() -> list[str]:
+    """An erasure row under `-` of each kind `erasure_rows_shown` decides, in `acme` and
+    `OTHER` alike, each with its own actor: a saga's rows by the names of its
+    `erasure.started` row, speaker scopes by namespaces and collections, a list export's
+    record, a user's request and a namespace request, whose names are kept as a hash."""
+
+    def names(*listed: str) -> str:
+        return json.dumps({"namespaces": list(listed)})
+
+    kinds: list[tuple[str, str, dict[str, Any]]] = []
+    for i, listed in enumerate(([LABELLED], [TARGET], [SHUT], [OPEN])):
+        for scope_type in ("namespace_list", "speaker"):
+            saga = {"scope_type": scope_type, "scope_value": names(*listed)}
+            kinds += [
+                (f"saga-{i}-{scope_type}", "erasure.started", saga),
+                (f"saga-{i}-{scope_type}", "erasure.completed", {"k": "done"}),
+                (f"exported-{i}-{scope_type}", "erasure.exported", saga),
+            ]
+        kinds += [
+            (f"request-{i}", "erasure.request", {"scope_type": "speaker", "scope": names(*listed)}),
+            (f"preview-{i}", _SPEAKER_PREVIEW, {"namespaces": listed}),
+        ]
+    kinds += [
+        ("user", "erasure.request", {"scope_type": "user_id", "scope_value": "u1"}),
+        ("hashed", "erasure.request", _NAMESPACE_REQUEST),
+        ("dash", "erasure.exported", {"scope_type": "namespace", "scope_value": "-"}),
+    ]
+    rows = []
+    for org in (ORG, OTHER):
+        for n, (request, event, subject) in enumerate(kinds):
+            body = json.dumps(subject).replace("\\", "\\\\").replace("'", "\\'")
+            rows.append(
+                "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject,"
+                f" request_id) VALUES (now64(3), '{event}', '{org}', '-', '{request}-{n}',"
+                f" '{body}', '{request}')"
+            )
+    return rows
+
+
+async def test_the_erasure_rows_of_several_orgs_show_as_each_orgs_own(tmp_path: Path) -> None:
+    """Fails when the summary's erasure term for several orgs at once
+    (`erasure_rows_shown_by_org`) shows a row under `-` other than `erasure_rows_shown`
+    shows it for the row's own org, its hidden names and its collections."""
+    from server.observability.store.erasure_audit import (
+        erasure_rows_shown,
+        erasure_rows_shown_by_org,
+    )
+
+    ch = KeptCH(tmp_path, ddl("audit_log"), *_erasure_rows())
+    hidden = {ORG: [LABELLED], OTHER: []}
+    readable = {ORG: [OPEN], OTHER: []}
+    shown_by_org: dict[str, set[str]] = {}
+    for org in (ORG, OTHER):
+        term, params = erasure_rows_shown(org, hidden[org], readable[org])
+        rows = await ch.query_all(
+            f"SELECT actor FROM loom.audit_log WHERE org = {{org:String}}{term}",
+            {**params, "org": org},
+        )
+        shown_by_org[org] = {str(r["actor"]) for r in rows}
+    term, params = erasure_rows_shown_by_org(
+        [ORG, OTHER],
+        [(org, name) for org, names in hidden.items() for name in names],
+        [(org, name) for org, names in readable.items() for name in names],
+    )
+    rows = await ch.query_all(f"SELECT org, actor FROM loom.audit_log WHERE 1{term}", params)
+    together: dict[str, set[str]] = {ORG: set(), OTHER: set()}
+    for r in rows:
+        together[str(r["org"])].add(str(r["actor"]))
+    assert together == shown_by_org
+
+    def kinds(org: str) -> set[str]:
+        return {actor.rsplit("-", 1)[0] for actor in shown_by_org[org]}
+
+    # The orgs differ: the preview that names the labelled namespace shows in `OTHER`
+    # alone, and the one that names the collection `acme`'s reader reads in `acme` alone.
+    assert "preview-0" in kinds(OTHER) - kinds(ORG)
+    assert "preview-3" in kinds(ORG) - kinds(OTHER)
+
+
+async def test_a_label_list_served_in_one_org_counts_there_alone(
+    hiding_ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rows of a label list count in every org once it is served in one:
+    the same list, a shadow's name and set, is judged by each org's own label state."""
+    assert (await _hiding_summary(hiding_ch, monkeypatch))["memory.update"] == 1
 
 
 # ---- admin.users and the evidence pack ---------------------------------------------
@@ -304,8 +496,8 @@ class _CH:
     """The audit statements run on clickhouse-local over `_ACTIVITY_ROWS`; ann and bob own
     a namespace each."""
 
-    def __init__(self, path: Path) -> None:
-        self.audit = KeptCH(path, ddl("audit_log"), *_ACTIVITY_ROWS)
+    def __init__(self, path: Path, rows: tuple[str, ...] = _ACTIVITY_ROWS) -> None:
+        self.audit = KeptCH(path, ddl("audit_log"), *rows)
         self.sent: list[str] = []
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
@@ -338,8 +530,6 @@ def client(tmp_path: Path) -> _CH:
 
 @pytest.fixture
 def users(monkeypatch: pytest.MonkeyPatch, client: _CH) -> Any:
-    from unittest.mock import AsyncMock
-
     from server.core import org_admins
     from server.identity.app import admin_users as h
 
@@ -432,3 +622,50 @@ async def test_the_packs_last_activity_is_the_listings_for_every_actor(
     _scope(monkeypatch, None)
     monkeypatch.setattr(users, "ACTIVITY_LABEL_LISTS_MAX", 50_000)
     assert await users.last_active_by_subject(ORG) is None
+
+
+# What a listing of the org leaves out beside the labels, with what `audit.list` leaves out
+# beside that: ann's newer rows are in a collection the caller cannot read and, under `-`,
+# name the namespace whose default label it does not hold; bob's only row of a namespace is
+# in that namespace, and his erasure row under `-` names one the caller reads.
+_HIDDEN_ACTIVITY_ROWS = (
+    _row("'2026-09-01 00:00:00'", "memory.get", "ann"),
+    _row("'2026-09-05 00:00:00'", "memory.get", "ann", namespace=SHUT),
+    _row(
+        "'2026-09-06 00:00:00'",
+        _SPEAKER_PREVIEW,
+        "ann",
+        {"namespaces": [LABELLED]},
+        namespace="-",
+    ),
+    _row("'2026-09-04 00:00:00'", "memory.set", "human:bob", namespace=LABELLED),
+    _row("'2026-09-02 00:00:00'", _SPEAKER_PREVIEW, "bob", {"namespaces": [TARGET]}, namespace="-"),
+)
+
+
+async def test_last_active_moves_on_no_row_a_listing_or_audit_list_leaves_out(
+    users: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row of a namespace whose default label the caller does not hold, of a
+    collection it cannot read, or an erasure row under `-` that names such a namespace,
+    moves an account's last activity in `admin.users` or the evidence pack."""
+    from server.auth import namespace_labels, sharing
+
+    async def labelled(auth: Any, org: str, among: Any = None) -> list[str]:
+        return [LABELLED]
+
+    async def readable(auth: Any, org: str) -> list[str]:
+        return []
+
+    client = _CH(tmp_path / "hidden", _HIDDEN_ACTIVITY_ROWS)
+    monkeypatch.setattr(users, "get_client", lambda: client)
+    monkeypatch.setattr(namespace_labels, "hidden_names", labelled)
+    monkeypatch.setattr(sharing, "readable", readable)
+    _scope(monkeypatch, READS_ONE)
+    listed, _, notes = await _listed(users)
+    assert listed == {"ann": (datetime(2026, 9, 1), None), "bob": (datetime(2026, 9, 2), None)}
+    assert notes == []
+    assert await users.last_active_by_subject(ORG) == {
+        "ann": datetime(2026, 9, 1),
+        "bob": datetime(2026, 9, 2),
+    }

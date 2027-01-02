@@ -7250,13 +7250,19 @@ so is one that holds a per-item item entry, which `audit.list` judges by the dec
 row's own key names. A statement that reads the distinct labels of its rows reads every
 label that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads
 of per-item decisions, whose labels each name their own item, make one label list and not
-one each. The admin summary and the last activity each read the label lists of their rows
-first, then count or date, in a second statement, only the rows whose list is served. Both
-bound the same unit, the label lists of that first read, at 50,000: the summary's pairs of
-an org and a label list in its window, and the last activity's lists of the actors it
-answers for, a page's in `admin.users` and the org's in the evidence pack. Each bound
-counts every list, served or not, so a read passes it or not whatever labels the caller is
-served. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users` answers no last
+one each. The admin summary and the last activity leave out, as an org-wide `audit.list`
+does, the rows of a restricted namespace the gate refuses the caller, of a namespace whose
+default label the request does not hold and of a collection it cannot read, and an erasure
+row under `-` that names one (`erasure_audit.erasure_rows_shown`, and
+`erasure_rows_shown_by_org` for the summary's orgs at once). Of the rows left each reads
+the label lists first, then counts or dates, in a second statement, only the rows whose
+list is served. Both bound the same unit, the label
+lists of that first read, at 50,000: the summary's pairs of an org and a label list in its
+window, and the last activity's lists of the actors it answers for, a page's in
+`admin.users` and the org's in the evidence pack. Each bound counts every list of the rows
+read, served or not, so a read passes it or not whatever labels the caller is served, and
+a row of a namespace the caller does not read counts toward no bound. Past it the summary answers 422
+`SCOPE_TOO_LARGE`, `admin.users` answers no last
 activity and no count of active users and names `identity: last_active_unread` in
 `degraded`, and the evidence pack writes each grant's `last_active` null with
 `last_active_withheld` true. A label state that cannot be read answers the summary's 503,

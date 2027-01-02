@@ -456,19 +456,22 @@ async def admin_audit_summary(
     """Aggregate audit_log by event_type in a window, over the orgs and namespaces the
     caller may read.
 
-    Naming no org, it reads the orgs of the window's rows first and counts the rows of
-    those that admit the caller alone. It counts no row of a restricted namespace the
-    caller may not read (`hidden_namespaces`), whether the body names a namespace or not:
-    a call that names one answers as for a namespace with no audit rows. It answers 503
-    when the restricted set of an org it counts cannot be read.
+    Naming no org, it reads the orgs of the window's rows first, of the named namespace
+    when one is named, and counts the rows of those that admit the caller alone. Whether
+    the body names a namespace or not, it leaves out, as an org-wide `audit.list` does
+    (`_summary_hidden`), the rows of a restricted namespace the gate refuses the caller,
+    of a namespace whose default label the request does not hold and of a collection it
+    cannot read, and an erasure row under `-` that names one of them. A call that names
+    such a namespace answers as for a namespace with no audit rows. It answers 503 when
+    the restricted set of an org it counts cannot be read.
 
     A row counts, and moves its event type's first and last time, only where `audit.list`
     would serve it to the caller. The label lists of each org's rows are read first and
     judged by the caller's label scope, each once (`_served_lists`); the rows are then
     counted by event type among those whose org and list are served. It answers 503 when
     the label state of an org it counts cannot be read, and 422 `SCOPE_TOO_LARGE` when the
-    rows carry more than `admin.SUMMARY_LABEL_LISTS_MAX` pairs of an org and a label list,
-    served or not."""
+    rows it reads carry more than `admin.SUMMARY_LABEL_LISTS_MAX` pairs of an org and a
+    label list, served or not."""
     _refuse_unserved(input.namespace)
     orgs = await _orgs_to_read(
         auth,
@@ -478,9 +481,16 @@ async def admin_audit_summary(
     )
     rows: list[dict[str, Any]] = []
     if orgs != []:
-        hidden = await hidden_namespaces(auth, orgs)
+        from server.auth.context import set_current_auth
+
+        set_current_auth(auth)  # the rows are judged by the caller's labels and collections
+        hidden, collections = await _summary_hidden(auth, orgs)
         lists = await admin_repo.audit_label_lists(
-            input.since_seconds, orgs=orgs, hidden=hidden, namespace=input.namespace
+            input.since_seconds,
+            orgs=orgs,
+            hidden=hidden,
+            collections=collections,
+            namespace=input.namespace,
         )
         if len(lists) > admin_repo.SUMMARY_LABEL_LISTS_MAX:
             # Past the bound the lists are a cut: a count of the rows of those kept could
@@ -495,56 +505,65 @@ async def admin_audit_summary(
                 field="since_seconds",
                 ceiling=admin_repo.SUMMARY_LABEL_LISTS_MAX,
             )
-        served = await _served_lists(auth, lists)
+        served = await _served_lists(lists)
         if served:
             rows = await admin_repo.audit_summary(
-                input.since_seconds, served, orgs=orgs, hidden=hidden, namespace=input.namespace
+                input.since_seconds,
+                served,
+                orgs=orgs,
+                hidden=hidden,
+                collections=collections,
+                namespace=input.namespace,
             )
-    by_type: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        t = by_type.setdefault(
-            r["event_type"],
-            {
-                "event_type": r["event_type"],
-                "cnt": 0,
-                "first_ts": r["first_ts"],
-                "last_ts": r["last_ts"],
-            },
-        )
-        t["cnt"] += int(r["cnt"])
-        t["first_ts"] = min(t["first_ts"], r["first_ts"])
-        t["last_ts"] = max(t["last_ts"], r["last_ts"])
     return AuditSummaryOutput.model_validate(
         {
             "rows": [
                 {
-                    "event_type": t["event_type"],
-                    "count": t["cnt"],
-                    "first_ts": t["first_ts"].isoformat(),
-                    "last_ts": t["last_ts"].isoformat(),
+                    "event_type": r["event_type"],
+                    "count": int(r["cnt"]),
+                    "first_ts": r["first_ts"].isoformat(),
+                    "last_ts": r["last_ts"].isoformat(),
                 }
-                for t in sorted(by_type.values(), key=lambda t: (-t["cnt"], t["event_type"]))
+                for r in rows
             ],
-            "total": sum(t["cnt"] for t in by_type.values()),
+            "total": sum(int(r["cnt"]) for r in rows),
             "since_seconds": input.since_seconds,
         }
     )
 
 
-async def _served_lists(
-    auth: AuthInfo | None, lists: list[dict[str, Any]]
-) -> list[tuple[str, str]]:
-    """The summary's `(org, label list)` pairs whose list the caller is served
+async def _summary_hidden(
+    auth: AuthInfo | None, orgs: list[str] | None
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]] | None]:
+    """What the summary leaves out of `orgs`, as an org-wide `audit.list` by `auth` leaves
+    it out: the `(org, namespace)` pairs of the restricted namespaces the gate refuses it
+    (`hidden_namespaces`) and of those whose default label the request does not hold
+    (`namespace_labels.hidden_names`), and the pairs of the collections it reads, each
+    other collection left out (`sharing.readable`; None with auth off, which reads every
+    one). Raises `LabelStateUnavailable` (503) when the label state of an org cannot be
+    read."""
+    from server.auth import namespace_labels, sharing
+
+    hidden = await hidden_namespaces(auth, orgs)
+    if auth is None or orgs is None:
+        return hidden, None
+    collections: list[tuple[str, str]] = []
+    for org in sorted(set(orgs)):
+        hidden += [(org, name) for name in await namespace_labels.hidden_names(auth, org)]
+        collections += [(org, name) for name in await sharing.readable(auth, org)]
+    return sorted(set(hidden)), collections
+
+
+async def _served_lists(lists: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """The summary's `(org, label list)` pairs whose list the request is served
     (`audit_label.served_labels`, under its label scope in each org). A label state that
     cannot be read raises, as its loader does (503 `label_state_unavailable`), and no count
     is answered."""
-    from server.auth.context import set_current_auth
     from server.core import audit_label
 
     by_org: dict[str, list[str]] = {}
     for r in lists:
         by_org.setdefault(str(r["org"]), []).append(str(r["labels"]))
-    set_current_auth(auth)  # the lists are judged by the caller's label scope
     served: list[tuple[str, str]] = []
     for org, labels in sorted(by_org.items()):
         shown = await audit_label.served_labels(org, labels)

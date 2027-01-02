@@ -8,7 +8,12 @@ from typing import Any, Final
 from clickhouse_connect.driver.external import ExternalData
 
 from server.auth import alias_rows
-from server.auth.context import current_auth, listing_hidden_from
+from server.auth.context import (
+    collections_where,
+    current_auth,
+    listing_hidden_from,
+    readable_collections,
+)
 from server.auth.login import platform_roles
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
@@ -36,6 +41,7 @@ from server.identity.app import person_aliases
 from server.identity.app.restricted_access import note_restricted_access
 from server.memory.domain import trust
 from server.observability import degradations
+from server.observability.store.erasure_audit import erasure_rows_shown
 
 # A namespace row that shows its owner is a person: a contact email or a password on it,
 # or the namespace Loom provisions for a person's token (`personal-…`), which a service
@@ -252,9 +258,11 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
 
 
 # not a setting: bounds the label lists one read of the last activity judges; the docs state
-# it. The read answers each label list the actors' rows carry, and at most one more than this,
-# which tells that the bound was passed. The count takes every list, served or not, so a
-# read passes it or not whatever labels the caller is served.
+# it. The read answers each label list the actors' rows carry in the namespaces the caller
+# reads (`_activity_scope`), and at most one more than this, which tells that the bound was
+# passed. The count takes every list of those rows, served or not, so a read passes it or not
+# whatever labels the caller is served, and a row of a namespace it does not read counts for
+# nothing.
 ACTIVITY_LABEL_LISTS_MAX: Final = 50_000
 
 
@@ -269,6 +277,25 @@ class ActivityUnjudged(Exception):
         self.reason = reason
 
 
+async def _activity_scope(org: str, hidden: list[str]) -> tuple[str, dict[str, Any]]:
+    """The rows of `org` the last activity reads, as an AND term and its parameters:
+    outside the `hidden` namespaces, those a listing of the org leaves out for the caller
+    (`listing_hidden_from`: the restricted namespaces the gate refuses it and those whose
+    default label the request does not hold), outside the collections it cannot read
+    (`collection_clause`), and without the erasure rows under `-` that name what those
+    leave out (`erasure_rows_shown`), as an org-wide `audit.list` leaves them out. Raises
+    `ActivityUnjudged` where the label state cannot be read."""
+    try:
+        collections = await readable_collections(org)
+    except LabelStateUnavailable as e:
+        raise ActivityUnjudged(e) from e
+    # Always bound, empty included, as the listing binds it (`_narrow_and_note`).
+    not_hidden, params = none_of("namespace", hidden, "ns_hidden")
+    readable, bound = collections_where(collections)
+    erasures, shown = erasure_rows_shown(org, hidden, collections)
+    return f" AND {not_hidden}{readable}{erasures}", {**params, **bound, **shown}
+
+
 async def _activity(
     ch: CHClient, org: str, hidden: list[str], actors: list[str] | None = None
 ) -> list[dict[str, Any]]:
@@ -276,8 +303,8 @@ async def _activity(
     `actors` alone when given, from audit_log.actor (the JWT principal), not
     agent_events.user_id (the end user the agent acts for, not the subject). An event
     records the bare subject or, as a memory write does, its `human:` or `process:` actor.
-    The rows of the `hidden` namespaces, those a listing of the org leaves out for the
-    caller (`listing_hidden_from`), are read by neither statement.
+    Both statements read only the rows outside the `hidden` namespaces and the collections
+    the caller cannot read (`_activity_scope`).
 
     The label lists the actors' rows carry (`audit_label.COUNTED_LABELS_SQL`) are read
     first, and each is judged once, as `audit.list` judges the rows that carry it
@@ -287,12 +314,11 @@ async def _activity(
     `ActivityUnjudged` past `ACTIVITY_LABEL_LISTS_MAX` lists, served or not, where a last
     event taken over the lists a cut kept could be one the caller is not served or miss one
     it is, and where the label state cannot be read. A failed statement raises as it is."""
-    # Always bound, empty included, as the listing binds it (`_narrow_and_note`).
-    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
-    where = f"org = {{org:String}} AND {not_hidden}" + (
+    scoped, bound = await _activity_scope(org, hidden)
+    where = f"org = {{org:String}}{scoped}" + (
         "" if actors is None else " AND actor IN {actors:Array(String)}"
     )
-    params: dict[str, Any] = {"org": org, **bound}
+    params: dict[str, Any] = {**bound, "org": org}
     if actors is not None:
         params["actors"] = actors
     lists = await ch.query_all(

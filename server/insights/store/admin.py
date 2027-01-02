@@ -6,7 +6,6 @@ dicts; the handler builds the wire Pydantic shape on top.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from typing import Any, Final
 
@@ -14,13 +13,16 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.core import audit_label, pg, pg_registry
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
-from server.core.ch_params import none_of, one_of
+from server.core.ch_params import columns_file, none_of, one_of
 from server.core.event_source import ALL_EVENTS, not_egress_sql
 from server.core.naming import not_reserved_sql
+from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
+from server.observability.store.erasure_audit import erasure_rows_shown_by_org
 from server.observability.store.event_reads import MASKED_EVENTS
 
-# The pairs a read leaves out: `admin_routes.hidden_namespaces`.
+# The pairs a read leaves out (`admin_routes.hidden_namespaces`), or of the collections it
+# reads.
 Hidden = Sequence[tuple[str, str]]
 
 
@@ -71,19 +73,38 @@ async def list_loom_tables(*, ch: _CHClient | None = None) -> list[str]:
 
 
 # not a setting: bounds the label lists one summary judges; the docs state it. The read
-# answers each org and label list the window's rows carry, and at most one more than this,
-# which tells that the bound was passed. The count takes every list, served or not, so a
-# read passes it or not whatever labels the caller is served.
+# answers each org and label list the window's rows carry in the namespaces the caller
+# reads (`_summary_where`), and at most one more than this, which tells that the bound was
+# passed. The count takes every list of those rows, served or not, so a read passes it or
+# not whatever labels the caller is served, and a row of a namespace it does not read counts
+# for nothing.
 SUMMARY_LABEL_LISTS_MAX: Final = 50_000
 
 
 def _summary_where(
-    since_seconds: int, orgs: Sequence[str] | None, hidden: Hidden, namespace: str | None
+    since_seconds: int,
+    orgs: Sequence[str] | None,
+    hidden: Hidden,
+    collections: Hidden | None,
+    namespace: str | None,
 ) -> tuple[str, dict[str, Any]]:
     """The summary's rows: the window's, of `orgs` alone (None: every org), without the
-    `hidden` namespaces and the reserved ones, of `namespace` alone when given."""
+    `hidden` namespaces and the reserved ones, of each org's collections only those the
+    `collections` pairs name (None: every one), without the erasure rows under `-` that
+    name what that leaves out (`erasure_rows_shown_by_org`), and of `namespace` alone when
+    given."""
     extra_where, params = _orgs_filter(orgs, hidden)
     params = {**params, "since": int(since_seconds)}
+    if collections is not None:
+        readable, bound = one_of(
+            "(org, namespace)", list(collections), "col_readable", of="Tuple(String, String)"
+        )
+        extra_where += f" AND (NOT startsWith(namespace, {{col_prefix:String}}) OR {readable})"
+        params.update({**bound, "col_prefix": COLLECTION_PREFIX})
+    if orgs is not None:
+        erasures, bound = erasure_rows_shown_by_org(orgs, hidden, collections)
+        extra_where += erasures
+        params.update(bound)
     if namespace:
         extra_where += " AND namespace = {p_ns:String}"
         params["p_ns"] = namespace
@@ -99,13 +120,14 @@ async def audit_label_lists(
     *,
     orgs: Sequence[str] | None = None,
     hidden: Hidden = (),
+    collections: Hidden | None = None,
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Each org and label list (`audit_label.COUNTED_LABELS_SQL`) the summary's rows carry
     (`_summary_where`), at most `SUMMARY_LABEL_LISTS_MAX` and one more: the caller judges
     them and counts the rows of those it is served (`audit_summary`)."""
-    where, params = _summary_where(since_seconds, orgs, hidden, namespace)
+    where, params = _summary_where(since_seconds, orgs, hidden, collections, namespace)
     return await (ch or _default_client()).query_all(
         f"SELECT DISTINCT org, {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
         f" WHERE {where} LIMIT {{lists:UInt32}}",
@@ -119,14 +141,14 @@ async def audit_summary(
     *,
     orgs: Sequence[str] | None = None,
     hidden: Hidden = (),
+    collections: Hidden | None = None,
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Each event type's count of the summary's rows (`_summary_where`) whose org and label
-    list are among `served`, with its first and last time. The pairs travel as an external
-    table, so none is written into the query log."""
-    where, params = _summary_where(since_seconds, orgs, hidden, namespace)
-    pairs = "\n".join(json.dumps({"org": org, "labels": labels}) for org, labels in served)
+    list are among `served`, with its first and last time, the largest count first. The
+    pairs travel as an external table, so none is written into the query log."""
+    where, params = _summary_where(since_seconds, orgs, hidden, collections, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT event_type, count() AS cnt, min(ts) AS first_ts, max(ts) AS last_ts
@@ -134,14 +156,10 @@ async def audit_summary(
         WHERE {where}
           AND (org, {audit_label.COUNTED_LABELS_SQL}) IN (SELECT org, labels FROM served)
         GROUP BY event_type
+        ORDER BY cnt DESC, event_type
         """,
         params=params,
-        external_data=ExternalData(
-            file_name="served",
-            data=pairs.encode(),
-            fmt="JSONEachRow",
-            structure=["org String", "labels String"],
-        ),
+        external_data=ExternalData(**columns_file("served", ("org", "labels"), served)),
     )
 
 

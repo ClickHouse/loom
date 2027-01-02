@@ -39685,38 +39685,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of an evidence pack count only the audit rows their caller would be served** (no
       migration, no setting, no stored form; `admin.users`' `total_active_last_7d` may be
       null; `admin_repo.audit_label_lists`, `admin_repo.audit_summary`,
-      `admin_repo.audit_orgs`, `admin_routes._served_lists`, `admin_users._activity`,
-      `audit_label.COUNTED_LABELS_SQL`). N reads the label lists the rows carry, judges
-      them by the caller's label scope (`audit_label.served_labels`), then counts or dates
-      only the rows whose list is served, so a row that names a labelled row the caller
-      may not read, and the read of a per-item decision, count for no event type, move no
-      first, last or last-active time and mark no account a person's. N's summary counts
-      no row of a restricted namespace the caller may not read, whether the call names a
-      namespace or not, and N's last activity leaves out the namespaces a listing of the
-      org leaves out for the caller. N-1 counts every row, and its summary naming no
+      `admin_repo.audit_orgs`, `admin_routes._summary_hidden`,
+      `admin_routes._served_lists`, `admin_users._activity_scope`,
+      `admin_users._activity`, `erasure_audit.erasure_rows_shown_by_org`,
+      `audit_label.COUNTED_LABELS_SQL`). N leaves out, as an org-wide `audit.list` does,
+      the rows of a restricted namespace the caller may not read, of a namespace whose
+      default label the request does not hold and of a collection it cannot read, and an
+      erasure row under `-` that names one, whether the summary names a namespace or not.
+      Of the rows left it reads the label lists, judges them by the caller's label scope
+      (`audit_label.served_labels`), then counts or dates only the rows whose list is
+      served, so a row that names a labelled row the caller may not read, and the read of
+      a per-item decision, count for no event type, move no first, last or last-active
+      time and mark no account a person's. N-1 counts every row, and its summary naming no
       namespace counts restricted namespaces whole. Where such rows exist the builds
       answer differently: N's counts can be lower, its times earlier, a `last_active`
       null and an `is_service_account` null where N-1's is false. N answers the summary
       503 where the label state or the restricted set of an org it counts cannot be read,
-      and 422 `SCOPE_TOO_LARGE` past 50,000 pairs of an org and a label list in its
-      window, where N-1 answers the counts. Where N cannot judge the last activity (past
+      and 422 `SCOPE_TOO_LARGE` past 50,000 pairs of an org and a label list in the rows
+      it reads, where N-1 answers the counts. Where N cannot judge the last activity (past
       50,000 label lists, or a label state it cannot read) `admin.users` answers no last
       activity and a null `total_active_last_7d` and names `identity: last_active_unread`
       in `degraded`, and an evidence pack writes each grant's `last_active` null with
       `last_active_withheld` true; N-1 answers them. A dashboard of N-1 draws N's withheld
       last activity as "never" under the notice of the missing part, and its Active filter
       counts 0; a dashboard of N draws N-1's answer as N-1 meant it. N's statements read
-      the `subject` column N-1's do not. On 1,200,000 audit rows of 20 orgs over 14 days,
-      after a read of the window's orgs of 12 MB in 11 to 23 ms, a one-day summary of
-      every org read 5,471 label lists in 120 MB and 55 to 68 ms, judged them in 112 ms,
-      and counted in 121 MB and 61 to 82 ms, where N-1 read 13 MB in 16 to 22 ms; a
-      30-day summary of every org read 28,605 lists in 120 MB and 124 to 132 ms, judged
-      them in 405 ms, and counted in 123 MB and 81 to 120 ms, each statement with at most
-      39 MB of memory, where N-1 read 13 MB in 19 to 25 ms with up to 56 MB; a 30-day
-      summary of one org read 7.1 MB and 7.3 MB in 28 to 35 ms each. The last activity of
-      a page of 600 actor forms read 7.6 MB and 8.3 MB in two statements, 46 to 51 ms
-      together, where N-1 read 2.0 MB in 11 to 13 ms. Neither build stores anything the
-      other does not, so an upgrade and a rollback need no step.
+      the `subject` column N-1's do not, and the `erasure.started` rows under `-` of the
+      orgs they read. On 1,222,000 audit rows of 20 orgs over 14 days, with a namespace
+      of each org under a default label the caller does not hold, ten collections in each
+      org of which it reads five and 2,000 erasure rows under `-`: after a read of the
+      window's orgs of at most 12 MB in 8 to 16 ms, a one-day summary of every org read
+      5,372 label lists in 14 MB and 97 to 102 ms, judged them in 109 ms, and counted in
+      15 MB and 104 to 113 ms, where N-1 read 1 MB in 13 to 16 ms; a 30-day summary of
+      every org read 28,035 lists in 138 MB and 232 to 245 ms, judged them in 416 ms, and
+      counted in 140 MB and 160 to 182 ms, each statement with at most 70 MB of memory,
+      where N-1 read 13 MB in 23 to 27 ms with up to 56 MB; a 30-day summary of one org
+      read 8.0 MB and 8.1 MB in 64 to 73 ms each. The last activity of a page of 600 actor
+      forms read 8.5 MB and 9.2 MB in two statements, 96 to 102 ms together, where N-1
+      read 1.8 MB in 11 to 34 ms. Neither build stores anything the other does not, so an
+      upgrade and a rollback need no step.
       `tests/unit/test_admin_audit_aggregates_labels.py`,
       `tests/unit/test_admin_diagnostics_restricted_namespaces.py` and
       `tests/unit/test_admin_users_restricted_namespace.py` check N's side; the
