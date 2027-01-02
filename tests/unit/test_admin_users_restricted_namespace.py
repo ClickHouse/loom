@@ -599,10 +599,10 @@ async def test_on_postgres_the_listing_of_a_caller_it_scopes_takes_its_org_scope
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the Postgres listing of a caller the listing scopes (any but the access
-    administrator, `_administers_listing`) binds no term of its org scope in the page, the count and the page's rows, each in both
-    halves, or binds one for the access administrator's listing, which takes none: a scope
-    of the whole org's collections, reserved names and hidden names, and a member's
-    namespaces."""
+    administrator, `_administers_listing`) binds no term of its org scope in the page, the
+    count and the page's rows, each in both halves, or binds one for the access
+    administrator's listing, which takes none: a scope of the whole org's collections,
+    reserved names and hidden names, and a member's namespaces."""
     from server.auth import sharing
     from server.core.naming import NOT_RESERVED_PG
 
