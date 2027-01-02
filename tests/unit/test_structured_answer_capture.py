@@ -91,7 +91,7 @@ async def test_prompt_block_present_when_flag_on(monkeypatch: pytest.MonkeyPatch
     assert "EXAMPLE 8f" in client.last_system
     assert "EXAMPLE 8g" in client.last_system
     assert "PRECISION GUARD" in _STRUCTURED_ANSWER_PROMPT_BLOCK
-    assert EXTRACTION_PROMPT_VERSION == "extraction-v1"
+    assert EXTRACTION_PROMPT_VERSION == "extraction-v2"
 
 
 @pytest.mark.asyncio

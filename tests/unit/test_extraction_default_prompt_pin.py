@@ -60,12 +60,12 @@ def defaults(monkeypatch: pytest.MonkeyPatch) -> _Provider:
     [
         (
             False,
-            "b5cb9721fd00f250b8c22f96472d8d8f78499463a51f270c524542e3daaeda70",
+            "d288a56af6f71ba4dd109be0083ff4e100a94431939b98523218ac54cc818ec7",
             "19501f97701264f74e9b1027bdaac0afd413a525c974b1b535f6940fb5faef92",
         ),
         (
             True,
-            "125e2de9155dec71b34de1967a94acfd8a223015862817ea05eaf56f8b404945",
+            "0992bf4aac29033fa5abff40b19514460eb778c01c5409971482051de5ad2ab3",
             "19501f97701264f74e9b1027bdaac0afd413a525c974b1b535f6940fb5faef92",
         ),
     ],

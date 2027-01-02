@@ -239,6 +239,12 @@ DO NOT extract:
   • Restatements of facts already known from prior messages
   • The user's questions to the assistant (a question is not a fact —
     but the user's stated context inside the question often is)
+  • Message framing and reading progress: text about the message
+    rather than its content (part or page counters, chunk headers,
+    "continued", file or document banners). "User is reading Part 2
+    of 61 of the document" is not a fact. A title or author the
+    content states is a fact, and so is a chapter or a named part
+    of a work.
 
 ==============================================================
 PRESERVE USER'S EXACT TERMINOLOGY

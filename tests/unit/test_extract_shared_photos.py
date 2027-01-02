@@ -17,4 +17,4 @@ def test_shared_photo_rule_is_in_the_prompt() -> None:
     assert "with the speaker as" in text and "subject" in text
     assert "using the caption only" in text
     # the rule is in the prompt; the version is pinned
-    assert EXTRACTION_PROMPT_VERSION == "extraction-v1"
+    assert EXTRACTION_PROMPT_VERSION == "extraction-v2"

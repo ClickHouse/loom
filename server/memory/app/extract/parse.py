@@ -25,6 +25,13 @@ from server.memory.domain.search_text import canonicalize_verb
 # not a setting: the digits of a linked index sent as text: nine name any place in a reply
 _INDEX_DIGITS = 9
 
+# Chunk banners ("Part 2 of 61", "part 2 of the document"). "part 2 of Dune" and chapters stay.
+_MESSAGE_FRAMING = re.compile(
+    r"^(?:the\s+)?user\s+is\s+(?:reading|viewing|sharing|sending)\s+"
+    r"(?:part|page|chunk|section)\s+\d+\s+of\s+(?:\d+\b|the\s+(?:document|file)\b)",
+    re.IGNORECASE,
+)
+
 
 def reply_payload(text: str) -> dict[str, Any]:
     """The JSON object of a model reply: the first `{` to the last `}`, the most
@@ -81,8 +88,8 @@ def _parse_fact_list(
     those defensively before parsing.
 
     `discards`, when given, receives one short reason per fact object the
-    parser dropped (non-dict, or missing key/value) — the caller counts
-    them as `dropped_parse` instead of losing them silently.
+    parser dropped (non-dict, missing key or value, or a chunk banner).
+    The caller counts them as `dropped_parse` instead of losing them silently.
     """
     payload = reply_payload(text)
     raw_facts = payload.get("facts", [])
@@ -101,6 +108,10 @@ def _parse_fact_list(
         if not key or not value:
             if discards is not None:
                 discards.append(f"missing_{'key' if not key else 'value'}:{key or '?'}")
+            continue
+        if _MESSAGE_FRAMING.match(value):
+            if discards is not None:
+                discards.append(f"message_framing:{key}")
             continue
         raw_tags = raw.get("tags", [])
         if isinstance(raw_tags, list):
