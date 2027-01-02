@@ -3,6 +3,8 @@
 Boundaries we stub:
   - learnings_repo.find_candidate + insert_row (queue state)
   - The two side-effect helpers — _do_promote (memory) + _do_promote_to_knowledge
+  - memory_repo.get_by_key (the supporter's row a promotion reads), where the case is
+    the promotion's own refusal
 """
 
 from __future__ import annotations
@@ -10,6 +12,19 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+
+from tests.unit.test_promote_refuses_anonymize_timer import (
+    _GONE,
+    _REDACTED,
+    _REDACTED_REFUSAL,
+    _row,
+)
+
+# What `memory.promote` answers for the supporter's key when no row is read under it.
+_NO_SOURCE = {
+    "code": "RESOURCE_NOT_FOUND",
+    "message": "source memory not found: 'policy_q1_2026'",
+}
 
 
 def _candidate(*, candidate_id="cid-1", status="pending") -> dict[str, Any]:
@@ -280,6 +295,56 @@ async def test_a_memory_promotion_whose_write_awaits_publication_is_made(
     monkeypatch.setattr(h, "_promote_via_memory_set", pending)
     candidate = {**_candidate(candidate_id="cid-abc"), "source_kind": "conversation_seeder"}
     await h._do_promote("clickhouse", "finance", candidate, "alice@example.com", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("columns", "refusal"),
+    [({"expires_at": _GONE}, (404, _NO_SOURCE)), (_REDACTED, (422, _REDACTED_REFUSAL))],
+    ids=["past-its-expiry", "redacted"],
+)
+async def test_a_review_answers_the_refusal_of_its_supporters_promotion(
+    monkeypatch: pytest.MonkeyPatch, columns: dict[str, Any], refusal: tuple[int, dict[str, Any]]
+) -> None:
+    """A supporters candidate is promoted through `memory.promote` of its newest
+    supporter's row. Fails when the review of one whose row is past its expiry answers
+    another error than the 404 of a missing key, when one whose row is redacted answers
+    another than the 422 with the reason `redacted`, or when either records a decision:
+    the candidate stays pending."""
+    from fastapi import HTTPException
+
+    from server.core.errors import LoomServerError
+    from server.memory import store as memory_repo
+    from server.memory.api.models_learnings import LearningsReviewInput
+    from server.memory.app import learnings as h
+    from server.memory.store import learnings as learnings_repo
+
+    supporter = _row(memory_key="policy_q1_2026", **columns)
+    recorded: list[Any] = []
+
+    async def fake_find(*_a, **_kw):
+        return {**_candidate(), "source_kind": "memory_supporters"}
+
+    async def fake_insert(row, *_a, **_kw):
+        recorded.append(row)
+
+    async def fake_get(*_a, **sent):
+        # As the store's keyed read: a read that asks for no row past its expiry finds none.
+        hidden = supporter.expires_at is not None and not sent.get("include_expired", True)
+        return None if hidden else supporter
+
+    monkeypatch.setattr(learnings_repo, "find_candidate", fake_find)
+    monkeypatch.setattr(learnings_repo, "insert_row", fake_insert)
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get)
+    with pytest.raises((HTTPException, LoomServerError)) as e:
+        await h.handle_learnings_review(
+            LearningsReviewInput(
+                org="clickhouse", namespace="finance", candidate_id="cid-1", decision="promote"
+            )
+        )
+    said = e.value.detail if isinstance(e.value, HTTPException) else e.value.to_detail()
+    assert (e.value.status_code, said) == refusal
+    assert recorded == []
 
 
 @pytest.mark.asyncio

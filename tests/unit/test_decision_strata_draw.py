@@ -1504,10 +1504,11 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
     `doc://p1`. The extractor's live row at each key is stored in the namespace `stored`
     names (any namespace read, by default), holds `id-<key>` unless `live` names another
     id (None: no live row), carries the removals `removed` names and is a `high` row
-    expiring at the time `high` names; the reader holds every removal but those of
-    `unheld`. Each key's active decision record is the extractor's unless `writer` names
-    another; a per-item decision's governing item and the items the reader's lists admit
-    are `item_lists`'."""
+    expiring at the time `high` names, or a row of no level expiring at the time
+    `expires` names; the reader holds every removal but those of `unheld`. Each key's
+    active decision record is the extractor's unless `writer` names another; a per-item
+    decision's governing item and the items the reader's lists admit are
+    `item_lists`'."""
     seen: dict[str, Any] = {
         "labelled": [],
         "known": [],
@@ -1517,6 +1518,7 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
         "live": {},
         "removed": {},
         "high": {},
+        "expires": {},
         "unheld": (),
     }
     page = [
@@ -1611,7 +1613,7 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
                     label_set_id=0,
                     input_namespaces=(),
                     sensitivity="high" if key in seen["high"] else "",
-                    expires_at=seen["high"].get(key),
+                    expires_at=seen["high"].get(key) or seen["expires"].get(key),
                 )
         return {mid: head for mid, head in out.items() if label_scope.admits(head, label)}
 
@@ -1899,13 +1901,14 @@ async def test_a_decision_is_listed_only_while_its_sampled_row_is_live(
     assert task_store["labelled"] == [[("policies", "doc://a"), ("policies", "doc://c")]]
 
 
-async def test_a_decision_whose_high_row_is_past_its_retention_is_hidden(
-    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("timer", ["high", "expires"], ids=["high", "no-level"])
+async def test_a_decision_whose_row_is_past_its_expiry_is_hidden(
+    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, timer: str
 ) -> None:
-    """Fails when a precision item is listed while its sampled decision is a `high` row
-    past its expiry, which `memory.get_by_id` does not serve: the reply would name a
-    decision no read by id returns. Fails too when a `high` row not yet expired is
-    hidden."""
+    """Fails when a precision item is listed while its sampled decision is a row past
+    its expiry, `high` or of no level, which `memory.get_by_id` does not serve: the reply
+    would name a decision no read by id returns. Fails too when a row whose expiry is
+    ahead is hidden."""
     page = [
         _decision("d1", "decision:lapsed"),
         _decision("d2", "decision:held"),
@@ -1917,7 +1920,7 @@ async def test_a_decision_whose_high_row_is_past_its_retention_is_hidden(
 
     monkeypatch.setattr(app.store, "items_page", items_page)
     now = datetime.now(UTC).replace(tzinfo=None)
-    task_store["high"] |= {
+    task_store[timer] |= {
         "decision:lapsed": now - timedelta(minutes=1),
         "decision:held": now + timedelta(days=1),
     }

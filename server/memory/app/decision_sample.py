@@ -30,6 +30,7 @@ from server.core.hashing import served_content_sha256
 from server.memory.app import decision_mirror
 from server.memory.app.decision_trust import row_facts
 from server.memory.app.decisions import parse_record_json
+from server.memory.domain import protection
 from server.memory.domain.decision_people import People, read_people
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER, quotes_from_json
 from server.memory.domain.review_state import (
@@ -40,7 +41,6 @@ from server.memory.domain.review_state import (
     live_reviews,
     standing_reject,
 )
-from server.memory.domain.sensitive_retention import lapsed
 from server.memory.store import decision_reviews, records
 from server.memory.store.decision_sample import edges_on_items
 from server.memory.store.decision_sample import mined_candidates as mined_candidates
@@ -306,8 +306,8 @@ async def served_decisions(
     """The `(memory_key, memory_id)` pairs of `refs`, each a decision the extractor mined
     (`mined_candidates`), whose row the request reads in `namespace` itself: the extractor's
     live row at the key holds that id, the request's label scope admits that row
-    (`own_heads_by_ids`: a report reads none of the derived shadow's heads), and it is not a
-    `high` row past its retention (`lapsed`). A sampled decision's id, key and lineage are
+    (`own_heads_by_ids`: a report reads none of the derived shadow's heads), and it is not
+    past its expiry (`protection.expired`). A sampled decision's id, key and lineage are
     named only while the decision is served to the reader, so one purged or deleted is not
     read, whichever writer's record holds its key, nor one whose key the extractor holds
     under a new id, nor one whose row carries a removal the reader does not hold. The read
@@ -333,7 +333,7 @@ async def _served_heads(
         for memory_id, head in heads.items()
         if (ref := (head.memory_key, memory_id)) in asked
         and (head.agent, head.user_id, head.session_id) == EXTRACTOR_WRITER
-        and not lapsed(head.sensitivity, head.expires_at, now)
+        and not protection.expired(head, now)
     }
 
 
