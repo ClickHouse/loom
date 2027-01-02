@@ -938,7 +938,13 @@ async def test_embedding_admission_accepts_the_current_fixed_string_hash(monkeyp
 
 
 @pytest.mark.parametrize(
-    "change", [{"value": "a replacement"}, {"status": "rejected"}, {"tombstoned_at": "2026-01-01"}]
+    "change",
+    [
+        {"value": "a replacement"},
+        {"applies_when": ["other symptom"]},
+        {"status": "rejected"},
+        {"tombstoned_at": "2026-01-01"},
+    ],
 )
 async def test_embedding_admission_withholds_a_changed_or_deleted_source(monkeypatch, change):
     from server.core.hashing import sha256_value

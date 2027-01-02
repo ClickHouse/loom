@@ -367,14 +367,14 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     if ranked:
         params.update(model=q.embedding_model, q=q.query_vec, top_k=int(q.top_k))
     if q.as_of_set is not None:
-        # A search at another time: the set names each head then by its content hash, so
+        # A search at another time: the set names each head then by hash and cues, so
         # a stored vector ranks only while it is the vector of that text. The set has
         # applied the request's filters and the state of then; no test of today's row
         # stands beside it. A row with no hash matches nothing.
         heads, set_params = q.as_of_set
         semi_join = (
             "e.content_sha256 != '' AND (e.agent, e.user_id, e.session_id, e.memory_key,"
-            f" e.content_sha256) IN ({heads})"
+            f" e.content_sha256, e.applies_when) IN ({heads})"
         )
         return [*identity, *vector, semi_join], {**set_params, **params}
     where = [

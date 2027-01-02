@@ -381,6 +381,22 @@ class _KeyOnlyCH:
 
 
 @pytest.mark.asyncio
+async def test_reembed_skips_a_cue_change_while_embedding(monkeypatch) -> None:
+    monkeypatch.setitem(_MEMORY_ROW, "applies_when", ["old cue"])
+    ch = _KeyOnlyCH({**_MEMORY_ROW, "applies_when": ["new cue"]})
+    sent = []
+
+    class Recording(_Emb):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            sent.extend(texts)
+            return await super().embed_many(texts)
+
+    n = await rb.reembed_table(ch, Recording(), "memory_embeddings", log=lambda *_: None)
+    assert sent[0] == "old cue\nx"
+    assert n == 0 and ch.written == []
+
+
+@pytest.mark.asyncio
 async def test_a_key_only_row_rewritten_on_the_current_model_keeps_no_org() -> None:
     """It already has its vectors: --delete-old need not wait for it."""
     ch, kept = _KeyOnlyCH({**_MEMORY_ROW, "content_excerpt": "other text"}), set()

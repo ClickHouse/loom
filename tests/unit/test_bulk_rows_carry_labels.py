@@ -511,8 +511,89 @@ async def test_a_bulk_writes_entries_count_together_for_detection_off_the_loop(
     assert seen == [0, 10, 20]
 
 
+async def test_bulk_cue_only_change_updates_both_rows(monkeypatch) -> None:
+    value = "Use strictly increasing versions"
+    cue = "add a ClickHouse migration"
+    _, plan = await _settled(
+        monkeypatch,
+        _stored(value),
+        {},
+        {"memory_key": "k", "value": value, "applies_when": [cue], "readers": ["ana"]},
+    )
+    (row,), (doc,) = plan.memory_rows, plan.embedding_rows
+    assert row["applies_when"] == doc["applies_when"] == [cue]
+    assert row["readers"] == doc["readers"] == ["ana"]
+    assert cue not in doc["content_excerpt"] and "migration" in doc["content_excerpt_lemma"]
+
+
+async def test_bulk_omitted_cues_survive_rewrites_and_empty_list_clears(monkeypatch) -> None:
+    cue = "add a ClickHouse migration"
+    stored = _stored(applies_when=[cue])
+    entry = {"memory_key": "k", "value": "Use strictly increasing versions"}
+    state, plan = await _settled(monkeypatch, stored, {}, entry, dict(entry, applies_when=[]))
+    assert [r["applies_when"] for r in plan.memory_rows] == [[cue], []]
+    assert [r["applies_when"] for r in plan.embedding_rows] == [[cue], []]
+    assert state.pending[0][1].startswith(cue)
+    assert cue not in state.pending[1][1]
+
+
+@pytest.mark.parametrize(
+    "cues", [["a"] * 9, ["x" * 161], ["  "], [""], ["password=supersecret123"]]
+)
+def test_both_write_paths_bound_cues(cues) -> None:
+    from pydantic import ValidationError
+
+    from server.memory.api.models_crud import MemorySetInput
+
+    identity = dict(org="o", namespace="n", agent="a")
+    entry = dict(memory_key="k", value="hello", applies_when=cues)
+    with pytest.raises(ValidationError, match="applies_when"):
+        MemorySetInput(**identity, **entry)
+    with pytest.raises(ValidationError, match="applies_when"):
+        MemoryBulkSetInput(**identity, entries=[entry])
+
+
 _APART = NS(stored_apart=True, reach_removed=("m#1:public",))
 _REMOVES_M = NS(stored_apart=False, reach_removed=("m#1:public",))
+
+
+@pytest.mark.parametrize(
+    ("label", "names"),
+    [(None, ("n",)), (_REMOVES_M, ("n", "m")), (_APART, (naming.shadow_of("n"),))],
+)
+async def test_bulk_rejected_cues_never_reach_next_write(monkeypatch, label, names) -> None:
+    from server.llm import embedding_route
+    from server.memory.app import bulk_rows
+
+    by_store = bulk_rows._embed_by_store
+
+    async def labelled(inp, state, *args):
+        for entry, *_ in state.entry_metas:
+            entry._label = label
+        return await by_store(inp, state, *args)
+
+    monkeypatch.setattr(bulk_rows, "_embed_by_store", labelled)
+
+    routes = []
+    embed = _Embedder.embed_many
+
+    async def record(self, texts):
+        routes.append(embedding_route._stored.get())
+        return await embed(self, texts)
+
+    monkeypatch.setattr(_Embedder, "embed_many", record)
+    state, plan = await _settled(
+        monkeypatch,
+        _stored(applies_when=["quasar"]),
+        {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")},
+        {"memory_key": "k", "value": "Move the clock", "applies_when": ["falcon"]},
+        {"memory_key": "k", "value": "Read the log"},
+    )
+    (row,), (doc,) = plan.memory_rows, plan.embedding_rows
+    assert routes == [("o", names)] * 2
+    assert "falcon" in state.pending[1][1]
+    assert row["applies_when"] == doc["applies_when"] == ["quasar"]
+    assert "quasar" in doc["content_excerpt_lemma"] and "falcon" not in doc["content_excerpt_lemma"]
 
 
 @pytest.mark.parametrize(

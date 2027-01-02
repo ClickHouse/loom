@@ -5897,6 +5897,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     `seq` Nullable(Int64) DEFAULT NULL,
     `readers` Array(String) DEFAULT [],
+    `applies_when` Array(String) DEFAULT [],
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -6326,7 +6327,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `valid_at` Nullable(DateTime) DEFAULT NULL,
     `valid_to` Nullable(DateTime) DEFAULT NULL,
     `invalid_at` Nullable(DateTime) DEFAULT NULL,
-    `content_excerpt_lc` String MATERIALIZED lower(content_excerpt) CODEC(ZSTD(3)),
+    `content_excerpt_lc` String MATERIALIZED lower(arrayStringConcat(arrayPushBack(applies_when, content_excerpt), ' ')) CODEC(ZSTD(3)),
     `memory_key_embedding` Array(BFloat16) DEFAULT [] CODEC(Quantized('rabitq', 3072, 0)),
     `memory_key_embedding_dim` UInt16 DEFAULT 0,
     `reinforcement_count` UInt32 DEFAULT 1,
@@ -6335,7 +6336,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `source_resource_id` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `verified` UInt8 DEFAULT 0,
-    `content_excerpt_stem` String MATERIALIZED arrayStringConcat(arrayMap(t -> stem(t, 'en'), splitByNonAlpha(lower(content_excerpt))), ' ') CODEC(ZSTD(3)),
+    `content_excerpt_stem` String MATERIALIZED arrayStringConcat(arrayMap(t -> stem(t, 'en'), splitByNonAlpha(content_excerpt_lc)), ' ') CODEC(ZSTD(3)),
     `content_excerpt_lemma` String DEFAULT '' CODEC(ZSTD(3)),
     `expires_at` Nullable(DateTime) DEFAULT NULL,
     `content_sha256` String DEFAULT '',
@@ -6346,6 +6347,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
     `readers` Array(String) DEFAULT [],
+    `applies_when` Array(String) DEFAULT [],
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX conflict_checked_at_skip conflict_checked_at TYPE minmax GRANULARITY 4,
     INDEX tags_skip tags TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -7187,6 +7189,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     `seq` Nullable(Int64) DEFAULT NULL,
     `readers` Array(String) DEFAULT [],
+    `applies_when` Array(String) DEFAULT [],
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -11717,7 +11720,7 @@ AS SELECT
     scope,
     embedding_model,
     memory_key,
-    toUInt32(length(content_excerpt)) AS excerpt_length,
+    toUInt32(length(content_excerpt_lc)) AS excerpt_length,
     version,
     now() AS stats_at,
     version AS ts_hwm
@@ -11916,7 +11919,7 @@ AS SELECT
     now() AS df_added_at,
     max(version) AS ts_hwm
 FROM loom.memory_embeddings
-ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), if((NOT isASCII(content_excerpt)) AND match(content_excerpt, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(content_excerpt))), splitByNonAlpha(content_excerpt))))) AS term
+ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), if((NOT isASCII(content_excerpt_lc)) AND match(content_excerpt_lc, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(content_excerpt_lc))), splitByNonAlpha(content_excerpt_lc))))) AS term
 WHERE (embedding_dim > 0) AND (tombstoned_at IS NULL) AND (version > (
     SELECT max(ts_hwm)
     FROM loom.memory_term_freq
@@ -12048,7 +12051,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `confirmed_at` Nullable(DateTime),
     `capture_demote_days` Nullable(UInt32),
     `seq` Nullable(Int64),
-    `readers` Array(String)
+    `readers` Array(String),
+    `applies_when` Array(String)
 )
 AS SELECT
     org,
@@ -12129,7 +12133,8 @@ AS SELECT
     confirmed_at,
     capture_demote_days,
     seq,
-    readers
+    readers,
+    applies_when
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

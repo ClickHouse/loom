@@ -1451,7 +1451,11 @@ LEFT JOIN loom.memory_deliveries d
 # delivery, or that of a revision below it of the same memory and content, whose document
 # is built onto the head (`newer_copy`). A parked delivery is sent by nobody.
 _KEYS_OWED_DOCUMENT = f"""
-SELECT DISTINCT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key
+SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key,
+       j.version = c.version AS own,
+       CASE WHEN j.version < c.version THEN c.row END AS head,
+       CASE WHEN j.version < c.version THEN j.payload->'row' END AS revision,
+       CASE WHEN j.version < c.version THEN {key_sql("c")} END AS content_key
 {_EXACT_KEYS}
 JOIN loom.memory_journal j
   ON j.org = c.org AND j.memory_id = c.memory_id AND j.namespace = c.namespace
@@ -2131,7 +2135,11 @@ async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
     await jobs.enqueue_all(caused, conn=conn)
 
 
-def _encoded_commit_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+async def _prepare_commit_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    from server.memory.store.inserts import require_cue_support
+
+    # Check before committing any head or delivery, not when a publisher sends it.
+    await require_cue_support(rows)
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
         # A namespace's generation shares its key with the policy generations.
@@ -2179,7 +2187,7 @@ async def commit_versions(
     copy's deleted memory before both (`_refuse_deleted_copies`), followed, with
     `Admission.heads_first`, by the heads' recheck."""
     started = time.monotonic()
-    stored = _encoded_commit_rows(rows)
+    stored = await _prepare_commit_rows(rows)
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
     check_keys = _checked_keys(keys, admission)
@@ -2337,14 +2345,15 @@ def embedded(row: Mapping[str, Any]) -> bool:
 def newer_copy(head: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
     """Whether `head` is a newer copy of `row` (a pin, a touch, a status): live, embedded
     (`embedded`, which a redacted row is not: a redaction keeps the hash) and of the same
-    content by hash, so `row`'s search document serves it. It is another commit than `row`'s: a
-    publisher reads it again durably before sending it."""
+    content by hash and cues, so `row`'s search document serves it. A
+    publisher reads this separate commit again durably before sending it."""
     return (
         int(head["version"]) > int(row["version"])
         and head.get("tombstoned_at") is None
         and embedded(head)
         and is_content_hash(str(head.get("content_sha256") or ""))
         and head.get("content_sha256") == row.get("content_sha256")
+        and head.get("applies_when", []) == row.get("applies_when", [])
     )
 
 
@@ -4800,11 +4809,26 @@ async def keys_owed_document(keys: Sequence[IdentityKey]) -> set[IdentityKey]:
     """Which of these exact keys' heads a delivery still owes ClickHouse a search document
     (`_KEYS_OWED_DOCUMENT`), in one read for the batch: the document is its publisher's
     to store until that target is complete."""
-    keys = [k for k in keys if not pg.unstorable(k)]
-    if not keys:
+    unique = list(dict.fromkeys(k for k in keys if not pg.unstorable(k)))
+    if not unique:
         return set()
-    rows = await pg.fetch(_KEYS_OWED_DOCUMENT, *_key_arrays(keys))
-    return {identity_key(r) for r in rows}
+    owed: set[IdentityKey] = set()
+    # One key can have many pending revisions, each carrying a full memory.
+    async with pg.transaction() as conn:
+        async for row in conn.cursor(_KEYS_OWED_DOCUMENT, *_key_arrays(unique), prefetch=32):
+            key = identity_key(row)
+            if key in owed:
+                continue
+            if row["own"] or (
+                row["revision"] is not None
+                and row["content_key"] is not None
+                and open_row(row["head"], row["content_key"]).get("applies_when", [])
+                == open_row(row["revision"], row["content_key"]).get("applies_when", [])
+            ):
+                owed.add(key)
+                if len(owed) == len(unique):
+                    break
+    return owed
 
 
 async def head_by_id(
@@ -7372,12 +7396,14 @@ async def redact(
         scrubbed = await conn.fetch(_SCRUBBED_KEYS, *redacted_args)
         if any(r["content_key"] is None for r in scrubbed):
             raise RuntimeError("a memory row to redact has no content key")
+        # Older publishers reject applies_when. Keep the other cleared fields explicit.
+        cleared = {k: v for k, v in SCRUBBED.items() if k != "applies_when"}
         args = (
             *redacted_args,
             at,
             reason_blob,
             [r["memory_id"] for r in scrubbed],
-            [seal_row(SCRUBBED, r["content_key"]) for r in scrubbed],
+            [seal_row(cleared, r["content_key"]) for r in scrubbed],
         )
         await conn.execute(
             f"UPDATE loom.memory_current SET row = {_SCRUBBED} WHERE {_REDACTED_HEADS}", *args
@@ -7564,19 +7590,28 @@ async def revisions_since(
 # For each revision ($3..$6: memory id, version, the lowest version that may serve it,
 # content hash), the newest stage row of its memory from that version through its own with
 # its content: its own, or for a newer copy (`newer_copy`: a pin, a touch, a status) the one
-# of the revision whose search document it reuses. One backward probe of the primary key
-# each.
-_SERVING_STAGE = """
-SELECT k.i, s.agent, s.user_id, s.session_id, s.embedding_model, s.embedding
+# of the revision whose search document it reuses. Only the journal holds an older
+# stage's sealed cues. Without that revision the published path must measure the row.
+_SERVING_STAGE = f"""
+SELECT k.i, s.agent, s.user_id, s.session_id, s.embedding_model, s.embedding,
+       s.version = k.version AS own, prior.revision, prior.content_key
 FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::text[])
     WITH ORDINALITY AS k(memory_id, version, lowest, content_sha256, i)
 CROSS JOIN LATERAL (
-    SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding
+    SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding, v.version
     FROM loom.memory_vector_stage v
     WHERE v.org = $1 AND v.namespace = $2 AND v.memory_id = k.memory_id
     AND v.version BETWEEN k.lowest AND k.version AND v.content_sha256 = k.content_sha256
     ORDER BY v.version DESC LIMIT 1
 ) s
+LEFT JOIN LATERAL (
+    SELECT j.payload->'row' AS revision, {key_sql("j")} AS content_key
+    FROM loom.memory_journal j
+    WHERE s.version < k.version AND j.org = $1 AND j.namespace = $2
+      AND j.memory_id = k.memory_id AND j.version = s.version
+      AND j.content_sha256 = k.content_sha256
+    ORDER BY j.committed_at DESC LIMIT 1
+) prior ON true
 """
 
 
@@ -7606,6 +7641,13 @@ async def staged_vectors(
     for s in records:
         i = int(s["i"]) - 1
         r = revisions[i]
+        if not s["own"] and (
+            s["revision"] is None
+            or s["content_key"] is None
+            or open_row(s["revision"], s["content_key"]).get("applies_when", [])
+            != r.get("applies_when", [])
+        ):
+            continue
         writer = (r["agent"], r["user_id"], r["session_id"])
         staged_as = (s["agent"], s["user_id"], s["session_id"])
         if staged_as == writer and s["embedding_model"] == model and s["embedding"]:

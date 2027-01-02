@@ -3925,6 +3925,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("private", ""),
             ("stage", ""),
             ("audience", "audience"),
+            ("applies_when", ""),
             ("char_limit", ""),
             ("citations", ""),
             ("classify", ""),
@@ -16206,6 +16207,12 @@ pub struct MemorySetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub applies_when: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub confidence: Option<f64>,
@@ -16365,6 +16372,7 @@ impl MemorySetInput {
             relations: None,
             entity_types: None,
             files: None,
+            applies_when: None,
             confidence: None,
             source_trace: None,
             source_class: None,
@@ -16515,6 +16523,17 @@ impl MemorySetInput {
     }
     pub fn files_null(mut self) -> Self {
         self.files = Some(None);
+        self
+    }
+    pub fn applies_when(
+        mut self,
+        applies_when: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.applies_when = Some(Some(applies_when.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn applies_when_null(mut self) -> Self {
+        self.applies_when = Some(None);
         self
     }
     pub fn confidence(mut self, confidence: f64) -> Self {
@@ -108840,6 +108859,12 @@ pub struct BulkSetEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub applies_when: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub concepts: Option<Vec<String>>,
@@ -108910,6 +108935,7 @@ impl BulkSetEntry {
             char_limit: None,
             pinned: None,
             files: None,
+            applies_when: None,
             concepts: None,
             topics: None,
             question_topic: None,
@@ -109057,6 +109083,17 @@ impl BulkSetEntry {
     }
     pub fn files(mut self, files: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.files = Some(files.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn applies_when(
+        mut self,
+        applies_when: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.applies_when = Some(Some(applies_when.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn applies_when_null(mut self) -> Self {
+        self.applies_when = Some(None);
         self
     }
     pub fn concepts(mut self, concepts: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -121832,6 +121869,12 @@ pub struct MemoryPinInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub applies_when: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub confidence: Option<f64>,
@@ -121991,6 +122034,7 @@ impl MemoryPinInput {
             relations: None,
             entity_types: None,
             files: None,
+            applies_when: None,
             confidence: None,
             source_trace: None,
             source_class: None,
@@ -122141,6 +122185,17 @@ impl MemoryPinInput {
     }
     pub fn files_null(mut self) -> Self {
         self.files = Some(None);
+        self
+    }
+    pub fn applies_when(
+        mut self,
+        applies_when: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.applies_when = Some(Some(applies_when.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn applies_when_null(mut self) -> Self {
+        self.applies_when = Some(None);
         self
     }
     pub fn confidence(mut self, confidence: f64) -> Self {
@@ -141326,6 +141381,18 @@ pub struct SnapshotMemoryRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub applies_when: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub readers: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub concepts: Option<Vec<String>>,
     #[serde(
         default,
@@ -141413,6 +141480,8 @@ impl SnapshotMemoryRow {
             on_expire: None,
             expire_reason: None,
             files: None,
+            applies_when: None,
+            readers: None,
             concepts: None,
             input_namespaces: None,
             reach_removed: None,
@@ -141710,6 +141779,17 @@ impl SnapshotMemoryRow {
     }
     pub fn files(mut self, files: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.files = Some(files.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn applies_when(
+        mut self,
+        applies_when: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.applies_when = Some(applies_when.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn readers(mut self, readers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.readers = Some(readers.into_iter().map(Into::into).collect());
         self
     }
     pub fn concepts(mut self, concepts: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -142123,6 +142203,18 @@ pub struct SnapshotLabelledRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub applies_when: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub readers: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub concepts: Option<Vec<String>>,
     #[serde(
         default,
@@ -142216,6 +142308,8 @@ impl SnapshotLabelledRow {
             on_expire: None,
             expire_reason: None,
             files: None,
+            applies_when: None,
+            readers: None,
             concepts: None,
             input_namespaces: None,
             reach_removed: None,
@@ -142514,6 +142608,17 @@ impl SnapshotLabelledRow {
     }
     pub fn files(mut self, files: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.files = Some(files.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn applies_when(
+        mut self,
+        applies_when: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.applies_when = Some(applies_when.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn readers(mut self, readers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.readers = Some(readers.into_iter().map(Into::into).collect());
         self
     }
     pub fn concepts(mut self, concepts: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -143506,6 +143611,10 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub expire_reason: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_files")]
     pub files: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_applies_when")]
+    pub applies_when: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_readers")]
+    pub readers: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_concepts")]
     pub concepts: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_input_namespaces")]
@@ -143674,6 +143783,10 @@ pub struct NamespaceSnapshotOutputSnapshotLabelledRow {
     pub expire_reason: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_files")]
     pub files: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_applies_when")]
+    pub applies_when: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_readers")]
+    pub readers: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_concepts")]
     pub concepts: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_input_namespaces")]

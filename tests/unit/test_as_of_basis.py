@@ -16,7 +16,7 @@ import pytest
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
 
-AS_OF_SET = "SELECT agent, user_id, session_id, memory_key, sha FROM held"
+AS_OF_SET = "SELECT agent, user_id, session_id, memory_key, sha, applies_when FROM held"
 
 
 def _q(**kw: Any) -> SearchQuery:
@@ -50,7 +50,7 @@ def test_past_time_where_is_semi_join_without_live_state() -> None:
     where, params = _build_where(_q(as_of_set=(AS_OF_SET, {"record_ns": 7}), tags=["t"]))
     joined = " ".join(where)
     assert (
-        "(e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256) IN "
+        "(e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256, e.applies_when) IN "
         f"({AS_OF_SET})" in joined
     )
     assert "e.content_sha256 != ''" in joined

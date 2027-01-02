@@ -29,16 +29,17 @@ def _row(
     sha: str = "",
     dim: int = 3072,
     scope: str = "private",
+    cues: tuple[str, ...] = (),
 ) -> str:
     """A published document's row; `dim` 0 makes it the stub that queues the key for the
     embedding worker."""
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, content_excerpt, embedding_model, version, "
-        "embedding_dim, embedding, memory_key_embedding, tombstoned_at, content_sha256) VALUES "
+        "embedding_dim, embedding, memory_key_embedding, tombstoned_at, content_sha256, applies_when) VALUES "
         f"('o', 'n', 'a', 'u1', '-', '{key}', 'fact', '{scope}', 'x', '{model}', {version}, "
         f"{dim}, arrayWithConstant(3072, toBFloat16({value})), "
-        f"arrayWithConstant(3072, toBFloat16(0)), {'now()' if deleted else 'NULL'}, '{sha}')"
+        f"arrayWithConstant(3072, toBFloat16(0)), {'now()' if deleted else 'NULL'}, '{sha}', {list(cues)})"
     )
 
 
@@ -116,6 +117,7 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
         "n",
         [
             revision("k1", a),
+            {**revision("k1", a), "applies_when": ["other symptom"]},
             revision("k1", b),
             revision("k1", ""),
             revision("k2", a),
@@ -131,6 +133,7 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
     )
     assert [None if v is None else set(v) for v in got] == [
         {1.0},
+        set(),
         set(),
         None,
         None,
@@ -166,7 +169,29 @@ async def test_a_keys_vector_models_are_those_holding_a_vector_of_its_text() -> 
         _row("k1", "m9", 1),  # stored before hashes
     )
     ident = ("a", "u1", "-", "k1")
-    got = await embeddings.vector_models("o", "n", ident, a, ch=ch)  # type: ignore[arg-type]
+    got = await embeddings.vector_models("o", "n", ident, a, [], ch=ch)  # type: ignore[arg-type]
     assert got == ["m1", "m2", "m9"]
-    assert await embeddings.vector_models("o", "n", ident, b, ch=ch) == ["m3", "m9"]  # type: ignore[arg-type]
-    assert await embeddings.vector_models("o", "n", ident, "", ch=ch) == []  # type: ignore[arg-type]
+    assert await embeddings.vector_models("o", "n", ident, b, [], ch=ch) == ["m3", "m9"]  # type: ignore[arg-type]
+    assert await embeddings.vector_models("o", "n", ident, "", [], ch=ch) == []  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_model_switch_and_a_cue_edit_leave_only_the_current_model() -> None:
+    """The two models embedded the same answer with different ordered cues."""
+    from server.memory.store import embeddings
+
+    sha = "a" * 64
+    ch = _LocalCH(
+        _row("k1", "m1", 1, sha=sha, cues=("billing", "refund")),
+        _row("k1", "m2", 1, sha=sha, cues=("shipping",)),
+    )
+    ident = ("a", "u1", "-", "k1")
+
+    async def models(cues: list[str]) -> list[str]:
+        return await embeddings.vector_models("o", "n", ident, sha, cues, ch=ch)  # type: ignore[arg-type]
+
+    assert await models(["shipping"]) == ["m2"]
+    assert await models(["billing", "refund"]) == ["m1"]
+    assert await models(["refund", "billing"]) == []
+    assert await models([]) == []

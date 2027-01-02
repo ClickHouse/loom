@@ -103,6 +103,7 @@ def _stub(memory_row: dict[str, Any], model: str) -> dict[str, Any]:
         "tags",
         "files",
         "concepts",
+        "applies_when",
         "status",
         "confidence",
         "source_class",
@@ -116,7 +117,14 @@ def _stub(memory_row: dict[str, Any], model: str) -> dict[str, Any]:
 
 def _head(memory_row: dict[str, Any]) -> dict[str, Any]:
     """`memory_row` as the worker's head read returns it (`stub_heads`)."""
-    columns = (*IDENTITY_COLUMNS, "sensitivity", "memory_type", "value", "content_sha256")
+    columns = (
+        *IDENTITY_COLUMNS,
+        "sensitivity",
+        "memory_type",
+        "value",
+        "content_sha256",
+        "applies_when",
+    )
     return {c: memory_row[c] for c in columns}
 
 
@@ -133,6 +141,7 @@ async def _row_memory_set_writes(
             memory_key=memory_row["memory_key"],
         ),
         serialized_value=memory_row["value"],
+        memory_row=memory_row,
         existing=None,  # a new key: the write replaces no value
         stored_in=memory_row["namespace"],
         label=None,
@@ -435,7 +444,7 @@ def test_the_head_read_asks_once_per_batch_for_the_columns_the_fill_reads() -> N
     assert [len(p["keys"]) for _, p in statements] == [embeddings._HEAD_READ_BATCH, 1]
     assert statements[0][0].startswith(
         "SELECT org, namespace, agent, user_id, session_id, memory_key, "
-        "sensitivity, memory_type, value, content_sha256 FROM loom.memory FINAL PREWHERE"
+        "sensitivity, memory_type, value, content_sha256, applies_when FROM loom.memory FINAL PREWHERE"
     )
     assert heads[key]["value"] == '"v"'
     assert asyncio.run(embeddings.stub_heads([], ch=_CH())) == {}  # type: ignore[arg-type]
@@ -465,3 +474,48 @@ def test_the_head_reads_of_long_keys_bind_a_form_field_at_a_time() -> None:
         assert sorted(asyncio.run(read(keys, ch=_CH()))) == sorted(keys)  # type: ignore[operator]
         assert len(sent) > 1 and [k for part in sent for k in part] == keys
         assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in sent)
+
+
+@pytest.mark.asyncio
+async def test_cues_share_the_content_vector_on_write_fill_and_reindex(monkeypatch) -> None:
+    from server.memory.app.ops import _reindex_texts
+
+    cue, value = "analyzer regression", "Use monotonic versions."
+    key = "schema_tip"
+    row = _memory_row("semantic", value, key, applies_when=[cue])
+    embedder = _Embedder()
+    run = _Pass(monkeypatch, embedder)
+    stub = run.queue(row)
+    await run.run()
+    filled = run.filled(key)
+    writer = _Embedder()
+    written = await _row_memory_set_writes(row, value, writer)
+    excerpt, text, axis = _reindex_texts(stub)
+    assert text == cue + "\n" + excerpt
+    assert cue not in excerpt
+    assert filled["applies_when"] == written["applies_when"] == [cue]
+    assert filled["content_excerpt"] == written["content_excerpt"] == excerpt
+    assert writer.calls == embedder.calls == [[text, axis]]
+
+
+@pytest.mark.parametrize("cues", [["billing", "refund"], ["refund", "billing"], ["shipping"], []])
+async def test_a_fill_after_an_interrupted_rollback_keeps_only_a_matching_judgment(
+    monkeypatch: pytest.MonkeyPatch, cues: list[str]
+) -> None:
+    """The rollback wrote the head but failed before replacing the old stub."""
+    from server.memory.store.conflict_resolver import JUDGED_MARK
+
+    old = ["billing", "refund"]
+    row = _memory_row(
+        "semantic", "Keep the receipt.", "policy", status="conflicted", applies_when=old
+    )
+    run = _Pass(monkeypatch, _Embedder())
+    stub = run.queue(row, head=False)
+    stub["conflict_checked_at"] = JUDGED_MARK
+    run.heads.append(_head(row | {"applies_when": cues}))
+
+    await run.run()
+
+    filled = run.filled("policy")
+    assert filled["applies_when"] == cues
+    assert filled["conflict_checked_at"] == (JUDGED_MARK if cues == old else None)

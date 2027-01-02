@@ -139,7 +139,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             temporal_anchor, temporal_confidence,
             reinforcement_count, last_reinforced_at, mentioned_at,
             source_resource_id, content_sha256,
-            files, concepts,
+            files, concepts, applies_when,
             verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
             sensitivity, actor, source_class, evidence_class,
             grounding, evidence,

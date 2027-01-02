@@ -155,11 +155,12 @@ def asked(op: str, input: Any) -> Instants | None:
 @dataclass(frozen=True, slots=True)
 class _Fused:
     key: KeyId
-    # The content hash of the version the legs matched.
+    # The answer and recall phrases the legs matched.
     sha: str
     score: float
     # The vector leg's distance; None for a key only the words leg returned.
     distance: float | None
+    applies_when: tuple[str, ...] = ()
 
 
 def fuse(
@@ -168,16 +169,20 @@ def fuse(
     """The two legs' orders fused by reciprocal rank: `1 / (60 + vector rank)` plus
     `w_lex / (60 + words rank)`, a missing leg adding 0, ties by key."""
     scores: dict[KeyId, float] = {}
-    shas: dict[KeyId, str] = {}
+    matched: dict[KeyId, Candidate] = {}
     distances: dict[KeyId, float] = {}
     for rank, c in enumerate(by_vector, 1):
         scores[c.key] = 1.0 / (_RRF_K + rank)
-        shas[c.key], distances[c.key] = c.sha, c.measure
+        matched[c.key], distances[c.key] = c, c.measure
     for rank, c in enumerate(by_words, 1):
-        scores[c.key] = scores.get(c.key, 0.0) + w_lex / (_RRF_K + rank)
-        shas.setdefault(c.key, c.sha)
+        first = matched.setdefault(c.key, c)
+        if first.sha == c.sha and first.applies_when == c.applies_when:
+            scores[c.key] = scores.get(c.key, 0.0) + w_lex / (_RRF_K + rank)
     order = sorted(scores, key=lambda key: (-scores[key], key))
-    return [_Fused(key, shas[key], scores[key], distances.get(key)) for key in order]
+    return [
+        _Fused(key, matched[key].sha, scores[key], distances.get(key), matched[key].applies_when)
+        for key in order
+    ]
 
 
 async def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
@@ -780,7 +785,7 @@ async def _private_hits(
         input.org,
         input.namespace,
         instants,
-        [(c.key, c.sha) for c in ranked.judged if not _is_shared(c.key)],
+        [(c.key, c.sha, c.applies_when) for c in ranked.judged if not _is_shared(c.key)],
         limit=int(input.top_k),
         stated_dates_only=input.stated_dates_only,
         rule=rule,
@@ -842,6 +847,7 @@ async def _shared_hits(
 async def _measure_words_hits(
     input: MemorySearchInput,
     hits: Sequence[_MemorySearchHit],
+    ranked: _Ranked,
     vector: list[float] | None,
     model: str,
 ) -> None:
@@ -859,7 +865,12 @@ async def _measure_words_hits(
     }
     if vector is None or not words:
         return
-    held = [(key, h._row_content_sha256) for key, h in words.items() if not _is_shared(key)]
+    # A refused hit retains the matched revision but has no text row to record.
+    held = [
+        (key, h._row_content_sha256, list(ranked.of(key).applies_when))
+        for key, h in words.items()
+        if not _is_shared(key)
+    ]
     pairs = [(h.memory_key, h.version) for key, h in words.items() if _is_shared(key)]
     org = input.org
     label = await label_scope.scope(org, [input.namespace])
@@ -930,7 +941,7 @@ async def search_at(
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
     served = served[: int(input.top_k)]
     hits = [hit for hit, _ in served]
-    await _measure_words_hits(input, hits, vector, model)
+    await _measure_words_hits(input, hits, ranked, vector, model)
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text

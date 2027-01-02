@@ -746,6 +746,7 @@ def _update_embedding_row(
         entities=list(memory_row["entities"]),
         files=list(getattr(existing, "files", None) or []),
         concepts=memory_row["concepts"],
+        applies_when=memory_row.get("applies_when") or [],
         temporal_anchor=getattr(existing, "temporal_anchor", None),
         temporal_confidence=getattr(existing, "temporal_confidence", 0.0),
         reinforcement_count=getattr(existing, "reinforcement_count", 1),
@@ -1905,7 +1906,11 @@ async def _embed_and_check(
     # The revision stays where its row is stored, under the row's label removals.
     embedding, key_embedding, retired_vec = await _embed_value_and_key(
         embedder,
-        _build_embed_text(serialized_value, memory_key=existing.memory_key),
+        _build_embed_text(
+            serialized_value,
+            memory_key=existing.memory_key,
+            applies_when=getattr(existing, "applies_when", None),
+        ),
         key_text,
         restates.retired_text(existing, serialized_value) if embed_retired else "",
         stored=Stored(existing.org, existing.namespace, existing.reach_removed),

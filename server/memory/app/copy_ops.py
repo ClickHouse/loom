@@ -189,7 +189,11 @@ async def search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | N
     # Before the version row lands beside an embedding the coded table refuses.
     await codes_state.refuse_width("memory_embeddings", embedder.dim)
     excerpt, embed_text, key_text = embedding_texts(
-        row["memory_type"], value, row["value"], row["memory_key"]
+        row["memory_type"],
+        value,
+        row["value"],
+        row["memory_key"],
+        applies_when=row.get("applies_when"),
     )
     # The copy's text is the namespace's it lands in.
     stored = Stored(row["org"], row["namespace"], row.get("reach_removed") or ())

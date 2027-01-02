@@ -1525,6 +1525,7 @@ async def _scrub_version(
         through=through,
         redacted_sha=target.content_sha256,
         live_sha=_live_sha(head_now),
+        live_cues=head_now.applies_when if head_now is not None else (),
         set_chunks_kept=await _kept_set_chunks(
             org, target.namespace, target.agent, target.user_id, target.memory_key
         ),
@@ -1791,6 +1792,7 @@ async def _scrub_profile_derivatives(
             # row too, and the next fold rebuilds it.
             through=through if head is not None else None,
             live_sha=_live_sha(head),
+            live_cues=head.applies_when if head is not None else (),
             set_chunks_kept=await _kept_set_chunks(
                 org, target.namespace, p.agent, target.user_id, p.memory_key
             ),

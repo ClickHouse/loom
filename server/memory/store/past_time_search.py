@@ -10,11 +10,10 @@ key it leaves out for a hidden version is still a candidate where the head check
 for it before the label check (`as_of_set`).
 
 The vector leg ranks the stored vectors of `loom.memory_embeddings` whose content hash
-is the head's: a vector is used only for text unchanged since the bound. The words leg
-scores the first 2,048 characters of each head (`value_preview`) in
-`loom.memory_versions`, so it reaches text that changed since. Each returns the key and
-the content hash of the version it matched; every field of a hit that describes the
-version is read afterwards from the version row.
+and cues match the head's. The words leg scores the cues and the first 2,048 characters
+of each head (`value_preview`) in `loom.memory_versions`, so it reaches text that
+changed since. Each returns the key and content hash of the matched version. The hit
+describes the version read afterwards from the version row.
 
 The shared copies at the bound are ranked by two legs of their own
 (`shared_vector_leg`, `shared_words_leg`) over the pairs (key, version) the caller
@@ -35,6 +34,7 @@ from typing import Any
 
 from server.core import label_scope, pg
 from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.hashing import sha256_text
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
@@ -136,7 +136,7 @@ class HeadsToday:
 
 @dataclass(frozen=True, slots=True)
 class AsOfSet:
-    """The as-of set as a statement: one row a key, with `head_version` and `head_sha`."""
+    """The as-of set as a statement: one row a key, with its version and embedding inputs."""
 
     sql: str
     params: dict[str, Any]
@@ -147,8 +147,8 @@ class AsOfSet:
     due_by_s: int | None = None
 
     def by_hash(self) -> str:
-        """The key and content hash of each head: what a stored vector must match."""
-        return f"SELECT {_KEY_COLS}, head_sha FROM ({self.sql})"
+        """The key, content hash and cues of each head: what a stored vector must match."""
+        return f"SELECT {_KEY_COLS}, head_text.1, head_text.2 FROM ({self.sql})"
 
     def by_version(self) -> str:
         """The key and version of each head: the rows the words leg scores."""
@@ -167,8 +167,8 @@ def as_of_set(
     today: HeadsToday,
 ) -> AsOfSet:
     """The keys of `search` held at `record_ns` that a search may return by meaning,
-    each with its head version then and that version's content hash; `world` is the
-    world time the search is asked about, None about the record alone.
+    each with its head version then and that version's content hash and cues.
+    `world` is the world time of the search, None for the record alone.
 
     The head test is the rule about the record alone with the search's served set and
     with expiry and validity ends applied (`domain.past_time.decide`), written in SQL:
@@ -313,7 +313,8 @@ def as_of_set(
     grouped = f"""{days}
             SELECT {_KEY_COLS},
                maxIf(version, {counted}) AS head_version,
-               argMaxIf(toStringCutToZero(content_sha256), {head}, {counted}) AS head_sha,
+               argMaxIf((toStringCutToZero(content_sha256), applies_when), {head}, {counted})
+                   AS head_text,
                argMaxIf({" AND ".join(passes)}, {head}, {counted}) AS head_passes,
                bitXor(maxIf({head}, {counted}), maxIf({lowest}, {counted})) != {_ONE_STATE}
                    AS head_differs,
@@ -329,7 +330,7 @@ def as_of_set(
     every = f"anonymized_through < head_version AND {_NEVER_HIGH} AND NOT ever_consolidated"
     if not among:
         sql = f"""
-        SELECT {_KEY_COLS}, head_version, head_sha
+        SELECT {_KEY_COLS}, head_version, head_text
         FROM ({grouped}
             HAVING counted_rows > 0
                AND newest_delete < head_version AND {every}
@@ -339,7 +340,7 @@ def as_of_set(
         return AsOfSet(label_scope.fill(sql, label, params, table="loom.memory_versions"), params)
     join, first = _heads_today(today, search.query.namespace, params, heads_of, by_name=False)
     sql = f"""
-        SELECT {_KEY_COLS}, head_version, head_sha
+        SELECT {_KEY_COLS}, head_version, head_text
         FROM ({grouped}
             HAVING counted_rows > 0
                AND anonymized_read < head_version
@@ -641,11 +642,11 @@ def _by_name(
     # The found bit is bit 67, the next above `n_rank`'s flags at bits 64 to 66.
     pick = f"bitOr(bitShiftLeft(toUInt128({found}), 67), n_rank)"
     sql = f"""
-        SELECT {_KEY_COLS}, head_version, head_sha
+        SELECT {_KEY_COLS}, head_version, head_text
         FROM (
             SELECT {_KEY_COLS},
                argMaxIf(n_head_version, {pick}, {counts}) AS named_version,
-               argMaxIf(n_head_sha, {pick}, {counts}) AS named_sha,
+               argMaxIf(n_head_text, {pick}, {counts}) AS named_text,
                argMaxIf(n_head_passes, {pick}, {counts}) AS head_passes,
                maxIf(n_head_differs, {counts}) AS head_differs,
                sumIf(n_counted_rows, {counts}) AS counted_rows,
@@ -668,7 +669,7 @@ def _by_name(
                    AND NOT ever_high AND NOT ever_consolidated
                    AND (head_differs OR head_passes) AS named,
                argMaxIf(n_head_version, {pick}, {read_counts}) AS read_version,
-               argMaxIf(n_head_sha, {pick}, {read_counts}) AS read_sha,
+               argMaxIf(n_head_text, {pick}, {read_counts}) AS read_text,
                sumIf(n_counted_rows, {read_counts}) > 0
                    AND max(n_anonymized_read) < maxIf(n_head_version, {read_counts})
                    AND NOT max(n_high_read) AND NOT max(n_consolidated_read)
@@ -677,14 +678,14 @@ def _by_name(
                maxIf(n_newest_read, NOT {_IN_SHADOW}) AS newest_ns,
                maxIf(n_newest_read, {_IN_SHADOW}) AS newest_shadow,
                if(named, named_version, read_version) AS head_version,
-               if(named, named_sha, read_sha) AS head_sha
+               if(named, named_text, read_text) AS head_text
             FROM ({days}
                 SELECT namespace, {_KEY_COLS},
                    argMax(toUInt8(/*label*/), version) AS n_today,
                    {_admitted(world, params, "")} AS n_admitted,
                    maxIf(version, {read_at_bound}) AS n_head_version,
-                   argMaxIf(toStringCutToZero(content_sha256), {head}, {read_at_bound})
-                       AS n_head_sha,
+                   argMaxIf((toStringCutToZero(content_sha256), applies_when),
+                            {head}, {read_at_bound}) AS n_head_text,
                    argMaxIf({passes}, {head}, {read_at_bound}) AS n_head_passes,
                    bitXor(maxIf({head}, {read_at_bound}), maxIf({lowest}, {read_at_bound}))
                        != {_ONE_STATE} AS n_head_differs,
@@ -800,7 +801,7 @@ def vector_leg(
     params["leg_limit"] = int(limit)
     sql = f"""
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
-               e.memory_key AS memory_key, e.content_sha256 AS sha,
+               e.memory_key AS memory_key, e.content_sha256 AS sha, e.applies_when AS applies_when,
                cosineDistance(e.embedding, {{q:Array(Float32)}}) AS value_distance
         FROM loom.memory_embeddings AS e FINAL
         PREWHERE {prewhere}
@@ -811,19 +812,27 @@ def vector_leg(
     return sql, params
 
 
+def _held_version(
+    version: tuple[KeyId, str, list[str]],
+) -> tuple[str, str, str, str, str, list[str]]:
+    # ClickHouse records parameter values in its query log. Keep the saved phrases out.
+    key, sha, cues = version
+    return (*key, sha, [sha256_text(cue) for cue in cues])
+
+
 def stored_vectors(
     org: str,
     model: str,
     vector: list[float],
-    held: Sequence[tuple[KeyId, str]],
+    held: Sequence[tuple[KeyId, str, list[str]]],
     *,
     label: LabelScope,
 ) -> tuple[str, dict[str, Any]]:
     """The vector leg's statement for the versions `held` alone, each a key with its
-    content hash: the distance of each whose text still has its stored vector, under
+    content hash and cues: the distance of each whose text still has its stored vector, under
     `label` as the leg reads (`vector_leg`). The namespace names, a key's identity and
     the model are columns of the table's order, stable across versions, so they narrow
-    the read in `PREWHERE`; the namespace condition and the hash are tested after
+    the read in `PREWHERE`; the namespace condition and the text are tested after
     `FINAL`, as the leg tests them. A version in the namespace and in a readable shadow of
     it answers once: both rows hold its text, so either distance is its own."""
     params: dict[str, Any] = {
@@ -831,8 +840,8 @@ def stored_vectors(
         "scope": "private",
         "model": model,
         "q": vector,
-        "keys": [key for key, _sha in held],
-        "held": [(*key, sha) for key, sha in held],
+        "keys": [key for key, _, _ in held],
+        "held": [_held_version(version) for version in held],
         "leg_limit": len(held),
     }
     names_key = label_scope.key_sql(label, params, alias="e", table=EMBEDDINGS)
@@ -847,8 +856,9 @@ def stored_vectors(
              AND (e.agent, e.user_id, e.session_id, e.memory_key)
                  IN {{keys:Array(Tuple(String, String, String, String))}}
         WHERE {names} AND e.embedding_dim > 0 AND e.content_sha256 != ''
-          AND (e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256)
-              IN {{held:Array(Tuple(String, String, String, String, String))}}
+          AND (e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256,
+               arrayMap(c -> lower(hex(SHA256(c))), e.applies_when))
+              IN {{held:Array(Tuple(String, String, String, String, String, Array(String)))}}
         LIMIT 1 BY e.agent, e.user_id, e.session_id, e.memory_key
         LIMIT {{leg_limit:UInt32}}
         """
@@ -859,14 +869,14 @@ async def stored_distances(
     org: str,
     model: str,
     vector: list[float],
-    held: Sequence[tuple[KeyId, str]],
+    held: Sequence[tuple[KeyId, str, list[str]]],
     *,
     label: LabelScope,
     ch: _CHClient | None = None,
 ) -> list[Candidate]:
     """The distance of each of the versions `held` whose text still has its stored
     vector (`stored_vectors`). A search serves up to `SEARCH_TOP_K_MAX` hits and a key
-    with its hash renders to a few hundred bytes, so the versions are bound a form
+    with its hash and cues can span several kilobytes, so the versions are bound a form
     field's worth at a time; a version travels with its key, so both lists fit."""
     ch = ch or _default_client()
     out: list[Candidate] = []
@@ -874,7 +884,7 @@ async def stored_distances(
         list(held),
         widths=lambda version: (
             rendered_width(version[0]),
-            rendered_width((*version[0], version[1])),
+            rendered_width(_held_version(version)),
         ),
     ):
         sql, params = stored_vectors(org, model, vector, part, label=label)
@@ -970,8 +980,8 @@ def words_leg(
 ) -> tuple[str, dict[str, Any]]:
     """The words leg's statement and its parameters: `score`, the lexical score of a
     search with no time field over a row `e` with `content_excerpt` and `memory_key`,
-    on the head version of each key of the as-of set that `label` admits, its text the
-    first 2,048 characters of the stored JSON, which `score` reads with each non-ASCII
+    on the head version of each key of the as-of set that `label` admits. The text holds
+    the cues and the first 2,048 characters of stored JSON. `score` reads each non-ASCII
     character as its escape (`stored_json`). The best `limit` rows above 0, ties by key.
     The caller adds the parameters `score` names.
 
@@ -980,12 +990,13 @@ def words_leg(
     params = dict(as_of.params)
     params["leg_limit"] = int(limit)
     sql = f"""
-        SELECT agent, user_id, session_id, memory_key, sha, score
+        SELECT agent, user_id, session_id, memory_key, sha, applies_when, score
         FROM (
-            SELECT agent, user_id, session_id, memory_key, sha, ({score}) AS score
+            SELECT agent, user_id, session_id, memory_key, sha, applies_when, ({score}) AS score
             FROM (
-                SELECT {_KEY_COLS}, toStringCutToZero(content_sha256) AS sha,
-                       value_preview AS content_excerpt
+                SELECT {_KEY_COLS}, toStringCutToZero(content_sha256) AS sha, applies_when,
+                       arrayStringConcat(arrayPushBack(applies_when, value_preview), ' ')
+                           AS content_excerpt
                 FROM loom.memory_versions
                 WHERE org = {{org:String}} AND /*label*/
                   AND ({_KEY_COLS}, version) IN ({as_of.by_version()})
@@ -1008,6 +1019,7 @@ class Candidate:
     sha: str
     # The vector leg's cosine distance, or the words leg's lexical score.
     measure: float
+    applies_when: tuple[str, ...] = ()
 
 
 async def candidates(
@@ -1016,7 +1028,7 @@ async def candidates(
     """The rows of one leg, in its order."""
     ch = ch or _default_client()
     return [
-        Candidate(_key_id(r), str(r["sha"]), float(r[measure]))
+        Candidate(_key_id(r), str(r["sha"]), float(r[measure]), tuple(r.get("applies_when", ())))
         for r in await ch.query_all(sql, params)
     ]
 

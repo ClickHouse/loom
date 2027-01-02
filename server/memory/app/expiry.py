@@ -12,7 +12,7 @@ drop the detail". `on_expire` picks one of three:
                retrievable, ranked lower. "Getting stale" without "gone".
     anonymize  — the value is replaced by a marker, the columns a redaction
                clears with it cleared (evidence, rejection reason, entities,
-               concepts, the set-aside note), the embeddings tombstoned so
+               concepts, recall phrases, the set-aside note), the embeddings tombstoned so
                search stops returning it; the shell row stays so the fact's
                existence (key, other tags, timestamps, provenance) is still
                provable. "Forget the detail, keep that there was one."

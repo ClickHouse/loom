@@ -1798,7 +1798,7 @@ async def _backfill(run: _Run, d: NsDecision, rows: list[dict[str, Any]]) -> Non
     from server.core.ch_writes import committed_insert_settings
     from server.memory.app import blacklist_guard, past_time
     from server.memory.domain.proposal_review import other_name
-    from server.memory.store.inserts import insert_memory_versions
+    from server.memory.store.inserts import insert_memory_versions, require_cue_support
     from server.memory.store.reads import memory_rows_by_identity_keys
     from server.memory.store.rows import build_memory_version_row, identity_key, version_over
     from server.memory.store.write_fence import checked_write
@@ -1832,6 +1832,8 @@ async def _backfill(run: _Run, d: NsDecision, rows: list[dict[str, Any]]) -> Non
     pending = await _missing_versions(run.ch, rows)
     if not pending:
         return
+    # The second read under the fence can find a different set of missing revisions.
+    await require_cue_support(rows)
     await blacklist_guard.enforce_named(pending)
     if pending[0]["version"] >= live.version:
         # Restate the destination before inserting any later source revision.
@@ -2052,6 +2054,8 @@ def _bulk_entry(m: Any) -> dict[str, Any]:
         "char_limit": m.char_limit,
         "files": m.files,
         "concepts": m.concepts,
+        "applies_when": m.applies_when,
+        **({"readers": m.readers} if m.readers else {}),
         "evidence": "" if cited else m.evidence,
         "grounding": "" if cited else m.grounding,
         "sensitivity": m.sensitivity,

@@ -52,7 +52,7 @@ from server.embedding.outage import Outage
 from server.llm import customer, embedding_route, endpoint_posture, identity
 from server.llm.embedding_route import Route
 from server.memory.app.model_attribution import attribution_for, memory_writers
-from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.embed_text import embedding_texts, with_cues
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import refusals
@@ -224,6 +224,7 @@ def _carry_signals(r: dict[str, Any]) -> dict[str, Any]:
         "memory_key_embedding_dim": int(r.get("memory_key_embedding_dim") or 0),
         "files": list(r.get("files") or []),
         "concepts": list(r.get("concepts") or []),
+        "applies_when": list(r.get("applies_when") or []),
         **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
     }
 
@@ -237,6 +238,7 @@ class _Fill:
     embed_text: str
     key_text: str
     key_vector: list[float] = field(default_factory=list)
+    applies_when: list[str] = field(default_factory=list)
 
 
 def _fill_of(r: dict[str, Any], head: dict[str, Any] | None) -> _Fill | None:
@@ -260,8 +262,13 @@ def _fill_of(r: dict[str, Any], head: dict[str, Any] | None) -> _Fill | None:
     raw = str(head.get("value") or "")
     return _Fill(
         *embedding_texts(
-            memory_type, memory_repo.parse_memory_value(raw), raw, str(r["memory_key"])
-        )
+            memory_type,
+            memory_repo.parse_memory_value(raw),
+            raw,
+            str(r["memory_key"]),
+            applies_when=head.get("applies_when"),
+        ),
+        applies_when=list(head.get("applies_when") or []),
     )
 
 
@@ -280,7 +287,10 @@ async def _embed_group(
     its row's attempt, and a text not answered alone still gives its row a retry time, or
     a part whose every text fails would be retried forever. Its other rows keep `got`'s
     HELD."""
-    texts = [f.embed_text if f else r["content_excerpt"] for r, f in zip(rows, fills, strict=True)]
+    texts = [
+        f.embed_text if f else with_cues(r["content_excerpt"], r.get("applies_when"))
+        for r, f in zip(rows, fills, strict=True)
+    ]
     key_texts = sorted({f.key_text for f in fills if f and f.key_text})
     # Cut once, before a failed batch is halved.
     sent = await fit_inputs(embedder, texts + key_texts, path="memory")
@@ -785,8 +795,12 @@ def _replacement_rows(
         "embed_failed_at": None,
     }
     if fill is not None:
+        # A rollback can publish new cues for the same answer before its stub lands.
+        if common["applies_when"] != fill.applies_when:
+            common["conflict_checked_at"] = None
         common |= {
             "content_excerpt": fill.excerpt,
+            "applies_when": fill.applies_when,
             "memory_key_embedding": fill.key_vector or [0.0] * embedder.dim,
             "memory_key_embedding_dim": embedder.dim if fill.key_text else 0,
         }

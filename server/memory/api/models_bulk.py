@@ -24,9 +24,11 @@ from server.core.numbers import WireFloat
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
+    APPLIES_WHEN_HELP,
     AS_OF_HELP,
     HIGH_TEXT,
     KNOWN_AS_OF_HELP,
+    AppliesWhen,
     ChecksHeld,
     MemorySetPeer,
     MemoryType,
@@ -170,6 +172,9 @@ class _BulkSetEntry(LabelFields):
     # tokens) from the extraction path, persisted as array filters for
     # "what touches this file" / "what fixed this error".
     files: list[str] = Field(default_factory=list, fail_fast=True)
+    applies_when: AppliesWhen | None = Field(
+        description=APPLIES_WHEN_HELP, default=None, json_schema_extra=MCP_HIDDEN
+    )
     concepts: list[str] = Field(default_factory=list, fail_fast=True)
     # Concept phrases the fact is ABOUT (extractor `topics`).
     # Graph-only: they become co-occurrence nodes and `about` triples, not a

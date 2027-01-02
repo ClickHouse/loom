@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
-from server.core import request_work
+from server.core import instances, request_work
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, MemoryRow
@@ -32,6 +32,15 @@ def check_memory_rows(rows: Sequence[Mapping[str, Any]]) -> None:
                 f"loom.memory row #{i} ({key!r}) is not a full version row: "
                 f"missing={missing} unknown={unknown}"
             )
+
+
+APPLIES_WHEN_MIGRATION = 566
+
+
+async def require_cue_support(rows: Sequence[Mapping[str, Any]]) -> None:
+    """Older publishers reject nonempty cues and older workers embed only the answer."""
+    if any(row.get("applies_when") for row in rows):
+        await instances.require_fleet_cached(APPLIES_WHEN_MIGRATION)
 
 
 async def insert_memory_versions(
@@ -103,6 +112,8 @@ async def insert_memory_versions(
         if publish_now:
             await pg_publish.publish(committed)
         return len(rows)
+    if not published:
+        await require_cue_support(rows)
     ch = ch or _default_client()
     from server.memory.store import refusals
     from server.memory.store.write_fence import checked_write

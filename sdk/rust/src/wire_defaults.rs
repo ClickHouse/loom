@@ -23259,6 +23259,12 @@ fn default_namespace_snapshot_output_snapshot_memory_row_expire_reason() -> Stri
 fn default_namespace_snapshot_output_snapshot_memory_row_files() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_namespace_snapshot_output_snapshot_memory_row_applies_when() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_readers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_namespace_snapshot_output_snapshot_memory_row_concepts() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -23431,6 +23437,12 @@ fn default_namespace_snapshot_output_snapshot_labelled_row_expire_reason() -> St
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_labelled_row_files() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_applies_when() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_readers() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_labelled_row_concepts() -> Vec<String> {

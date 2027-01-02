@@ -354,7 +354,7 @@ def _bm25_hybrid_rank_score(
         # Cold-namespace fallback: token-overlap fraction.
         lexical_expr = (
             "arraySum(arrayMap("
-            "  t -> if(positionCaseInsensitive(e.content_excerpt, t) > 0, 1.0, 0.0), "
+            "  t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > 0, 1.0, 0.0), "
             "  {query_tokens:Array(String)})) "
             "/ greatest(toFloat32(length({query_tokens:Array(String)})), 1.0)"
         )

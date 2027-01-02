@@ -9898,6 +9898,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "private": "",
         "stage": "",
         "audience": "audience",
+        "applies_when": "",
         "char_limit": "",
         "citations": "",
         "classify": "",
@@ -38012,6 +38013,7 @@ class BulkSetEntry(TypedDict, total=False):
     char_limit: NotRequired[Optional[int]]
     pinned: NotRequired[bool]
     files: NotRequired[list[str]]
+    applies_when: NotRequired[Optional[list[str]]]
     concepts: NotRequired[list[str]]
     topics: NotRequired[list[str]]
     question_topic: NotRequired[str]
@@ -41673,6 +41675,7 @@ class MemorySetInput(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     files: NotRequired[Optional[list[str]]]
+    applies_when: NotRequired[Optional[list[str]]]
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
     source_class: NotRequired[Optional[str]]
@@ -41731,6 +41734,7 @@ class MemorySetBody(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     files: NotRequired[Optional[list[str]]]
+    applies_when: NotRequired[Optional[list[str]]]
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
     source_class: NotRequired[Optional[str]]
@@ -46455,6 +46459,8 @@ class SnapshotMemoryRow(TypedDict, total=False):
     on_expire: NotRequired[str]
     expire_reason: NotRequired[str]
     files: NotRequired[list[str]]
+    applies_when: NotRequired[list[str]]
+    readers: NotRequired[list[str]]
     concepts: NotRequired[list[str]]
     input_namespaces: NotRequired[list[str]]
     reach_removed: NotRequired[list[str]]
@@ -46532,6 +46538,8 @@ class SnapshotLabelledRow(TypedDict, total=False):
     on_expire: NotRequired[str]
     expire_reason: NotRequired[str]
     files: NotRequired[list[str]]
+    applies_when: NotRequired[list[str]]
+    readers: NotRequired[list[str]]
     concepts: NotRequired[list[str]]
     input_namespaces: NotRequired[list[str]]
     reach_removed: NotRequired[list[str]]

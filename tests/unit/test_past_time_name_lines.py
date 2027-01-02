@@ -84,7 +84,7 @@ SERVED = ("active", "conflicted")
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, updated_at, last_reinforced_at, tombstoned_at,"
-    " label_set_id, source_trace, status, invalid_at, tags"
+    " label_set_id, source_trace, status, invalid_at, tags, applies_when"
 )
 _WRITTEN = "'2026-01-01 00:00:00'"
 _TIME = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$")
@@ -115,7 +115,7 @@ def _row(
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}', '{MEMORY_ID}', '{memory_type}',"
         f" '{value}', '{value[0].lower() * 64}', {version}, {created}, {_WRITTEN}, {_WRITTEN},"
-        f" {deleted_at}, {label}, '{trace}', '{status}', {invalid_at}, [{tagged}])"
+        f" {deleted_at}, {label}, '{trace}', '{status}', {invalid_at}, [{tagged}], ['cue {version}'])"
     )
 
 
@@ -343,8 +343,8 @@ async def test_a_search_ranks_the_version_that_stands(
         today=past_time_search.HeadsToday(0, None),
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
-    assert [(*store._key_id(r), r["head_version"], r["head_sha"]) for r in rows] == [
-        (*KEY_ID, version, sha * 64)
+    assert [(*store._key_id(r), r["head_version"], *r["head_text"]) for r in rows] == [
+        (*KEY_ID, version, sha * 64, [f"cue {version}"])
     ]
 
 
@@ -384,8 +384,8 @@ async def test_a_search_ranks_no_version_of_a_name_whose_head_the_reader_may_not
         today=past_time_search.HeadsToday(0, None),
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
-    assert [(*store._key_id(r), r["head_version"], r["head_sha"]) for r in rows] == [
-        (*KEY_ID, V1, "a" * 64)
+    assert [(*store._key_id(r), r["head_version"], *r["head_text"]) for r in rows] == [
+        (*KEY_ID, V1, "a" * 64, [f"cue {V1}"])
     ]
 
 
@@ -608,8 +608,10 @@ async def test_a_search_leaves_out_a_key_as_a_read_by_key_reads_it_deleted_since
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     sha = {V1: "a", V2: "b"}[expected[0]] * 64
-    listed = [(*KEY_ID, expected[0], sha)] if expected[1] != "deleted" else []
-    assert [(*store._key_id(r), r["head_version"], r["head_sha"]) for r in rows] == listed
+    listed = (
+        [(*KEY_ID, expected[0], sha, [f"cue {expected[0]}"])] if expected[1] != "deleted" else []
+    )
+    assert [(*store._key_id(r), r["head_version"], *r["head_text"]) for r in rows] == listed
 
 
 @pytest.mark.parametrize(

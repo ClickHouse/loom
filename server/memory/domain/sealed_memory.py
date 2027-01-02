@@ -37,6 +37,7 @@ SCRUBBED: dict[str, Any] = {
     "rejection_reason": "",
     "entities": [],
     "concepts": [],
+    "applies_when": [],
 }
 CONTENT_FIELDS = tuple(SCRUBBED)
 # The plain length of a sealed row's value, beside its ciphertext (`SEALED`).

@@ -32,7 +32,8 @@ from server.memory.app import blacklist_guard, graph_write_marks, pin_guard, web
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
 from server.memory.domain import review_policy
-from server.memory.domain.excerpt import build_excerpt, readable_excerpt
+from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.excerpt import readable_excerpt
 from server.memory.domain.lineage import EXTRACTOR_WRITER, extractor_key
 from server.memory.domain.temporal_sql import PROPOSED_STATUS
 from server.memory.store import key_write_lock, pg_memory, protection_gate
@@ -695,6 +696,8 @@ async def _restore_embedding_mirror(
             argMax(embedding_dim, version)   AS embedding_dim,
             argMax(embedding, version)       AS embedding,
             argMax(content_excerpt, version) AS content_excerpt,
+            argMax(content_sha256, version)  AS content_sha256,
+            argMax(applies_when, version)    AS applies_when,
             argMaxIf(memory_key_embedding, version,
                      memory_key_embedding_dim != 0)
                 AS memory_key_embedding,
@@ -720,17 +723,23 @@ async def _restore_embedding_mirror(
     )
     if existing_emb_rows:  # a dim-0 stub is restored like a vector
         emb = existing_emb_rows[0]
-        rebuilt = build_excerpt(
-            memory_repo.stored_value_text(existing), memory_key=input.memory_key
-        )
+        sha = served_content_sha256(existing.value)
+        cues = list(existing.applies_when)
+        rebuilt = embedding_texts(
+            memory_type, existing.value, memory_repo.stored_value_text(existing), input.memory_key
+        )[0]
         restored_excerpt = str(emb.get("content_excerpt") or "") or rebuilt
         embedding, dim = list(emb["embedding"]), int(emb["embedding_dim"] or 0)
         readable = readable_excerpt(
             restored_excerpt, memory_type=memory_type, memory_key=input.memory_key
         )
-        if readable != restored_excerpt:
-            # A vector of an excerpt that holds escapes (`build_excerpt` reads them back) comes
-            # back as a stub of this build's excerpt, which the embedding worker fills.
+        if (
+            readable != restored_excerpt
+            or not sha
+            or emb.get("content_sha256") != sha
+            or (emb.get("applies_when") or []) != cues
+        ):
+            # The worker must embed the restored text before search can serve it.
             restored_excerpt, embedding, dim = rebuilt, [], 0
         # This row wins FINAL, so it must carry every persisted
         # column or the schema default shadows the prior value.
@@ -758,8 +767,9 @@ async def _restore_embedding_mirror(
             entities=list(existing.entities or []),
             # Carried forward so restore doesn't zero them under FINAL.
             files=list(getattr(existing, "files", None) or []),
-            content_sha256=served_content_sha256(existing.value),
+            content_sha256=sha,
             concepts=list(getattr(existing, "concepts", None) or []),
+            applies_when=cues,
             status=status,
             temporal_anchor=existing.temporal_anchor,
             temporal_confidence=getattr(existing, "temporal_confidence", 0.0),

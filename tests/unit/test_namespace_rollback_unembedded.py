@@ -130,12 +130,16 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(high_fence, "tombstone_set_chunks", _no_chunks)
     monkeypatch.setattr("server.memory.store.lifecycle.insert_memory_versions", _memory)
 
-    # Each key's live vector row as (key, content hash, resolver mark); none by default.
+    # Each key's live vector row as (key, content hash, ordered cues, mark); none by default.
     seen["marks"] = []
 
     async def _marks(keys: list[Any], *, model: str, **_: Any) -> dict[Any, Any]:
-        held = {key: (sha, mark) for key, sha, mark in seen["marks"]}
-        return {k: held[k[-1]] for k in keys if k[-1] in held}
+        by_name = {k[-1]: k for k in keys}
+        return {
+            (by_name[name], sha, cues): mark
+            for name, sha, cues, mark in seen["marks"]
+            if name in by_name
+        }
 
     monkeypatch.setattr(store, "conflict_marks", _marks)
     return seen
@@ -224,9 +228,9 @@ async def test_a_reinstated_text_keeps_its_live_vectors_resolver_mark(
         _row("changed", 12, content_sha256=text),
     ]
     calls["marks"] += [
-        ("owed", text, OWED_MARK),
-        ("judged", text, JUDGED_MARK),
-        ("changed", other, OWED_MARK),
+        ("owed", text, (), OWED_MARK),
+        ("judged", text, (), JUDGED_MARK),
+        ("changed", other, (), OWED_MARK),
     ]
     plan = RollbackPlan(
         reinstate=[
@@ -239,6 +243,25 @@ async def test_a_reinstated_text_keeps_its_live_vectors_resolver_mark(
     await _apply(plan)
     marks = {s["memory_key"]: s["conflict_checked_at"] for s in calls["stubs"]}
     assert marks == {"owed": OWED_MARK, "judged": JUDGED_MARK, "changed": None}
+
+
+@pytest.mark.parametrize("cues", [["billing", "refund"], ["refund", "billing"], ["shipping"], []])
+async def test_rollback_keeps_a_judgment_only_for_the_same_ordered_cues(
+    calls: dict[str, list[Any]], cues: list[str]
+) -> None:
+    from server.memory.store.conflict_resolver import JUDGED_MARK
+
+    live = ("billing", "refund")
+    row = _row(
+        "key", 10, status="conflicted", content_sha256="a" * 64, applies_when=cues, readers=["ana"]
+    )
+    calls["historical"][:] = [row]
+    calls["marks"].append(("key", row.content_sha256, live, JUDGED_MARK))
+    await _apply(RollbackPlan(reinstate=[_action("key", "reinstate", 10)], remove=[]))
+    [stub] = calls["stubs"]
+    assert stub["applies_when"] == cues
+    assert stub["readers"] == ["ana"]
+    assert stub["conflict_checked_at"] == (JUDGED_MARK if tuple(cues) == live else None)
 
 
 async def test_the_marks_read_answers_by_the_live_private_row_of_the_model() -> None:
@@ -257,6 +280,7 @@ async def test_the_marks_read_answers_by_the_live_private_row_of_the_model() -> 
             "scope": scope,
             "embedding_model": model,
             "content_sha256": text.encode(),
+            "applies_when": ["refund", "billing"],
             "conflict_checked_at": mark,
         }
 
@@ -270,8 +294,9 @@ async def test_the_marks_read_answers_by_the_live_private_row_of_the_model() -> 
             ]
 
     marks = await store.conflict_marks([key], model="m", ch=_CH())  # type: ignore[arg-type]
-    assert marks == {key: (text, OWED_MARK)}
+    assert marks == {(key, text, ("refund", "billing")): OWED_MARK}
     [sql] = statements
+    assert "applies_when" in sql
     assert sql.endswith("SETTINGS select_sequential_consistency = 1")
 
 
@@ -324,6 +349,7 @@ async def test_a_reinstated_stub_mirrors_its_version(
         tags=["audit"],
         files=["vault.py"],
         concepts=["rotation"],
+        applies_when=["rotate a key"],
         valid_at=_NOW - timedelta(days=90),
         valid_to=_NOW + timedelta(days=90),
         expires_at=_NOW + timedelta(days=365),

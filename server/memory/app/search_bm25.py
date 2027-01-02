@@ -49,7 +49,7 @@ def _bm25_sigmoid_params(n_terms: int, max_score: float) -> tuple[float, float]:
 _BM25_DOC_IDENT = (
     "(toString(agent), user_id, session_id, toString(scope), toString(embedding_model), memory_key)"
 )
-_BM25_TERMS = bm25.terms_sql("content_excerpt")
+_BM25_TERMS = bm25.terms_sql("content_excerpt_lc")
 _BM25_LIVE_ROWS = (
     "org = {org:String} AND namespace = {ns:String} AND embedding_dim > 0 AND tombstoned_at IS NULL"
 )
@@ -88,7 +88,7 @@ FROM (
     UNION ALL
     SELECT term, uniqExactState({_BM25_DOC_IDENT}) AS df_state
     FROM (
-        SELECT agent, user_id, session_id, scope, embedding_model, memory_key, content_excerpt
+        SELECT agent, user_id, session_id, scope, embedding_model, memory_key, content_excerpt_lc
         FROM loom.memory_embeddings
         WHERE {_BM25_LIVE_ROWS}
           AND version > (SELECT max(ts_hwm) FROM loom.memory_term_freq
@@ -109,7 +109,7 @@ FROM (
         FROM loom.memory_doc_stats FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
         UNION ALL
-        SELECT {_BM25_DOC_IDENT} AS ident, toUInt32(length(content_excerpt)) AS len, version AS v
+        SELECT {_BM25_DOC_IDENT} AS ident, toUInt32(length(content_excerpt_lc)) AS len, version AS v
         FROM loom.memory_embeddings
         WHERE {_BM25_LIVE_ROWS}
           AND version > (SELECT max(ts_hwm) FROM loom.memory_doc_stats

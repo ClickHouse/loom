@@ -352,9 +352,27 @@ async def _graph_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         memory_vector_leg.reset_caches()
 
 
+async def _memory_stats(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.app import search_bm25
+    from server.memory.store import bm25_stats, term_freq
+
+    search_bm25._BM25_CORPUS_CACHE.pop((ORG, NS), None)
+    await search_bm25.fetch_bm25_corpus_stats_probing(
+        ch, org=ORG, namespace=NS, tokens=["deploy"], probes=[]
+    )
+    await bm25_stats.index_late_rows([fact_hit(embedding_dim=3072, version=1)], ch=ch)
+    await term_freq.rebuild(ch, org=ORG, namespace=NS, planes=("memory",))
+
+
 def cases() -> list[Case]:
 
     return [
+        Case(
+            "memory.bm25_statistics",
+            "server.memory.app.search_bm25",
+            _memory_stats,
+            {"memory_search_bm25_live_tail": (False, True)},
+        ),
         Case(
             "vector_search.graph_leg",
             MODULE,

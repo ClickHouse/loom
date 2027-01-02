@@ -57,6 +57,21 @@ ReviewedVersion = Annotated[
 ]
 
 
+def _check_cues(cues: list[str]) -> list[str]:
+    # A cue gets embedded again even when a later write replaces the answer.
+    if holds_high_text(cues):
+        raise ValueError("applies_when cannot include sensitive credentials")
+    return cues
+
+
+APPLIES_WHEN_HELP = "Omit to keep the current recall phrases or pass [] to clear them."
+AppliesWhen = Annotated[
+    list[Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]],
+    Field(max_length=8, fail_fast=True, description="Short trigger phrases for recall."),
+    AfterValidator(_check_cues),
+]
+
+
 # The repo files a row is about, as memory.set and decision.record take them.
 FileRefs = Annotated[
     list[Annotated[str, Field(max_length=MAX_FILE_CHARS)]], Field(max_length=MAX_FILES)

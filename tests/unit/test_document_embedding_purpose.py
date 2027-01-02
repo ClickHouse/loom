@@ -36,10 +36,13 @@ async def test_memory_set_embeds_document_axes(
     monkeypatch: pytest.MonkeyPatch, key_text: str
 ) -> None:
     raw = "  preserve\n  document whitespace  "
-    monkeypatch.setattr(set_commit, "embedding_texts", lambda *a: (raw, raw, key_text))
+    monkeypatch.setattr(
+        set_commit, "embedding_texts", lambda *a, applies_when: (raw, raw, key_text)
+    )
     write = SimpleNamespace(
         input=SimpleNamespace(org="o", memory_type="fact", value=raw, memory_key="key"),
         serialized_value=raw,
+        memory_row={"applies_when": []},
         existing=None,
         stored_in="ns",
         label=None,

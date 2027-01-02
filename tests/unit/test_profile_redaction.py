@@ -131,6 +131,7 @@ class _Head:
     lock_until = None
     redacted_at = None
     content_sha256 = "d" * 64
+    applies_when = ()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

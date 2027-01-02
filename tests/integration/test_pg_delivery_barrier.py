@@ -17,7 +17,7 @@ import pytest
 
 from server.core import content_keys, label_scope, naming, pg, unconfirmed
 from server.memory.store import pg_memory
-from tests.integration._pg_database import own_database
+from tests.integration._pg_database import own_connection, own_database
 from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
@@ -1929,6 +1929,75 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             assert not _reads_the_gap_through_its_indexes(_delivery_scans(plan[0]["Plan"]))
         finally:
             await conn.close()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_a_pending_document_serves_a_restore_only_with_the_same_cues(
+    monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    from server.memory.app import pg_delivery
+
+    mid, sha = uuid.uuid4(), "a" * 64
+    row = dict(
+        org=ORG,
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        memory_id=str(mid),
+        memory_type="semantic",
+        content_sha256=sha,
+        version=1,
+        applies_when=["offline"],
+    )
+    head = {**row, "version": 3, "applies_when": ["stranded"] if changed else ["offline"]}
+    async with own_connection() as conn:
+        monkeypatch.setattr(pg, "fetch", conn.fetch)
+        monkeypatch.setattr(pg, "connection", lambda: contextlib.nullcontext(conn))
+        await conn.execute(
+            f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+            "VALUES ($1, 'n', 1, now(), '-', 'a', '-', 'k', $2, 1, $3, 'a', 'derived', '', $4)",
+            ORG,
+            mid,
+            sha,
+            {"row": row, "audit": {}},
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_id, version, seq, content_sha256, row) "
+            "VALUES ($1, 'n', 'a', '-', '-', 'k', $2, 3, 3, $3, $4)",
+            ORG,
+            mid,
+            sha,
+            head,
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, committed_at) "
+            "SELECT org, namespace, seq, $1, now(), committed_at FROM loom.memory_journal",
+            pg_memory.SEARCH_DOC,
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_vector_stage (org, namespace, agent, memory_id, version, "
+            "content_sha256, embedding_model, embedding, key_embedding) "
+            "VALUES ($1, 'n', 'a', $2, 1, $3, 'm', $4, $4)",
+            ORG,
+            mid,
+            sha,
+            pg_memory.bfloat16_bytes([1.0, 0.0]),
+        )
+        await seal_as_boot(conn)
+        claims = [
+            pg_memory.Claimed(ORG, "n", 1, pg_memory.SEARCH_DOC, 1, 0, row, {}, 0),
+            pg_memory.Claimed(ORG, "n", 3, pg_memory.MEMORY_ROW, 1, 0, head, {}, 0),
+        ]
+        queued = await pg_delivery._rows_to_queue(claims)
+        staged = await pg_memory.staged_vectors(ORG, "n", [head], "m")
+        assert queued == ([head] if changed else [])
+        assert staged == ([None] if changed else [[1.0, 0.0]])
+        assert await pg_memory.staged_vectors(ORG, "n", [row], "m") == [[1.0, 0.0]]
+        await conn.execute("DELETE FROM loom.memory_journal WHERE org = $1", ORG)
+        assert await pg_memory.staged_vectors(ORG, "n", [head], "m") == [None]
 
 
 def _kept(rows: list[Any]) -> dict[str, list[tuple[int | None, str, bool]]]:

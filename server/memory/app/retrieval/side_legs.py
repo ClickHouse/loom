@@ -14,6 +14,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
+from server.memory.app.retrieval.gap_leg import current_rows
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.provenance import fenced_class
@@ -133,6 +134,9 @@ async def _lexical_recall_fallback(
         return []
 
     out: list[SearchHit] = []
+    # A cleared cue can still match the old index entry until publication.
+    if q.overlay is not None:
+        rows = current_rows(q.overlay, rows, [])
     n_words = len(params["words"])
     for r in rows:
         mk = r["memory_key"]
@@ -580,6 +584,8 @@ async def _fetch_unmatched_candidates(
         return []
 
     out: list[SearchHit] = []
+    if q.overlay is not None:
+        rows = current_rows(q.overlay, rows, [])
     for r in rows:
         distance = float(r["distance"])
         confidence = float(r.get("confidence") or 0.0)

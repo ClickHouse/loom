@@ -3,7 +3,7 @@ a row in, and the erasure check it makes before each write.
 
 The queue lives on `loom.memory_embeddings.conflict_checked_at`, the row a write
 already emits, so every replica reads the same queue and a write's mark goes with
-its content (`content_sha256`):
+its answer and recall cues (`content_sha256`, `applies_when`):
 
 - NULL: nothing owed; the write had no peer near enough.
 - `OWED_MARK` (1970-01-01 00:00:01): the resolver owes this write a judgement.
@@ -104,7 +104,7 @@ _DISTILLED_EVENT_VECTOR = (
 
 # `event_arm`: the row was read by the recheck's arm for judged events (`_UNJUDGED`).
 _QUEUE_COLUMNS = f"""org, namespace, agent, user_id, session_id, memory_key, memory_type,
-               embedding_model, embedding, version, content_sha256, status,
+               embedding_model, embedding, version, content_sha256, applies_when, status,
                toUnixTimestamp(conflict_checked_at) = 2 AND {_DISTILLED_EVENT_VECTOR}
                  AS event_arm"""
 
@@ -254,6 +254,8 @@ async def erasing_orgs(*, ch: _CHClient | None = None) -> list[str]:
 
 
 def _same_write(row: Mapping[str, Any], judged: Mapping[str, Any]) -> bool:
+    if (row.get("applies_when") or []) != (judged.get("applies_when") or []):
+        return False
     sha = str(judged.get("content_sha256") or "")
     if sha:
         return str(row.get("content_sha256") or "") == sha

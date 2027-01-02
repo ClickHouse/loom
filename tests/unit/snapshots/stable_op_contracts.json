@@ -29996,6 +29996,24 @@
       "object"
      ]
     },
+    "entries[].applies_when": {
+     "default": null,
+     "maxItems": 8,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "entries[].applies_when[]": {
+     "maxLength": 160,
+     "minLength": 1,
+     "pattern": "\\S",
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "entries[].char_limit": {
      "default": null,
      "required": false,
@@ -31131,6 +31149,24 @@
      ]
     },
     "agent": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "applies_when": {
+     "default": null,
+     "maxItems": 8,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "applies_when[]": {
+     "maxLength": 160,
+     "minLength": 1,
+     "pattern": "\\S",
      "required": true,
      "type": [
       "string"

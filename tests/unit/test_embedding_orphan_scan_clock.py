@@ -75,9 +75,10 @@ async def test_the_windowed_pass_joins_the_served_slot_on_the_content_hash() -> 
     )
     sql, params = ch.calls[0]
     right = sql.split("LEFT ANTI JOIN (", 1)[1].split(") AS e", 1)[0]
-    assert "session_id, memory_key, content_sha256\n" in right
+    assert "session_id, memory_key, content_sha256,\n" in right
     assert "AND scope = 'private' AND embedding_model = {model:String}" in right
     assert params["model"] == "served"
+    assert "AND m.applies_when = e.applies_when" in sql
     assert "AND toStringCutToZero(m.content_sha256) = e.content_sha256\n" in sql
     assert "'served'" not in sql  # bound, never formatted in
 

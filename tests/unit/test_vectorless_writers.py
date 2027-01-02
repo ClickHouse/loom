@@ -41,8 +41,7 @@ NEVER_EMBEDDED = "never embedded"
 # most (a vector, then a stub), and its comment names the other sites.
 CLASSIFIED: dict[str, str] = {
     "cli/import_clickgap.py": WRITES_THE_VECTOR,
-    # A key's history: its head queues a stub (`queue_written`), its archived revisions are
-    # read by no search.
+    # Imported history queues a stub for its head. Merges use memory.bulk_set to embed cues.
     "cli/instance_import.py": QUEUES_A_STUB,
     # The correction is historical and the live head keeps its text and vector.
     "memory/app/amend.py": CHANGES_NO_SEARCHABLE_ROW,
@@ -79,6 +78,7 @@ CLASSIFIED: dict[str, str] = {
     "memory/app/handlers.py": CHANGES_NO_SEARCHABLE_ROW,
     # memory.lock and memory.unlock: a version row that carries the head's text forward.
     "memory/app/lock.py": CHANGES_NO_SEARCHABLE_ROW,
+    "memory/app/memory_readers.py": WRITES_THE_VECTOR,  # re-emits the document with its readers
     "memory/app/move.py": CHANGES_NO_SEARCHABLE_ROW,  # the source's redirect; memory.set writes the destination
     # The team's memory with its search document, whose vectors its commit stages under the
     # Postgres authority; on ClickHouse a failed write of the document queues a stub. The
@@ -179,6 +179,7 @@ def _mirror(key: str, sha: str, version: int) -> dict[str, Any]:
         "tags": ["share"],
         "files": [],
         "concepts": [],
+        "applies_when": [],
         "valid_at": None,
         "valid_to": None,
         "expires_at": None,
@@ -287,6 +288,14 @@ async def test_a_key_with_no_embedding_row_is_queued_and_one_that_mirrors_its_te
     assert sorted(q["memory_key"] for q in queued) == ["changed", "new"]
     assert [s is q for s, q in zip(stored.inserted, queued, strict=True)] == [True, True]
     assert {(q["embedding_dim"], q["version"]) for q in queued} == {(0, 300)}
+
+
+@pytest.mark.asyncio
+async def test_a_vector_of_the_same_answer_with_different_cues_is_stale(stored: _Store) -> None:
+    stored.heads = [_mirror("k", "a" * 64, 300) | {"applies_when": ["new trigger"]}]
+    stored.vectors = [_vector("k", "a" * 64, 101) | {"applies_when": ["old trigger"]}]
+    (stub,) = await _queue(["k"])
+    assert stub["applies_when"] == ["new trigger"] and stub["embedding_dim"] == 0
 
 
 @pytest.mark.asyncio

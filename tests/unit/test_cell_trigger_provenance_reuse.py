@@ -19,21 +19,21 @@ from tests.unit.test_cell_trigger_ci_creator import protocol_reader as protocol_
 # Frozen independently from the specified typed rows and length-prefixed chain format.
 FROZEN_CHAINS = {
     "delivery1": [
-        "29022e4732a2889f95aa6fb9c61d92ac2f651846a5da4cb022c6cb1847fc8a13",
-        "29022e4732a2889f95aa6fb9c61d92ac2f651846a5da4cb022c6cb1847fc8a13",
-        "998e2896d12c34249fa44756b2df65ce5b13064073a490cffdaba536f1a0caf2",
+        "b72686f6cd2c0218402916411309df7c5cdca45413542dd6d4ac9c0c112315bd",
+        "b72686f6cd2c0218402916411309df7c5cdca45413542dd6d4ac9c0c112315bd",
+        "0038b816fe7d20274c1111cb073b534a4eefe22bcab7fe4dbd1b507b564dc0fb",
         "c2218e99e4f6987e09d38f298ced4b0134a7f58ee267951ed02a0ee8fca04339",
     ],
     "delivery2": [
-        "d96b0e63d7a06542093729e10528c53bfd9e5b730b81fcebd07c7214874af765",
-        "d96b0e63d7a06542093729e10528c53bfd9e5b730b81fcebd07c7214874af765",
-        "6ca628321019c4d4f933f294a00cc67be52fc654546747484bf7c7aeebd6cf9d",
+        "c258e4a6d0351d2ad8752411662baa28cd4443ed7fe48e055de668bc90a0ab35",
+        "c258e4a6d0351d2ad8752411662baa28cd4443ed7fe48e055de668bc90a0ab35",
+        "434b2d0c05055df2e478d9bab1c9a66b083f1565e54851de5c2b8ab5e74af164",
         "9a9e9f54a50db6f1c8f933a8ab30478167e8f622a8b8e8de644b30c0816aa190",
     ],
     "api": [
         "78a3c6e80c1664b376cdf33619b47146c51d2b1740b2b69349446d937e45f45c",
         "78a3c6e80c1664b376cdf33619b47146c51d2b1740b2b69349446d937e45f45c",
-        "3c11524a4d9e5a8ddc37573481b34a0dc6c8842c1fa44be1caf72c2d1bfbe8cc",
+        "6a9671ec5e350178466602109011f03650151681326b210a0054d44f42647f57",
         "c2218e99e4f6987e09d38f298ced4b0134a7f58ee267951ed02a0ee8fca04339",
     ],
 }
@@ -119,7 +119,7 @@ def _case(native, count, api):
     items, stored, memories, audits, expected = [], [], [], [], []
     for index in range(count):
         row, audit = _row_and_audit(specification, index, api)
-        assert set(row) == set(specification["memory_fields"]) and len(row) == 76
+        assert set(row) == set(specification["memory_fields"]) and len(row) == 77
         item = dict(
             kind="api" if api else "delivery",
             key=row["memory_key"],

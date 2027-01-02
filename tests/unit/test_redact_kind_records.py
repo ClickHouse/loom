@@ -1692,6 +1692,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
             lock_until=None,
             redacted_at=None,
             content_sha256=_sha("new"),
+            applies_when=[],
         )
 
     async def no_rows(*_a: Any, **_k: Any) -> list[Any]:

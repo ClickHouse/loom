@@ -289,7 +289,11 @@ def _reindex_texts(r: dict[str, Any]) -> tuple[str, str, str]:
         except ValueError:
             value = serialized
     return embedding_texts(
-        str(r.get("memory_type") or ""), value, serialized, str(r.get("memory_key") or "")
+        str(r.get("memory_type") or ""),
+        value,
+        serialized,
+        str(r.get("memory_key") or ""),
+        applies_when=r.get("applies_when"),
     )
 
 
@@ -341,7 +345,7 @@ async def _recheck_reindexed_heads(
         same_text = (m["content_excerpt"], m["memory_type"]) == (
             r["content_excerpt"],
             r["memory_type"],
-        )  # the embed text depends on both
+        ) and m.get("applies_when", []) == r.get("applies_when", [])
         if same_text:  # keep the vectors
             vectors = {
                 c: w[c]

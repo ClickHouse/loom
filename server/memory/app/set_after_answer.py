@@ -500,6 +500,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             peer_ids=peers,
             namespace=input.namespace,
             expected_sha256=judged,
+            expected_applies_when=w.memory_row["applies_when"],
         )
         if landed != "conflict":
             return ""
@@ -519,6 +520,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             ch=ch,
             expected_sha256=judged,
             reason=result.refine_reason,
+            expected_applies_when=w.memory_row["applies_when"],
             follows=follows,
             flagged=flagged,
         )
@@ -549,6 +551,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             namespace=input.namespace,
             memory_id=w.memory_id,
             expected_sha256=judged,
+            expected_applies_when=w.memory_row["applies_when"],
             update=flagged_by_pin,
         )
         if not pinned_flag:
@@ -586,6 +589,7 @@ async def _land_duplicate(
         namespace=input.namespace,
         memory_id=w.memory_id,
         expected_sha256=judged,
+        expected_applies_when=w.memory_row["applies_when"],
         update=lambda _row: {"status": "duplicate", "duplicate_of": canonical},
     )
     if not landed:
@@ -648,6 +652,7 @@ async def _document_head(w: _SetWrite, ch: Any) -> dict[str, Any] | None:
     if (
         row is None
         or str(row.memory_id) != w.memory_id
+        or row.applies_when != w.memory_row.get("applies_when", [])
         or not is_embedded(row.memory_type, row.sensitivity)
     ):
         return None

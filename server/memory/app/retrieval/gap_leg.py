@@ -53,6 +53,7 @@ COLUMNS = ", ".join(
         ("conflict_checked_at", "Nullable(DateTime)"),
         ("tags", "Array(String)"),
         ("files", "Array(String)"),
+        ("applies_when", "Array(String)"),
         ("concepts", "Array(String)"),
         (
             "status",
@@ -82,14 +83,14 @@ COLUMNS = ", ".join(
         # The label columns the fact leg's namespace condition reads (`label_scope`).
         ("label_set_id", "UInt64"),
         ("reach_removed", "Array(String)"),
+        ("readers", "Array(String)"),
     )
 )
 # The table's MATERIALIZED columns, by the table's expressions.
 DERIVED = {
-    "content_excerpt_lc": "lower(content_excerpt)",
+    "content_excerpt_lc": "lower(arrayStringConcat(arrayPushBack(applies_when, content_excerpt), ' '))",
     "content_excerpt_stem": (
-        "arrayStringConcat(arrayMap(t -> stem(t, 'en'), "
-        "splitByNonAlpha(lower(content_excerpt))), ' ')"
+        "arrayStringConcat(arrayMap(t -> stem(t, 'en'), splitByNonAlpha(content_excerpt_lc)), ' ')"
     ),
 }
 

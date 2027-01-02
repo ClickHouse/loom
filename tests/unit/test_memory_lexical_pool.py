@@ -67,6 +67,21 @@ async def _pool(ch: Any, query: str = "deploy window cache", limit: int = 5) -> 
 
 
 @pytest.mark.asyncio
+async def test_side_legs_do_not_restore_a_cleared_cue_before_publication() -> None:
+    from server.memory.app.retrieval.gap_leg import overlay
+    from server.memory.app.retrieval.side_legs import _fetch_unmatched_candidates
+
+    rows = [dict(_full_row(k, 1.0, 0.2), version=v) for k, v in (("old", 1), ("new", 3))]
+    ch = _PoolCH(rows, rows)
+    gap = overlay([], {key_in_namespace(r): 2 for r in rows})
+    q = _q(query_text="deploy window", overlay=gap)
+    lexical = await _lexical_recall_fallback(ch, q)
+    unmatched = await _fetch_unmatched_candidates(ch, q, [], limit=5)
+    assert [hit.memory_key for hit in lexical] == ["new"]
+    assert [hit.memory_key for hit in unmatched] == ["new"]
+
+
+@pytest.mark.asyncio
 async def test_the_ranking_reads_no_vector_and_no_stored_excerpt() -> None:
     ch = _PoolCH([])
     assert await _pool(ch) == []

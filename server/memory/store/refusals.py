@@ -1997,6 +1997,7 @@ async def _embedding_sources(
             head is not None
             and head.get("tombstoned_at") is None
             and holds(head, digest)
+            and row.get("applies_when", []) == head.get("applies_when", [])
             and row.get("status", "active") == head.get("status", "active")
         ):
             accepted.append(row)

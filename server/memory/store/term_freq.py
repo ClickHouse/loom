@@ -148,7 +148,7 @@ _REBUILD_SQL: dict[str, tuple[str, tuple[str, ...]]] = {
                now()
         FROM loom.memory_embeddings FINAL
         ARRAY JOIN """
-            + bm25.terms_sql("content_excerpt")
+            + bm25.terms_sql("content_excerpt_lc")
             + """ AS term
         WHERE org = {org:String} AND namespace = {ns:String}
           AND embedding_dim > 0 AND tombstoned_at IS NULL

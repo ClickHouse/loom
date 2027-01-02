@@ -28,6 +28,19 @@ COLS = [
 ]
 
 
+def test_memory_cues_prefix_only_the_content_vector() -> None:
+    sql = rb.in_database_sql(
+        "memory_embeddings",
+        [*COLS, "applies_when"],
+        model="m",
+        dim=2,
+        credentials="c",
+        where_sql="1",
+    )
+    assert r"aiEmbed(arrayStringConcat(arrayPushBack(applies_when, content_excerpt), '\n')," in sql
+    assert "aiEmbed(memory_key," in sql
+
+
 def test_statement_rewrites_vectors_model_dim_and_version_without_aliases() -> None:
     sql = rb.in_database_sql(
         "memory_embeddings",

@@ -6365,6 +6365,9 @@
                 "files": [
                   "x"
                 ],
+                "applies_when": [
+                  "x"
+                ],
                 "concepts": [
                   "x"
                 ],
@@ -6437,6 +6440,9 @@
                 "char_limit": 1,
                 "pinned": true,
                 "files": [
+                  "x"
+                ],
+                "applies_when": [
                   "x"
                 ],
                 "concepts": [
@@ -6513,6 +6519,9 @@
                 "files": [
                   "x"
                 ],
+                "applies_when": [
+                  "x"
+                ],
                 "concepts": [
                   "x"
                 ],
@@ -6585,6 +6594,9 @@
                 "char_limit": 1,
                 "pinned": true,
                 "files": [
+                  "x"
+                ],
+                "applies_when": [
                   "x"
                 ],
                 "concepts": [
@@ -6660,6 +6672,9 @@
                 "files": [
                   "x"
                 ],
+                "applies_when": [
+                  "x"
+                ],
                 "concepts": [
                   "x"
                 ],
@@ -6732,6 +6747,9 @@
                 "char_limit": 1,
                 "pinned": true,
                 "files": [
+                  "x"
+                ],
+                "applies_when": [
                   "x"
                 ],
                 "concepts": [
@@ -6893,6 +6911,18 @@
         "agent": "vectors"
       },
       "requests": [
+        {
+          "field": "applies_when",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "applies_when": [
+              "x"
+            ]
+          }
+        },
         {
           "field": "audience",
           "body": {

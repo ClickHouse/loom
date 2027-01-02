@@ -43,7 +43,7 @@ def compound_match(excerpt: str, compounds: tuple[str, ...] | list[str]) -> bool
 
 
 def bm25_lexical_expr(q: SearchQuery, params: dict[str, Any], tokens: list[str]) -> str:
-    """The IDF-weighted Okapi BM25 lexical score over `e.content_excerpt`,
+    """The IDF-weighted Okapi BM25 lexical score over `e.content_excerpt_lc`,
     logistic-squashed into [0, 1] — the `bm25_hybrid` arm's expression. Binds
     `query_tokens`, `bm25_idfs`, `bm25_avgdl`; the caller has checked that
     `q.bm25_idfs` aligns with `tokens` and `q.bm25_avgdl > 0`."""
@@ -51,11 +51,11 @@ def bm25_lexical_expr(q: SearchQuery, params: dict[str, Any], tokens: list[str])
     params["query_tokens"] = tokens or [""]
     params["bm25_idfs"] = idfs
     params["bm25_avgdl"] = float(q.bm25_avgdl)
-    words = f"arrayMap(t -> lowerUTF8(t), {_bm25.words_sql('e.content_excerpt')})"
+    words = f"arrayMap(t -> lowerUTF8(t), {_bm25.words_sql('e.content_excerpt_lc')})"
     bm25_expr = _bm25.bm25_sum_sql(
         _bm25.token_counts_sql(words, "{query_tokens:Array(String)}"),
         "{bm25_idfs:Array(Float32)}",
-        dl="length(e.content_excerpt)",
+        dl="length(e.content_excerpt_lc)",
         avgdl="{bm25_avgdl:Float32}",
     )
     # Sigmoid scale = max achievable BM25 (every term saturates tf).
@@ -122,7 +122,7 @@ def _lexical_score_expr(
         else:
             content_arm = (
                 f"arraySum(arrayMap("
-                "    t -> if(positionCaseInsensitive(e.content_excerpt, t) > 0, 1.0, 0.0), "
+                "    t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > 0, 1.0, 0.0), "
                 "    {score_tokens:Array(String)}"
                 f"  )) / {n_tokens}"
             )

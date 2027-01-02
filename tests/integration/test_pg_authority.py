@@ -4988,14 +4988,18 @@ async def test_the_stage_serves_a_revision_its_own_vectors_or_a_newer_copy_its_c
     own_pg: Any, org: str
 ) -> None:
     """A revision is served the stage row of its own version or, for a newer copy (a pin, a
-    touch, a status), the newest earlier one with its content hash. Another content, a stage
-    row of another model or a stub's, a placeholder hash's earlier version and a stage row a
-    delivery deleted serve nothing."""
+    touch, a status), the newest earlier one with its content hash and recall phrases.
+    A different hash or phrase, a different model, a stub, an earlier version with a
+    placeholder hash and a stage row a delivery deleted serve nothing."""
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    memory_id = uuid.uuid4()
-    a, b = "a" * 64, "b" * 64
+    first = _written(org, ns, "k", "first", version=1)
+    memory_id = uuid.UUID(str(first["memory_id"]))
+    second = _written(org, ns, "k", "second", memory_id=str(memory_id), version=2)
+    a, b = first["content_sha256"], second["content_sha256"]
+    # Older vectors can serve a copy only when the journal proves the phrases match.
+    await _committed(own_pg, first, second, {**first, "version": 4})
 
     async def stage(version: int, sha: str, vector: list[float], model: str = "m") -> None:
         await own_pg.execute(
@@ -5026,6 +5030,7 @@ async def test_the_stage_serves_a_revision_its_own_vectors_or_a_newer_copy_its_c
         revision(2, b),
         revision(3, a),  # version 1's content, with no stage row of its own
         revision(3, b),  # version 2's
+        {**revision(3, a), "applies_when": ["another role"]},
         revision(5, a),  # version 4 is of another model: a lane sends it as a stub
         revision(6, ""),
         revision(8, ""),  # a placeholder hash is no proof of one content
@@ -5038,6 +5043,7 @@ async def test_the_stage_serves_a_revision_its_own_vectors_or_a_newer_copy_its_c
         [0.0, 1.0],
         [1.0, 0.0],
         [0.0, 1.0],
+        None,
         None,
         [1.0, 1.0],
         None,

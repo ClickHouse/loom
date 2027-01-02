@@ -226,14 +226,16 @@ def test_each_term_view_writes_the_query_side_s_words() -> None:
         ddl_less_vector_codec("memory_embeddings"),
         ddl("memory_term_freq"),
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
-        "memory_key, memory_type, scope, content_excerpt, embedding_model, embedding_dim, "
+        "memory_key, memory_type, scope, content_excerpt, applies_when, embedding_model, embedding_dim, "
         "version) VALUES "
         + ", ".join(
-            f"('o', 'n{i}', 'a', '-', '-', 'k', 'semantic', 'shared', unhex('{h}'), 'm', 4, 1)"
+            f"('o', 'n{i}', 'a', '-', '-', 'k', 'semantic', 'shared', unhex('{h}'), ['trigger'], 'm', 4, 1)"
             for i, h in enumerate(hexed)
         ),
     ]
-    assert _terms_by_namespace(memory, "memory_term_freq_refresh") == _expected(TEXTS)
+    assert _terms_by_namespace(memory, "memory_term_freq_refresh") == _expected(
+        [f"trigger {text}" for text in TEXTS]
+    )
     contexts = TEXTS[::-1]
     chunks = [
         ddl_less_vector_codec("chunks"),

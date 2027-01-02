@@ -1525,6 +1525,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "entities": canonical_entities(input.entities or []) or _head_entities(w),
         # The caller's files, else those the value names, else the row's.
         "files": files_for_set(input.files, input.value, serialized_value, existing),
+        "applies_when": input.applies_when
+        if input.applies_when is not None
+        else list(getattr(existing, "applies_when", None) or []),
         "concepts": list(input._concepts),
         "sensitivity": effective_sensitivity,
         # A keyed memory.update or memory.update_by_id records its key on the row, as its

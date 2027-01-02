@@ -128,7 +128,13 @@ def retired_text(retired: MemoryRow, new_value: str) -> str:
         or memory_stage.row_ended(retired)
     ):
         return ""
-    return embedding_texts(retired.memory_type, retired.value, stored, retired.memory_key)[1]
+    return embedding_texts(
+        retired.memory_type,
+        retired.value,
+        stored,
+        retired.memory_key,
+        applies_when=retired.applies_when,
+    )[1]
 
 
 def set_retired_text(w: _SetWrite) -> str:

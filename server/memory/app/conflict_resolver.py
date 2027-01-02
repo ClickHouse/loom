@@ -421,7 +421,10 @@ def _queue_key(org: str, row: Any) -> dict[str, Any]:
     return (
         {"org": org}
         | {c: getattr(row, c) for c in cols}
-        | {"content_sha256": str(row.content_sha256 or "")}
+        | {
+            "content_sha256": str(row.content_sha256 or ""),
+            "applies_when": _field(row, "applies_when") or [],
+        }
     )
 
 
@@ -1017,7 +1020,12 @@ async def resolve_row(
     were judged against, which give their places to the others."""
     org, namespace, sha = str(q["org"]), str(q["namespace"]), str(q.get("content_sha256") or "")
     row = await _current(q)
-    if row is not None and sha and str(row.content_sha256 or "") != sha:
+    # The answer hash alone does not identify the vector used to select peers.
+    cues = q.get("applies_when") or []
+    if row is not None and (
+        (sha and str(row.content_sha256 or "") != sha)
+        or (_field(row, "applies_when") or []) != cues
+    ):
         counts.skipped_changed += 1
         return None
     if row is not None and memory_stage.is_distilled_event(row.source_trace):
@@ -1061,6 +1069,7 @@ async def resolve_row(
             fresh = await _head(org, namespace, str(row.memory_id), selected=row)
             if (
                 not _holds(fresh, namespace, str(row.content_sha256 or ""))
+                or (_field(fresh, "applies_when") or []) != cues
                 or fresh.pinned
                 or leaves(fresh)
                 or memory_stage.is_distilled_event(fresh.source_trace)
@@ -1093,7 +1102,9 @@ async def resolve_row(
         scope_id=fact_scope.scope_id(row.tags, row.session_id),
     )
     fresh, peers = await _reviewable_peers(org, row, cluster, flagged)
-    if fresh is not None and fresh.version != row.version:
+    if fresh is not None and (
+        fresh.version != row.version or (_field(fresh, "applies_when") or []) != cues
+    ):
         # The selection used the previous scope, stage and links.
         counts.skipped_changed += 1
         return None

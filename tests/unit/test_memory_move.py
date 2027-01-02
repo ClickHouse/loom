@@ -23,7 +23,7 @@ from fastapi import HTTPException
 
 import server.memory.app.handlers as mem_handlers
 import server.memory.app.move as mv
-from server.core import label_scope
+from server.core import instances, label_scope
 from server.core.errors import LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256, sha256_value, sha256_value_json
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -287,13 +287,18 @@ def _redirect_row(ch: _CH) -> dict[str, Any]:
 def test_plain_move_writes_the_destination_through_memory_set_with_the_sources_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    h = _Harness(monkeypatch, source=_source())
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
+    h = _Harness(monkeypatch, source=_source(applies_when=["replica lag"], readers=["ana"]))
     out = _move(_inp())
 
     assert len(h.set_inputs) == 1
     s = h.set_inputs[0]
     assert (s.memory_key, s.value, s.memory_type) == (_TO, _OLD_VALUE, "semantic")
     assert (s.tags, s.entities, s.confidence) == (["alert", "replica"], ["ch-3"], 0.9)
+    assert s.applies_when == ["replica lag"]
+    assert s.readers == ["ana"]
     assert (s.valid_at, s.source_resource_id) == (datetime(2026, 9, 15), "res-1")
     assert s.source_trace == "observed://alertmanager"
     # the rename stays with the row's writer

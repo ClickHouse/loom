@@ -31,8 +31,10 @@ from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Cove
 from server.identity.domain.ontology_notes import NoteKind, NoteReason
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
+    APPLIES_WHEN_HELP,
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
+    AppliesWhen,
     FileRefs,
     HoldsPrivateNotes,
     IdentityName,
@@ -802,6 +804,9 @@ class MemorySetInput(
     # Unset = detected from the value; a rewrite that detects none keeps the
     # row's; [] clears.
     files: FileRefs | None = None
+    applies_when: Annotated[AppliesWhen | None, LEDGER_WITHHELD] = Field(
+        description=APPLIES_WHEN_HELP, default=None, json_schema_extra=MCP_HIDDEN
+    )
     # The writer's own confidence in the fact, 0..1 (1.0 = certain).
     confidence: WireFloat = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known

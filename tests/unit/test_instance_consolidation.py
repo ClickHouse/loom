@@ -4552,6 +4552,48 @@ async def test_a_history_plan_checks_earlier_values_before_writing(
     assert "refusal" in (await imp._memory_problem(run, merge, head, record) or "")
 
 
+async def test_backfill_checks_cues_on_prior_versions_before_restating_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.cli import instance_import as imp
+    from server.core import instances
+    from server.core.errors import OverloadedError
+    from server.memory.app import blacklist_guard
+    from server.memory.store import inserts, reads
+    from server.memory.store.rows import identity_key
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(imp.pg, "enabled", lambda: False)
+    d = NsDecision("acme", "team", "acme", "west", "merge")
+    run: Any = SimpleNamespace(
+        ch=AsyncMock(),
+        holders={},
+        actor="process:import",
+        user_id=lambda org, user: user,
+        windows={("acme", "west"): 0},
+        now=datetime.fromisoformat(AT),
+    )
+    raw = _head("team", "key", created_at=AT, version=12)
+    prior = {**raw, "version": 11, "applies_when": ["billing"]}
+    rows = imp._history_rows(run, d, imp._row(run, d, raw), [prior])
+    live = SimpleNamespace(**{**rows[0], "version": 10})
+    run.ch.query_all.side_effect = [[{"version": 10, "archived": True}], []]
+    monkeypatch.setattr(
+        reads, "memory_rows_by_identity_keys", AsyncMock(return_value={identity_key(rows[0]): live})
+    )
+    monkeypatch.setattr(blacklist_guard, "enforce_named", AsyncMock())
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=False))
+    anchor = AsyncMock(side_effect=AssertionError("restated the destination"))
+    monkeypatch.setattr(inserts, "insert_memory_versions", anchor)
+    with pytest.raises(OverloadedError, match="not every Loom server"):
+        await imp._backfill(run, d, rows)
+    run.ch.insert.assert_not_awaited()
+
+
 async def test_backfill_accepts_only_an_exact_retry_at_a_recorded_instant() -> None:
     from server.cli import instance_import as imp
     from server.core.hashing import sha256_text

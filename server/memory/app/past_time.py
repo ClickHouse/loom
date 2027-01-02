@@ -2408,7 +2408,7 @@ async def read_ranked(
     org: str,
     namespace: str,
     instants: Instants,
-    ranked: Sequence[tuple[KeyId, str]],
+    ranked: Sequence[tuple[KeyId, str, tuple[str, ...]]],
     *,
     limit: int,
     stated_dates_only: bool,
@@ -2418,7 +2418,7 @@ async def read_ranked(
     horizon_s: int | None,
 ) -> RankedRead:
     """The first `limit` of `ranked`, a search's candidates in rank order, each a key
-    with the content hash of the version a leg matched, that the guards of a read of
+    with the content hash and cues a leg matched, that the guards of a read of
     that key serve (`_guarded`: the head check, the retention window, the erasure fence,
     the rule and the refusal probe).
 
@@ -2458,7 +2458,7 @@ async def read_ranked(
     started_s, now = int(time.time()), utc_now()
     scope = request_scope()
     record_ns = instants.record_ns
-    matched = dict(ranked)
+    matched = {key: (sha, cues) for key, sha, cues in ranked}
 
     async def read_text(served: Sequence[tuple[KeyId, int]]) -> dict[tuple[KeyId, int], MemoryRow]:
         with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
@@ -2495,7 +2495,7 @@ async def read_ranked(
         return (
             answer.verdict == "value"
             and row is not None
-            and str(row.content_sha256) == matched[key]
+            and (str(row.content_sha256), tuple(row.applies_when)) == matched[key]
             and _by_meaning(answer, _judged_whole(versions.get(key, []), admits))
             and matches(row)
         )

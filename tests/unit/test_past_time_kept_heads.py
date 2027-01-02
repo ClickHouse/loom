@@ -186,7 +186,7 @@ async def _searched(ch: _Local, label: LabelScope, sha: str, served_by: Any) -> 
         ORG,
         NS,
         _at(V4),
-        [(KEY_ID, sha)],
+        [(KEY_ID, sha, ())],
         limit=5,
         stated_dates_only=False,
         rule=ReadRule(SERVED, None, expiry_applies=True),

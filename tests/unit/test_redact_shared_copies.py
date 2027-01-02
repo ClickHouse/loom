@@ -304,21 +304,26 @@ async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_ever
     assert calls == [("conn", "acme", SOURCE, scrubbed, REDACTED_VALUE)]
 
 
-async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
+@pytest.mark.parametrize("owed", [False, True])
+async def test_a_redacted_version_scrubs_its_shared_copy_and_any_owed_row(
     monkeypatch: pytest.MonkeyPatch,
+    owed: bool,
 ) -> None:
-    """A version older than the journal's horizon is only in `delivered`, ClickHouse's
-    versions: the shared heads' scrub still gets its text's hash, so the job built from the
-    head does not publish the redacted text over ClickHouse's scrub."""
+    """Even past the journal horizon, the shared scrub gets the delivered version's hash."""
     from server.core import jobs, pg
     from server.memory.store import pg_memory, pg_shared
 
+    replacements: list[dict[str, Any]] = []
+
     class Conn:
         async def fetch(self, sql: str, *args: Any) -> list[Any]:
-            return []  # no head, and the journal holds no version of the key
+            if owed and sql == pg_memory._SCRUBBED_KEYS:
+                return [{"memory_id": args[3], "content_key": bytes(32)}]
+            return []
 
         async def execute(self, sql: str, *args: Any) -> None:
-            return None
+            if "UPDATE loom.memory_journal SET payload" in sql:
+                replacements.extend(args[12])
 
     @contextlib.asynccontextmanager
     async def transaction() -> AsyncIterator[Conn]:
@@ -347,6 +352,60 @@ async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
         profiles=[],
     )
     assert shared == [("acme", SOURCE, "sha-of-v7")]
+    if owed:
+        (replacement,) = replacements
+        _check_owed_row(monkeypatch, replacement)
+    else:
+        assert not replacements
+
+
+def _check_owed_row(monkeypatch: pytest.MonkeyPatch, replacement: dict[str, Any]) -> None:
+    """An older worker accepts the scrubbed row but cannot publish nonempty cues."""
+    from server.memory.domain.sealed_memory import open_row, seal_row
+    from server.memory.store import inserts, pg_memory
+    from server.memory.store.rows import build_first_version_row
+
+    row = build_first_version_row(
+        dict(
+            org="acme",
+            namespace="shop",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            memory_key="k",
+            memory_type="semantic",
+            value='"v"',
+            value_json="{}",
+            confidence=1.0,
+            version=7,
+            content_sha256="a" * 64,
+            actor="t",
+            source_class="asserted",
+        ),
+        now=datetime(2026, 1, 1),
+    )
+    row["applies_when"] = ["retired phrase"]
+    sealed = seal_row(pg_memory.slim_row(pg_memory.encode_row(row)), bytes(32))
+    original = {**row, "row": sealed, "content_key": bytes(32)}
+    scrubbed = {**original, "row": {**sealed, **replacement}}
+    decoded = pg_memory.decode_head(original)
+    inserts.check_memory_rows([decoded])
+    assert decoded["applies_when"] == ["retired phrase"]
+    assert pg_memory.decode_head(scrubbed)["applies_when"] == []
+    assert open_row(replacement, bytes(32))["evidence"] == ""
+    monkeypatch.setattr(
+        pg_memory,
+        "SPARSE_DEFAULTS",
+        {k: v for k, v in pg_memory.SPARSE_DEFAULTS.items() if k != "applies_when"},
+    )
+    monkeypatch.setattr(
+        inserts, "MEMORY_PERSISTED_COLS", set(inserts.MEMORY_PERSISTED_COLS) - {"applies_when"}
+    )
+    with pytest.raises(ValueError, match="unknown=.*applies_when"):
+        inserts.check_memory_rows([pg_memory.decode_head(original)])
+    published = pg_memory.decode_head(scrubbed)
+    inserts.check_memory_rows([published])
+    assert published["value"] == REDACTED_VALUE
 
 
 def test_the_redaction_scrubs_the_memorys_jobs_before_it_reaches_the_shared_heads() -> None:
