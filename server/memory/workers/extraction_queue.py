@@ -252,10 +252,10 @@ async def _probe(lane: Lane, row: dict[str, Any]) -> Unanswered | None:
             type(e).__name__,
         )
     else:
-        # Its text was counted with the count every lane's call takes, the deployment
-        # embedder's, and a cl100k encoding once loaded stays loaded: no lane is down on it.
-        for cl100k in [k for k, e in _down.items() if isinstance(e, TokenEncoderUnavailable)]:
-            del _down[cl100k]
+        # Every lane counts its texts with the deployment embedder's count, and a loaded
+        # cl100k encoding stays loaded, so no lane is down on cl100k any more.
+        for down in [k for k, e in _down.items() if isinstance(e, TokenEncoderUnavailable)]:
+            del _down[down]
     _down.pop(lane, None)
     return None
 
@@ -296,7 +296,8 @@ class _PassProbe:
         that sends the row back with no model call, else None. The probe is looked up once
         the slot is taken, so a probe sent while the row queued for the slot holds it too; a
         row whose probe still runs gives the slot back while it waits, so a namespace
-        waiting for its embedder holds none that another embedder's could take."""
+        waiting for its embedder's probe holds no slot a namespace another embedder serves
+        could use."""
         while True:
             async with sem:
                 sent = await self._waits_on(row)
