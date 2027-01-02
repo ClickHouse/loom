@@ -11,7 +11,12 @@ from pydantic import ValidationError
 
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
-from server.memory.domain.ask_budget import estimate_memory_tokens, trim_to_token_budget
+from server.memory.domain.ask_budget import (
+    estimate_memory_tokens,
+    trim_to_token_budget,
+    window_tokens,
+)
+from server.memory.domain.use_guidance import DefinitionDisputeDetail, OtherClaim
 
 
 def _hit(key: str, excerpt: str) -> _MemorySearchHit:
@@ -59,6 +64,62 @@ def test_a_later_row_that_fits_the_room_left_is_kept() -> None:
     kept, est, dropped = trim_to_token_budget([*big, small], budget)
     assert [m.memory_key for m in kept] == ["m0", "m1", "tail"]
     assert dropped == 1 and est <= budget
+
+
+def _claim(key: str, body: str) -> OtherClaim:
+    return OtherClaim(
+        memory_key=key,
+        memory_id=key,
+        version=1,
+        content_sha256="a" * 64,
+        actor="writer",
+        term="Active User",
+        applies_to={},
+        body=body,
+    )
+
+
+def _definition(key: str, excerpt: str, others: list[OtherClaim]) -> _MemorySearchHit:
+    hit = _hit(key, excerpt)
+    hit.memory_type = "definition"
+    hit.use_guidance = SimpleNamespace(
+        definition_dispute=DefinitionDisputeDetail(
+            state="suspected",
+            names=["active user"],
+            applies_to={},
+            others=others,
+            incomplete=False,
+        )
+    )
+    return hit
+
+
+def test_a_skipped_definition_does_not_cheapen_a_later_one() -> None:
+    """The later definition's precomputed cost takes back a line the skipped
+    definition printed. That line is not in the window, so the later definition
+    stays out when its real lines do not fit."""
+    plain = _hit("m0", "fact")
+    first = _definition("definition/a", "z" * 2000, [_claim("definition/b", "x" * 40)])
+    later = _definition("definition/b", "w" * 200, [_claim("definition/a", "y" * 800)])
+    memories = [plain, first, later]
+    costs = window_tokens(memories)
+    true_later = sum(window_tokens([plain, later]))
+    budget = costs[0] + costs[2]
+    assert costs[2] > 0 and budget < true_later
+    kept, sized, dropped = trim_to_token_budget(memories, budget)
+    assert [m.memory_key for m in kept] == ["m0"]
+    assert sized == costs[0] and dropped == 2
+
+
+def test_a_later_definition_that_fits_the_kept_window_is_kept() -> None:
+    plain = _hit("m0", "fact")
+    huge = _hit("m1", "z" * 2000)
+    later = _definition("definition/b", "short body", [])
+    memories = [plain, huge, later]
+    budget = estimate_memory_tokens(plain) + estimate_memory_tokens(later)
+    kept, sized, dropped = trim_to_token_budget(memories, budget)
+    assert [m.memory_key for m in kept] == ["m0", "definition/b"]
+    assert sized == sum(window_tokens(kept)) and sized <= budget and dropped == 1
 
 
 def test_rows_that_fit_the_budget_are_not_elided() -> None:

@@ -205,7 +205,7 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # rate). None (default) = the fixed window of memory_ask_context_memories
     # excerpts, unchanged. When set, the ranked window is packed so the
     # memories the synthesizer reads fit the budget; the top memory is always
-    # kept, and a later memory is kept when its own line still fits. What was
+    # kept, and a later memory is kept when the lines it adds still fit. What was
     # seen and cut rides the output as context_tokens_est /
     # context_trimmed. Every other loom reader (context.pack, memory.stack,
     # code.ask) already takes such a budget.

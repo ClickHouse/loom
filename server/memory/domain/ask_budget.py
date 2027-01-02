@@ -13,9 +13,11 @@ renders per memory (date, key, type, excerpt), so the budget is what the model s
 the raw excerpt length.
 
 Trimming keeps rank order. The window is the longest ranked prefix that
-fits, and a later row is kept when its own line still fits in the room the
-prefix left. A definition line that a later row takes back can make a longer
-prefix cost less, and that case stays a prefix. Nothing is truncated
+fits, and a later row is kept when the lines it adds to the rows actually
+kept still fit. A definition's lines depend on which other definitions are
+in the window, so a skipped definition is not charged as if it were there.
+A definition that takes a printed line back can make a longer prefix cost
+less than a shorter one, and that prefix is kept. Nothing is truncated
 mid-excerpt: a cut excerpt is a wrong fact.
 """
 
@@ -100,18 +102,16 @@ def trim_to_token_budget(
         total += cost
         if total <= budget:
             keep, spent = n, total
-    # A definition that joins the window takes back lines already counted, so a
-    # cost can be negative and a longer prefix can cost less than a shorter one.
-    # That case is the prefix above. Independent positive costs can skip a row
-    # that does not fit and still keep a later row that does.
-    if any(cost < 0 for cost in costs):
-        return list(memories[:keep]), spent, len(memories) - keep
+    # A cost from `window_tokens` assumes every earlier ranked row is in the
+    # window. A skipped definition printed or occupied claim lines, so a later
+    # definition's cost is retaken against the rows actually kept.
     chosen = list(memories[:keep])
     used = spent
-    for memory, cost in zip(memories[keep:], costs[keep:], strict=True):
-        if used + cost <= budget:
+    for memory in memories[keep:]:
+        trial = sum(window_tokens([*chosen, memory]))
+        if trial <= budget:
             chosen.append(memory)
-            used += cost
+            used = trial
     return chosen, used, len(memories) - len(chosen)
 
 
