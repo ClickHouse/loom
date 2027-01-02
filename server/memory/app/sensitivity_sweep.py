@@ -22,9 +22,10 @@ The sweep is the detector, run late:
      place the tier rides on the table search reads. Each relabelled row
      is announced to the namespace's webhooks as `memory.revised`.
 
-`retire_under_high` holds the same invariant for a row that is already `high`: it retires
-the live embedding rows and chunks under a live `high` head, which no scan reads, since
-it reads unlabelled rows only.
+`retire_under_high` holds the same invariant for a row that is already `high`, and the
+one beside it, "a high row's writer has no live chunk of its long value": it retires the
+live embedding rows and chunks under a live `high` head, which no scan reads, since it
+reads unlabelled rows only.
 
 Read-only by construction until `apply` and `retire_under_high`; `scan` is what
 `--dry-run` prints.
@@ -98,10 +99,10 @@ from server.memory.store.rows import (
 from server.memory.store.sensitivity_sweep_sql import (
     AGENT_KEY,
     SORT_KEY,
-    high_with_embedding_keys_sql,
     keys_sql,
     past_agent,
     scan_sql,
+    under_high_keys_sql,
 )
 
 log = logging.getLogger(__name__)
@@ -840,8 +841,9 @@ async def _retire_under_high_head(key: IdentityKey, version: int, *, ch: _CHClie
     head = heads.get(key)
     if head is None or head.version != version:
         return None
-    # The embedding tombstones take the key off the invariant's list, so they go last: a
-    # failure before them leaves the key listed, and the next run takes it again.
+    # The embedding tombstones take a key with a live embedding row off the invariants'
+    # list, so they go last: a failure before them leaves the key listed, and the next run
+    # takes it again. A key listed for its chunks alone leaves the list with them.
     return await memory_repo.retire_vectors_for_keys(
         [(key, memory_repo.next_version())], ch=ch, bare=True, entity_vectors_first=True
     )
@@ -851,7 +853,7 @@ async def _retire_under_high_head(key: IdentityKey, version: int, *, ch: _CHClie
 class HighRetireResult:
     """What `retire_under_high` did."""
 
-    retired: int = 0  # keys whose embedding rows and chunks were retired
+    retired: int = 0  # keys whose chunks and embedding rows were retired
     embeddings_tombstoned: int = 0
     left: int = 0  # keys whose head was no longer the live `high` row the list read
     # One line per key that failed or whose fence failed, and one for a page of keys that
@@ -881,15 +883,15 @@ async def retire_under_high(
     takes: Callable[[str], bool] | None = None,
     ch: _CHClient | None = None,
 ) -> HighRetireResult:
-    """Retire what a live `high` memory still has: for each key the sensitivity invariant
-    lists in `org` and `namespace` (a live `high` head with a live embedding row), the
-    key's live set chunks, entity vectors and embedding rows, as a `high` relabel retires
-    them, then the fence a `high` write leaves. The embedding rows are the ones the
-    invariant counts, and they go last of the retire: they take the key off the list, so a
-    key whose retire fails before them stays listed for the next run. A fence that fails
-    is recorded in the drop ledger as a write's is (`fence_failed` under
-    `sensitivity_sweep`, which `loom drops` and the `loom.memory.drops` counter report) and
-    in `errors`.
+    """Retire what a live `high` memory still has: for each key the two sensitivity
+    invariants list in `org` and `namespace` (a live `high` head with a live embedding row,
+    or with a live chunk of its own writer), the key's live set chunks, entity vectors and
+    embedding rows, as a `high` relabel retires them, then the fence a `high` write leaves.
+    The chunks and the embedding rows are what the invariants count. The embedding rows go
+    last of the retire: they take a key that has one off the list, so a key whose retire
+    fails before them stays listed for the next run. A fence that fails is recorded in the
+    drop ledger as a write's is (`fence_failed` under `sensitivity_sweep`, which
+    `loom drops` and the `loom.memory.drops` counter report) and in `errors`.
 
     Reads pages of `page_size` keys in sort-key order, each after the last key of the one
     before, so a key that fails or is left is read once a run, until no key is left,
@@ -919,7 +921,7 @@ async def retire_under_high(
             result.truncated = True
             break
         try:
-            rows = await _high_with_embedding_keys(org, namespace, after, page_size, ch=ch)
+            rows = await _under_high_keys(org, namespace, after, page_size, ch=ch)
         except Exception as e:  # noqa: BLE001 — the keys retired so far keep their counts
             log.warning(
                 "sensitivity_sweep: the keys under live high rows were not read: %s",
@@ -941,18 +943,18 @@ async def retire_under_high(
     return result
 
 
-async def _high_with_embedding_keys(
+async def _under_high_keys(
     org: str | None, namespace: str | None, after: dict[str, Any], limit: int, *, ch: _CHClient
 ) -> list[dict[str, Any]]:
-    """One page of the invariant's keys after `after` (from the first key when empty), each
-    with the version of the head read."""
+    """One page of the two invariants' keys after `after` (from the first key when empty),
+    each with the version of the head read."""
     params: dict[str, Any] = {"lim": limit}
     if org:
         params["org"] = org
     if namespace:
         params["ns"] = namespace
     params |= {f"after_{col}": value for col, value in after.items()}
-    sql = high_with_embedding_keys_sql(org=org, namespace=namespace, after=tuple(after))
+    sql = under_high_keys_sql(org=org, namespace=namespace, after=tuple(after))
     with decision_reads():  # the list decides which keys' rows are retired
         return await ch.query_all(sql, params=params)
 
@@ -992,14 +994,21 @@ async def _retire_listed(row: dict[str, Any], result: HighRetireResult, *, ch: _
         result.errors.append(f"{key[1]}/{key[5]}: {caller_text(e)}")
 
 
-# The sensitivity invariant ("a high row has no embedding row"), as a count (SQL shared with
-# the state probe's `loom.integrity.high_with_embedding` gauge).
-from server.memory.store.integrity import HIGH_WITH_EMBEDDING_SQL  # noqa: E402
+# The two sensitivity invariants ("a high row has no embedding row" and "a high row's
+# writer has no live chunk of its long value"), each as a count over the statement
+# `loom integrity-repair` counts, the chunk statement in the count's own scope (the
+# `loom.integrity.high_with_embedding` and `loom.integrity.high_with_chunk` gauges'
+# invariants).
+from server.memory.store.integrity import (  # noqa: E402
+    HIGH_WITH_EMBEDDING_SQL,
+    high_with_chunk_sql,
+)
 
 
-async def high_with_embedding_count(
-    *, org: str | None = None, namespace: str | None = None, ch: _CHClient | None = None
+async def _listed_count(
+    listing: str, org: str | None, namespace: str | None, ch: _CHClient | None
 ) -> int:
+    """How many rows the invariant statement `listing` holds in `org` and `namespace`."""
     ch = ch or _default_client()
     where = ""
     params: dict[str, Any] = {}
@@ -1009,10 +1018,23 @@ async def high_with_embedding_count(
     if namespace:
         where += " AND namespace = {ns:String}"
         params["ns"] = namespace
-    row = await ch.query_one(
-        f"SELECT count() AS n FROM ({HIGH_WITH_EMBEDDING_SQL}) WHERE 1 {where}", params=params
-    )
+    row = await ch.query_one(f"SELECT count() AS n FROM ({listing}) WHERE 1 {where}", params=params)
     return int((row or {}).get("n") or 0)
+
+
+async def high_with_embedding_count(
+    *, org: str | None = None, namespace: str | None = None, ch: _CHClient | None = None
+) -> int:
+    return await _listed_count(HIGH_WITH_EMBEDDING_SQL, org, namespace, ch)
+
+
+async def high_with_chunk_count(
+    *, org: str | None = None, namespace: str | None = None, ch: _CHClient | None = None
+) -> int:
+    """The count over the chunk statement of `org` and `namespace`, which names the scope
+    in its own subqueries: the condition on the counted rows reaches neither."""
+    listing = high_with_chunk_sql(org=org, namespace=namespace)
+    return await _listed_count(listing, org, namespace, ch)
 
 
 __all__ = [
@@ -1023,6 +1045,7 @@ __all__ = [
     "SweepReport",
     "apply",
     "coarse_shape_re",
+    "high_with_chunk_count",
     "high_with_embedding_count",
     "retire_under_high",
     "scan",

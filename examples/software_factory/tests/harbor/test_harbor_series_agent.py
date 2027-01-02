@@ -17,6 +17,7 @@ from unittest import TestCase, mock
 from harbor.agents.installed.claude_code import ClaudeCode
 
 from examples.software_factory.harbor import series_agent
+from examples.software_factory.harbor.plugin_agent import PLUGIN_DIR
 from examples.software_factory.harbor.series_agent import DrainTimeout, SeriesClaudeCode
 from examples.software_factory.tests.harbor.test_harbor_conventions import (
     ERR_1,
@@ -178,13 +179,13 @@ class SeriesAgent(TestCase):
 
     def test_plugin_loaded_from_run_config_dir(self):
         agent = self.agent(plugin=True)
-        self.assertTrue(agent.build_cli_flags().endswith(f"--plugin-dir {series_agent.PLUGIN_DIR}"))
+        self.assertTrue(agent.build_cli_flags().endswith(f"--plugin-dir {PLUGIN_DIR}"))
         self.assertNotIn("--plugin-dir", self.agent().build_cli_flags())
         environment = FakeEnvironment([BAD, CLEAN], job_files=(2, 0))
         with mock.patch.object(series_agent.asyncio, "sleep", mock.AsyncMock()):
             self.run_agent(agent, environment)
         [(command, env)] = environment.commands("--resume")
-        self.assertIn(f"--plugin-dir {series_agent.PLUGIN_DIR} --resume {SESSION} --print", command)
+        self.assertIn(f"--plugin-dir {PLUGIN_DIR} --resume {SESSION} --print", command)
         # The resume runs with the environment Harbor's own `claude` call extended.
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], RUN_ENV["CLAUDE_CONFIG_DIR"])
         # The correction travels in an environment variable, never on the command line.

@@ -21253,6 +21253,8 @@ export interface MemoryGetOutput {
   redacted_at?: string | null;
   redaction_reason?: string | null;
   withheld?: "refused" | null;
+  /** Position of this memory in its run, omitted when none was stored. */
+  seq?: number | null;
   found: boolean;
   next?: string;
   searched?: string;
@@ -21451,6 +21453,8 @@ export interface BulkSetEntry {
   /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other… */
   derived_from_complete?: boolean;
   memory_key: string;
+  /** Position of this memory in its run. Omit it to keep the stored position on a revision, and to store none on a new row. */
+  seq?: number | null;
   memory_type?: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean;
   confidence?: number;
@@ -24031,6 +24035,8 @@ export interface MemorySetInput {
   /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other… */
   derived_from_complete?: boolean;
   memory_key: string;
+  /** Position of this memory in its run. Omit it to keep the stored position on a revision, and to store none on a new row. */
+  seq?: number | null;
   memory_type?: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean;
   tags?: string[];
@@ -24828,6 +24834,16 @@ export interface MemorySearchInput {
   auto_touch?: boolean;
   user_id?: string | null;
   run_id?: string | null;
+  /** Keep only rows stored at this position. */
+  seq?: number | null;
+  /** Keep rows whose position is at least this. */
+  seq_from?: number | null;
+  /** Keep rows whose position is at most this. */
+  seq_to?: number | null;
+  /** Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. */
+  near_seq?: number | null;
+  /** Positions either side of `near_seq` to keep; 1 when omitted. Requires `near_seq`. */
+  window?: number | null;
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
@@ -24994,6 +25010,16 @@ export interface MemorySearchTraceInput {
   auto_touch?: boolean;
   user_id?: string | null;
   run_id?: string | null;
+  /** Keep only rows stored at this position. */
+  seq?: number | null;
+  /** Keep rows whose position is at least this. */
+  seq_from?: number | null;
+  /** Keep rows whose position is at most this. */
+  seq_to?: number | null;
+  /** Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. */
+  near_seq?: number | null;
+  /** Positions either side of `near_seq` to keep; 1 when omitted. Requires `near_seq`. */
+  window?: number | null;
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
@@ -27275,6 +27301,7 @@ export interface SnapshotMemoryRow {
   source_class?: string;
   evidence_class?: string;
   source_resource_id?: string;
+  seq?: number | null;
   verified_by?: string;
   verified_at?: string | null;
   verified_sha256?: string;
@@ -27345,6 +27372,7 @@ export interface SnapshotLabelledRow {
   source_class?: string;
   evidence_class?: string;
   source_resource_id?: string;
+  seq?: number | null;
   verified_by?: string;
   verified_at?: string | null;
   verified_sha256?: string;
@@ -35427,7 +35455,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.search", group: "memory", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"entity_type": "", "exclude_tags": "", "since": "", "tags_every": "", "until": "", "audience": "audience"} },
   { name: "memory.search_trace", group: "memory", method: "searchTrace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, appliedFields: {"exclude_tags": "", "tags_every": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.search_trace_log", group: "memory", method: "searchTraceLog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": "", "disclosure": "", "preview_sha256": "", "entity_types": "", "only_for": "", "private": "", "stage": "", "audience": "audience", "char_limit": "", "citations": "", "classify": "", "clear_expiry": "", "confidence": "", "dry_run": "", "entities": "", "evidence_class": "", "expire_reason": "", "files": "", "if_match_sha256": "", "include_per_item": "", "memory_key": "", "memory_type": "", "on_expire": "", "pinned": "", "proposed": "", "relations": "", "sensitivity": "", "source_class": "", "source_resource_id": "", "source_trace": "", "tags": "", "ttl_seconds": "", "valid_at": "", "valid_to": "", "value": ""}, storesContent: true },
+  { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": "", "disclosure": "", "preview_sha256": "", "entity_types": "", "only_for": "", "private": "", "stage": "", "audience": "audience", "char_limit": "", "citations": "", "classify": "", "clear_expiry": "", "confidence": "", "dry_run": "", "entities": "", "evidence_class": "", "expire_reason": "", "files": "", "if_match_sha256": "", "include_per_item": "", "memory_key": "", "memory_type": "", "on_expire": "", "pinned": "", "proposed": "", "relations": "", "sensitivity": "", "seq": "", "source_class": "", "source_resource_id": "", "source_trace": "", "tags": "", "ttl_seconds": "", "valid_at": "", "valid_to": "", "value": ""}, storesContent: true },
   { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1050, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": "", "per_item_outcome": "", "audience": "audience"} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },

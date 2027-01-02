@@ -1893,10 +1893,10 @@ and steps 8 and 9 run beside serving, their refusals stopping none of it. A name
 document head or a sync member of main names with no verified copy then (`store.unverified`)
 can only follow a broken rule, such as a cleared mark or a write the previous release served
 on main. Step 9 refuses while it is there, naming it, and main's tables stay: main may hold
-documents of it that no shard holds, so no step marks it verified and step 9 never drops
-main's rows of it. No step clears it, so the refusal asks the operator to report it to
-Loom's maintainers on the bug form (`loom report --open`), the names redacted if they are
-private. Erasure still reaches main's tables while they stay, so an erasure acknowledged
+documents or sync state of it that no shard holds, so no step marks it verified and step 9
+never drops main's rows of it. No step clears it, so the refusal asks the operator to report
+it to Loom's maintainers on the bug form (`loom report --open`), the names redacted if they
+are private. Erasure still reaches main's tables while they stay, so an erasure acknowledged
 after the copy removes its rows from them too. Under ClickHouse alone the run sends no
 statement.
 
@@ -3136,19 +3136,20 @@ then. Either names the org's usage only where the answering process has read it,
 refusing writer may be another process's. One that adds no document and no bytes (a
 deletion, a metadata change, a new version past the documents limit alone) is admitted
 whatever the org holds. An erasure step (an erasure or a scrub) is never refused and makes
-no room for the entries after it in its batch.
+no room for the other entries of its batch.
 
 The check reads the org's usage as this process last read it, plus what its batches
 committed since: its live documents, the running count of its content namespaces plus the
 count `loom.org_usage_counts` keeps of its other namespaces; its stored bytes at each
 shard's newest metered hour; and the bytes it wrote in the current UTC hour, from 0 once the
-hour turns. A deletion makes room for the entries after it in its batch. A batch adds its
-`metering` rows' change once its commit returns, an erasure's included. A read that landed
-while it committed may count the batch or not, so the batch then adds only a fall in live
-documents and no added documents or bytes, which errs toward admitting either way. A batch
-that raises adds nothing, and the next read counts what of it landed. Content namespaces
-write no `loom.org_usage_counts` row. A process reads an org's usage, one statement on each
-shard that holds its namespaces, all at once, every `content_quota_read_seconds`: a writer
+hour turns. A deletion makes room for every other entry of its batch, as the check counts
+the entries that give a document back before the rest. A batch adds its `metering` rows'
+change once its commit returns, an erasure's included. A read that landed while it committed
+may count the batch or not, so the batch then adds only a fall in live documents and no
+added documents or bytes, which errs toward admitting either way. A batch that raises adds
+nothing, and the next read counts what of it landed. Content namespaces write no
+`loom.org_usage_counts` row. A process reads an org's usage, one statement on each shard
+that holds its namespaces, all at once, every `content_quota_read_seconds`: a writer
 bucket's start waits for the read, and a batch that finds it due starts the next one and
 checks the last, so a batch sends no statement for it and keeps its two Postgres statements,
 the key read and the lease re-check. The read runs in a task of its own under the org's key

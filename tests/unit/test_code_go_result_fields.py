@@ -196,7 +196,7 @@ async def test_a_broken_field_path_keeps_the_leading_hit(i: int, old: str, new: 
     order = await place_related(st, rows, _QUERY, [])
     assert order[0] == rows[0] and order[4] == rows[4]
     assert st.body_group == _METHODS
-    assert not st.go_result_windows
+    assert not st.result_windows
 
 
 @pytest.mark.parametrize(
@@ -214,7 +214,7 @@ async def test_both_observations_must_identify_the_same_result(query: str) -> No
     _pin(st, rows[4])
     order = await place_related(st, rows, query, [])
     assert order[0] == rows[0]
-    assert not st.go_result_windows
+    assert not st.result_windows
 
 
 @pytest.mark.parametrize(
@@ -235,7 +235,7 @@ async def test_a_continuation_needs_one_adjacent_header(change: str) -> None:
         "truncated": [header.model_copy(update={"body": _HEADER})],
     }
     order = await place_related(st, rows, _QUERY, hidden[change])
-    assert order[0] == rows[0] and not st.go_result_windows
+    assert order[0] == rows[0] and not st.result_windows
 
 
 @pytest.mark.parametrize(
@@ -264,7 +264,7 @@ async def test_another_branch_below_the_cursor_limit_still_counts(
     _pin(st, rows[4])
     order = await place_related(st, rows, _QUERY, [head])
     if ambiguous:
-        assert order[0] == rows[0] and not st.go_result_windows
+        assert order[0] == rows[0] and not st.result_windows
     else:
         assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
 
@@ -308,7 +308,7 @@ async def test_a_short_pool_keeps_the_same_order_when_it_refills(
     assert short[0] == rows[0] and short[4] == rows[4]
     assert short == wide[:-1] and wide[-1] == rows[-1]
     assert first.body_group == later.body_group == _METHODS
-    assert not first.go_result_windows and not later.go_result_windows
+    assert not first.result_windows and not later.result_windows
 
 
 @pytest.mark.parametrize(
@@ -333,7 +333,7 @@ async def test_every_call_passing_the_context_counts(call: str) -> None:
     rows.append(_unit("emit", f"func emit({params}) error {{\n" + body + "    return nil\n}", 1000))
     _pin(st, rows[4])
     order = await place_related(st, rows, _QUERY, [])
-    assert order[0] == rows[0] and not st.go_result_windows
+    assert order[0] == rows[0] and not st.result_windows
 
 
 async def test_the_writer_header_can_call_the_leading_method() -> None:
@@ -344,7 +344,7 @@ async def test_the_writer_header_can_call_the_leading_method() -> None:
     )
     _pin(st, rows[4])
     order = await place_related(st, rows, _QUERY, [head])
-    assert order[0] == rows[0] and not st.go_result_windows
+    assert order[0] == rows[0] and not st.result_windows
 
 
 @pytest.mark.parametrize(
@@ -435,7 +435,7 @@ async def _keeps_lead(
     assert order == expected
     assert order[0] == ranked[0] and order[4] == ranked[4]
     assert [u.unit_id for u in st.result.units] == [u.unit_id for u in expected[:5]]
-    assert not st.go_result_windows
+    assert not st.result_windows
     assert st.result.tokens_returned <= budget
 
 

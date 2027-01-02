@@ -103,30 +103,26 @@ class SharedPlanning(unittest.TestCase):
         )
         identity = dict(commit=self.server, dirty=False, relative_files={}, files={})
         mcp_receipt = self.root / "mcp-qualification.json"
-        catalog = {
-            "tools_sha256": "a" * 64,
-            "tool_loading_sha256": "e" * 64,
-            "tool_names": ["loom_code_grep"],
-        }
+        catalogs = {"both": "a" * 64, "code": "b" * 64}
         mcp_receipt.write_text(
             json.dumps(
                 dict(
-                    schema_profile="compact",
+                    schema_profile="plugin",
                     attempts={
-                        str(slot["order"]): catalog
+                        str(slot["order"]): {
+                            "plane": plane,
+                            "tools_sha256": catalogs[plane],
+                            "tool_names": ["loom_code_grep"],
+                        }
                         for slot in self.rows
                         if slot["mode"] != "baseline"
+                        for plane in ["both" if slot["memory_enabled"] else "code"]
                     },
-                    standard_control={**catalog, "tools_sha256": "b" * 64},
                 )
             )
         )
         self.setup = dict(
-            loom_mcp={
-                "schema_profile": "compact",
-                "tool_catalog_sha256": "a" * 64,
-                "standard_catalog_sha256": "b" * 64,
-            },
+            loom_mcp={"schema_profile": "plugin", "tool_catalog_sha256": catalogs},
             mcp_qualification_file=str(mcp_receipt),
             files={
                 str(self.certificate): sha(self.certificate),
@@ -205,11 +201,23 @@ class SharedPlanning(unittest.TestCase):
 
     def test_public_or_execution_profile_drift_is_refused(self):
         plan = self.freeze()
+        swapped = {"both": "b" * 64, "code": "a" * 64}
         for location in (plan, plan["public_reproduction"]):
-            location["loom_mcp"] = {**location["loom_mcp"], "schema_profile": "standard"}
+            location["loom_mcp"] = {**location["loom_mcp"], "tool_catalog_sha256": swapped}
             with self.assertRaisesRegex(PermissionError, "differs from the qualified catalog"):
                 verify_catalog(plan)
             location["loom_mcp"] = self.setup["loom_mcp"]
+
+    def test_a_qualification_on_another_plane_is_refused(self):
+        plan = self.freeze()
+        receipt = json.loads(Path(plan["mcp_qualification_file"]).read_text())
+        order = next(o for o, row in receipt["attempts"].items() if row["plane"] == "code")
+        receipt["attempts"][order]["plane"] = "both"
+        path = Path(plan["mcp_qualification_file"])
+        path.write_text(json.dumps(receipt))
+        plan["public_inputs"][str(path)] = sha(path)
+        with self.assertRaisesRegex(PermissionError, "every Loom attempt's plane"):
+            verify_catalog(plan)
 
     def test_profile_cannot_override_shared_public_measurement_fields(self):
         with self.assertRaisesRegex(PermissionError, "common measurement"):
