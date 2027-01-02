@@ -2518,6 +2518,53 @@ async def test_a_factory_handler_can_dispatch_a_nested_mapping(source: str, mapp
         assert order[:5] == rows[:5]
 
 
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("location", ["handler", "worker", "branch", "nested", "unconditional"])
+async def test_reentry_needs_a_call_before_any_competing_result(
+    copied: bool, location: str
+) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 30
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(value): return 7", 3)
+    if copied:
+        call = "job.copy(data=parts).execute()"
+        header = (
+            "        def copy(self, data): return self.__class__(data, self.meter)\n"
+            "        def execute(self):\n"
+        )
+        value = "self.data['round']"
+        action = "return list(self.apply_rules([]))"
+    else:
+        call = "job.process(parts)"
+        header = "        def process(self, parts):\n"
+        value = "parts['round']"
+        action = (
+            "table = self.RULES\n"
+            "            for key, child in parts.items():\n"
+            "                transform = table[key]\n"
+            "                yield transform(self, child)"
+        )
+    if location == "worker":
+        header += f"            if not {value}: return fixed_round({value})\n"
+    rows[3] = _factory_loop(header + "            " + action)
+    body = f"return {call}"
+    if location == "handler":
+        body = "if not parts['round']: return fixed_round(parts['round'])\n    " + body
+    elif location == "branch":
+        body = f"return {call} if parts['round'] else fixed_round(parts['round'])"
+    elif location == "nested":
+        body = f"def later(): return {call}\n    return fixed_round(parts['round'])"
+    rows[9] = _unit("ops", "bundle", f"def bundle(job, parts):\n    {body}", 6)
+    rows[9].via = "both"
+    query = _CALLBACK.replace("'round': 2", "'round': 0")
+    order = await _order(state, rows, query)
+    if location == "unconditional":
+        assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("base", ["unrelated", "forwarded", "replacement"])
 async def test_a_copy_uses_the_returned_class_initializer(base: str) -> None:
     state, rows = _case(callback=True)
@@ -3600,6 +3647,128 @@ async def test_a_nested_loop_can_skip_the_handler_after_lookup(guard: str, match
     order = await _order(state, rows, _CALLBACK)
     if matches:
         assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("change", "matches"),
+    [
+        ("value = data['round']", True),
+        ("data.clear(); data['base'] = 42", False),
+        ("alias = data; alias.clear()", False),
+        ("rewrite(data)", False),
+        ("def change(): data.clear()\n        change()", False),
+        ("box = Holder(); box.value = data; box.value.clear()", False),
+    ],
+)
+async def test_a_factory_closure_can_change_the_mapping_before_construction(
+    change: str, matches: bool
+) -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _loop_entry()
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    def plan(data, meter):\n"
+        f"        {change}\n"
+        "        return Job(data, meter, handlers=handlers)\n"
+        "    return plan",
+        5,
+    )
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if matches:
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("decorator", "hook"), [("dataclass", "__post_init__"), ("define", "__attrs_post_init__")]
+)
+@pytest.mark.parametrize(
+    ("change", "matches"),
+    [
+        ("value = self.data['round']; self.other = value", True),
+        ("resource = reader.load(self.data); ident = identify(self.data)", True),
+        ("self.data = {'base': self.data['round']}", False),
+        ("alias = self.data; alias.clear()", False),
+        ("self.data.pop('round')", False),
+        ("self.data['base'] = self.data.pop('round')", False),
+        ("rewrite(self.data)", False),
+        ("unused = dict.clear(self.data)", False),
+        ("self.prepare()", False),
+        ("rewrite(self)", False),
+        ("box = Holder(); box.mapping = self.data; box.mapping.clear()", False),
+    ],
+)
+async def test_a_generated_initializer_can_change_the_mapping_before_dispatch(
+    decorator: str, hook: str, change: str, matches: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0] = _loop_entry()
+    rows[0].body = rows[0].body.replace("self.handlers", "self.RULES")
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        f"    @{decorator}\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        data: dict\n"
+        "        meter: Meter\n"
+        f"        def {hook}(self): {change}\n"
+        "    return Runner",
+        5,
+    )
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].start_line = rows[6].end_line = 18
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if matches:
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("params", "update", "matches"),
+    [
+        ("data, meter", "job.other = 3", True),
+        ("data, meter", "job.data = {'base': 11}", False),
+        ("options, meter, data={'base': 11}", "job.other = 3", False),
+    ],
+)
+async def test_the_job_must_keep_the_leading_closure_argument(
+    params: str, update: str, matches: bool
+) -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _loop_entry()
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        f"    def plan({params}):\n"
+        "        job = Job(data=data, meter=meter, handlers=handlers)\n"
+        f"        {update}\n"
+        "        return job\n"
+        "    return plan",
+        5,
+    )
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if matches:
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
     else:
         assert order[:5] == rows[:5]
         assert not state.body_group

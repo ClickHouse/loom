@@ -65,6 +65,38 @@ def _passed(fn: ast.FunctionDef, call: ast.Call, *, bound: bool = False) -> set[
     }
 
 
+def _post_init_changes(hook: ast.FunctionDef, mapping: str) -> bool:
+    """An initialization hook can replace a field or change the mapping through an alias."""
+    params = hook.args.posonlyargs + hook.args.args
+    if not params or hook.decorator_list:
+        return True
+    receiver = params[0].arg
+    nodes = list(ast.walk(hook))
+    methods = {n.func for n in nodes if isinstance(n, ast.Call)}
+    owners = {n.value for n in nodes if isinstance(n, ast.Attribute) and n not in methods}
+    # Passing the whole job to another function exposes its input too.
+    if any(isinstance(n, ast.Name) and n.id == receiver and n not in owners for n in nodes):
+        return True
+    # A hook can compute a local value from the input while initializing another field.
+    reads = set()
+    for stmt in nodes:
+        match stmt:
+            case ast.Assign(
+                targets=[ast.Name()],
+                value=ast.Call(
+                    func=ast.Name() | ast.Attribute(),
+                    args=[ast.Attribute(value=ast.Name(id=obj), attr=name)],
+                    keywords=[],
+                ) as call,
+            ) if (
+                obj == receiver
+                and name == mapping
+                and not (isinstance(call.func, ast.Attribute) and call.func.attr in vars(dict))
+            ):
+                reads.add(call)
+    return _mutated([n for n in nodes if n not in reads], mapping)
+
+
 def _generated_fields(cls: ast.ClassDef) -> set[str]:
     """A generated initializer accepts ordinary annotated fields without a converter or alias."""
     if len(cls.decorator_list) != 1:
@@ -84,7 +116,7 @@ def _generated_fields(cls: ast.ClassDef) -> set[str]:
             pass
         case _:
             return set()
-    fields = set()
+    fields = []
     for stmt in cls.body:
         if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
             continue
@@ -110,8 +142,15 @@ def _generated_fields(cls: ast.ClassDef) -> set[str]:
                 pass
             case _:
                 continue
-        fields.add(stmt.target.id)
-    return fields
+        fields.append(stmt.target.id)
+    if fields and any(
+        isinstance(hook, ast.FunctionDef)
+        and hook.name in {"__post_init__", "__attrs_post_init__"}
+        and _post_init_changes(hook, fields[0])
+        for hook in cls.body
+    ):
+        return set()
+    return set(fields)
 
 
 def _field_write(stmt: ast.stmt, job: str, table: str) -> bool:
@@ -245,6 +284,8 @@ def _constructor_bindings(
     table: str,
     imports: _Bindings,
     resolve: _ResolveImports,
+    *,
+    mapping: str | None = None,
 ) -> tuple[dict[str, str] | None, str]:
     """Bind names to the visible initializer and any fields it forwards to a base."""
     target = call.func
@@ -279,6 +320,10 @@ def _constructor_bindings(
     if table not in forwarded or _mutated(source, table):
         return {}, ""
     bound = _bound_fields(fn, args, call.keywords)
+    params = fn.args.posonlyargs + fn.args.args
+    # A same-name keyword can forward a later default instead of the example input.
+    if mapping is not None and len(params) > 1 and params[1].arg not in {mapping, table}:
+        bound.pop(params[1].arg, None)
     return {key: value for key, value in bound.items() if key in forwarded}, owner
 
 
@@ -360,7 +405,14 @@ def _handoff(
             case _:
                 return None
     supplied = _passed(fn, call) if fn is not factory else set()
-    bindings, owner = _constructor_bindings(units, factory, call, table, imports, resolve)
+    params = fn.args.posonlyargs + fn.args.args
+    mapping = params[0].arg if params else ""
+    # Check both the input before construction and the returned object's fields.
+    if mapping in supplied and _mutated([n for n in ast.walk(fn) if n is not call], mapping):
+        supplied.discard(mapping)
+    bindings, owner = _constructor_bindings(
+        units, factory, call, table, imports, resolve, mapping=mapping
+    )
     if bindings is None:
         return supplied, owner
     if bindings.get(table) != table:

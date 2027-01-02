@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from server.code.app.search.python_bindings import binding_counts, writes_attribute
@@ -362,6 +362,70 @@ def _iterates_handlers(
     return False
 
 
+def _item_filter(stmt: ast.stmt, mappings: set[str]) -> bool:
+    # A nested mapping is neither a boolean nor a null sentinel.
+    while isinstance(stmt, ast.If):
+        match stmt.test:
+            case ast.Compare(
+                left=ast.Name(id=name),
+                ops=[ast.Is()],
+                comparators=[ast.Constant(value=True | False | None)],
+            ) if name in mappings:
+                if not stmt.orelse:
+                    return True
+                if len(stmt.orelse) > 1:
+                    return False
+                stmt = stmt.orelse[0]
+            case ast.UnaryOp(op=ast.Not(), operand=ast.Call(func=ast.Attribute())):
+                return (
+                    bool(mappings)
+                    and not stmt.orelse
+                    and len(stmt.body) == 1
+                    and isinstance(stmt.body[0], ast.Return)
+                    and stmt.body[0].value is None
+                )
+            case _:
+                return False
+    return False
+
+
+def _recursive_sites(fn: ast.FunctionDef, mappings: set[str]) -> Iterator[ast.Call | ast.For]:
+    """Visit calls on the direct path, stopping at a competing result."""
+    generator = any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(fn))
+    blocks = [fn.body]
+    while blocks:
+        block = blocks.pop()
+        for stmt in block:
+            # A generator can visit each nested item. A filter that only
+            # skips an item produces no alternative result for that item.
+            if isinstance(stmt, ast.For):
+                yield stmt
+                if generator and block is fn.body:
+                    blocks.append(stmt.body)
+                break
+            if isinstance(stmt, ast.If):
+                expr: ast.expr | None = stmt.test
+            elif isinstance(stmt, (ast.Return, ast.Expr, ast.AnnAssign, ast.Assign)):
+                expr = stmt.value
+            else:
+                expr = None
+            pending = [expr] if expr else []
+            while pending:
+                part = pending.pop()
+                if isinstance(part, ast.Call):
+                    yield part
+                    pending.extend(part.args)
+                elif isinstance(part, (ast.YieldFrom, ast.Yield)) and part.value:
+                    pending.append(part.value)
+            if generator and _item_filter(stmt, mappings):
+                continue
+            if any(
+                isinstance(n, (ast.Raise, ast.Break, ast.Return, ast.Continue))
+                for n in ast.walk(stmt)
+            ):
+                break
+
+
 def _table_loop(fn: ast.FunctionDef, field: str, inputs: set[str]) -> bool:
     """Look for a second dispatch loop over the factory table."""
     nodes = list(ast.walk(fn))
@@ -381,7 +445,7 @@ def _table_loop(fn: ast.FunctionDef, field: str, inputs: set[str]) -> bool:
                 assignments[name] += 1
                 if owner == receiver:
                     aliases.add(name)
-    for loop in fn.body:
+    for loop in _recursive_sites(fn, inputs):
         if not isinstance(loop, ast.For):
             continue
         match loop.target, loop.iter:
@@ -456,7 +520,7 @@ def _calls_entry(fn: ast.FunctionDef, entry: str) -> bool:
         and n.func.attr == entry
         and isinstance(n.func.value, ast.Name)
         and n.func.value.id == params[0].arg
-        for n in ast.walk(fn)
+        for n in _recursive_sites(fn, set())
     )
 
 
@@ -633,7 +697,7 @@ def _recursive_factory(
     parts = _nested_values(nodes, value)
     resolve = _alias_resolver(nodes, bindings)
     methods = [m for m in factory.nodes if isinstance(m, ast.FunctionDef)]
-    for node in nodes:
+    for node in _recursive_sites(handler, parts):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         owner = resolve(node.func.value)
