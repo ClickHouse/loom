@@ -1067,9 +1067,9 @@ class _MemorySearchHit(
     since: Literal["current", "changed", "deleted"] | None = None
     # False when the time the version's status took effect is not recorded.
     status_dated: bool | None = None
-    # `refused` when the version's text matches a deletion: the hit carries no text, and
-    # its `temporal_anchor`, `temporal_confidence`, `valid_at`, `source_resource_id`,
-    # `verified` and `tags` are left at their defaults.
+    # `refused` when the version's text matches a deletion: the hit carries no text, its
+    # `temporal_anchor`, `temporal_confidence`, `valid_at`, `source_resource_id` and
+    # `verified` are left at their defaults, and it lists no tag.
     withheld: Literal["refused"] | None = None
     version: int = 0
     # Exact decimal revision. Unknown revisions have no wire value or schema default.

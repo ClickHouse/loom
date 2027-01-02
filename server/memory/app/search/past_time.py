@@ -361,10 +361,11 @@ def seats(
 
 
 def _about_the_text(input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow) -> dict[str, Any]:
-    """The fields of a hit that hold the version's text or say something of it: its
-    excerpt, the date the text names, the start its writer stated, its source, whether
-    an attestation binds it, and its tags. A hit whose text is refused carries none of
-    them, as a read by key serves that version (`get_output.past_output`)."""
+    """The fields of a hit that a read by key serves only with the version's text: its
+    excerpt, `temporal_anchor`, `temporal_confidence`, `valid_at`, `source_resource_id`,
+    whether an attestation binds the text, and its tags. A hit whose text is refused
+    carries none of them, as the marker of that read carries none
+    (`get_output.past_output`); `valid_from`, `valid_to` and `valid_basis` stay on both."""
     if answer.refused:
         return {"content_excerpt": "", "tags": [] if input.include_tags else None}
     return {
@@ -419,7 +420,8 @@ def _hit(
         withheld="refused" if answer.refused else None,
         **_about_the_text(input, answer, row),
     )
-    hit._row_tags = tuple(row.tags)
+    # What a later stage orders and clips by: a hit without its text has no tag there.
+    hit._row_tags = () if answer.refused else tuple(row.tags)
     hit._row_identity = (row.agent, row.user_id, row.session_id)
     hit._row_content_sha256 = str(row.content_sha256)
     return hit

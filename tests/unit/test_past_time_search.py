@@ -1091,13 +1091,15 @@ async def test_a_past_time_hit_sends_its_ranking_terms_only_under_explain(
 
 
 @pytest.mark.parametrize("include_tags", [True, False])
-async def test_a_hit_served_without_its_text_carries_no_field_about_the_text(
+async def test_a_hit_served_without_its_text_holds_the_fields_of_a_read_by_key(
     monkeypatch: pytest.MonkeyPatch, include_tags: bool
 ) -> None:
-    """A hit whose text matches a deletion is served without it, and without the date the
-    text names, the start its writer stated, its source, its attestation and its tags. A
-    hit served with its text carries each, and no hit lists tags unasked. Fails when the
-    hit without its text carries one of them."""
+    """A hit whose text matches a deletion is served without it, with `temporal_anchor`,
+    `temporal_confidence`, `valid_at`, `source_resource_id` and `verified` at their
+    defaults and no tag, on the wire or for a later stage; its `valid_from` and
+    `valid_basis` stay, as on the marker of a read by key. A hit served with its text
+    carries each, and no hit lists tags unasked. Fails when the hit without its text
+    carries one of the first seven, or loses its `valid_from`."""
     named = NOW - timedelta(days=40)
     about = {
         "tags": ["team:support", "attribute:a"],
@@ -1127,13 +1129,17 @@ async def test_a_hit_served_without_its_text_carries_no_field_about_the_text(
     assert (without.temporal_anchor, served.temporal_anchor) == ("", named.isoformat())
     assert (without.temporal_confidence, served.temporal_confidence) == (0.0, 0.8)
     assert stated[1] is not None
+    assert stated[0] is not None
     assert (without.valid_at, served.valid_at) == ("", stated[1].isoformat())
+    assert (without.valid_from, without.valid_basis) == (stated[0], "stated")
     assert (without.source_resource_id, served.source_resource_id) == ("", "doc-1")
     assert (without.verified, served.verified) == (False, True)
+    assert (without._row_tags, served._row_tags) == ((), tuple(about["tags"]))
+    sent = next(h for h in out.model_dump(mode="json")["results"] if h["withheld"])
     if include_tags:
-        assert (without.tags, served.tags) == ([], about["tags"])
+        assert (without.tags, served.tags, sent["tags"]) == ([], about["tags"], [])
     else:
-        assert (without.tags, served.tags) == (None, None)
+        assert (without.tags, served.tags) == (None, None) and "tags" not in sent
 
 
 async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_kept(

@@ -39804,17 +39804,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_entity_pairs_served_items.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1472. **A hit a `memory.search` with a time field serves without its text carries no field
-      that says something of the text** (no migration, no setting, no wire field; no
+1472. **A hit that a search with a time field serves without its text holds the fields a
+      read by key of that version holds** (no migration, no setting, no wire field; no
       stored row changes; `_about_the_text` in `server/memory/app/search/past_time.py`).
-      On N a hit with `withheld: "refused"` carries an empty `temporal_anchor`, `valid_at`
-      and `source_resource_id`, a `temporal_confidence` of 0, `verified: false` and, under
-      `include_tags`, an empty `tags`, as a read by key of that version carries none of
-      them; a hit served with its text carries each as before. While both builds serve, a
-      call gets the answer of the build that serves it, so those fields of the same hit
-      can differ between two answers. A rollback needs no step.
-      `tests/unit/test_past_time_search.py` checks N's side; the mixed-version gate does
-      not check this rule.
+      On N a hit with `withheld: "refused"` of `memory.search`, of `memory.ask` and of the
+      memory section of `search.query` carries an empty `temporal_anchor`, `valid_at` and
+      `source_resource_id`, a `temporal_confidence` of 0, `verified: false` and no tag, as
+      the marker a read by key serves for that version carries none of them
+      (`get_output.past_output`). Its `valid_from`, `valid_to` and `valid_basis` stay, as
+      on the marker, and a hit served with its text carries each field as before. A
+      `retrieval_only` answer of `memory.ask` at that time counts no date of such a hit in
+      its `temporal_consistency`, and over MCP `loom_search` keeps the hit's `created_at`.
+      While both builds serve, a call gets the answer of the build that serves it, so
+      those fields of the same hit can differ between two answers. A rollback needs no
+      step. `tests/unit/test_past_time_search.py` and
+      `tests/integration/test_past_time_search.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
