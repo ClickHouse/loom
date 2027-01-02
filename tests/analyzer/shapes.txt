@@ -1118,6 +1118,7 @@
 1cd902dfa0b4	SELECT count() AS n FROM system.mutations WHERE database = {db:String} AND table IN {tables:Array(String)} AND is_done = ?
 1cdc4a6d195d	SELECT count() AS n FROM loom.citation_credits WHERE org = {org:String} AND (has(arrayMap(u -> lowerUTF8(u), {spellings:Array(String)}), lowerUTF8(user_id)) OR has(arrayMap(u -> lowerUTF8(u), {spellin
 1cdc5f5b836f	SELECT origin, namespace, memory_key, memory_id, doc_namespace, source_uri, doc_revision, source_name FROM ( SELECT first_origin AS origin, namespace, memory_key, memory_id, first_doc_namespace AS doc
+1cdff1d1371d	SELECT DISTINCT namespace FROM loom.run_state FINAL PREWHERE org = {org:String} AND namespace NOT IN {nss:Array(String)} WHERE repo_id IN {repo_ids:Array(String)} AND presence = ? AND status = ? AND l
 1ce7f40857a5	SELECT arrayFirst(x -> startsWith(x, ?), d.tags) AS source_tag, label, uniqExact(t.source_uri) AS items, argMax(t.source_uri, (has(t.spoken, label), t.source_uri)) AS sample_uri FROM ( SELECT source_u
 1cf33695c537	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status != ? AND user_id = {uid:String} AND session_id = {sid:String}
 1cfc6f95dc0f	SELECT uniqExact(pr_number) AS fixes, count() AS branch_rows, max(computed_at) AS last_computed, min(computed_at) AS first_computed FROM loom.code_backport_gaps FINAL WHERE org = {org:String} AND code
@@ -2336,7 +2337,6 @@
 3b6fc61c9404	SELECT count() AS n, uniqExact(scope, item_key, version) AS keys, countIf((scope, item_key, version) NOT IN (SELECT ?, arrayStringConcat([hex(name)], ?), version FROM loom.categories FINAL WHERE org =
 3b78c8b2a04a	SELECT name, (renewed_at + toIntervalSecond(ttl_s)) < now64(?) AS stale FROM loom._migration_lock WHERE name IN {names:Array(String)} ORDER BY stale LIMIT ?
 3b8eae09f48d	SELECT count() AS n FROM loom.code_context_packs WHERE org = {org:String} AND namespace IN {ns:Array(String)}
-3b8ecc56b62c	SELECT inbox, toString(task_id) AS tid, updated_at FROM loom.tasks FINAL PREWHERE org = {org:String} AND (inbox, task_id) IN {pairs:Array(Tuple(String, UUID))} WHERE status = ? AND blocked_on = ? AND
 3b8ee4fed9c5	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
 3ba235828531	ALTER TABLE loom.documents UPDATE superseded_at = {now:DateTime} WHERE (org = {org:String} AND user_id != {uid:String} AND superseded_at IS NULL AND cityHash64(namespace, source_uri) IN {docs:Array(UI
 3ba4d1543e67	SELECT count() AS n FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespace = {counted_ns:String} AND e.scope = {scope:String} WHERE tombstoned_at IS NULL AND status IN (?
@@ -8078,6 +8078,7 @@ cd417678bb2f	SELECT count() AS n FROM loom.session_brief_revisions WHERE org = {
 cd4b24cb2a21	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 cd4dd0459a54	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 cd6063ce3157	SELECT content, start_line, end_line, chunk_id FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String} AND kind = ? AND scope = {scope:String} AND tom
+cd63fcddffb0	SELECT inbox, toString(task_id) AS tid, namespace, updated_at FROM loom.tasks FINAL PREWHERE org = {org:String} AND (inbox, task_id) IN {pairs:Array(Tuple(String, UUID))} WHERE status = ? AND blocked_
 cd6c3ca23cc2	SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 cd713b7ea2c2	ALTER TABLE loom.events DELETE WHERE (org = {org:String} AND user_id = {uid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 cd72427cf046	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
