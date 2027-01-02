@@ -3503,9 +3503,12 @@ turn that ends ok, and a dropped reason is set again with an update.
 tenant another one shares (`source_covering.duplicates`, one read of the org's sources
 holding their own credential): a central one of a known tenant, chat kinds left out
 (`source_covering.duplicable`), in (namespace, name) order under the org-wide scope and
-the cursor binding of the other rows. Each row names the other registrations of its
-tenant whose namespace the scope admits, each with its `duplicate_reason`, and counts the
-rest.
+the cursor binding of the other rows. Each tenant's registrations are kept to the active
+namespaces the scope admits before the tenant is judged, so a registration in a
+namespace the scope hides (a restricted namespace, a repository or a labelled namespace,
+`context.org_wide_read_hidden`) makes no row a duplicate and moves no row or cursor. Each
+row names the other registrations of its tenant in those namespaces, each with its
+`duplicate_reason`, and counts none outside them.
 
 `knowledge.source.consolidate` (`server/knowledge/app/consolidate.py`) keeps one
 registration, the survivor, and retires the others named into it. The handler admits an

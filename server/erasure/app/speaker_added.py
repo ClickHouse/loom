@@ -797,11 +797,12 @@ def next_call(arguments: Mapping[str, Any], cursor: str | None) -> NextCall | No
 
 async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str | None) -> Listing:
     """One page of the record's added rows from `cursor`: `_listed` of the next
-    ADDED_LISTED recorded rows, so a call reads one page's heads whatever the caller is
-    shown. A page of rows the caller is not shown lists none and still names the next:
-    the cursor is sealed (`seal_handle`), so the row it stops at reaches the caller in no
-    readable part of the answer, not even as a position. The hash still covers every
-    recorded row."""
+    ADDED_LISTED recorded rows the caller is shown (`_listed_page`), so a call reads one
+    page's heads whatever the record holds past them. A row the caller is not shown fills
+    no page, ends none and places no cursor, and a cursor is named only when a shown row
+    follows the page. It is sealed (`seal_handle`), so the row it stops at reaches the
+    caller in no readable part of the answer, not even as a position. The hash still
+    covers every recorded row."""
     page, more = await _listed_page(org, preview_id, cursor)
     out = await _listed(org, record, page)
     nxt = None
@@ -812,15 +813,24 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
 
 
 async def _listed_page(org: str, preview_id: str, cursor: str | None) -> tuple[list[Row], bool]:
-    """The recorded rows a listing from `cursor` reads, the next ADDED_LISTED of the
-    record (`recorded_page`), and whether more follow; ValidationError for a cursor this
-    op did not issue for this preview."""
+    """The recorded rows a listing from `cursor` lists, the next ADDED_LISTED of the
+    record the caller is shown (`_shown`), and whether a shown row follows them. The
+    record is read ADDED_LISTED + 1 rows at a time (`recorded_page`) on past the rows the
+    caller is not shown, until a shown row follows the page or the record ends, as the
+    receipt reads its rows; no head or text is read. ValidationError for a cursor this op
+    did not issue for this preview."""
     after: speaker_items.After = None
     if cursor:
         [at] = _opened(_LIST_CURSOR, _cursor_scope(org, preview_id), cursor, 1)
         after = _position(at)
-    page = await recorded_page(org, preview_id, after, ar.ADDED_LISTED + 1)
-    return page[: ar.ADDED_LISTED], len(page) > ar.ADDED_LISTED
+    shown: list[Row] = []
+    while len(shown) <= ar.ADDED_LISTED:
+        page = await recorded_page(org, preview_id, after, ar.ADDED_LISTED + 1)
+        shown += await _shown(org, page)
+        if len(page) <= ar.ADDED_LISTED:
+            break
+        after = (page[-1][0], page[-1][1])
+    return shown[: ar.ADDED_LISTED], len(shown) > ar.ADDED_LISTED
 
 
 async def refuse_listed(org: str, preview_id: str, cursor: str | None) -> None:
@@ -828,45 +838,45 @@ async def refuse_listed(org: str, preview_id: str, cursor: str | None) -> None:
     one, so the refusal leaves the record and its hash as they were: 422 for a cursor
     this op did not issue, and 403 `field_class_not_granted` or 503
     `field_classes_unavailable` (`refuse_hidden_classes`) for a field class hidden from
-    the request in the namespace of a document the caller is shown (`_shown`) on the
-    page as recorded so far. Every row recorded before the call that its listing shows
-    is on that page: a row the call adds moves recorded rows off the page's end, never
-    onto it, and each document the call records is in a namespace `Resolver.add` asks
-    for. No row past the page is judged, and no head or text is read: a call whose rows
-    move a document of such a namespace off the page is refused here though its own
-    listing would not show it, as a call that only lists from the same cursor is."""
+    the request in the namespace of a document on the page as recorded so far, the rows
+    the caller is shown (`_listed_page`). Every row recorded before the call that its
+    listing shows is on that page: a row the call adds moves recorded rows off the page's
+    end, never onto it, and each document the call records is in a namespace
+    `Resolver.add` asks for. No row past the page is judged, and no head or text is read:
+    a call whose rows move a document of such a namespace off the page is refused here
+    though its own listing would not show it, as a call that only lists from the same
+    cursor is."""
     page, _more = await _listed_page(org, preview_id, cursor)
-    shown = await _shown(org, page)
-    await refuse_hidden_classes(org, _document_namespaces(shown), PREVIEW_OP)
+    await refuse_hidden_classes(org, _document_namespaces(page), PREVIEW_OP)
 
 
 async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[SpeakerAddedRow]:
-    """The rows of a page of recorded rows the current caller reads, each with the lines
-    of its current text whose hash the record holds, as a read serves that text to the
-    caller (numbered as `knowledge.get` numbers them, never from a passage the original
-    hid), and how many it holds that are no longer there. Whoever added it, a
-    continuation answers only what its own caller may read: a row `_shown` leaves out
-    (its namespace no longer read, or a removal recorded with it that the caller does not
-    hold, a row deleted since too) is left out, its text never read, and so is one a read
-    withholds from the caller now (a copy whose source is unverified, or one the caller's
-    label scope leaves out), as a key sent now would answer `missing`. A field class
-    hidden from the request in the namespace of a document the caller is shown refuses
-    the call before a text is read (`refuse_hidden_classes`): the lines are not masked. A
-    call with `preview_id` that adds rows asks this of the page as recorded before it
-    records one (`refuse_listed`), so the check here refuses such a call only where a
-    grant, a declaration or the record changed while it ran, or a grant that could not be
-    read before the add was read after it; the rows it recorded stay in the record."""
-    rows = await _shown(org, page)
-    await refuse_hidden_classes(org, _document_namespaces(rows), PREVIEW_OP)
+    """The rows of a page of recorded rows the current caller is shown (`_listed_page`),
+    each with the lines of its current text whose hash the record holds, as a read serves
+    that text to the caller (numbered as `knowledge.get` numbers them, never from a
+    passage the original hid), and how many it holds that are no longer there. Whoever
+    added it, a continuation answers only what its own caller may read: a row `_shown`
+    leaves out (its namespace no longer read, or a removal recorded with it that the
+    caller does not hold, a row deleted since too) is on no page, its text never read,
+    and a row a read withholds from the caller now (a copy whose source is unverified, or
+    one the caller's label scope leaves out) is left out of its page, as a key sent now
+    would answer `missing`. A field class hidden from the request in the namespace of a
+    document on the page refuses the call before a text is read
+    (`refuse_hidden_classes`): the lines are not masked. A call with `preview_id` that
+    adds rows asks this of the page as recorded before it records one (`refuse_listed`),
+    so the check here refuses such a call only where a grant, a declaration or the record
+    changed while it ran, or a grant that could not be read before the add was read after
+    it; the rows it recorded stay in the record."""
+    await refuse_hidden_classes(org, _document_namespaces(page), PREVIEW_OP)
     current: dict[tuple[str, str], _Current] = {}
     withheld: set[tuple[str, str]] = set()
-    async for ns, key, v, h in _heads(org, rows):
+    async for ns, key, v, h in _heads(org, page):
         if h.served is None:
             withheld.add((ns, key))
         else:
             current[(ns, key)] = _still(org, v, h.stored, h.served(), record.forms)
     out: list[SpeakerAddedRow] = []
-    for ns, key, v in rows:
+    for ns, key, v in page:
         if (ns, key) in withheld:
             continue
         # A row gone since shows no line and counts every recorded one gone.

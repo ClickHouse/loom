@@ -958,7 +958,7 @@ function DuplicatesTable({
           { label: <span className="text-xs">{r.name}</span> },
           { label: <span className="text-xs">{kindLabel(r.kind)}</span> },
           { label: <span className="text-xs">{pathWord(r)}</span> },
-          { label: <span className="text-xs">{othersWords(r.others, r.hidden)}</span>, overflowMode: "wrap" },
+          { label: <span className="text-xs">{othersWords(r.others)}</span>, overflowMode: "wrap" },
           { label: <span className="text-xs">{r.duplicate_reason || ABSENT}</span>, overflowMode: "wrap" },
           {
             label: r.others.length ? (

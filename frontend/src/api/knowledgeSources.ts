@@ -418,11 +418,10 @@ export interface OrgDuplicateRow {
   access: string;
   /** Why it is kept beside the others; "" when no reason is recorded. */
   duplicate_reason: string;
-  /** The other registrations of the tenant in namespaces the caller reads, each with why
-   *  it is kept ("" for no reason recorded). */
+  /** The other registrations of the tenant in the active namespaces the caller reads, each
+   *  with why it is kept ("" for no reason recorded). One in a namespace the caller does not
+   *  read is neither named nor counted. */
   others: { namespace: string; name: string; duplicate_reason: string }[];
-  /** The other registrations of the tenant the caller does not see. */
-  hidden: number;
 }
 
 export interface OrgSourcePage {

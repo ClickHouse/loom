@@ -84950,8 +84950,6 @@ pub struct OrgDuplicateRow {
     pub duplicate_reason: String,
     #[serde(default = "default_org_duplicate_row_others")]
     pub others: Vec<OrgDuplicateOther>,
-    #[serde(default = "default_org_duplicate_row_hidden")]
-    pub hidden: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

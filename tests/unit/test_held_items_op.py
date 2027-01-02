@@ -40,6 +40,7 @@ from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
 from server.knowledge.store import document_purge
 from server.knowledge.store import held_items as store
 from server.knowledge.store.pg_documents import HeadMoved
+from server.observability import degradations
 from server.operations.base import Role
 from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.embedder_tokens import set_windows
@@ -117,21 +118,26 @@ async def test_a_list_reads_past_a_page_of_rows_it_leaves_out(world: World) -> N
     stale = _stale_page(1)
     world.pages = [stale, [row(9000)]]
     world.labels = _labels([*stale, row(9000)])
+    degradations.begin()
     out = await call()
     assert [i.item_id for i in out.items] == [row(9000)["item_id"]]
     assert out.next_cursor == ""
+    assert degradations.current() == []
 
 
 async def test_a_list_stops_after_its_pages_with_a_cursor_that_names_no_address(
     world: World,
 ) -> None:
-    """Every row of five pages is left out: the answer lists none, and its cursor reads on
-    after the last row read without naming that row's address."""
+    """Every row of five pages is left out: the answer lists none, says that it stopped
+    at the rows one call reads in a note that names no row and no count, and its cursor
+    reads on after the last row read without naming that row's address."""
     pages = [_stale_page(1 + i * (HELD_LIST_MAX + 1)) for i in range(5)]
     world.pages = [*pages, [row(9000)]]
     world.labels = _labels([r for page in pages for r in page] + [row(9000)])
+    degradations.begin()
     out = await call()
     assert out.items == [] and out.next_cursor and len(world.events("listed")) == 5
+    assert degradations.current() == ["knowledge.source.held: list_capped"]
     cursor = out.next_cursor
     assert b"kb://" not in base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
     second = await call(cursor=out.next_cursor)

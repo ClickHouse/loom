@@ -925,10 +925,10 @@ async def test_a_call_lists_one_page_and_its_cursor_names_no_row(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Rows recorded by a caller who reads more: one carrying a removal this caller does
-    not hold, and one of a namespace it does not read. Each call reads one page of the
-    record, whatever it lists: a page of rows the caller is not shown lists none and still
-    names the next, and its cursor, sealed, names no row to whoever holds it. Every row the
-    caller is shown is listed once."""
+    not hold, and one of a namespace it does not read. A call reads the record on past
+    the rows the caller is not shown until a shown row follows its page or the record
+    ends, so they fill no page, end none and place no cursor, and its cursor, sealed,
+    names no row to whoever holds it. Every row the caller is shown is listed once."""
 
     async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={NS: (ENTRY,)})
@@ -954,10 +954,11 @@ async def test_a_call_lists_one_page_and_its_cursor_names_no_row(
             break
         cursors.append(out.added_next.arguments["added_cursor"])
         out = await speaker_preview.speaker_preview(_input(added_cursor=cursors[-1]), caller=None)
-    assert pages == [[(NS, MEMORY)], [], [], [gone]]
-    # One page a call: the first also reads the record to hash it.
+    assert pages == [[(NS, MEMORY)], [gone]]
+    # Each call reads on past the hidden rows; the first also reads the record to hash it.
     page_reads = [limit for kind, _ns, limit in world.item_reads if kind == "preview_added"]
-    assert page_reads == [ar.ADDED_LISTED + 1, speaker_added.BATCH] + [ar.ADDED_LISTED + 1] * 3
+    read = ar.ADDED_LISTED + 1
+    assert page_reads == [read, read, speaker_added.BATCH, read, read]
     for cursor in cursors:
         opened = base64.urlsafe_b64decode(cursor)
         for named in (REMOVED, "drive://hr", MEMORY):

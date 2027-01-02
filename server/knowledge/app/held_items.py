@@ -73,7 +73,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app.provenance import writer_actor
-from server.observability import audit, metrics
+from server.observability import audit, degradations, metrics
 
 AUDIT_EVENT: Final = "knowledge.source.held"
 # The writer of a rewrite of a document no source owns.
@@ -185,10 +185,15 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     """Up to HELD_LIST_MAX held items of the documents' live revisions in key order after
     `cursor`. A row of an older revision is left out (the document's next write carries or
     retires it), and on a mirrored source a row of a document the admin may not read, with
-    no count. Pages of rows are read until a page fills, the rows end or _PAGES_MAX pages
-    were read; `next_cursor` then reads on after the last item listed, or, when the pages
-    ran out first, after the last row read. Its position is sealed, so it names no row
-    left out. A page holds no row of a document whose newest row the caller's labels hide:
+    no count. Pages of rows are read on past the rows left out until one item more than a
+    page follows, the rows end or _PAGES_MAX pages were read; `next_cursor` then reads on
+    after the last item listed, or, when the pages ran out first, after the last row read,
+    and the answer's `degraded` notes say `list_capped`. The note names no row and no
+    count, and rows of older revisions raise it as rows left out for the caller do. The
+    cursor's position is sealed, so it names no row left out. The position stays at the
+    last row read because the next call must read on past those rows: one after the last
+    item listed would read the same rows again. A page holds no row of a document whose
+    newest row the caller's labels hide:
     the statement that reads it leaves such rows out (`held_items.listed`), so they fill
     no page, end no run of pages and place no cursor. That statement reads past them, so
     the request's store figures are held back before the first page's read by the
@@ -211,6 +216,7 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
         if len(rows) < _PAGE:
             return _page(plan, found, "")
         after = (str(rows[-1]["source_uri"]), str(rows[-1]["match_hmac"]))
+    degradations.partial(AUDIT_EVENT, "list_capped")
     return _page(plan, found, _cursor(after, digest))
 
 

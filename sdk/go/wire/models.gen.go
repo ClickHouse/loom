@@ -25685,7 +25685,6 @@ type OrgDuplicateRow struct {
 	Access          string               `json:"access"`
 	DuplicateReason *string              `json:"duplicate_reason,omitempty"`
 	Others          *[]OrgDuplicateOther `json:"others,omitempty"`
-	Hidden          *int64               `json:"hidden,omitempty"`
 }
 
 // OrgEmbeddingEndpointInput is the request to org.embedding_endpoint.

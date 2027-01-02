@@ -32257,7 +32257,7 @@ class OrgLiveRow(TypedDict, total=False):
 
 
 class OrgDuplicateRow(TypedDict, total=False):
-    "A registration of an upstream tenant that another active registration of the org"
+    "A registration of an upstream tenant that another registration also reads."
 
     namespace: Required[str]
     name: Required[str]
@@ -32266,7 +32266,6 @@ class OrgDuplicateRow(TypedDict, total=False):
     access: Required[Literal["namespace", "mirrored", "observed"]]
     duplicate_reason: NotRequired[str]
     others: NotRequired[list["OrgDuplicateOther"]]
-    hidden: NotRequired[int]
 
 
 class OrgDuplicateOther(TypedDict, total=False):

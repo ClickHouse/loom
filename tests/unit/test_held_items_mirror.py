@@ -33,6 +33,7 @@ from server.knowledge.app import held_items as app
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain import screen
 from server.knowledge.domain.sources import MIRRORED_ACCESS, OBSERVED_ACCESS
+from server.observability import degradations
 from tests.unit.held_items_world import (
     HELD_AT,
     MIRROR,
@@ -104,6 +105,28 @@ async def test_the_list_reads_the_mirror_and_leaves_out_what_the_caller_may_not_
     # The source's own namespace is checked, its mirror's copies admitted.
     assert world.events("prepare") == [["docs"]]
     assert world.events("admitted") == [("docs", [(MIRROR, OTHER), (MIRROR, URI)])]
+
+
+async def test_copies_the_caller_may_not_read_end_a_list_as_older_revisions_do(
+    world: World,
+) -> None:
+    """Rows of copies the caller may not read fill every page one call reads: the answer
+    lists none and says so in the note rows of older revisions give, which names no row
+    and no count, and its cursor reads on past them."""
+    pages = [
+        [row(n, uri=OTHER, namespace=MIRROR) for n in range(i * app._PAGE, (i + 1) * app._PAGE)]
+        for i in range(app._PAGES_MAX)
+    ]
+    world.pages = [*pages, [row(9000, namespace=MIRROR)]]
+    world.labels = {URI: {"revision": 2, "title": "Runbook"}, OTHER: {"revision": 2}}
+    degradations.begin()
+    out = await call()
+    assert out.items == [] and out.next_cursor
+    assert degradations.current() == ["knowledge.source.held: list_capped"]
+    degradations.begin()
+    second = await call(cursor=out.next_cursor)
+    assert [i.source_uri for i in second.items] == [URI] and second.next_cursor == ""
+    assert degradations.current() == []
 
 
 async def test_a_release_reads_the_item_in_the_mirror(world: World) -> None:

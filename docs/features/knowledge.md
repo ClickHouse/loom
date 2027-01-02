@@ -4963,11 +4963,12 @@ they name, but its overlaps are counted all the same.
 
 An org admin finds every such registration in the dashboard, Health → Sources →
 **Duplicates**, read with `knowledge.source.list_org` `rows: "duplicates"`: one row per
-active central registration of an upstream the org registers more than once, its kind,
-tenant, how its copies are read, its `duplicate_reason`, and the other registrations of
-the tenant with theirs, named where the caller reads their namespace and counted in
-`hidden` otherwise. A chat workspace's sources are never listed. The list takes the same
-cursor, org-admin gate and org-wide scope as the synced and live rows.
+central registration of an upstream registered more than once in the active namespaces
+the caller reads, its kind, tenant, how its copies are read, its `duplicate_reason`, and
+the other registrations of the tenant in those namespaces with theirs. A registration in
+a namespace the caller's org-wide scope leaves out is neither named nor counted, and
+makes no other registration a duplicate. A chat workspace's sources are never listed. The
+list takes the same cursor, org-admin gate and org-wide scope as the synced and live rows.
 
 **Consolidate…** keeps the row's registration (the survivor) and retires into it the
 other registrations you tick, at first those kept with no reason, with
@@ -11094,10 +11095,15 @@ sources held --namespace <ns> --name <source>`. Over HTTP only; MCP does not ser
   next page. An item names its document (`source_uri`, `title`), the value's `kind`, the
   `revision` and chunk that hold its placeholder, when it was held, and a `preview`:
   about 300 characters around the placeholder, with every other credential-shaped value
-  masked. Only the values of each document's live revision are listed. One call reads at
-  most five pages of stored rows, so a source whose rows are mostly left out can answer
-  fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
-  no document. Those pages hold no value of a document whose
+  masked. Only the values of each document's live revision are listed. A call reads on
+  past the rows it leaves out until the page fills or the rows end, at most five pages of
+  stored rows, so a page ends at an item it lists and `next_cursor` is set only when
+  another item follows. A source whose rows are mostly left out can use up those pages
+  first: the call then answers fewer items, or none, with a `next_cursor` that reads on
+  past the rows read, and `degraded` says `knowledge.source.held: list_capped`. The note
+  names no row and no count, and rows of older revisions raise it as rows of documents the
+  admin may not read do. The cursor's position is sealed and names no document. Those
+  pages hold no value of a document whose
   [labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, so
   such values change neither the items nor the cursor. Under the Postgres memory
   authority a document is judged by its row in ClickHouse until its newer head is

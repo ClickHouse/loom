@@ -40966,6 +40966,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **A held-values list notes when it stops at its pages, a person erasure preview's
+      added rows page past the rows its caller is not shown, and a duplicates page lists a
+      registration only through others its caller reads** (no migration, no setting, no
+      stored form; a wire field removed: `hidden` of a `knowledge.source.list_org` row of
+      `rows: "duplicates"`; `held_items._list`, `speaker_added._listed_page`,
+      `source_health._duplicates_page`). A `knowledge.source.held` list that reads its
+      five pages before a page fills answers the same items and cursor on both builds, and
+      N alone adds `knowledge.source.held: list_capped` to `degraded`. An
+      `erasure.speaker_preview` answer lists on N the next 500 added rows the caller is
+      shown, read on past the rest, with `added_next` only when a shown row follows; N-1
+      lists those of the next 500 recorded rows, so it can answer a short or empty page
+      with `added_next`. Both seal a (namespace, key) position under the same purpose, so
+      a cursor either build issued reads on at the other after the row it names, and a
+      chain of pages across the builds lists no row twice. On N a duplicates row's tenant
+      has two or more registrations in the active namespaces the caller's org-wide scope
+      reads, and the row names the others and answers no `hidden`; N-1 also lists a
+      registration whose only other registration of its tenant lies outside them and
+      counts those in `hidden`. Both bind the cursor to a (namespace, name) position, so a
+      chain of pages across the builds lists no row twice. N's dashboard shows no count of
+      registrations outside the caller's namespaces, and N-1's dashboard reads N's rows,
+      which carry no `hidden`, with no such count. Nothing is stored, so a rollback needs
+      no step, and no operator step is needed. `tests/unit/test_held_items_op.py`,
+      `tests/unit/test_held_items_mirror.py`, `tests/unit/test_speaker_added_preview.py`
+      and `tests/unit/test_source_health.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
