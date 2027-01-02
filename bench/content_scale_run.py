@@ -819,7 +819,7 @@ async def _on_stack(
         stats,
     )
     servers = await reached(shard, cell)
-    results["loaded"] = {k: v for k, v in asdict(loaded).items() if k != "counts"}
+    results["loaded"] = {k: v for k, v in asdict(loaded).items() if k not in ("counts", "unlanded")}
     searched = {(r["class"], r["share"], r["cache"]) for r in results["searches"]}
     writer = None
     if args.ingest_rate > 0:

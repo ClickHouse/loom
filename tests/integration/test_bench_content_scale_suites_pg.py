@@ -135,7 +135,10 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
     sizes = [[ns, b, n] for (ns, b), n in sorted(dealt.sizes.items())]
     results = {
         "deal": {"corpus": "real", "sizes": sizes},
-        "loaded": {"unlanded": {"refused": [REFUSED], "vectors_dropped": [DROPPED]}},
+        "loaded": {
+            "left_out": 0,
+            "unlanded": {"refused": [REFUSED], "vectors_dropped": [DROPPED]},
+        },
         hosted.ERASURE_ENDS: {"superseded": [], "deleted": [GONE]},
     }
     (tmp_path / "h1.json").write_text(json.dumps(results))

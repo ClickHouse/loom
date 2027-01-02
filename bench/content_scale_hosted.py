@@ -424,7 +424,7 @@ class Batch:
     """A batch of the corpus: each document's index and chunks, `documents`, which gives
     the documents with their vectors, embedded only when it is awaited, and `landed`,
     awaited once its writes are done, given those of its documents they did not land whole,
-    by index, each with its cause (`content_scale_load.Loaded.unlanded`)."""
+    by deal index, each with its cause (`content_scale_load.unlanded_of`)."""
 
     chunks: list[tuple[int, list[str]]]
     documents: Callable[[], Awaitable[list[corpus.Document]]]

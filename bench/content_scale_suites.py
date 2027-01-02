@@ -148,7 +148,7 @@ def refusal(args: argparse.Namespace) -> str | None:
             )
         # The recorded ones are left out (`skipped`); one the load did not record stops its
         # writer at its batch (`write_part`).
-        documents, lost = documents_dealt(results), unlanded(results)
+        documents, lost = loaders.documents_sent(results["deal"], loaded), unlanded(results)
         if len(lost) > (bound := gates.UNLANDED_SHARE * documents):
             causes = ", ".join(f"{len(loaded['unlanded'][c]):,} {c}" for c in gates.UNLANDED)
             return (
@@ -758,11 +758,6 @@ def deal_folder(args: argparse.Namespace) -> Path:
     return Path(args.deal_dir) if args.deal_dir else Path(args.results).with_suffix(".deal")
 
 
-def documents_dealt(results: Mapping[str, Any]) -> int:
-    """The documents the run's load dealt."""
-    return sum(int(n) for *_, n in results["deal"]["sizes"])
-
-
 def deleted(results: Mapping[str, Any]) -> set[int]:
     """The load's documents the run's erasure leg deleted, saved before it ended them
     (`content_scale_hosted.ERASURE_ENDS`)."""
@@ -782,8 +777,26 @@ def skipped(results: Mapping[str, Any]) -> set[int]:
 
 
 def live_documents(results: Mapping[str, Any]) -> int:
-    """The documents the run's load dealt, less those it left out (`skipped`)."""
-    return documents_dealt(results) - len(skipped(results))
+    """The documents the run's load sent its writers
+    (`content_scale_loaders.documents_sent`), less those the run left out (`skipped`)."""
+    return loaders.documents_sent(results["deal"], results["loaded"]) - len(skipped(results))
+
+
+def skipped_by_cause(results: Mapping[str, Any], runs: Sequence[Piece]) -> dict[str, int]:
+    """The documents the run left out (`skipped`) before the last of `runs` ends, each
+    counted once under the first of its causes: deleted by the erasure leg, then each cause
+    the load recorded (`gates.UNLANDED`) in turn. Those before the first run's first
+    document count too: the window the runs write starts at the deal's first."""
+    end = runs[-1].end
+    causes = {"deleted": deleted(results)}
+    causes |= {cause: set(results["loaded"]["unlanded"][cause]) for cause in gates.UNLANDED}
+    counts: dict[str, int] = {}
+    seen: set[int] = set()
+    for cause, found in causes.items():
+        mine = {d for d in found if d < end} - seen
+        counts[cause] = len(mine)
+        seen |= mine
+    return counts
 
 
 def deal_files(folder: Path, sizes: Sequence[Sequence[Any]]) -> list[loaders.BucketKey]:
@@ -1038,11 +1051,12 @@ def migration_refusal(services: Kept, args: argparse.Namespace) -> str | None:
 
 async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
     """The migration section (`gates.migration`): the documents the run's load left live
-    and whole, or the first `--documents` of them (`pieces`), with those it left out counted
-    by cause (`skipped`), written into main's tables as an org with the fixture's shares
-    (`content_scale_main`), every publication its writes left owed delivered, then the
-    cutover's run (`content_cutover_run.run`) onto a content database of its own on the kept
-    writer service, whose warehouse names its ClickHouse Cloud service, timed."""
+    and whole, or the first `--documents` of them (`pieces`), with those the run left out
+    among them counted by cause (`skipped_by_cause`), written into main's tables as an org
+    with the fixture's shares (`content_scale_main`), every publication its writes left owed
+    delivered, then the cutover's run (`content_cutover_run.run`) onto a content database of
+    its own on the kept writer service, whose warehouse names its ClickHouse Cloud service,
+    timed."""
     await fresh_directory()
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None  # always a cut of the served model
@@ -1099,10 +1113,7 @@ async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
         "trained": int(trained["n"]),
         "codes_written": int(codes["n"]),
         "documents": documents,
-        "skipped": {
-            **{c: len(results["loaded"]["unlanded"][c]) for c in gates.UNLANDED},
-            "deleted": len(deleted(results)),
-        },
+        "skipped": skipped_by_cause(results, runs),
         "chunks": written.chunks,
         "live_chunks": written.live_chunks,
         "namespaces": len(report.copied),

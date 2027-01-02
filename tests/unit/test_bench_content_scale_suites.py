@@ -150,7 +150,8 @@ def _dealt(tmp_path: Path, path: Path, after: int, total: int) -> tuple[Path, di
     dealt = loaders.deal_texts(path, after, total, entries, folder, 0)
     sizes = [[ns, b, n] for (ns, b), n in sorted(dealt.sizes.items())]
     unlanded: dict[str, list[int]] = {cause: [] for cause in gates.UNLANDED}
-    results = {"deal": {"corpus": "real", "sizes": sizes}, "loaded": {"unlanded": unlanded}}
+    loaded = {"left_out": 0, "unlanded": unlanded}
+    results = {"deal": {"corpus": "real", "sizes": sizes}, "loaded": loaded}
     (tmp_path / "h1.json").write_text(json.dumps(results))
     return folder, results
 
@@ -296,25 +297,46 @@ async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
     assert runs == [] and registered == []
 
 
-async def test_the_migration_suite_writes_every_document_the_run_left_live_by_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("documents", "end", "skipped"),
+    [
+        # By default, every document the run left live. Each one left out counts once: 30,
+        # deleted and with a vector dropped, under `deleted`; 0, before the first run, too.
+        (None, 50, {"deleted": 3, "refused": 1, "vectors_dropped": 0}),
+        # The first 20 end at document 22: none left out past it counts.
+        (20, 23, {"deleted": 2, "refused": 1, "vectors_dropped": 0}),
+    ],
+)
+async def test_the_migration_suite_writes_the_documents_left_live_and_counts_each_left_out_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    documents: int | None,
+    end: int,
+    skipped: dict[str, int],
 ) -> None:
     path = _corpus(tmp_path, 100)
     _, results = _dealt(tmp_path, path, -1, 50)
-    results[hosted.ERASURE_ENDS] = {"superseded": [], "deleted": [7]}
+    results[hosted.ERASURE_ENDS] = {"superseded": [], "deleted": [0, 7, 30]}
     results["loaded"]["unlanded"] = {"refused": [12], "vectors_dropped": [30]}
     (tmp_path / "h1.json").write_text(json.dumps(results))
     runs, registered = _migration_writes(monkeypatch)
     args = SimpleNamespace(
-        documents=None, processes=2, deal_dir="", results=str(tmp_path / "h1.json")
+        documents=documents, processes=2, deal_dir="", results=str(tmp_path / "h1.json")
     )
     with pytest.raises(_Written):
         await suites.migration(KEPT_SERVICES, args)
-    gone = (7, 12, 30)
+    gone = (0, 7, 12, 30)
     read = [i for run in _read(path, runs) for i in run if i not in gone]
-    assert read == [i for i in range(50) if i not in gone]
-    assert [sorted(p.skipped) for p in runs] == [[7, 12], [30]]
+    assert read == [i for i in range(end) if i not in gone]
+    assert runs[0].first == 1
+    assert [sorted(p.skipped) for p in runs] == [
+        [d for d in gone if p.first <= d < p.end] for p in runs
+    ]
     assert registered == [suites.MIGRATION_SOURCE]
+    # The section's documents and those it counts as left out add up to the window's.
+    counted = suites.skipped_by_cause(results, runs)
+    assert counted == skipped
+    assert len(read) + sum(counted.values()) == end
 
 
 def test_a_guarded_row_keys_its_document_apart_where_the_sort_key_names_no_address() -> None:
@@ -566,8 +588,9 @@ def test_the_migration_suite_writes_main_s_tables_on_the_kept_writer(
     assert "the load left 2,000 out at its caps" in str(suites.refusal(args))
     # A load that recorded more than a hundred thousandth of its documents as not landed
     # whole: the third document is one past the bound.
+    recorded = {"left_out": 0, "unlanded": unlanded}
     unlanded["refused"].append(17)
-    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": {"unlanded": unlanded}})
+    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": recorded})
     args.texts = "corpus.jsonl"
     assert str(suites.refusal(args)) == (
         "the run's load recorded 3 of its 200,000 documents as not landed whole (2 refused, "
@@ -575,7 +598,7 @@ def test_the_migration_suite_writes_main_s_tables_on_the_kept_writer(
     )
     # Two, at the bound, are left out.
     unlanded["refused"].pop()
-    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": {"unlanded": unlanded}})
+    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": recorded})
     args.texts = "corpus.jsonl"
     monkeypatch.setattr(settings, "ch_host", "127.0.0.1")
     monkeypatch.setattr(settings, "ch_port", 8123)

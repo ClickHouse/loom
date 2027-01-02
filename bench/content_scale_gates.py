@@ -251,8 +251,8 @@ MASKING_BAND = 0.5
 MERGE_RATE_BAND = 0.5
 MIGRATION_HOURS = 24.0
 # The causes a hosted rung's load records a document it did not land whole under: the writer
-# refused it, or dropped a vector of it. Of the documents it dealt, a load may record at
-# most `UNLANDED_SHARE` (1,000 at 10^8); more is a writer defect, not noise.
+# refused it, or dropped a vector of it. Of the documents it sent its writers, a load may
+# record at most `UNLANDED_SHARE` (1,000 at 10^8); more is a writer defect, not noise.
 UNLANDED = ("refused", "vectors_dropped")
 UNLANDED_SHARE = 1e-5
 # What the migration suite counts the cutover copied of its fixture, by step: the documents,
@@ -1286,8 +1286,9 @@ def erasure_lookup(results: Results, model: Model) -> GateResult:
 # --- the hosted rungs ---------------------------------------------------------------------
 def landed(results: Results, model: Model) -> GateResult:
     """Each hosted run's load, a row a run: the documents it recorded as not landed whole,
-    by cause (`UNLANDED`), at most `UNLANDED_SHARE` of those it dealt. The suites that read
-    the load leave those out. A rung with no row fails as not measured."""
+    by cause (`UNLANDED`), at most `UNLANDED_SHARE` of those it sent its writers: those it
+    dealt, less those its caps left out (`content_scale_loaders.documents_sent`). The suites
+    that read the load leave those out. A rung with no row fails as not measured."""
     rows = results.get("landed") or []
     if not rows:
         return outcome("landed", [_missing("the load's documents not landed whole")])

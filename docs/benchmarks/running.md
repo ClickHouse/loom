@@ -2758,10 +2758,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     lines and lines with no text that the load skipped count as none. It leaves out the
     documents the run's erasure leg deleted (`erasure_ends`) and those the load recorded as
     not landed whole (`unlanded` in its `loaded` figures): refused by the writer (`refused`)
-    or with a vector dropped (`vectors_dropped`). `skipped` counts them by cause. It needs a
-    run whose load of the real corpus ended with no document left out at a shard's cap
-    (`left_out`, which only rung `H2` has), and is refused when the load recorded more than
-    10^-5 of the documents it dealt (1,000 at 10^8), the bound the load's `landed` gate
+    or with a vector dropped (`vectors_dropped`). `skipped` counts those that come before
+    the last document written, each once under its first cause: `deleted`, then `refused`,
+    then `vectors_dropped`. It needs a run whose load of the real corpus ended with no
+    document left out at a shard's cap (`left_out`, which only rung `H2` has), and is
+    refused when the load recorded more than 10^-5 of the documents it sent its writers,
+    those it dealt less any left out (1,000 at 10^8), the bound the load's `landed` gate
     holds it to. It stops before any write when a file of the deal is missing or holds other
     than the documents the run recorded, or when fewer documents are left than
     `--documents`. A document it does not leave out whose live version the load did not land
@@ -2965,11 +2967,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   time (`longest_block_s`), its loop's lag p99 (`lag_p99_s`) and its peak RSS
   (`peak_rss_mb`). The load's figures hold each document the buckets' records name as not
   landed whole, by cause (`unlanded`), and the results' `landed` row counts them beside the
-  documents dealt: the `landed` gate fails a load that recorded more than 10^-5 of them,
-  which is a writer defect, not noise. Once every loader is done, the load's figures are
-  saved whole in the deal folder (`loaded.json`), with the load's window from its deal to
-  its end. A fresh run refuses a `--deal-dir` that holds an earlier run's files: remove it
-  or name another; a deal that fails removes the files it wrote.
+  documents the load sent its writers, those it dealt less those left out at a shard's cap:
+  the `landed` gate fails a load that recorded more than 10^-5 of them, which is a writer
+  defect, not noise. Once every loader is done, the load's figures are saved whole in the
+  deal folder (`loaded.json`), with the load's window from its deal to its end. A fresh run
+  refuses a `--deal-dir` that holds an earlier run's files: remove it or name another; a
+  deal that fails removes the files it wrote.
 - A loader, the visibility leg's drain and holder, and a neighbour org's load each run in a
   process that exits once the run's process is gone. Stop a run by killing its process group
   (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)

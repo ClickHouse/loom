@@ -665,16 +665,22 @@ def test_a_loader_keeps_its_malloc_arenas_few_however_many_of_its_threads_alloca
     assert arenas("capped") <= loaders.ARENAS < arenas("uncapped")
 
 
-def _write(log: list[tuple[Any, ...]], kind: str, lost: Mapping[int, str] | None = None) -> Any:
-    """A write that lands each document of its batch whole but those of `lost`, which it
-    reports with their cause."""
+def _write(log: list[tuple[Any, ...]], kind: str, lost: Mapping[int, str]) -> Any:
+    """A write that lands each document of its batch whole but those of `lost` in the
+    ladder's org, which it reports with their cause, counting none it refused as landed, as
+    `load.write_batch` does."""
 
     async def write(entry: Any, batch: Any, layout: Any) -> load.Loaded:
         assert layout == hosted.layouts(40)[entry.namespace]
         log.append((kind, entry.org, entry.namespace, [d.index for d in batch]))
-        unlanded = {doc_address(d.uri): lost[d.index] for d in batch if d.index in (lost or {})}
+        mine = {d.index: lost[d.index] for d in batch if entry.org == "o" and d.index in lost}
+        unlanded = {doc_address(d.uri): mine[d.index] for d in batch if d.index in mine}
+        landed = [d for d in batch if mine.get(d.index) != "refused"]
         return load.Loaded(
-            documents=len(batch), chunks=sum(len(d.texts) for d in batch), unlanded=unlanded
+            documents=len(landed),
+            chunks=sum(len(d.texts) for d in landed),
+            refused=len(batch) - len(landed),
+            unlanded=unlanded,
         )
 
     return write
@@ -739,8 +745,12 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
 
     assert counted_in and threading.get_ident() not in counted_in
     everything = [i for k in mine for i in dealt[k]]
+    # A document the writer refused, recorded by the earlier run or refused now, holds no
+    # rows and is not counted as landed, as a load with no resume counts none; one with a
+    # vector dropped is.
+    live = [i for i in everything if i not in (first[1], refused)]
     rows = {
-        ns: sum(len(docs[i].texts) for k in mine if k[0] == ns for i in dealt[k]) for ns, _ in mine
+        ns: sum(len(docs[i].texts) for i in live if load.namespace_of(i) == ns) for ns, _ in mine
     }
     # The window sent and not known to land is written again, its copy too; the rest once
     # each, none of the documents that landed before.
@@ -757,9 +767,9 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
     marks = [entry for entry in log if entry[0] in ("release", "mark")]
     assert marks[0] == ("release",) and marks[1][:2] == ("mark", 0) and len(marks) == 2
     assert marks[1][2] >= share
-    assert found["loaded"]["documents"] == len(everything)
-    assert found["loaded"]["written"] == len(everything) - 3
-    assert found["loaded"]["chunks"] == sum(len(docs[i].texts) for i in everything)
+    assert found["loaded"]["documents"] == len(live)
+    assert found["loaded"]["written"] == len(everything) - 3 - 1
+    assert found["loaded"]["chunks"] == sum(len(docs[i].texts) for i in live)
     assert found["rows"] == rows
     assert told[-1] == found["loaded"]["chunks"] and told == sorted(told)
     # Each neighbour counts a copy of every document below the mark, landed before or not.
@@ -780,7 +790,8 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
         "refused": sorted([first[1], refused]),
         "vectors_dropped": [first[2]],
     }
-    # What the legs read of the load, as the one process's load counts it.
+    # What the legs read of the load, as the one process's load counts it, the refused
+    # documents too.
     counted = _run()
     counted.layouts = hosted.layouts(40)
     for i in everything:
@@ -799,7 +810,7 @@ async def test_a_capped_loader_takes_no_document_of_its_namespace_past_its_cap(
     dealt = [i for i, _ in loaders.dealt_pairs(tmp_path, key)]
     docs = {i: corpus.document(SPEC, i) for i in dealt}
     log: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(load, "write_batch", _write(log, "write"))
+    monkeypatch.setattr(load, "write_batch", _write(log, "write", {}))
     monkeypatch.setattr(vector_training, "lowest_bucket", lambda entry, shard: 0)
     monkeypatch.setattr(cw, "held_bucket", lambda org, ns, b: None)
     # Past the first document's rows: the second is sent, the rest left out.
@@ -956,6 +967,15 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
     assert (run.mirrored, run.copies) == (Counter(n1=3, n2=1), 6)
     # The lowest-numbered groups of them all, as one process's load keeps them.
     assert dict(run.directories) == {2: Counter(b=2)} and run.sampled == [-2]
+
+
+def test_the_landed_row_counts_the_documents_the_load_sent_its_writers() -> None:
+    # The caps left 180 of the 1,000 dealt out, as only H2's do: the writers never saw them.
+    deal = {"corpus": "real", "sizes": [["a", 0, 600], ["b", 0, 400]]}
+    loaded = {"left_out": 180, "unlanded": {"refused": [3], "vectors_dropped": [5, 9]}}
+    assert loaders.documents_sent(deal, loaded) == 820
+    row = {"corpus": "real", "documents": 820, "refused": 1, "vectors_dropped": 2}
+    assert loaders.landed_row(deal, loaded) == row
 
 
 # --- the load -----------------------------------------------------------------------------

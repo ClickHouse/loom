@@ -385,7 +385,7 @@ class Record:
     sent: int = 0
     unlanded: dict[str, list[int]] = field(default_factory=dict)
 
-    def lost(self, unlanded: Mapping[int, str]) -> None:
+    def add_unlanded(self, unlanded: Mapping[int, str]) -> None:
         for i, cause in unlanded.items():
             self.unlanded.setdefault(cause, []).append(i)
 
@@ -430,12 +430,12 @@ class Progress:
         while self.open and self.open[0].landed:
             done = self.open.pop(0)
             self.record.written, self.record.rows = done.end, self.record.rows + done.rows
-            self.record.lost(done.unlanded)
+            self.record.add_unlanded(done.unlanded)
 
     def caught_up(self, rows: int, unlanded: Mapping[int, str]) -> None:
         """The documents sent before this process took the bucket, written now."""
         self.record.written, self.record.rows = self.record.sent, self.record.rows + rows
-        self.record.lost(unlanded)
+        self.record.add_unlanded(unlanded)
 
 
 class Records:
@@ -647,15 +647,19 @@ async def _caught_up(
     `record` gives them: those that landed counted, in a thread so the loop renews the
     leases this process holds meanwhile, not written again, and those not known to have
     landed written again, only what did not land (`load.write_again`), their copies too. How
-    many were counted, what was written again, and those of them it did not land whole."""
+    many were counted, what was written again, and those of them it did not land whole. A
+    document the record says the writer refused holds no rows: the legs count it
+    (`Run.count`), as `load_corpus` does, but not as landed."""
     counted, again = 0, load.Loaded()
     unlanded: dict[int, str] = {}
+    refused = set(record.unlanded.get("refused", ()))
     landed = itertools.islice(stream, record.written)
     while found := await asyncio.to_thread(_counted, reader, landed):
         for d, directory, chunks in found:
             run.count(ns, d, directory, chunks)
-            run.rows[ns] += chunks
-            counted += 1
+            if d not in refused:
+                run.rows[ns] += chunks
+                counted += 1
             if d < job.copy_below:
                 for org in job.neighbours:
                     run.mirrored[org] += 1
@@ -1034,12 +1038,19 @@ def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float)
     }
 
 
+def documents_sent(deal: Mapping[str, Any], loaded: Mapping[str, Any]) -> int:
+    """The documents a run's load sent its writers: those it dealt, less those its caps left
+    out."""
+    return sum(int(n) for *_, n in deal["sizes"]) - int(loaded["left_out"])
+
+
 def landed_row(deal: Mapping[str, Any], loaded: Mapping[str, Any]) -> dict[str, Any]:
-    """The `landed` gate's row of a run's load: its corpus, the documents it dealt and how
-    many of them it recorded as not landed whole, by cause (`content_scale_gates.landed`)."""
+    """The `landed` gate's row of a run's load: its corpus, the documents it sent its
+    writers (`documents_sent`) and how many of them it recorded as not landed whole, by
+    cause (`content_scale_gates.landed`)."""
     return {
         "corpus": deal["corpus"],
-        "documents": sum(n for *_, n in deal["sizes"]),
+        "documents": documents_sent(deal, loaded),
         **{cause: len(loaded["unlanded"][cause]) for cause in gates.UNLANDED},
     }
 
