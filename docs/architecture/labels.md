@@ -7680,8 +7680,18 @@ caller counts every row. Where the caller's label scope cannot be read,
   every copy), `oldest_seen` and `beyond_api_window`, inspect's `retirements`, its mining
   counts and its mining view's spend and `discovering` are left out. An assigned source
   whose copies live in the namespace gets no mining counts, spend, `discovering` or
-  `retirements` either. The mining of a source whose copies live in a mirror is read as
-  before: its own access decides it. The shared source's `status`, `health`, pause,
+  `retirements` either. A source whose copies live in a mirror, mirrored or observed,
+  shows no caller its mining counts, spend or `discovering`, a namespace admin included,
+  and none of them is read, as its turn counts go to no caller: each copy is read by the
+  people its own list admits, and the worker counts every copy once
+  (`sources._mining_uncounted`). Its entry is not marked `counts_withheld`, which speaks
+  of the caller's labels, and a read's coverage lists it with no `mining_queued`
+  (`coverage_sources._recount`). A read's coverage lists the `mining_queued` of a shared
+  or namespace-assigned source only to a caller whose label scope keeps every row of the
+  namespace (`coverage_sources._queued_shown`, `served_counts.counted_namespaces`): the
+  scope is read once over the namespaces asked whenever one holds such a source, whether
+  or not a count is held, and a scope that cannot be read lists none, noted
+  `label_scope_unread`. The shared source's `status`, `health`, pause,
   revocation and the times it was asked for and synced go to every reader of the
   namespace: they tell whether a turn failed, not what it counted. `knowledge.catalog`
   reads the label scope once for each namespace with a source whose copies live in the

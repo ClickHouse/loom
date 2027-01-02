@@ -739,21 +739,25 @@ def test_an_unshare_bound_is_judged_by_the_pages_only_for_a_caller_served_every_
     assert work.store_parts_withheld == partial
 
 
-def _entry(src: KnowledgeSource) -> KnowledgeSourceEntry:
-    """A listed entry of `src` that mines, with the mining counts an older process kept."""
-    sync = KnowledgeSourceSync(pending_extract=5, extracted=4)
+def _entry(src: KnowledgeSource, sync: KnowledgeSourceSync | None = None) -> KnowledgeSourceEntry:
+    """A listed entry of `src` that mines, with `sync` as its block, by default one with
+    the mining counts an older process kept."""
+    sync = sync or KnowledgeSourceSync(pending_extract=5, extracted=4)
     return KnowledgeSourceEntry.model_construct(
         name=src.name, mine_decisions=True, sync=sync, channels=[], notice="", mining=None
     )
 
 
-def test_a_mirrored_source_s_mining_is_read_beside_a_withheld_shared_one(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("counted", [False, True], ids=["labels_may_hide", "every_row"])
+def test_a_mirrored_source_s_mining_is_read_for_no_caller(
+    monkeypatch: pytest.MonkeyPatch, counted: bool
 ) -> None:
-    """A read that does not count over every document withholds a shared source's mining
-    counts, not those of a source whose copies live in a mirror, which its own access
-    decides. Fails when the mirrored source's mining counts, spend or discovery are not
-    read or not shown, or the shared source's are read."""
+    """A source whose copies live in a mirror has each copy read by the people its own
+    list admits, and the mining worker counts them once, over every copy: a read shows no
+    caller its mining counts, as it shows none its turn counts, whether or not it withholds
+    a shared source's beside it. Fails when the mirrored source's mining counts, spend or
+    discovery are read or shown, or the shared source's are read for a caller whose labels
+    may hide a document, or not read for one whose labels hide none."""
     shared = KnowledgeSource(ORG, NS, "chat", "slack", "id-shared", mine_decisions=True)
     mirrored = KnowledgeSource(
         ORG, NS, "private", "slack", "id-mirrored", access=domain.MIRRORED_ACCESS
@@ -781,10 +785,12 @@ def test_a_mirrored_source_s_mining_is_read_beside_a_withheld_shared_one(
     monkeypatch.setattr(mining_view.mining_spend, "for_day", spend)
     monkeypatch.setattr(decision_mining, "backfilling", backfilling)
     found = [shared, mirrored]
-    entries = [_entry(s) for s in found]
+    # A mirrored source's block, as the namespace's readers are shown it, holds no count.
+    entries = [_entry(shared), _entry(mirrored, KnowledgeSourceSync())]
     shown = {s.name for s in found}
 
-    uncounted = app._uncounted(found, False)
+    # As a list and an inspect derive it (`handle_knowledge_source_list`).
+    uncounted = app._mining_uncounted(found, app._uncounted(found, counted))
 
     async def read() -> None:
         counts = await app._fill_mining(
@@ -804,17 +810,14 @@ def test_a_mirrored_source_s_mining_is_read_beside_a_withheld_shared_one(
         )
 
     asyncio.run(read())
-    assert asked == {
-        "counts": [["id-mirrored"]],
-        "spend": [["id-mirrored"]],
-        "discovery": [["id-mirrored"]],
-    }
+    read_ids = [["id-shared"]] if counted else []
+    assert asked == {"counts": read_ids, "spend": read_ids, "discovery": read_ids}
     private, chat = entries[1], entries[0]
-    assert (private.sync.pending_extract, private.sync.extracted) == (3, 2)
     assert private.mining is not None and chat.mining is not None
-    assert (private.mining.spent_today_usd, private.mining.discovering) == (1.5, True)
-    assert (chat.mining.spent_today_usd, chat.mining.discovering, chat.mining.pending) == (
-        0.0,
-        False,
-        0,
-    )
+    assert (private.sync.pending_extract, private.sync.extracted) == (0, 0)
+    assert (private.mining.mine_decisions, private.mining.pending) == (True, 0)
+    assert (private.mining.spent_today_usd, private.mining.discovering) == (0.0, False)
+    shared_shown = (chat.mining.pending, chat.mining.spent_today_usd, chat.mining.discovering)
+    assert shared_shown == ((3, 1.5, True) if counted else (0, 0.0, False))
+    if counted:
+        assert (chat.sync.pending_extract, chat.sync.extracted) == (3, 2)
