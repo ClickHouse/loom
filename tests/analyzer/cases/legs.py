@@ -661,6 +661,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
             label=label_for([NS]),
             since_s=1_700_000_000,
             margin_s=60,
+            today=past_time_search.HeadsToday(1_700_000_000, 30 if narrowed else None),
         )
         sql, params = past_time_search.vector_leg(
             as_of, ORG, NS, MODEL, VEC, 60, label=label_for([NS])
