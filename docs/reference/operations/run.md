@@ -114,7 +114,7 @@ Two revisions of one memory, document or skill compared by the runs each was ser
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when the record holds no served read of `baseline` or of `compared` in the window, whether or not the item exists; both sides are then null. |
+| `found` | `bool` | False when the record holds no served read of `baseline` or of `compared` in the window, or the caller is not served the item, whether or not it exists; both sides are then null. |
 | `kind` | `str` | The item's kind: `memory`, `document` or `skill`. |
 | `key` | `str` | The item's key, as the call named it. |
 | `since` | `str` | Start of the window read, ISO UTC. |
@@ -464,7 +464,7 @@ The revisions of one memory, document or skill that reads were served in a windo
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when the record holds no served read of the item in the window, whether or not the item exists; `revisions` is then empty. |
+| `found` | `bool` | False when the record holds no served read of the item in the window, or the caller is not served the item, whether or not it exists; `revisions` is then empty. |
 | `kind` | `str` | The item's kind and key; both empty when `reason` is set. |
 | `key` | `str` |  |
 | `report` | `RunRevisionRunsReport \| None` | The problem report the call named by `report_id`; null when the call named none, or the caller may not read the report or the address of what it is about. |

@@ -1,15 +1,18 @@
 """run.revision_runs: the handler over a scripted client.
 
-Two reads of the item's range of the read record: its served pairs, then the exact
-counts of the listed entries. When a listed entry was read under a run, two more: the
-tally of its run labels against the run rows of the namespaces read, then the rows of
-the runs the tally lists. The answer is whole or the call fails, and it carries no
-content hash and no reader.
+The item is judged first, as run.list judges a served item, with its judges of each
+kind faked (`Judged`): one the caller is not served reads nothing more. Then two reads of
+the item's range of the read record: its served pairs, then the exact counts of the
+listed entries. When a listed entry was read under a run, two more: the tally of its run
+labels against the run rows of the namespaces read, then the rows of the runs the tally
+lists. The answer is whole or the call fails, and it carries no content hash and no
+reader.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -32,8 +35,37 @@ H1 = "a" * 64
 H2 = "b" * 64
 
 
+class Judged:
+    """The judgment of the item (`run.served_item`) at the judges of each kind it asks
+    (`run._JUDGES`): every key is served but those of `hidden`, or the judgment runs past
+    its time when `unread`. Each (kind, namespace, keys) asked is kept."""
+
+    def __init__(self) -> None:
+        self.hidden: set[str] = set()
+        self.unread = False
+        self.asked: list[tuple[str, str, set[str]]] = []
+
+    def judge(self, kind: str) -> Any:
+        async def read(org: str, namespace: str, keys: Any) -> set[str]:
+            self.asked.append((kind, namespace, set(keys)))
+            if self.unread:
+                raise TimeoutError
+            return set(keys) - self.hidden
+
+        return read
+
+
 @pytest.fixture
-def env():
+def judged() -> Iterator[Judged]:
+    from server.tasks.app import run
+
+    made = Judged()
+    with patch.dict(run._JUDGES, {kind: made.judge(kind) for kind in run._JUDGES}):
+        yield made
+
+
+@pytest.fixture
+def env(judged: Judged):
     from server.tasks.app import revision_runs as h
 
     fake = _FakeCH()
@@ -418,6 +450,133 @@ def test_no_served_pair_reads_once_and_is_not_found(env) -> None:
     assert (out.found, out.revisions, out.revisions_total, out.truncated) == (False, [], 0, False)
     assert (out.kind, out.key) == ("document", "docs://guide")
     assert out.statement.startswith("No served read of this document is on record from ")
+
+
+def _noted(h: Any, **fields: Any) -> tuple[RunRevisionRunsOutput, list[str]]:
+    """What `_call` answers, and the notes its `degraded` lists, without their reasons."""
+    from server.observability import degradations
+
+    async def call() -> tuple[RunRevisionRunsOutput, list[str]]:
+        degradations.begin()
+        body = {"org": "o", "namespace": "n", "key": "metric/active-users", **fields}
+        out = await h.handle_run_revision_runs(RunRevisionRunsInput(**body))
+        return out, [note.split(" (")[0] for note in degradations.current()]
+
+    return asyncio.run(call())
+
+
+def _hidden_receipts(fake: _FakeCH) -> None:
+    """The record holds reads of the item the call names, under no run: what a read of
+    them would answer."""
+    fake.all.append([_pair(V1, H1, at=10)])
+    fake.all.append([_counted(1, runs=0, unlabelled=2)])
+
+
+@pytest.mark.parametrize("kind", ["memory", "document", "skill"])
+def test_an_item_the_caller_is_not_served_answers_as_a_key_nothing_is_stored_at(
+    env, judged: Judged, kind: str
+) -> None:
+    """The record holds reads of an item whose rows the caller is not served: labelled, or
+    carrying a removal entry it does not hold. Fails when the answer finds it, tells when
+    it was first or last served or how often, reads its receipts or its problem reports,
+    or differs in any field but the key from the answer for a key nothing is stored at."""
+    fake, h = env
+    judged.hidden = {"hidden/item", "no/such-key"}
+    _hidden_receipts(fake)
+
+    hidden, notes = _noted(h, kind=kind, key="hidden/item")
+    missing, _ = _noted(h, kind=kind, key="no/such-key")
+
+    assert (fake.calls, notes, h.reports_app.reports_on_item.await_count) == ([], [], 0)
+    assert judged.asked == [(kind, "n", {"hidden/item"}), (kind, "n", {"no/such-key"})]
+    assert hidden.model_dump() == {**missing.model_dump(), "key": "hidden/item"}
+    assert (hidden.found, hidden.revisions, hidden.revisions_total) == (False, [], 0)
+    assert (hidden.truncated, hidden.reports_on_other_revisions) == (False, None)
+    assert hidden.statement.startswith(f"No served read of this {kind} is on record from ")
+    assert hidden.statement.endswith(
+        "An item that was never served, one that does not exist and one the caller is not"
+        " served answer alike."
+    )
+
+
+def test_a_memory_key_answers_as_never_served_where_the_callers_labels_may_hide_a_row(
+    env, judged: Judged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key names no row, so the rows stored at it cannot tell the caller whether a read
+    served one it reads: a caller whose labels may hide a row of the namespace is served no
+    memory key, whatever is stored there, and its judgment reads nothing. Fails when such a
+    caller is answered a memory's reads, or when a document, judged by the rule a read of
+    one takes, is not."""
+    from tests.unit.test_run_stored_keys import _may_hide
+
+    fake, h = env
+    _may_hide(monkeypatch)
+    _hidden_receipts(fake)
+
+    hidden, notes = _noted(h)
+
+    assert (hidden.found, hidden.revisions, fake.calls, judged.asked, notes) == (
+        False,
+        [],
+        [],
+        [],
+        [],
+    )
+    out = _call(h, kind="document", key="docs://guide")
+    assert out.found is True and len(fake.calls) == 2
+    assert judged.asked == [("document", "n", {"docs://guide"})]
+
+
+def test_an_item_whose_judgment_runs_past_its_time_answers_as_never_served(
+    env, judged: Judged
+) -> None:
+    """Fails when an item whose judgment cannot end is answered, or has its receipts read:
+    it is never served unjudged. It answers as a key nobody read, and `degraded` names
+    `stored_keys_unread`."""
+    fake, h = env
+    judged.unread = True
+    _hidden_receipts(fake)
+
+    out, notes = _noted(h)
+
+    assert (out.found, out.revisions, out.revisions_total, fake.calls) == (False, [], 0, [])
+    assert notes == ["run.revision_runs: stored_keys_unread"]
+
+
+def test_a_report_about_an_item_the_caller_is_not_served_opens_no_revision(
+    env, judged: Judged
+) -> None:
+    """The caller reads the report, and the memory key it is about holds rows it is not
+    served. Fails when the answer lists the item's revisions or counts its reports, or
+    reads its receipts: it answers the report, and the item as one never served."""
+    from types import SimpleNamespace
+
+    fake, h = env
+    judged.hidden = {"hidden/item"}
+    _hidden_receipts(fake)
+    row = {
+        "report_id": "r-1",
+        "state": "open",
+        "target_kind": "memory",
+        "target_key": "hidden/item",
+        "target_copy": "",
+        "target_version": 0,
+        "target_sha256": "",
+        "resolution_revision": "",
+    }
+    read = SimpleNamespace(known=True, row=row)
+
+    with patch.object(h.reports_app, "report_for_reader", AsyncMock(return_value=read)):
+        out = asyncio.run(
+            h.handle_run_revision_runs(
+                RunRevisionRunsInput(org="o", namespace="n", report_id="r-1")
+            )
+        )
+
+    assert (out.found, out.kind, out.key, out.reason) == (False, "memory", "hidden/item", "")
+    assert out.report is not None and out.report.report_id == "r-1"
+    assert (out.revisions, out.reports_on_other_revisions, fake.calls) == ([], None, [])
+    assert h.reports_app.reports_on_item.await_count == 0
 
 
 def test_a_listed_entry_with_no_counted_row_is_left_out(env) -> None:

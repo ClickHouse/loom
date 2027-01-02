@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -286,7 +287,8 @@ def test_the_answers_statement_says_what_was_found_cut_and_listed() -> None:
 
     assert said() == (
         f"No served read of this memory is on record from {since} to {until}. An item that"
-        " was never served and one that does not exist answer alike."
+        " was never served, one that does not exist and one the caller is not served answer"
+        " alike."
     )
     assert said(recorded=1) == (
         f"The record holds reads of 1 revision of this memory from {since} to {until}."
@@ -1057,6 +1059,8 @@ def test_a_failed_read_of_the_reports_fails_the_call(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(h, "readable_namespaces", namespaces)
     monkeypatch.setattr(h, "get_client", lambda: None)
+    # The caller is served the item, so its reports are read.
+    monkeypatch.setattr(h, "served_item", AsyncMock(return_value=True))
     monkeypatch.setattr(h.receipt_reads, "revision_pairs", pairs)
     monkeypatch.setattr(h.receipt_reads, "revision_counts", counted)
     monkeypatch.setattr(record_writes, "maintainer", administers)

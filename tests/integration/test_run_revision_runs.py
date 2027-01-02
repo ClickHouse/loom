@@ -7,7 +7,9 @@ inspecting client is not counted, an MCP session's own run counts apart from a r
 a read retried under one run is one run and two reads. An item past its pair cap says
 so and gives no total, an erased reader's reads leave the answer, an item never served
 and one that does not exist answer alike, and a narrowed token is refused. Both reads
-take the item's range of the record and no more.
+take the item's range of the record and no more. Receipts stored with no row behind them
+are of an item no row holds, which answers as never served, so a case that stores them
+writes the item's row too (`_Team.hold`), or, in process, serves its item.
 
 Each revision also shows the runs that read it: the ones whose row the call may read,
 with their grades and whether they reported relying on the item, and one count for the
@@ -112,6 +114,11 @@ class _Team:
     def store(self, ch: Any, rows: list[list[Any]]) -> None:
         ch.insert("loom.read_receipts", rows, column_names=_COLUMNS)
 
+    def hold(self, key: str = KEY) -> None:
+        """Write a row at memory key `key`, so the caller is served the item the stored
+        receipts name: one no row holds answers as never served."""
+        self.ok("memory.set", agent="w", memory_key=key, value=FIRST, memory_type="semantic")
+
     def receipt(
         self,
         at: datetime,
@@ -145,6 +152,17 @@ def team(control_plane_url: str, mint_test_token: Any) -> _Team:
 
 def _this_second() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
+
+
+def _serves_item(monkeypatch: pytest.MonkeyPatch, handler: Any) -> None:
+    """An in-process call of `handler`'s op is served its item: the case reads receipts
+    it stored with no row behind them, which the judgment before the reads
+    (`run.served_item`, run.list's, checked with it) answers as never served."""
+
+    async def served(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(handler, "served_item", served)
 
 
 def test_two_revisions_of_a_definition_list_their_reads(team: _Team, ch_client: Any) -> None:
@@ -387,6 +405,7 @@ def test_more_pairs_than_the_cap_cut_the_oldest_and_say_truncated(
         for n in range(PAIR_CAP)
     ]
     rows.append(team.receipt(now - timedelta(hours=1), 7, "b" * 64, run="run-0"))
+    team.hold()
     team.store(ch_client, rows)
 
     answer = team.revisions()
@@ -413,6 +432,7 @@ async def test_an_erased_readers_receipts_leave_the_answer(
     team = _Team(control_plane_url, mint_test_token, "revision-runs-erased")
     erased, kept = f"alice-{uuid.uuid4().hex[:6]}", f"bob-{uuid.uuid4().hex[:6]}"
     now = _this_second()
+    team.hold()
     team.store(
         ch_client,
         [
@@ -460,14 +480,15 @@ def test_an_item_never_served_and_an_item_that_does_not_exist_answer_alike(team:
     assert stored["truncated"] is False
     assert stored["statement"] == (
         f"No served read of this memory is on record from {stored['since']} to"
-        f" {stored['until']}. An item that was never served and one that does not exist"
-        " answer alike."
+        f" {stored['until']}. An item that was never served, one that does not exist and"
+        " one the caller is not served answer alike."
     )
 
 
 def test_a_narrowed_token_is_refused(team: _Team, ch_client: Any) -> None:
     """An item's receipts count reads other users made: a token bound to one user's rows
     is refused by the transport, with or without a read on record."""
+    team.hold()
     team.store(ch_client, [team.receipt(_this_second(), 5, "a" * 64, run="run-a")])
     assert team.revisions()["found"] is True
     narrowed = team.mint(
@@ -697,6 +718,7 @@ async def test_receipts_written_between_the_two_reads_keep_every_count_consisten
     await ch.execute(insert, {**params, "pairs": [(5, "a"), (5, "a"), (6, "b")]})
     late = _WritesBetween(ch, insert, {**params, "pairs": [(6, "b"), (7, "c")]})
     monkeypatch.setattr(revision_runs, "get_client", lambda: late)
+    _serves_item(monkeypatch, revision_runs)
 
     out = await revision_runs.handle_run_revision_runs(
         RunRevisionRunsInput(org=org, namespace=ns, key=KEY)
@@ -853,6 +875,7 @@ def test_a_run_in_a_namespace_the_caller_cannot_read_counts_elsewhere(
     home, alice = _home(team)
     label = f"run-at-home-{uuid.uuid4().hex[:6]}"
     _run(team, label, grade="fail", used=(KEY,), ns=home, token=alice)
+    team.hold()
     team.store(ch_client, [team.receipt(_this_second(), 5, A, run=label)])
 
     answer = team.revisions()
@@ -896,6 +919,7 @@ def test_naming_the_runs_namespace_moves_it_from_elsewhere_to_readable_and_relia
     home, alice = _home(team)
     label = f"run-at-home-{uuid.uuid4().hex[:6]}"
     _run(team, label, grade="pass", used=(KEY,), ns=home, token=alice)
+    team.hold()
     team.store(ch_client, [team.receipt(_this_second(), 5, A, run=label)])
     both = team.mint(
         org=team.org, namespaces=[team.ns, home], roles=["viewer"], subject="sa:reads-both"
@@ -929,6 +953,7 @@ def test_naming_the_runs_namespace_moves_it_from_elsewhere_to_readable_and_relia
 
 
 def test_a_later_or_changed_grade_moves_the_run_between_counts(team: _Team, ch_client: Any) -> None:
+    team.hold()
     team.store(ch_client, [team.receipt(_this_second(), 5, A, run="run-a")])
     _run(team, "run-a")
 
@@ -947,6 +972,7 @@ def test_a_later_or_changed_grade_moves_the_run_between_counts(team: _Team, ch_c
 def test_an_erased_run_leaves_the_readable_counts(team: _Team, ch_client: Any) -> None:
     """Fails when a run whose row is gone keeps a grade or a place in the list."""
     label = f"run-erased-{uuid.uuid4().hex[:6]}"
+    team.hold()
     team.store(
         ch_client,
         [
@@ -1070,6 +1096,7 @@ async def test_two_thousand_runs_with_128_character_ids_are_read(
         params,
     )
     monkeypatch.setattr(revision_runs, "get_client", lambda: ch)
+    _serves_item(monkeypatch, revision_runs)
 
     out = await revision_runs.handle_run_revision_runs(
         RunRevisionRunsInput(org=org, namespace=ns, key=KEY, limit=50)
@@ -1274,6 +1301,7 @@ async def test_run_rows_deleted_between_the_reads_count_elsewhere(
     )
     asked = RunRevisionRunsInput(org=org, namespace=ns, key=KEY)
     monkeypatch.setattr(revision_runs, "get_client", lambda: ch)
+    _serves_item(monkeypatch, revision_runs)
     [before] = (await revision_runs.handle_run_revision_runs(asked)).revisions
     assert (before.runs_readable, before.grades["fail"], len(before.flags)) == (3, 3, 1)
     gone = _DeletesBetween(ch, org)
@@ -1771,6 +1799,7 @@ async def test_five_hundred_reports_on_one_item_are_read_once_and_marked_truncat
         params,
     )
     monkeypatch.setattr(revision_runs, "get_client", lambda: ch)
+    _serves_item(monkeypatch, revision_runs)
     tag = f"it.revision_reports.{uuid.uuid4().hex[:8]}"
 
     set_query_tag(tag)

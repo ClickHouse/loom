@@ -25,6 +25,7 @@ from server.tasks.api.models_revision import (
     RunRevisionRunsReports,
     RunRevisionRunsRevision,
 )
+from server.tasks.app.run import served_item
 from server.tasks.domain.reliance import Revision
 from server.tasks.domain.revision_outcomes import (
     FLAG_TITLES,
@@ -231,10 +232,12 @@ async def _report_refs(ch: Any, input: RunRevisionRunsInput) -> list[ReportRef] 
 
 async def handle_run_revision_runs(input: RunRevisionRunsInput) -> RunRevisionRunsOutput:
     """The revisions of the item that served reads held in the window, each with its
-    reads, readers and runs. Two reads of the item's range of the record (its pairs,
-    then the exact counts of the listed entries), then, when a listed entry was read
-    under a run, the run tally and the rows of the runs it lists. A failed read fails
-    the op: no answer carries zeros for a read that failed.
+    reads, readers and runs. The item is judged first (`run.served_item`): one the caller
+    is not served answers as one never served, with no read of the record or of its
+    reports. Then two reads of the item's range of the record (its pairs, then the exact
+    counts of the listed entries), then, when a listed entry was read under a run, the run
+    tally and the rows of the runs it lists. A failed read fails the op: no answer carries
+    zeros for a read that failed.
 
     A call that names a report reads the report first and answers for the memory key or
     the document it is about; a report that opens no item is answered with its reason
@@ -277,10 +280,17 @@ async def _item_answer(
     since, until = window
     ch = get_client()
     item = (input.org, input.namespace, input.kind, input.key)
+    # A receipt names the item whoever read it, and what is stored there may be hidden
+    # from the caller, labelled at the read or since: the item is judged first, as run.list
+    # judges a served item. One the caller is not served, or whose judgment does not run,
+    # reads neither the record nor the reports and answers as one never served.
+    served = await served_item("run.revision_runs", *item)
     # Refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS): an item's
     # receipts count reads other users made.
-    pairs = await receipt_reads.revision_pairs(
-        ch, *item, since=since, until=until, limit=PAIR_CAP + 1
+    pairs = (
+        await receipt_reads.revision_pairs(ch, *item, since=since, until=until, limit=PAIR_CAP + 1)
+        if served
+        else []
     )
     # Past the cap the oldest served pairs are left out and the total is not known.
     cut = len(pairs) > PAIR_CAP
@@ -298,9 +308,9 @@ async def _item_answer(
     # it is left out, and with none left nothing is found.
     kept = [(n, entry) for n, entry in enumerate(listed, start=1) if n in counts]
     revisions = [entry.revision for _, entry in kept]
-    # Read for an admin of the namespace alone; with no entry kept every report counts
-    # as naming no listed revision.
-    reports = report_counts(revisions, await _report_refs(ch, input))
+    # Read for an admin of the namespace alone, and for an item served; with no entry kept
+    # every report counts as naming no listed revision.
+    reports = report_counts(revisions, await _report_refs(ch, input) if served else None)
     opened = _opened(report, revisions) if report else None
     since_text, until_text = iso_ms(since), iso_ms(until)
     tallies: dict[int, RunTally] = {}

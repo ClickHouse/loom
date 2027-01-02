@@ -595,7 +595,8 @@ def _record_sentences(
     if not recorded and not unrecorded:
         return [
             f"No served read of this {kind} is on record from {since} to {until}. An item"
-            " that was never served and one that does not exist answer alike."
+            " that was never served, one that does not exist and one the caller is not"
+            " served answer alike."
         ]
     if cut:
         parts = [

@@ -20,9 +20,9 @@ class RunRevisionRunsInput(ReplyResume):
 
     The item is named by `kind` and `key`, or by `report_id`, the problem report that is
     about it. The revisions come from the read record alone: an item that was never
-    served and one that does not exist answer alike. The runs come from the run rows of
-    `namespace` and of `run_namespaces`. A namespace admin also reads how many problem
-    reports name each revision."""
+    served, one that does not exist and one the caller is not served answer alike. The
+    runs come from the run rows of `namespace` and of `run_namespaces`. A namespace admin
+    also reads how many problem reports name each revision."""
 
     org: str
     # The namespace that holds the item.
@@ -168,8 +168,8 @@ class RunRevisionRunsRevision(BaseModel):
 
 
 class RunRevisionRunsOutput(BaseModel):
-    # False when the record holds no served read of the item in the window, whether or
-    # not the item exists; `revisions` is then empty.
+    # False when the record holds no served read of the item in the window, or the caller
+    # is not served the item, whether or not it exists; `revisions` is then empty.
     found: bool
     # The item's kind and key; both empty when `reason` is set.
     kind: str
@@ -194,7 +194,8 @@ class RunRevisionRunsOutput(BaseModel):
     truncated: bool = False
     # Problem reports on the item that name no revision listed here: one outside the
     # window or past `limit`, a version two listed revisions hold, or no revision.
-    # Null unless the caller is an admin of the namespace, and null for a skill.
+    # Null unless the caller is an admin of the namespace who is served the item, and null
+    # for a skill.
     reports_on_other_revisions: int | None = None
     # True when the item has more than 500 problem reports: the counts cover the 500
     # filed most recently.
@@ -397,7 +398,8 @@ class RunCompareRevisionsSide(BaseModel):
 
 class RunCompareRevisionsOutput(BaseModel):
     # False when the record holds no served read of `baseline` or of `compared` in the
-    # window, whether or not the item exists; both sides are then null.
+    # window, or the caller is not served the item, whether or not it exists; both sides
+    # are then null.
     found: bool
     # The item's kind: `memory`, `document` or `skill`.
     kind: str

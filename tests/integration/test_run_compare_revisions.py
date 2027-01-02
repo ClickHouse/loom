@@ -33,6 +33,7 @@ from tests.integration.test_run_revision_runs import (  # noqa: E402
     A,
     B,
     _home,
+    _serves_item,
     _Team,
     _this_second,
 )
@@ -489,6 +490,7 @@ def test_suites_are_null_for_a_document(team: _Team, ch_client: Any) -> None:
 def test_a_version_the_record_does_not_hold_is_named_missing(team: _Team, ch_client: Any) -> None:
     """Fails when a missing version is an error, a side is not null, or an item that
     does not exist answers otherwise than one that was never served that version."""
+    team.hold()
     team.store(ch_client, [team.receipt(_this_second(), 5, A, run="run-a")])
 
     answer = _compare(team, 5, 9)
@@ -564,6 +566,7 @@ def test_runs_the_caller_cannot_read_are_counted_and_not_compared(
         r = team.post(op, token=alice, run_id=label, namespace=home, **body)
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
     _ledger(team, "run-here", "pass")
+    team.hold()
     team.store(
         ch_client,
         [
@@ -621,6 +624,7 @@ def test_the_task_set_keeps_the_runs_of_the_named_model(team: _Team, ch_client: 
     not matched by the empty string, or the runs left out are not counted."""
     at = _this_second()
     served = [("run-a", 5, A), ("run-b", 5, A), ("run-c", 6, B), ("run-d", 6, B), ("run-e", 6, B)]
+    team.hold()
     team.store(ch_client, [team.receipt(at, version, sha, run=run) for run, version, sha in served])
     _ledger(team, "run-a", "pass", model="m-large", environment="ci")
     _ledger(team, "run-b", "fail", model="m-small", environment="ci")
@@ -660,6 +664,7 @@ def test_an_erased_run_row_moves_from_a_side_to_runs_elsewhere(team: _Team, ch_c
     """Fails when a run whose row is gone keeps a grade, a value or a place on a side."""
     label = f"run-erased-{uuid.uuid4().hex[:6]}"
     at = _this_second()
+    team.hold()
     team.store(
         ch_client,
         [
@@ -696,6 +701,7 @@ def test_a_narrowed_token_is_refused(team: _Team, ch_client: Any) -> None:
     """An item's receipts count reads other users made: a token bound to one user's rows
     is refused by the transport, with or without a read on record."""
     at = _this_second()
+    team.hold()
     team.store(
         ch_client, [team.receipt(at, 5, A, run="run-a"), team.receipt(at, 6, B, run="run-b")]
     )
@@ -731,6 +737,7 @@ async def test_the_guides_compare_line_runs_as_printed(
     prints another answer than the HTTP call."""
     [row] = printed_calls(PAGE, frozenset({"run.compare_revisions"}))
     at = _this_second()
+    team.hold()
     team.store(
         ch_client, [team.receipt(at, 5, A, run="run-a"), team.receipt(at, 6, B, run="run-b")]
     )
@@ -870,6 +877,7 @@ async def test_two_revisions_of_two_thousand_runs_each_are_all_counted_in_the_st
         until=now,
     )
     monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+    _serves_item(monkeypatch, revision_compare)
     tag = f"it.compare_cost.{uuid.uuid4().hex[:8]}"
 
     set_query_tag(tag)
@@ -947,6 +955,7 @@ async def test_a_comparison_over_the_ceiling_says_what_narrows_it(
         {**params, "org": many_runs, "rows": _OVER_CEILING},
     )
     monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+    _serves_item(monkeypatch, revision_compare)
 
     def asked(org: str) -> RunCompareRevisionsInput:
         return RunCompareRevisionsInput(
@@ -1036,6 +1045,7 @@ async def test_run_rows_deleted_between_the_reads_move_from_a_side_to_elsewhere(
     )
     asked = RunCompareRevisionsInput(org=org, namespace=ns, key=KEY, baseline="1", compared="2")
     monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+    _serves_item(monkeypatch, revision_compare)
     before = await revision_compare.handle_run_compare_revisions(asked)
     assert before.baseline is not None and before.compared is not None
     assert (before.baseline.runs, before.baseline.grades["fail"]) == (3, 3)
@@ -1135,6 +1145,7 @@ async def test_cost_over_two_thousand_sessions_of_256_characters_is_read(
         org=org, namespace=ns, key=KEY, baseline="1", compared="2", since=now - timedelta(hours=2)
     )
     monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+    _serves_item(monkeypatch, revision_compare)
     tag = f"it.compare_sessions.{uuid.uuid4().hex[:8]}"
 
     set_query_tag(tag)
@@ -1178,6 +1189,7 @@ async def test_cost_over_the_ceiling_says_what_narrows_it(
     await ch.execute(_COSTED_RUNS, params)
     await ch.execute(_COSTED_TURNS, {**params, "each": 20_000, "after": 0, "rows": 400_000})
     monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+    _serves_item(monkeypatch, revision_compare)
     asked = RunCompareRevisionsInput(
         org=org, namespace=ns, key=KEY, baseline="1", compared="2", since=now - timedelta(hours=2)
     )
@@ -1238,6 +1250,7 @@ async def test_a_turn_stored_twice_before_a_merge_costs_once(
         )
         assert int(stored[0]["rows"]) == 2
         monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+        _serves_item(monkeypatch, revision_compare)
         out = await revision_compare.handle_run_compare_revisions(
             RunCompareRevisionsInput(org=org, namespace=ns, key=KEY, baseline="1", compared="2")
         )
@@ -1308,6 +1321,7 @@ async def test_a_run_that_enters_a_side_between_the_reads_leaves_its_cost_unknow
     asked = RunCompareRevisionsInput(org=org, namespace=ns, key=KEY, baseline="1", compared="2")
     entering = _WritesAfter(ch, 3, run("run-late", 1, "3"))
     monkeypatch.setattr(revision_compare, "get_client", lambda: entering)
+    _serves_item(monkeypatch, revision_compare)
 
     out = await revision_compare.handle_run_compare_revisions(asked)
 

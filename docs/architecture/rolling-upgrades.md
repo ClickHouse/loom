@@ -40966,6 +40966,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **`run.revision_runs` and `run.compare_revisions` answer an item the caller is not
+      served as one nothing is stored at** (no migration, no setting, no stored form, no
+      wire field; `run.served_item`). N judges the item before it reads its receipts or
+      its problem reports, by the judgment `run.list` gives a `served_key`: a memory key
+      only while the caller's labels hide no row of the namespace and a row is stored at
+      the key that the caller reads with every other row there, a document and a skill by
+      the rule a read of each takes. An item not served, or whose judgment does not run,
+      answers `found: false`, with no revision, null report counts and, for a comparison,
+      both versions missing; `degraded` names `stored_keys_unread` when the judgment does
+      not run. N-1 judges nothing and answers the item's revisions, their first and last
+      served times and counts, its report counts and the compared sides' grades and
+      durations to any viewer of the namespace. During the upgrade an answer is that of the
+      build of the replica that serves it, so N-1 can still answer a hidden item, or one no
+      row holds now, that N answers as missing. Both builds read the same rows and the
+      change writes nothing, so a rollback needs no step.
+      `tests/unit/test_run_revision_runs.py` and `tests/unit/test_revision_comparison.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

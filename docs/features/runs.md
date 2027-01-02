@@ -2027,6 +2027,18 @@ The input:
 outside either rule is refused with 422. The
 answer's `since` and `until` are the window that was read.
 
+The item is judged before its receipts are read, as `run.list` judges a `served_key`
+([the runs an item was served to](#the-runs-an-item-was-served-to)): a receipt names
+the item whoever read it, and what is stored there may be hidden from you. A memory key
+counts only while a row, live or deleted, is stored at it and you read every row stored
+there, and never while your labels may hide a row of the namespace; a document while you
+are served a head stored at its address; a skill by the rule of a read of its revisions.
+An item you are not served answers `found: false` with no revision, as a key nothing is
+stored at, and its problem reports are not counted. So does an item whose judgment does
+not run: when the wait for Postgres fails, the judgment does not end in time or a memory
+key's label read answers more rows than its ceiling, `degraded` names
+`stored_keys_unread`.
+
 A revision is one content: versions that hold the same content are one revision, by the
 rule `run.reliance` groups a run's revisions with. A past revision is never rebuilt from
 the item's latest value. For a document a revision is the revision number the receipt
@@ -2103,8 +2115,9 @@ What the counts hold and leave out:
 
 What the answer leaves unknown:
 
-- **`found: false`** means the record holds no served read of the item in the window.
-  An item that was never served and one that does not exist answer alike.
+- **`found: false`** means the record holds no served read of the item in the window,
+  or you are not served the item. An item that was never served, one that does not
+  exist and one hidden from you answer alike.
 - **`revision_recorded: false`** means those reads cannot be assigned to a revision.
   They are one entry, which counts in `limit` and in `revisions_total`.
 - **`comparable: false`** means the record has no version for the revision.
@@ -2157,10 +2170,10 @@ any state names carries the flag `problem_reported`, and the statements say the 
 A revision's statement counts every report it resolved among the reports read;
 `resolved_reports` lists the newest 20 of them, and no field carries that count.
 
-For a caller who is not an admin of the namespace `reports` and `resolved_reports` are
-null on every revision, `reports_on_other_revisions` is null, `reports_truncated` is
-false and no flag or sentence mentions a report, so the answer does not say whether a
-report exists. The fields are null for every caller on a skill, which no report names,
+For a caller who is not an admin of the namespace, and for an item the caller is not
+served, `reports` and `resolved_reports` are null on every revision,
+`reports_on_other_revisions` is null, `reports_truncated` is false and no flag or
+sentence mentions a report, so the answer does not say whether a report exists. The fields are null for every caller on a skill, which no report names,
 and on the entry whose revision was not recorded. The answer holds a report's id, state
 and version numbers, never its words. A harm label (`memory.outcome`) is counted
 against a memory key with no version: it is in none of these counts and sets no flag.
@@ -2172,8 +2185,9 @@ is the one for the memory key or document the report is about, with `report`: it
 `report_id`, its `state`, `target_version` (the version it named, empty when it named
 none) and `resolution_revision` (the version that resolved it, empty while unresolved).
 A reporter who is not an admin reads `report` and the revisions, with null report
-counts. `found` is false when the record holds no read of the item in the window. A
-report that opens no item answers `found: false` with no revision, empty `kind` and
+counts. `found` is false when the record holds no read of the item in the window, or
+the caller is not served the item, which the answer then treats as a key nothing is
+stored at, with `report` still set. A report that opens no item answers `found: false` with no revision, empty `kind` and
 `key`, and a `reason`:
 
 | `reason`                       | Meaning                                                                                                                                                                                          |
@@ -2273,7 +2287,9 @@ alone, so one that a procedure's ledger also records counts once.
 
 **Not found, and refusals.** A version no revision of the record holds answers
 `found: false` with null sides and `missing` naming `baseline`, `compared` or both,
-whether or not the item exists. `truncated` is true when the item has more than 512
+whether or not the item exists. The item is judged first, as `run.revision_runs` judges
+it: one you are not served, or whose judgment does not run, names both missing with
+nothing else read, as a key nothing is stored at. `truncated` is true when the item has more than 512
 served pairs of version and content in the window: the oldest are not read, so a shorter
 window may hold a version that is missing. Two versions of one content are refused with
 422, and so is a version that two revisions hold: name another version of the revision.

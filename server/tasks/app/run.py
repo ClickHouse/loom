@@ -724,18 +724,46 @@ async def _runs_served(input: RunListInput, published: bool) -> tuple[list[str],
     that read runs follows the judgment, which follows rows hidden from the caller, so it
     counts in neither the request's statements nor its `Server-Timing`."""
     kind, key, ns = input.served_kind, input.served_key, input.namespace
-    # The label scope first, on the request, whatever the kind.
-    judged_in = await _keys_judged_in(input.org, [ns])
-    if (_judges_served_key(input) and not published) or (kind == MEMORY and not judged_in):
-        return [], False, True
-    served = await _keys_served("run.list", input.org, {(kind, ns): {key}})
+    served = await _item_served("run.list", input.org, ns, kind, key, published)
     if served is None:
         return [], False, True
-    if key not in served[(kind, ns)]:
+    if not served:
         return [], False, False
     with private_work(logs_after=True), op_named():
         runs, cut = await runs_store.runs_served(get_client(), input.org, ns, kind, key)
     return runs, cut, False
+
+
+async def _item_served(
+    op: str, org: str, ns: str, kind: str, key: str, published: bool
+) -> bool | None:
+    """Whether the caller of `op` is served the item of `kind` at `key` in `ns`
+    (`_keys_served`), the request's wait for Postgres having `published` or not; None when
+    it is not judged: a memory key or a document after a failed wait, a memory key while
+    the caller's labels may hide a row (`_keys_judged_in`), and a judgment that answers
+    unread."""
+    # The label scope first, on the request, whatever the kind.
+    judged_in = await _keys_judged_in(org, [ns])
+    if (kind != SKILL and not published) or (kind == MEMORY and not judged_in):
+        return None
+    served = await _keys_served(op, org, {(kind, ns): {key}})
+    return None if served is None else key in served[(kind, ns)]
+
+
+async def served_item(op: str, org: str, namespace: str, kind: str, key: str) -> bool | None:
+    """Whether the caller of `op` is served the one item of `kind` (`memory`, `document` or
+    `skill`) at `key` in `namespace`, by the judgment run.list gives its `served_key`
+    (`_item_served`), after one wait for Postgres for a memory key or a document
+    (`_stored_keys_published`), held until the item is judged; None when it is not judged,
+    and `degraded` then names `stored_keys_unread` unless the caller's labels may hide a row
+    of the namespace. A receipt names an item whoever read it, and what is stored there may
+    be hidden from the caller, so an op that answers from an item's receipts judges the item
+    here first. A failure of a read fails the op."""
+    async with AsyncExitStack() as held:
+        published = True
+        if kind != SKILL:
+            published, _ = await _stored_keys_published(op, org, [namespace], held)
+        return await _item_served(op, org, namespace, kind, key, published)
 
 
 async def _stored_keys_unserved(input: RunListInput, published: bool) -> bool:

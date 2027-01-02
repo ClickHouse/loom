@@ -31,6 +31,10 @@ from server.tasks.domain import revision_comparison as rc
 from server.tasks.domain.revision_outcomes import PAIR_CAP
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_run_ledger import _FakeCH
+from tests.unit.test_run_revision_runs import (
+    Judged,
+    judged,  # noqa: F401 — the fixture `env` takes
+)
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -861,11 +865,12 @@ H2 = "b" * 64
 
 
 @pytest.fixture
-def env():
+def env(judged: Judged):  # noqa: F811 — `test_run_revision_runs`'s fixture, imported above
     from server.tasks.app import revision_compare as h
 
     fake = _FakeCH()
-    # The caller of these tests is no administrator: the result sets answer None.
+    # The item is served (`judged`), and the caller of these tests is no administrator:
+    # the result sets answer None.
     with (
         patch.object(h, "get_client", return_value=fake),
         patch.object(h, "_now", lambda: NOW),
@@ -1264,6 +1269,35 @@ def test_a_version_the_record_does_not_hold_is_missing_and_reads_no_run(env) -> 
         f"The read record holds no read of version {V1} of this item in this window."
         f" The read record holds no read of version {V2} of this item in this window."
     )
+
+
+@pytest.mark.parametrize("kind", [MEMORY, DOCUMENT, "skill"])
+def test_an_item_the_caller_is_not_served_misses_both_versions_as_one_nothing_is_stored_at(
+    env,
+    judged: Judged,  # noqa: F811 — `test_run_revision_runs`'s fixture, imported above
+    kind: str,
+) -> None:
+    """The record holds reads of both versions of an item whose rows the caller is not
+    served. Fails when the answer compares them, with the sides' runs and durations, reads
+    the record, the run rows or the result sets, or differs in any field but the key from
+    the answer for a key nothing is stored at."""
+    fake, h = env
+    judged.hidden = {KEY, "no/such-key"}
+    fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
+    fake.all.append([_revision(1, runs=0), _revision(2, runs=0)])
+
+    hidden = _call(h, kind=kind)
+    missing = _call(h, kind=kind, key="no/such-key")
+
+    assert fake.calls == [] and h.sets_for_contents.await_count == 0
+    assert judged.asked == [(kind, "n", {KEY}), (kind, "n", {"no/such-key"})]
+    assert hidden.model_dump() == {**missing.model_dump(), "key": KEY}
+    assert (hidden.found, hidden.missing, hidden.truncated) == (
+        False,
+        ["baseline", "compared"],
+        False,
+    )
+    assert hidden.baseline is None and hidden.compared is None and hidden.suites is None
 
 
 def test_a_version_past_the_pair_cap_is_missing_and_says_truncated(env) -> None:

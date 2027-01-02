@@ -26,6 +26,7 @@ from server.tasks.api.models_revision import (
     RunCompareRevisionsValue,
     RunCompareRevisionsValues,
 )
+from server.tasks.app.run import served_item
 from server.tasks.domain.revision_comparison import (
     BASELINE,
     COMPARED,
@@ -122,13 +123,15 @@ async def handle_run_compare_revisions(
     input: RunCompareRevisionsInput,
 ) -> RunCompareRevisionsOutput:
     """The runs served the baseline revision alone and the compared revision alone,
-    counted. Two reads of the item's range of the record (its pairs, then the exact
-    counts of the two revisions), then, when either was read under a run, one read that
-    joins their run labels to the run rows of the namespaces read and, when a side holds
-    a run, one that joins those run rows to the turns of their sessions. For a memory,
-    an administrator of its namespace is also answered the regression suites' result
-    sets of the two contents. A failed read fails the op: no answer carries zeros, an
-    unknown cost or no suites for a read that failed."""
+    counted. The item is judged first (`run.served_item`): one the caller is not served
+    misses both versions, as one never served, with nothing more read. Then two reads of
+    the item's range of the record (its pairs, then the exact counts of the two
+    revisions), then, when either was read under a run, one read that joins their run
+    labels to the run rows of the namespaces read and, when a side holds a run, one that
+    joins those run rows to the turns of their sessions. For a memory, an administrator
+    of its namespace is also answered the regression suites' result sets of the two
+    contents. A failed read fails the op: no answer carries zeros, an unknown cost or no
+    suites for a read that failed."""
     # Each named run namespace is checked as a read of its own before any read, so a
     # refusal does not depend on what the record holds.
     run_namespaces = await readable_namespaces(input.org, input.namespace, input.run_namespaces)
@@ -138,10 +141,15 @@ async def handle_run_compare_revisions(
     since, until = window
     ch = get_client()
     item = (input.org, input.namespace, input.kind, input.key)
+    # The item is judged first, as run.revision_runs judges it: one the caller is not
+    # served, or whose judgment does not run, reads nothing more and misses both versions.
+    served = await served_item("run.compare_revisions", *item)
     # Refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS): an item's
     # receipts count reads other users made.
-    pairs = await receipt_reads.revision_pairs(
-        ch, *item, since=since, until=until, limit=PAIR_CAP + 1
+    pairs = (
+        await receipt_reads.revision_pairs(ch, *item, since=since, until=until, limit=PAIR_CAP + 1)
+        if served
+        else []
     )
     # Past the cap the oldest served pairs are left out.
     cut = len(pairs) > PAIR_CAP

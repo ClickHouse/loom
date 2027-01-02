@@ -810,6 +810,8 @@ def test_get_and_the_evidence_entry_share_one_found_and_known_rule(
     monkeypatch.setattr(revision_runs, "readable_namespaces", namespaces)
     monkeypatch.setattr(revision_runs, "get_client", lambda: None)
     monkeypatch.setattr(revision_runs, "_now", lambda: datetime(2026, 6, 1, 9, 30, 15))
+    # The item a report opens is served, and never read.
+    monkeypatch.setattr(revision_runs, "served_item", AsyncMock(return_value=True))
     monkeypatch.setattr(revision_runs.receipt_reads, "revision_pairs", never_served)
     monkeypatch.setattr(reports_store, "item_report_refs", AsyncMock(return_value=[]))
 

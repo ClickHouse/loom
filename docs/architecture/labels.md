@@ -7145,6 +7145,15 @@ memory key does while the caller's labels may hide a row. The judgment and the r
 which runs only for an item served, are private work, so whether they run and what they
 read reach neither `Server-Timing`, the request's statement count nor its ledger row.
 
+`run.revision_runs` and `run.compare_revisions` judge the item they are asked about by the
+same judgment (`run.served_item`), with the same wait and budget, before they read its
+receipts or its problem reports. An item the caller is not served, or whose judgment does
+not run, answers `found: false` as a key nothing is stored at: no revision, first or last
+served time, read, reader or run count, report count or compared side, and `degraded`
+names `stored_keys_unread` when the judgment does not run. The judgment runs as private
+work inside it, and the reads that follow run only for an item served, which a read of the
+item tells the caller too.
+
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes
 anything, so a count that fails writes nothing and its retry starts clean; a close the

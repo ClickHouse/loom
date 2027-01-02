@@ -1505,6 +1505,25 @@ It runs two statements over the item's range of the sort key, both with `READER`
 `SERVED` from `server/memory/store/receipt_reads.py`, and, when a listed revision was
 read under a run, a third that joins the item's run labels to the run rows.
 
+The item is judged before any of them. A receipt names the item whoever read it, and what
+is stored there may be hidden from the caller: labelled at the read or since, carrying a
+removal entry the caller does not hold, or removed. So the handler first asks whether the
+caller is served the item, by the judgment `run.list` gives its `served_key`
+(`run.served_item`, described above): a memory key only while the caller's labels hide
+no row of the namespace and a row, live or deleted, or a live shared copy is stored at
+the key and the caller reads every row there; a document and a skill by the rule a read
+of each takes; after the request's one wait for Postgres for a memory key or a document,
+within what is left of the op's judged budget. An item the caller is not served, or whose
+judgment does not run, reads neither the record nor the item's problem reports and
+answers `found: false` with no revision and null report counts, as a key nothing is
+stored at; a judgment that does not run names `stored_keys_unread` in `degraded`. Every
+figure of an answer therefore counts receipts of an item whose every row the caller is
+served: the reads, readers, runs and first and last served times of each revision, and
+for `run.compare_revisions` each side's grades, durations and cost. Whether the
+statements run follows the judgment alone, and the judgment answers a hidden item as it
+answers a key nothing is stored at, so their count and time in `Server-Timing` tell the
+caller only what a read of the item does.
+
 The pairs the record holds, most recently served first (`revision_pairs`):
 
 ```sql
@@ -1650,8 +1669,10 @@ GROUP BY rev
 ### The op that compares two revisions
 
 `run.compare_revisions` compares two revisions of one item by the runs each was served
-([comparing two revisions](../features/runs.md#comparing-two-revisions)). It runs the
-first two statements above for the two revisions the call names, then one statement
+([comparing two revisions](../features/runs.md#comparing-two-revisions)). It judges the
+item as `run.revision_runs` does, and one the caller is not served, or whose judgment
+does not run, names both versions missing with no statement read. It runs the first two
+statements above for the two revisions the call names, then one statement
 (`run_comparison`) that joins their run labels to the run rows as `run_tally` does and
 groups by the set of the two revisions each label was served.
 
