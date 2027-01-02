@@ -2039,12 +2039,13 @@ async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
-    run alone; the memories served, to a caller every row is served and to one whose labels
-    may hide a row of a namespace, with those namespaces withheld, and the judged cut of
-    the namespaces served."""
+    run alone; the memories served, and the cut of the namespaces served, to a caller every
+    row is served and to one whose labels may hide a row of a namespace; and the checks of
+    the derived shadows' label sets that tell those apart."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
+    from server.memory.store.receipt_reads import Judged
     from server.tasks.store import run_state, runs
 
     rows = SessionRows(ORG, "s1", ("r1",), (NS, "n2"), (NS,), ("ana@x",), _DT, _DT)
@@ -2058,13 +2059,14 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await session_cost.ledger_cost(rows, connections, [], ch=ch)
     await session_cost.turn_cost(rows, ch=ch)
     await session_cost.call_facts(rows, ["q1"], ch=ch)
-    every = LabelScope(targets=(NS, "n2"))
     hiding = LabelScope(targets=(NS, "n2"), unheld={NS: (LAPSED,)})
-    await receipt_reads.session_servings(rows, every, ch=ch)
-    await receipt_reads.session_servings(rows, hiding, [NS], ch=ch)
-    await receipt_reads.session_servings(rows, hiding, [NS], withheld=True, ch=ch)
-    org_wide = LabelScope(targets=None, unheld={NS: (LAPSED,)})
-    await receipt_reads.served_past_cap(ORG, "s1", ["r1"], org_wide, **window, ch=ch)
+    await receipt_reads.session_servings(rows, ch=ch)
+    await receipt_reads.session_servings(rows, Judged(hiding, [NS]), ch=ch)
+    await receipt_reads.served_past_cap(rows, ch=ch)
+    await receipt_reads.served_past_cap(rows, Judged(hiding, [NS]), ch=ch)
+    await reads.memory_shadows_holding_other_sets(
+        ORG, {f"{NS}~derived": frozenset({7}), "n2~derived": frozenset()}, ch=ch
+    )
     await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])

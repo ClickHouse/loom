@@ -4,6 +4,8 @@ one failed read leaves, and what a later page checks again."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -30,6 +32,8 @@ from server.insights.api.models_session import (
 from server.insights.app import session_list
 from server.insights.app import session_receipt as app
 from server.memory.app import key_holders
+from server.memory.app.pg_admission import ProjectionBehindError
+from server.memory.app.search import pg_validation
 from server.memory.store import reads, usage
 from server.observability import degradations
 from server.operations.base import Role
@@ -602,34 +606,75 @@ def test_an_administered_namespace_reached_only_by_hidden_receipts_shows_no_sess
         assert ask()[0].empty_reason == ""
 
 
-def test_the_cut_of_the_namespaces_served_follows_the_receipts_the_caller_is_served(
+def test_the_cut_of_the_namespaces_served_counts_only_receipts_the_caller_sees(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when, in an org that may hold a labelled row, a session served memories from
-    more namespaces than one read lists is marked truncated by receipts its caller's
-    labels hide: there the cut is judged over the receipts whose every row the caller's
-    org-wide scope admits. In an org that holds no labelled row the read's own cut
-    stands."""
-    judged = {"n": 512}
+    """Fails when a session served memories from more namespaces than one read lists is
+    marked truncated by receipts its caller does not see: a namespace it does not read
+    marks no cut; where it reads and administers every one and its labels hide no row
+    there, the cut stands with no statement; elsewhere the cut is counted over the receipts
+    it sees, judged where its labels may hide a row, as its servings are."""
+    found = [f"n{i:03d}" for i in range(513)]
+    counted = {"n": 513}
 
     def names(sql: str, params: Any) -> list[dict[str, Any]]:
         if "count() AS n" in sql:
-            return [dict(judged)]
-        return [{"ns": f"n{i:03d}"} for i in range(513)]
+            return [dict(counted)]
+        return [{"ns": ns} for ns in found]
 
     session.answers(RECEIPT_NAMES, names)
     session.ledger = [ledger_row("team", "request", "1")]
 
     def truncated() -> bool:
         app._RECEIPTS.clear()
+        session.ch.calls.clear()
         coverage = ask()[0].coverage
         assert coverage is not None
         return coverage.truncated
 
-    assert truncated() is True
-    assert session.ch.statements("count() AS n") == []
-    monkeypatch.setattr(label_scope, "_labels_possible", AsyncMock(return_value=True))
-    monkeypatch.setattr(key_holders, "reads_every_memory_set", AsyncMock(return_value=True))
+    def judged() -> list[list[str] | None]:
+        """The namespaces each count of the cut judged, None for a count of none."""
+        return [s.params.get("judged") for s in session.ch.statements("count() AS n")]
+
+    session.readable = {"team", *found[:-1]}
+    assert truncated() is False and judged() == []
+    session.readable, session.admin = {"team", *found}, {"team", *found}
+    assert truncated() is True and judged() == []
+    session.admin = {"team", *found[:-1]}
+    assert truncated() is True and judged() == [None]
+    counted["n"] = 512
     assert truncated() is False
-    judged["n"] = 513
+    # Where the labels may hide a row, every namespace is judged.
+    session.admin = {"team", *found}
+    monkeypatch.setattr(label_scope, "_labels_possible", AsyncMock(return_value=True))
+    monkeypatch.setattr(key_holders, "reads_every_memory_set_in", AsyncMock(return_value=set()))
+    assert truncated() is False and judged() == [found]
+    counted["n"] = 513
     assert truncated() is True
+
+
+def test_servings_a_failed_wait_withheld_answer_its_error_where_nothing_else_shows(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the administrator of a namespace the session reached only through
+    receipts the judgment could not read, its wait for Postgres having failed, is told the
+    session does not exist: the wait's error is raised, as for a half that failed. A call
+    there still shows the session, with the servings withheld and noted."""
+    session.admin = {"team"}
+    session.answers(RECEIPT_NAMES, [{"ns": "team"}])
+    monkeypatch.setattr(label_scope, "_labels_possible", AsyncMock(return_value=True))
+    monkeypatch.setattr(key_holders, "reads_every_memory_set_in", AsyncMock(return_value=set()))
+
+    @asynccontextmanager
+    async def behind(*a: Any, **kw: Any) -> AsyncIterator[None]:
+        raise ProjectionBehindError("behind")
+        yield
+
+    monkeypatch.setattr(pg_validation, "published_reads", behind)
+    with pytest.raises(ProjectionBehindError):
+        ask()
+    session.ledger = [ledger_row("team", "x", "1")]
+    app._RECEIPTS.clear()
+    out, noted = ask()
+    assert out.empty_reason == "" and out.reads == []
+    assert any(note.startswith("session: servings_unpublished") for note in noted)

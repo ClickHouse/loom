@@ -84,6 +84,9 @@ class _Reads:
     served: list[Serving]
     cut: bool
     reads: list[receipt.MemoryRead] | None  # None when only the cost was asked for
+    # The error of a wait for publication that failed, whose namespaces' servings were
+    # left out (`session_memory.Servings.withheld`).
+    withheld: Exception | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,9 +153,7 @@ async def _whole(
     asked = until - timedelta(hours=input.since_hours)
     since = max(until - _LONGEST, min(asked, began - _HOUR) if began else asked)
     run_ids = tuple(sorted({run.run_id for run in runs}))
-    called, (served, served_cut), own = await gather_or_cancel(
-        *_found(org, sid, run_ids, since, until)
-    )
+    called, served, own = await gather_or_cancel(*_found(org, sid, run_ids, since, until))
     calls = called[: store.NAMESPACES_MAX]
     named = {*(c.namespace for c in calls), *(run.namespace for run in runs)}
     reach = await session_reach(org, {*named, *served})
@@ -202,7 +203,9 @@ async def _whole(
         named=named,
         own_actors=own.actors,
         widened=since < asked,
-        cut=runs_cut or served_cut or len(called) > store.NAMESPACES_MAX,
+        cut=runs_cut
+        or len(called) > store.NAMESPACES_MAX
+        or await session_memory.served_past_cap(rows, served),
         unverified=reach.unverified,
     )
     if degradations.keepable():
@@ -248,7 +251,8 @@ async def _receipt(
     runs name, and those the cost half read), or it was served a memory there that the
     caller is served (the judged servings): a receipt of a memory hidden from the caller
     shows nothing, and a session seen only through such receipts answers as one that does
-    not exist."""
+    not exist. Where nothing shows while a half failed, or while a failed wait for
+    publication withheld servings, that error is raised instead."""
     halves = await _halves(rows, runs, connections, steps="reads" in input.include)
     cost, reads = halves.cost, halves.reads
     ledger, turns = (cost.ledger, cost.turns) if cost else ([], [])
@@ -261,9 +265,12 @@ async def _receipt(
         *(s.namespace for s in served),
     }
     if not shown:
-        # The half that failed may hold rows of the caller's own.
+        # The half that failed, or the servings a failed wait left out, may hold rows the
+        # caller is shown.
         if halves.failed is not None:
             raise halves.failed
+        if reads is not None and reads.withheld is not None:
+            raise reads.withheld
         if unverified:
             note_answered_unverified()  # an outage of the grants is no missing session
         return _nothing(input)
@@ -361,16 +368,16 @@ async def _cost(rows: SessionRows, connections: Sequence[str]) -> _Cost:
 
 
 async def _reads(rows: SessionRows, *, steps: bool) -> _Reads:
-    served, cut = await session_memory.servings(rows)
+    served, cut, withheld = await session_memory.servings(rows)
     if not steps:
-        return _Reads(served, cut, None)
+        return _Reads(served, cut, None, withheld)
     asked = [s.request_id for s in served if s.request_id]
     parts: tuple[Awaitable[Any], ...] = (
         session_memory.memory_steps(rows, served),
         store.call_facts(rows, asked),
     )
     now, facts = await gather_or_cancel(*parts)
-    return _Reads(served, cut, receipt.reads_of(now, facts))
+    return _Reads(served, cut, receipt.reads_of(now, facts), withheld)
 
 
 def _nothing(input: SessionReceiptInput) -> SessionReceiptOutput:

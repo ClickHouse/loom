@@ -15,11 +15,12 @@ served."""
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
+from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime
-from typing import Final
+from typing import NamedTuple
 
 from server.core import label_scope, naming, request_work
-from server.core.background import bounded_gather
 from server.core.ch import op_named
 from server.core.diagnostics import private_work
 from server.core.label_scope import LabelScope
@@ -29,49 +30,63 @@ from server.memory.app import key_holders
 from server.memory.app.search import pg_validation
 from server.memory.domain.session_memory import ServedNow, Serving, served_now
 from server.memory.store import reads, receipt_reads, usage
+from server.memory.store.receipt_reads import Judged
 from server.observability import degradations
 
-# How many namespaces' label sets are checked at once (`judged_in`): each check reads the
-# shadow's live sets and whether the shadow holds a row of another set, a few round trips.
-_CHECKED_AT_ONCE: Final = 8  # not a setting: a bound on one request's share of the pool
+
+class Servings(NamedTuple):
+    """What `servings` answers: the memories, whether there are more than it lists, and
+    the error of a wait for publication that failed, whose namespaces' receipts it left
+    out."""
+
+    served: list[Serving]
+    cut: bool
+    withheld: Exception | None
 
 
 async def served_namespaces(
     org: str, session_id: str, runs: Sequence[str], *, since: datetime, until: datetime
-) -> tuple[list[str], bool]:
-    """The namespaces the session was served memories from, unchecked, and whether there are
-    more than the 512 answered. Where the org may hold a labelled row, the second is
-    judged: more than 512 namespaces hold a receipt of a key whose every row the caller's
-    org-wide label scope admits (`receipt_reads.served_past_cap`, as private work, once
-    ClickHouse holds what Postgres committed in the namespaces found under its authority;
-    a wait that fails answers no). The namespaces found are still read, each judged by
-    the reads that serve from it."""
-    names = await receipt_reads.receipt_namespaces(org, session_id, runs, since=since, until=until)
-    most = receipt_reads.NAMESPACES_MAX
-    cut = len(names) > most
-    if cut and await label_scope.may_hold_labelled_rows(org):
-        cut = await _served_past_cap(org, session_id, runs, names, since=since, until=until)
-    return names[:most], cut
+) -> list[str]:
+    """The namespaces the session was served memories from, unchecked and unjudged, at most
+    `receipt_reads.NAMESPACES_MAX` + 1: one past the bound says there may be more
+    (`served_past_cap`)."""
+    return await receipt_reads.receipt_namespaces(org, session_id, runs, since=since, until=until)
 
 
-async def _served_past_cap(
-    org: str,
-    session_id: str,
-    runs: Sequence[str],
-    found: Sequence[str],
-    *,
-    since: datetime,
-    until: datetime,
-) -> bool:
-    scope = label_scope.without_requested(await label_scope.unnoted_scope(org, None))
+async def served_past_cap(rows: SessionRows, found: Sequence[str]) -> bool:
+    """Whether the caller is served memories of the session from more than
+    `receipt_reads.NAMESPACES_MAX` namespaces, `found` being those `served_namespaces`
+    found: only where the caller reads every one of them (`rows.namespaces`) and each holds
+    a receipt it is served, as `servings` serves them (`receipt_reads.served_past_cap`).
+    So a namespace it does not read, or where it sees only receipts of memories hidden from
+    it, marks no cut, and a cut past the namespaces found is not judged. Where every one is
+    a namespace the caller administers and its scope hides no row there, the answer needs
+    no statement. The read runs as private work: whether it runs follows the receipts of
+    memories hidden from the caller too. Under the Postgres authority it waits for the
+    judged namespaces first, and a wait that fails answers no and notes
+    `servings_unpublished`. A scope that cannot be loaded raises."""
+    names = set(found)
+    if len(names) <= receipt_reads.NAMESPACES_MAX or not names <= set(rows.namespaces):
+        return False
+    scope = label_scope.without_requested(await label_scope.scope(rows.org, rows.namespaces))
+    judged = await judged_in(rows.org, scope, names)
+    admin = tuple(ns for ns in rows.admin if ns in names)
+    if not judged and len(admin) == len(names):
+        return True
+    cut = replace(rows, namespaces=tuple(sorted(names)), admin=admin)
+    names_judged = naming.every_key_name(judged)
     with private_work(logs_after=True), op_named():
         try:
-            async with pg_validation.published_reads(org, naming.every_key_name(found)):
-                return await receipt_reads.served_past_cap(
-                    org, session_id, runs, scope, since=since, until=until
-                )
-        except pg_validation.UNPUBLISHED_ERRORS:
-            return False  # unjudged, a cut would follow receipts of hidden rows
+            async with (
+                pg_validation.published_reads(rows.org, names_judged, scope=scope)
+                if judged
+                else nullcontext()
+            ):
+                return await receipt_reads.served_past_cap(cut, Judged(scope, judged))
+        except pg_validation.UNPUBLISHED_ERRORS as e:
+            why = e.code
+    degradations.partial("session", "servings_unpublished", why)
+    return False
 
 
 async def judged_in(org: str, scope: LabelScope, namespaces: Iterable[str]) -> list[str]:
@@ -81,46 +96,59 @@ async def judged_in(org: str, scope: LabelScope, namespaces: Iterable[str]) -> l
     label state it was built from (`label_scope.keeps_every_row`) and, in an org that may
     hold a labelled row, reads each of the shadow's live label sets, read now past the
     scope's cached copy, while the shadow holds no memory row of any other set, such as one
-    a user's erasure took (`key_holders.reads_every_memory_set`). Those checks run as
-    private work, at most `_CHECKED_AT_ONCE` at a time. Decided by the label state and the
-    sets the shadow's rows carry, never by the keys a session was served."""
-    names = sorted(set(namespaces))
-    judged = [ns for ns in names if not label_scope.keeps_every_row(scope, ns)]
-    whole = [ns for ns in names if ns not in judged]
+    a user's erasure took (`key_holders.reads_every_memory_set_in`, each fact read once a
+    request, as private work). A Postgres read among those that fails judges them all, so
+    the wait before the judged read withholds them and says why. Decided by the label
+    state and the sets the shadow's rows carry, never by the keys a session was served."""
+    names = set(namespaces)
+    judged = {ns for ns in names if not label_scope.keeps_every_row(scope, ns)}
+    whole = names - judged
     if not whole or not await label_scope.may_hold_labelled_rows(org):
-        return judged
+        return sorted(judged)
     with private_work(logs_after=True), op_named():
-        kept = await bounded_gather(
-            _CHECKED_AT_ONCE,
-            [key_holders.reads_every_memory_set(org, ns, scope) for ns in whole],
-        )
-    return sorted([*judged, *(ns for ns, ok in zip(whole, kept, strict=True) if not ok)])
+        try:
+            kept = await key_holders.reads_every_memory_set_in(org, whole, scope)
+        except pg_validation.UNPUBLISHED_ERRORS:
+            kept = set()  # unchecked: judged, and the wait that follows says why
+    return sorted(names - kept)
 
 
-async def servings(rows: SessionRows) -> tuple[list[Serving], bool]:
+async def servings(rows: SessionRows) -> Servings:
     """The memories the session was served that the caller is served now, in time order,
     and whether there are more than the 5,000 answered: in a namespace where its label
     scope may hide a row (`judged_in`), a memory whose key holds a row hidden from it, or
     no row, is left out before the cut, once ClickHouse holds what Postgres committed
     there that the scope admits; a wait that fails withholds every receipt of those
-    namespaces and notes `servings_unpublished`. The scope is the one the request's
-    receipt is cached under. Where it may hide a row, or the org may hold one, the
-    request's store figures are held back (`request_work.withhold_store_parts_under`):
-    the statement reads the receipts of memories hidden from the caller and tests the rows
-    of their keys."""
+    namespaces, notes `servings_unpublished` and answers its error (`Servings.withheld`).
+    The scope is the one the request's receipt is cached under. Where it may hide a row,
+    or the org may hold one, the request's store figures are held back
+    (`request_work.withhold_store_parts_under`): the statement reads the receipts of
+    memories hidden from the caller and tests the rows of their keys."""
     scope = label_scope.without_requested(await label_scope.scope(rows.org, rows.namespaces))
     await request_work.withhold_store_parts_under(rows.org, scope)
     judged = await judged_in(rows.org, scope, rows.namespaces)
     if not judged:
-        return await receipt_reads.session_servings(rows, scope)
+        served, cut = await receipt_reads.session_servings(rows)
+        return Servings(served, cut, None)
     try:
         async with pg_validation.published_reads(
             rows.org, naming.every_key_name(judged), scope=scope
         ):
-            return await receipt_reads.session_servings(rows, scope, judged)
+            served, cut = await receipt_reads.session_servings(rows, Judged(scope, judged))
+            return Servings(served, cut, None)
     except pg_validation.UNPUBLISHED_ERRORS as e:
         degradations.partial("session", "servings_unpublished", e.code)
-    return await receipt_reads.session_servings(rows, scope, judged, withheld=True)
+        withheld: Exception = e
+    left = set(judged)
+    unjudged = replace(
+        rows,
+        namespaces=tuple(ns for ns in rows.namespaces if ns not in left),
+        admin=tuple(ns for ns in rows.admin if ns not in left),
+    )
+    if not unjudged.namespaces:
+        return Servings([], False, withheld)
+    served, cut = await receipt_reads.session_servings(unjudged)
+    return Servings(served, cut, withheld)
 
 
 async def memory_steps(rows: SessionRows, served: Sequence[Serving]) -> list[ServedNow]:
@@ -180,12 +208,14 @@ async def judged_counts(
     wait and the second count run as private work, so they count in neither the request's
     statements nor its `Server-Timing`: whether they run follows the receipts of the page,
     those of memories hidden from the caller too. A scope that cannot be loaded raises."""
-    names = sorted({ns for _, ns, _, _ in counted if ns in readable})
+    reads_in = set(readable)
+    names = {ns for _, ns, _, _ in counted if ns in reads_in}
     if not names:
         return []
     scope = label_scope.without_requested(await label_scope.scope(org, sorted(readable)))
     judged = await judged_in(org, scope, names)
-    kept = [row for row in counted if row[1] in names and row[1] not in judged]
+    left = set(judged)
+    kept = [row for row in counted if row[1] in names and row[1] not in left]
     if not judged:
         return kept
     with private_work(logs_after=True), op_named():

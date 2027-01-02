@@ -1748,8 +1748,9 @@ The handler is `server/insights/app/session_receipt.py`.
   every row of its key under the namespace's own name and its derived shadow, before the
   cut; a key no row holds now is left out there too. Under the Postgres authority that
   statement waits for ClickHouse to hold what Postgres committed there, and a wait that
-  fails leaves out every receipt of those namespaces and notes `servings_unpublished`.
-  Elsewhere every receipt is kept. A namespace the caller administers shows the session
+  fails leaves out every receipt of those namespaces and notes `servings_unpublished`;
+  when nothing else shows, the receipt answers that wait's error. Elsewhere every receipt
+  is kept. A namespace the caller administers shows the session
   only where the session's calls, turns or runs lie in it or a serving there is kept
   ([labels](labels.md#what-a-coding-session-was-served)).
 - **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys

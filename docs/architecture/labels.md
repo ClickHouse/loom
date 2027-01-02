@@ -846,17 +846,16 @@ posts and cancels nothing ([reminders](stewardship.md#reminders)).
 Two figures a process computes once per namespace, with no caller, and shows to every
 reader of the namespace count in the same scope, since their readers are not known either:
 the health summary `context.pack` renders (`namespace_health._compute`, stored in
-`loom.stored_advice` under `namespace_health/2` for every process) and the live-row count a
-history policy's `breadth_within` fraction divides by and names as `namespace_rows`
+`loom.stored_advice` under `namespace_health/2` for every process) and the live-row count
+a history policy's `breadth_within` fraction divides by and names as `namespace_rows`
 (`history_policy._count_rows`). Neither counts a row that carries a removal entry whose
 rule lapsed, nor a row of the derived shadow, and while the removals cannot be read,
-neither counts a row that carries an entry. A summary counted while a read of the
-removals failed serves the process that counted it and is not stored for the others; one
-counted past the bound on removals, which hides the same rows each time, is stored. A
-reader who is served more rows than every reader is shown a summary of fewer rows. The
-summary's call counts come from the ledger,
-whose rows every reader of the namespace reads, and the row of a call that touched a
-labelled row keeps no key ([the request ledger of labelled
+neither counts a row that carries an entry. A summary counted while a read of the removals
+failed serves the process that counted it and is not stored for the others; one counted
+past the bound on removals, which hides the same rows each time, is stored. A reader who
+is served more rows than every reader is shown a summary of fewer rows. The summary's call
+counts come from the ledger, whose rows every reader of the namespace reads, and the row
+of a call that touched a labelled row keeps no key ([the request ledger of labelled
 rows](#the-request-ledger-of-labelled-rows)).
 
 The writes below run in no request too, but rewrite a row they read, held to its hash, so
@@ -7026,11 +7025,16 @@ A namespace is left unjudged, each receipt counted as it is, a receipt of a key 
 holds included, where the scope keeps every row by the label state it was built from
 (`label_scope.keeps_every_row`) and, in an org that may hold a labelled row, reads each of
 the shadow's live label sets, read now past the scope's cached copy, while the shadow holds
-no memory row of any other set (`key_holders.reads_every_memory_set`). A set stored after
+no memory row of any other set (`key_holders.reads_every_memory_set_in`). A set stored after
 the scope was cached, or one a user's erasure took while rows still carry it, makes the
-namespace judged. Those checks run as private work, eight namespaces at a time. A caller
-whose scope keeps every row of every namespace reads in one statement, the count and the
-list alike.
+namespace judged. Those checks run as private work, once a request for every shadow at once
+(`request_work.memo`): one read of the live sets
+(`namespace_labels.live_set_ids_of`), then one statement for rows of other sets
+(`reads.memory_shadows_holding_other_sets`), and under the Postgres memory authority one
+more for such rows still in flight (`pg_memory.shadows_with_other_sets_unpublished`),
+asked first. A Postgres read among them that fails judges every namespace it was to check,
+so the wait below withholds them and says why. A caller whose scope keeps every row of
+every namespace reads the receipts in one statement, the count and the list alike.
 
 - `session.receipt` adds the judgment to its one read of the session's receipts, before the
   cut of 5,000, so the reads, `totals`, `first_ts`, `last_ts` and `own` follow the
@@ -7038,12 +7042,14 @@ list alike.
   where the session's calls, turns or runs lie in it or a serving there is kept, so a
   session it reached only through receipts of memories hidden from it answers as one that
   does not exist (`no_such_session`).
-- The namespaces the session was served from are found unjudged, at most 512, and each is
-  judged by the reads that serve from it. Whether there were more, which marks the receipt
-  `truncated`, is judged where the org may hold a labelled row: more than 512 namespaces
-  hold a receipt of a key whose every row the caller's org-wide scope admits
-  (`receipt_reads.served_past_cap`, as private work). That scope reads no derived shadow,
-  so a key with a shadow row counts in none there.
+- The namespaces the session was served from are found unjudged, at most 513, and each is
+  judged by the reads that serve from it. More than 512 marks the receipt `truncated` only
+  where the caller reads every one of the 513 and each holds a receipt it sees, kept as its
+  servings are kept (`session_memory.served_past_cap`, through
+  `receipt_reads.served_past_cap` as private work). A namespace it does not read, one where
+  it sees only another person's receipts, or one where the judgment keeps none, marks no
+  cut, and a cut past the 513 found is not judged; a caller that administers every one and
+  whose scope hides no row there needs no statement.
 - The count of a page of sessions reads every receipt of the page first and counts again,
   as private work, only the namespaces it judges (`receipt_reads.judged_served_counts`):
   whether that second statement runs follows the receipts of the page, those of memories
@@ -7057,10 +7063,10 @@ list alike.
 - Under the Postgres memory authority each judged read waits for ClickHouse to hold what
   Postgres committed in the judged namespaces and their shadows that the scope admits
   (`pg_validation.published_reads`). A wait that fails withholds those namespaces: the
-  list keeps none of their receipts, the count counts none, and the answer notes
-  `session: servings_unpublished`. The judged cut waits for the 513 namespaces found and
-  marks no cut when that wait fails; a key's rows in a namespace past those are read as
-  ClickHouse holds them.
+  list keeps none of their receipts, the count counts none, the cut is not marked, and the
+  answer notes `session: servings_unpublished`. Where the withheld servings leave
+  `session.receipt` nothing to show, it answers the wait's error (a retryable 503), as for a
+  half that failed, not `no_such_session`.
 - Removals that could not be read leave out every row that carries an entry, and label sets
   or items that could not be read leave out their rows, so the receipts of those keys are
   withheld. A label state that cannot be loaded fails the read: `session.list` and
