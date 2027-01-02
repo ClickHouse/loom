@@ -118,7 +118,7 @@ Harbor's native trajectory supplies total tool calls, Loom tool calls and report
 generation cost, including recorded subagent activity. Claude Code's session
 transcripts supply what the Loom plugin's hooks added, per hook event, with the
 memory keys and files each addition named. A Loom attempt whose session shows no
-loaded plugin is a failed treatment, not a result, and two in a row stop the run.
+loaded plugin is a failed treatment, not a result, and stops the run.
 Session input, output and cache token totals come from the result event Claude Code
 prints when the session ends; first-request counts come from the first response.
 Agent time comes from Harbor's trial result. Loom's server ledger supplies

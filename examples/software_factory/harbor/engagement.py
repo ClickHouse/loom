@@ -34,8 +34,9 @@ NOT_MEMORY = (
     "profile/",
     "knowledge/",
 )
-# A relative file path with at least one directory and an extension, with an optional
-# `:line`. Neither a URL nor a memory label (`memory:org/key`) starts one.
+# A relative file path with at least one directory and an extension, followed by an
+# optional `:line`, which is not kept. Neither a URL nor a memory label
+# (`memory:org/key`) starts one.
 CODE_PATH = re.compile(r"(?<![\w./:%-])((?:[\w.-]+/)+[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]*)(?![\w/])")
 
 

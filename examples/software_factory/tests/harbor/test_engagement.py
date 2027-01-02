@@ -1,6 +1,6 @@
 """Each attempt reports what the Loom plugin's hooks added to its session, with the memory
 keys and code paths they named; a Loom attempt whose session shows no loaded plugin is a
-failed treatment, and two in a row end the live run."""
+failed treatment, which ends the live run."""
 
 import asyncio
 import csv
@@ -103,7 +103,9 @@ class HookContext(TestCase):
     def test_json_context_on_any_event_and_plain_output_at_session_and_prompt_start(self):
         # The row shapes Claude Code 2.1.326 recorded in a network-less run of a stub plugin:
         # plain output carries the reminder it rendered at SessionStart and UserPromptSubmit,
-        # and none at a tool hook.
+        # and none at a tool hook. JSON output, at SessionStart too, leaves its hook_success
+        # row empty and unrendered and puts the context in a hook_additional_context row,
+        # so it counts once.
         def plain(event, rendered):
             value = {
                 "type": "hook_success",
@@ -115,7 +117,25 @@ class HookContext(TestCase):
 
         shown = "<system-reminder>\nSessionStart:startup hook success: ctx\n</system-reminder>"
         reminder = [{"content": shown}]
+        json_output = {
+            "type": "hook_success",
+            "hookEvent": "SessionStart",
+            "content": "",
+            "stdout": json.dumps({"hookSpecificOutput": {"additionalContext": "ctx"}}) + "\n",
+        }
         for row, text in (
+            (attachment(json_output), None),
+            (
+                attachment(
+                    {
+                        "type": "hook_additional_context",
+                        "hookEvent": "SessionStart",
+                        "content": ["ctx"],
+                    },
+                    rendered=[{"content": "SessionStart hook additional context: ctx"}],
+                ),
+                "ctx",
+            ),
             (attachment({"type": "hook_additional_context", "content": ["a", "b"]}), "a\nb"),
             (attachment({"type": "hook_additional_context", "content": "a"}), "a"),
             (attachment({"type": "hook_additional_context", "content": [""]}), None),
@@ -247,7 +267,7 @@ class FailedTreatment(TestCase):
             with self.subTest(mode=mode, loaded=loaded, agent=agent):
                 self.assertIs(self.record(mode, loaded, agent)["failed_treatment"], failed)
 
-    def test_two_failed_loom_attempts_in_a_row_a_baseline_between_them_included(self):
+    def test_every_failed_treatment_counts_wherever_it_ran(self):
         def entries(*attempts):
             return [
                 {"order": order, "result": {"mode": mode, "failed_treatment": failed}}
@@ -257,14 +277,13 @@ class FailedTreatment(TestCase):
         miss, hit, base = ("natural", True), ("natural", False), ("baseline", False)
         for attempts, misses in (
             ((), 0),
+            ((hit, base), 0),
             ((miss,), 1),
-            ((miss, miss), 2),
+            ((miss, hit, base), 1),
             ((miss, base, miss), 2),
-            ((miss, hit, miss), 1),
-            ((miss, miss, hit), 0),
         ):
             with self.subTest(attempts=attempts):
-                self.assertEqual(study.failed_in_a_row(entries(*attempts)[::-1]), misses)
+                self.assertEqual(study.failed_treatments(entries(*attempts)), misses)
 
     def test_main_reports_a_treatment_stop_inside_harbor_groups_as_a_stop(self):
         argv = ["one_shot", "run", "--output", "o", "--source-root", "s", "--owner", OWNER]
@@ -362,23 +381,23 @@ class LiveTreatmentStop(TestCase):
     def intents(self):
         return len(list(self.output.glob("live-intent-*.json")))
 
-    def test_the_run_stops_before_the_attempt_after_two_failed_treatments(self):
+    def test_the_run_stops_before_the_attempt_after_a_failed_treatment(self):
         miss, hit, base = ("natural", True), ("natural", False), ("baseline", False)
         with self.assertRaisesRegex(study.TreatmentFailed, study.TREATMENT_STOP):
-            self.run_job([miss, base, miss, base])
+            self.run_job([hit, base, miss, base])
         self.assertEqual(self.intents(), 3)
         for path in self.output.glob("live-intent-*.json"):
             path.unlink()
-        self.run_job([miss, hit, miss, base])
+        self.run_job([hit, base, hit, base])
         self.assertEqual(self.intents(), 4)
 
     def test_the_stop_comes_before_the_cache_expiry_wait(self):
         miss = ("natural", True)
         with self.assertRaises(study.TreatmentFailed):
-            self.run_job([miss, miss, ("baseline", False)], cache=True)
-        # Waits: before the first attempt and after the first miss; none after the second.
-        self.assertEqual(self.wait.await_count, 2)
-        self.assertEqual(self.intents(), 2)
+            self.run_job([miss, ("baseline", False)], cache=True)
+        # The one wait is before the first attempt; none follows the failed treatment.
+        self.assertEqual(self.wait.await_count, 1)
+        self.assertEqual(self.intents(), 1)
 
 
 class EngagementAnalysis(TestCase):

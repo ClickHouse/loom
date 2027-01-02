@@ -647,32 +647,27 @@ def arm_summary(ran: list[dict]) -> dict:
     }
 
 
-TREATMENT_STOP = "Two Loom attempts in a row showed no loaded Loom plugin"
+TREATMENT_STOP = "A Loom attempt showed no loaded Loom plugin"
 
 
 class TreatmentFailed(RuntimeError):
-    """The live run ends once two Loom attempts in a row showed no loaded plugin: the
-    harness, not the task, is failing."""
+    """The live run ends at the first Loom attempt that showed no loaded plugin: it fails
+    the fairness audit's plugin row and the study replays no attempt, so no later attempt
+    can make the run qualify."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
 
 
-def failed_in_a_row(entries: list[dict]) -> int:
-    """The Loom attempts at the end of the live export that were failed treatments, in a
-    row. A baseline attempt between them neither counts nor resets the count."""
-    misses = 0
-    for entry in sorted(entries, key=lambda entry: entry["order"]):
-        result = entry["result"]
-        if result["mode"] != "baseline":
-            misses = misses + 1 if result.get("failed_treatment") is True else 0
-    return misses
+def failed_treatments(entries: list[dict]) -> int:
+    """The live export's attempts that were failed treatments; a baseline attempt is none."""
+    return sum(entry["result"].get("failed_treatment") is True for entry in entries)
 
 
 def check_treatment(output: Path) -> None:
-    """Before each live attempt and cache wait: stop after two failed treatments in a row."""
-    if failed_in_a_row(read(output / "live-attempts.json")) >= 2:
+    """Before each live attempt and cache wait: stop once an attempt was a failed treatment."""
+    if failed_treatments(read(output / "live-attempts.json")):
         raise TreatmentFailed(TREATMENT_STOP)
 
 
@@ -850,7 +845,7 @@ async def run(
     publish=None,
 ):
     """Run one job's trials. In the live job, `spend_check` runs before each attempt and
-    blind judgment and may stop the run, as two failed treatments in a row do; `publish`
+    blind judgment and may stop the run, as a failed treatment does; `publish`
     runs at the start and after each."""
     protocol = read(protocol_path)
     verify(protocol)
