@@ -915,6 +915,15 @@ A delegated token is admitted by the person's grant, so that is the grant that m
   person administers it and the token's claim reaches admin there, and on a restricted
   name the token also holds an admin grant of its own and a claim naming it.
 
+The token list (`GET /v1/me/service_accounts`, **Settings → Tokens**) shows the tokens the
+caller made and those that name a namespace the caller administers. A token's
+`last_used_at` is its newest call in the last 30 days that the caller may read: one filed
+in a namespace the caller reads, and, for a call that reached its namespace through a row
+not every reader there reads, one that row is served to. An admin of one of a token's
+namespaces never sees the time of a call it made in another. The field is null when there
+is no such call, and for a caller whose token reads below the whole namespace
+(`read_scope`, `read_user_id`).
+
 ### Captured credentials
 
 `service_accounts.create` with `capture_origin` (`claude-code` or `codex`; the **Credential

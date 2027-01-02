@@ -123,7 +123,6 @@ async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
         params={"pairs": [(ORG, "a@x.io")]},
     )
     await ch.query_all(otel_probes._AGENT_MARKS_SQL, params={"window": 600})
-    await ch.query_all(me_service_accounts._LAST_USED, params={"org": ORG, "subjects": ["sa:t1-1"]})
     # The name-in-use read's task legs, the rest read in Postgres. No org admins' leg: it
     # joins only under ClickHouse-only.
     held = self_signup._HELD_TASKS + self_signup._CH_TASK_EVENT_POSTED
@@ -138,6 +137,19 @@ async def _bots_use(ch: RecordingCH, _c: dict[str, Any]) -> None:
     scope, scope_params = collections_where([COLLECTION_PREFIX + "research"])
     await bot_use.use_in_view(
         ORG, ["b1", "b2"], hidden=[NS], scope=scope, scope_params=scope_params, ch=ch
+    )
+
+
+async def _token_use(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The token list's last uses, over a member's namespaces."""
+    from server.identity.store import token_use
+
+    await token_use.last_uses(
+        ORG,
+        ["sa:ci-1", "sa:ci-2"],
+        scope_where=" AND namespace IN {ns_list:Array(String)}",
+        scope_params={"ns_list": [NS]},
+        ch=ch,
     )
 
 
@@ -216,6 +228,7 @@ def cases() -> list[Case]:
         Case("scim_reads", "server.auth", _scim, {"scim_token": ["s" * 32]}, rows=_scim_rows),
         Case("postgres_mode_token_reads", "server.auth", _postgres_mode, {}),
         Case("bots_listing_use", "server.identity.store.bot_use", _bots_use, {}),
+        Case("token_list_last_use", "server.identity.store.token_use", _token_use, {}),
         Case("namespace_label_facts", "server.auth.namespace_labels", _label_facts, {}),
         Case("kept_count_reads", "server.auth.namespace_labels", _kept_count, {}),
         Case("public_client_reads", "server.auth.machines", _public_clients, {}),

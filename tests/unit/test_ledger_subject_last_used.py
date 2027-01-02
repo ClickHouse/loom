@@ -3,14 +3,13 @@
 Joining `loom.agent_events` on `user_id LIKE 'sa:%'` matches nothing:
 `user_id` is the request body's field and `consumer` the subject's class, so
 every token would read "never used" after scanning the org's rows. The
-ledger row carries the verified token subject; the Setup
-page's `sa_last_used` groups by it inside a 30-day window.
+ledger row carries the verified token subject; the token list's last use
+groups by it inside a 30-day window (`tests/unit/test_token_list_last_use.py`).
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -102,16 +101,6 @@ def test_the_emitter_stamps_the_verified_subject(monkeypatch: pytest.MonkeyPatch
         error_code="",
     )
     assert captured[0].subject == ""
-
-
-def test_last_used_reads_the_subject_inside_a_month() -> None:
-    src = Path("server/identity/app/me_service_accounts.py").read_text(encoding="utf-8")
-    cte = src[src.index("sa_last_used AS (") :]
-    cte = cte[: cte.index("\n        )")]
-    assert "subject LIKE 'sa:%'" in cte and "GROUP BY subject" in cte
-    # The row per subject, not a month of the ledger
-    assert "FROM loom.subject_last_seen" in cte and "maxMerge(last_seen)" in cte
-    assert "FROM loom.agent_events" not in cte and "user_id LIKE" not in cte
 
 
 def test_the_schema_carries_the_subject_column() -> None:

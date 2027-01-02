@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from server.auth import pg_service_accounts
-from server.auth.context import caller_org
+from server.auth.context import caller_org, resolve_org_scope, set_current_auth
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import Delegated, ceiling_role, delegate
 from server.auth.jwt import CAPTURE_ORIGINS, AuthInfo
@@ -41,6 +41,8 @@ from server.identity.app.caller_home import default_namespace, star_home
 from server.identity.app.restricted_access import note_restricted_grants
 from server.identity.app.token_clients import client_configs
 from server.identity.app.token_saves_to import asked_saves_to, saves_to_target
+from server.identity.domain.read_scope import request_read_narrowed
+from server.identity.store import token_use
 from server.operations.base import GRANT_ROLES, Role, grant_rank
 from server.operations.toolsets import named_toolset
 from server.settings import settings
@@ -615,8 +617,11 @@ async def _create_token(
 async def me_service_accounts_list(request: Request) -> dict[str, object]:
     """List SAs the caller can see: ones they created, or ones scoped
     to a namespace they hold admin on."""
+    info: AuthInfo | None = None
     if settings.auth_actually_required():
-        subject, org = await me_callers.require_authed_caller(request)
+        info = await me_callers.require_authed_info(request)
+        subject, org = info.subject, info.org
+        set_current_auth(info)  # the last uses' scope and labels read the bound caller
     else:
         subject, org = await dev_caller(request, request.query_params)
 
@@ -625,12 +630,13 @@ async def me_service_accounts_list(request: Request) -> dict[str, object]:
     subs = await me_callers.lowered_aliases(org, subject)
     admins = await me_callers.lowered_grant_aliases(org, subject)
     if pg.enabled():
-        rows = await _listed_postgres(org, subs, admins)
+        rows = await pg_service_accounts.listed_for(org, subs, admins, LIST_MAX)
     else:
         rows = await _listed_clickhouse(org, subs, admins)
+    used = await _last_uses(org, info, sorted({str(r["sa_subject"]) for r in rows}))
 
     def _iso(v: datetime | None) -> str | None:
-        # A token never used joins no row: its last use reads as the epoch.
+        # A time never set reads as the epoch.
         return v.isoformat() if v and v.year > 1970 else None
 
     return {
@@ -646,7 +652,7 @@ async def me_service_accounts_list(request: Request) -> dict[str, object]:
                 "expires_at": _iso(r.get("expires_at")),
                 "revoked_at": _iso(r.get("revoked_at")),
                 "revoked_by": r.get("revoked_by") or "",
-                "last_used_at": _iso(r.get("last_used_at")),
+                "last_used_at": _iso(used.get(str(r["sa_subject"]))),
                 # Served for build N-1's dashboard, which labels a row by them.
                 "kind": r.get("kind") or "service_account",
                 "client": r.get("client") or "",
@@ -665,26 +671,23 @@ async def me_service_accounts_list(request: Request) -> dict[str, object]:
 
 # not a setting: the newest tokens the list shows, in either store
 LIST_MAX = 200
-_LAST_USED = (
-    "SELECT subject, maxMerge(last_seen) AS last_used FROM loom.subject_last_seen "
-    "WHERE org = {org:String} AND subject IN {subjects:Array(String)} GROUP BY subject"
-)
 
 
-async def _listed_postgres(org: str, subs: list[str], admins: list[str]) -> list[dict[str, Any]]:
-    """The tokens from Postgres, read beside the grants that make the caller an admin of a
-    namespace they name, with their last use read from ClickHouse, where its table lives."""
-    from server.core.ch import get_client
-
-    ch = get_client()
-    rows = await pg_service_accounts.listed_for(org, subs, admins, LIST_MAX)
-    used = {}
-    if rows:
-        found = await ch.query_all(
-            _LAST_USED, params={"org": org, "subjects": [str(r["sa_subject"]) for r in rows]}
-        )
-        used = {str(r["subject"]): r["last_used"] for r in found}
-    return [{**r, "last_used_at": used.get(str(r["sa_subject"]))} for r in rows]
+async def _last_uses(org: str, info: AuthInfo | None, subjects: list[str]) -> dict[str, datetime]:
+    """Each of the token `subjects`' newest call the caller may read
+    (`token_use.last_uses`): in a namespace the caller's org-wide read scope admits
+    (`resolve_org_scope`), so an admin of one of a token's namespaces never learns when it
+    called in another. Nothing is read for a caller that reads below the whole namespace,
+    whose reach leaves out other users' and sessions' calls, nor for one whose scope admits
+    no namespace of the org."""
+    if not subjects or (info is not None and request_read_narrowed(info)):
+        return {}
+    scope = await resolve_org_scope(org)
+    if not scope.accessible:
+        return {}
+    return await token_use.last_uses(
+        org, subjects, scope_where=scope.where, scope_params=dict(scope.params)
+    )
 
 
 async def _listed_clickhouse(org: str, subs: list[str], admins: list[str]) -> list[dict[str, Any]]:
@@ -699,42 +702,17 @@ async def _listed_clickhouse(org: str, subs: list[str], admins: list[str]) -> li
               AND lower(subject) IN {admins:Array(String)}
               AND role = 'admin'
               AND {live}
-        ),
-        sa_last_used AS (
-            -- One row per subject, kept by a materialized view on the ledger:
-            -- a few kB instead of a month of loom.agent_events,
-            -- whose sort key does not carry the subject (~10 MB for this read).
-            SELECT subject AS sa_subject, maxMerge(last_seen) AS last_used
-            FROM loom.subject_last_seen
-            WHERE org = {org:String}
-              AND subject LIKE 'sa:%'
-            GROUP BY subject
         )
-        SELECT
-            s.name AS name, s.sa_subject AS sa_subject,
-            s.namespaces AS namespaces, s.roles AS roles,
-            s.ttl_days AS ttl_days, s.created_by AS created_by,
-            s.created_at AS created_at, s.expires_at AS expires_at,
-            s.revoked_at AS revoked_at, s.revoked_by AS revoked_by,
-            s.kind AS kind, s.client AS client, s.ns_roles AS ns_roles,
-            s.saves_to AS saves_to, lu.last_used AS last_used_at
-        -- Filter + FINAL in a subquery, THEN join: CH 26.5's analyzer can't
-        -- resolve a WHERE on a FINAL table that is also a JOIN side.
-        FROM (
-            SELECT name, sa_subject, namespaces, roles, ttl_days, created_by,
-                   created_at, expires_at, revoked_at, revoked_by, kind, client,
-                   ns_roles, saves_to
-            FROM loom.service_accounts FINAL
-            WHERE org = {org:String}
-              AND (
-                  lower(created_by) IN {subs:Array(String)}
-                  OR arrayExists(n -> n IN (SELECT namespace FROM admin_ns), namespaces)
-              )
-            ORDER BY created_at DESC
-            LIMIT {list_max}
-        ) AS s
-        LEFT JOIN sa_last_used AS lu ON s.sa_subject = lu.sa_subject
-        ORDER BY s.created_at DESC
+        SELECT name, sa_subject, namespaces, roles, ttl_days, created_by,
+               created_at, expires_at, revoked_at, revoked_by, kind, client,
+               ns_roles, saves_to
+        FROM loom.service_accounts FINAL
+        WHERE org = {org:String}
+          AND (
+              lower(created_by) IN {subs:Array(String)}
+              OR arrayExists(n -> n IN (SELECT namespace FROM admin_ns), namespaces)
+          )
+        ORDER BY created_at DESC
         LIMIT {list_max}
         """.replace("{live}", LIVE_GRANT).replace("{list_max}", str(LIST_MAX)),
         params={"org": org, "subs": subs, "admins": admins},

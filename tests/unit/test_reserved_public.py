@@ -562,6 +562,15 @@ def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> I
     async def caller(*_: Any, **__: Any) -> tuple[str, str]:
         return _ADDRESS, "acme"
 
+    async def token(*_: Any, **__: Any) -> AuthInfo:
+        return AuthInfo(
+            subject=_ADDRESS,
+            org="acme",
+            namespaces=("*",),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+
     async def creator(org: str, subject: str, **_: Any) -> str | None:
         return _ADDRESS if subject == "sa:helper" else None
 
@@ -577,6 +586,7 @@ def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> I
     monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: _ADDRESS)
     monkeypatch.setattr(me_callers, "whole_namespace_caller", caller)
     monkeypatch.setattr(me_callers, "require_authed_caller", caller)
+    monkeypatch.setattr(me_callers, "require_authed_info", token)
     monkeypatch.setattr(service_accounts, "inheriting_creator", creator)
     monkeypatch.setattr(service_accounts, "read_inheriting_creator", creator)
     monkeypatch.setattr(personal_namespace, "ensure_personal_namespace", provisioned)

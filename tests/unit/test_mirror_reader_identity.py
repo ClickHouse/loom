@@ -400,8 +400,9 @@ async def test_personal_kind_survives_listing_and_revocation(
     assert revoked["kind"] == "personal_agent" and revoked["version"] > stored["version"]
 
     class Client:
-        async def query_all(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-            return [stored]
+        async def query_all(self, sql: str, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            # The token list's rows, and no call on the ledger for its last use.
+            return [] if "loom.agent_events" in sql else [stored]
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: Client())
     request: Any = SimpleNamespace(headers={"Authorization": "Bearer t"}, state=SimpleNamespace())
