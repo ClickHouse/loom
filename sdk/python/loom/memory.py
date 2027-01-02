@@ -2986,10 +2986,18 @@ class MemoryClient:
         `skipped_review_required` (keys already holding an accepted fact).
         Each `written` entry carries the `ontology_notes` of its `relations`
         and `entity_types`, as `set()` answers them. A note never means the write
-        failed; nothing needs retrying. With an entry that sent `entity_types`,
-        `types_resolved` counts the pairs that resolved (a failed store is
-        reported under `entity_types_dropped`; a dry run resolves none); a
-        server a release behind drops them and the SDK raises `NotAppliedError`.
+        failed; nothing needs retrying. Each entry's `advisories`, left out when
+        empty, lists the same lines `set()` returns for that entry: a value shape
+        search cannot use (base64, JSON inside a string, a value past the advisory
+        size), `not_searchable:` for `episodic` or `profile`, and `branch_unknown:`
+        when `only_for` is `branch` but no branch was named. A line never means the
+        write failed. A long searchable value is also cut into verbatim chunks, as
+        `set()` cuts one, so a passage past the 1,200-character excerpt can be found
+        by search. A value past the chunk cap is clipped, and one past the value-size
+        advisory says so in `advisories`. With an entry that sent `entity_types`,
+        `types_resolved` counts the pairs that resolved (a failed store is reported
+        under `entity_types_dropped`; a dry run resolves none); a server a release
+        behind drops them and the SDK raises `NotAppliedError`.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed

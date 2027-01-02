@@ -698,8 +698,13 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # With `pinned`, `memory_protected` or `rejected`: the row that refused the entry, as
     # memory.set's refusal names it ('' when it is outside the read scope).
     pinned_blocker_id: str = ""
-    # What the writer should know about the entry: `branch_unknown: ...` for one with
-    # `only_for: "branch"` kept for its session, as memory.set says it. Left out when empty.
+    # What the writer should know about the entry, one line each, as memory.set's
+    # `advisories`: a shape of the value (base64, JSON inside a string, an oversized
+    # value), `not_searchable: ...` for a type memory.search leaves out (episodic,
+    # profile), and `branch_unknown: ...` for one with `only_for: "branch"` kept for
+    # its session. An entry written alone also carries the other lines its memory.set
+    # returns. Left out when empty. The write succeeded regardless; this is advice,
+    # not a verdict.
     advisories: list[str] = Field(default_factory=list, exclude_if=operator.not_)
     # Notes on terms this entry used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and

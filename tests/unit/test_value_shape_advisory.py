@@ -10,10 +10,12 @@ import pytest
 
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import write as write_mod
+from server.memory.domain.memory_types import NOT_SEARCHABLE_ADVISORIES
 from server.memory.domain.value_shape import (
     double_encoded_json_advisory,
     oversized_value_advisory,
     value_shape_advisories,
+    write_shape_advisories,
 )
 from server.settings import settings
 from tests.unit.memory_store import MemoryStore, wire_memory_store
@@ -90,6 +92,14 @@ def test_value_at_the_cap_is_not_flagged(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_setting_zero_disables_the_oversized_advisory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "memory_value_advisory_chars", 0)
     assert oversized_value_advisory(_LONG_TEXT, "semantic") is None
+
+
+def test_write_shape_advisories_adds_the_unsearchable_line() -> None:
+    assert write_shape_advisories("plain fact", "episodic") == [
+        NOT_SEARCHABLE_ADVISORIES["episodic"]
+    ]
+    assert write_shape_advisories("plain fact", "profile") == [NOT_SEARCHABLE_ADVISORIES["profile"]]
+    assert write_shape_advisories("plain fact", "semantic") == []
 
 
 def test_entry_point_stacks_double_encoded_and_oversized() -> None:

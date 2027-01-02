@@ -47,9 +47,10 @@ lists roles and MCP toolsets.
   `LOOM_MEMORY_SEARCH_KEY_MATCH_MODE=off`). `namespace.audit` reports hash or UUID keys (`hash_keys`).
 - **A revision rewrites the same key.** The prior version stays in history. A new value
   under a fresh key leaves two live claims for the conflict check to flag.
-- **The value is the claim, in plain text.** `value` takes any JSON value, but recall
-  embeds only the first 1,200 characters of its text. Put facets in `tags` and named
-  things in `entities`.
+- **The value is the claim, in plain text.** `value` takes any JSON value. The fact
+  row embeds the first 1,200 characters of its text. A longer searchable value is also
+  stored as verbatim chunks, so search can match a later passage. Put facets in `tags`
+  and named things in `entities`.
 
 The write succeeds whatever the shape. `advisories` names a shape recall cannot reach:
 
@@ -72,9 +73,10 @@ runs past the 1,200-character excerpt it is embedded by, less its ` (#<key>)` su
 stored JSON writes each non-ASCII character as a six-character escape, so a non-ASCII text
 is chunked from about 200 characters, though its excerpt holds up to 1,200 of them. A long
 value is split into no chunk while the same agent and user hold a `high` memory at its
-key, under this session or another. A knowledge document is chunked on its headings and
-searched with its section. Store the document in [knowledge](../knowledge.md) and one
-short claim in memory.
+key, under this session or another. `memory.bulk_set` chunks a long searchable value the
+same way, so a passage past the excerpt is found by search. A knowledge document is
+chunked on its headings and searched with its section. Store the document in
+[knowledge](../knowledge.md) and one short claim in memory.
 
 **Size limits.** No fixed value cap. The request body is capped by `LOOM_MAX_REQUEST_BYTES`
 (32 MiB, 413 `PAYLOAD_TOO_LARGE`). A `value` argument nests at most 100 arrays and objects
@@ -144,7 +146,11 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
   `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned`, `skipped_locked` and
   `skipped_protected` ([protected memories](./conflicts-and-refusal.md#protected-memories)).
-  A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
+  Each `written` entry's `advisories` carries the same lines `memory.set` returns for
+  that entry, a dry run and a refused entry included: value-shape advice,
+  `not_searchable: ...` for `episodic` and `profile`, and `branch_unknown: ...` when a
+  branch save named no branch. An entry written alone also carries the other lines its
+  `memory.set` returns. A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
   (200) are written unchecked and counted in `unchecked`. A batch that stored a row carries
   the `degraded` advisory `memory.search: namespace_over_scan_ceiling` when its namespace is
   past the scan ceiling, as `memory.set` does.

@@ -94,7 +94,7 @@ from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import PRIVATE_TO, carry_state, state_writer
 from server.memory.domain.resolved_head import stale_hash_refusal
-from server.memory.domain.value_shape import value_shape_advisories
+from server.memory.domain.value_shape import write_shape_advisories
 from server.memory.store import (
     conflict_candidates,
     key_write_lock,
@@ -180,7 +180,6 @@ _KIND_ROW_MOVE_OVER: Final = (
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
 from server.memory.domain.memory_types import (  # noqa: E402
-    NOT_SEARCHABLE_ADVISORIES,
     is_embedded,
     is_searchable_type,
 )
@@ -1872,7 +1871,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # so is a type memory.search leaves out: the answer says so once per line, a dry run
     # included, by the type the classify hook resolved or a held row keeps, so the agent can
     # fix its side.
-    advice = _shape_advice(input.value, resolved_memory_type)
+    advice = write_shape_advisories(input.value, resolved_memory_type)
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
@@ -1933,15 +1932,6 @@ def _answer_advice(out: MemorySetOutput, review: str, advice: list[str], namespa
     out.advisories = [*out.advisories, *advice]
     if out.status == "proposed" and not out.next:
         out.next = proposal_next_hint(namespace)
-
-
-def _shape_advice(value: Any, memory_type: str) -> list[str]:
-    """The advisories of a value stored as given (base64, double-encoded, over the cap) and
-    of a type memory.search leaves out, once per line, by the type the write resolved."""
-    advice = value_shape_advisories(value, memory_type)
-    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(memory_type):
-        advice.append(unsearchable)
-    return advice
 
 
 def _judge_kind_again(input: MemorySetInput, stored_label: Any, held: Any) -> None:

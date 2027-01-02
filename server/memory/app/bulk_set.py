@@ -69,6 +69,7 @@ from server.memory.app.bulk_rows import (
     _BulkWriteState,
     _Step,
     advise_branches,
+    advise_value_shapes,
     entry_outcomes,
     holds_protected,
     settle_steps,
@@ -2445,6 +2446,7 @@ def _bulk_output(
 ) -> MemoryBulkSetOutput:
     """The response: each entry's result, with its notes once its row states its facts,
     the verdict lists and the write's phase times."""
+    advise_value_shapes(input.entries, state.results)
     advise_branches(state, input.entries)
     _answer_retired(input, state)
     if any(state.notes):
