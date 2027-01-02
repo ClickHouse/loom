@@ -40082,6 +40082,57 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1480. **The lineage worker judges the row a move stored back under the namespace's name in
+      place of the move's tombstone in the derived shadow, and a purge under an erasure
+      cause that keeps a row there writes its edges `deleted`, marking why it stays, which
+      the worker deletes once the row is gone** (no migration, no setting, no wire field;
+      `decision_residue._living_on`, `decision_residue._erase_left`,
+      `decision_cascade_acts.settle_in_shadow`'s `here`,
+      `decision_purge.stating_under_own_name`, `decision_purge.erase_edges`,
+      `decision_sources.erasure_marks`, `decision_sources.delete_at_read`,
+      `decision_sources.set_edge_state`'s `left_there`, `decision_purge.purge_decisions`'
+      `kept_there`). N-1 here is the build rule 1448 describes; a build before it reads no
+      shadow and keeps no row beside a purge, as rule 1448 states. N-1's worker judges the
+      head it reads in the shadow: where that head is a move's tombstone (a keyed write, a
+      copy, a restore or a declassify stored the memory under the namespace's name with its
+      id), it takes the tombstone as a delete's, with the history under it, and never judges
+      the row under the namespace's name, which no candidate arm selects while every edge of
+      its key reads `deleted`. N reads the key's row under the namespace's name, one
+      statement a page, and judges a row holding the tombstone's memory id in place of the
+      tombstone by rule 1448's rules. One that is not tombstoned lives on there, with no
+      edge that stands: its author is read from the shadow first, where its versions before
+      the move are, and N takes it with the decision under both names or, where it keeps it
+      under a privacy cause, redacts from its history under both names the texts the
+      extractor wrote under either name of the key, which is also what it redacts from a row
+      it keeps in the shadow. A tombstoned one goes with the key's rows under both names.
+      With no such row, a purge took the name after the move, and N takes the tombstone as a
+      delete's, as N-1 does. N-1's purge under an erasure cause that keeps a row in the
+      shadow a person or a process stands behind deletes every edge of the key, so neither
+      build finds that row again; N's writes the key's edges `deleted`, with the label and
+      the mark a purge under any other cause writes, so its worker judges the row at each
+      turn, and still deletes every edge of a key whose rows it took under both names. Once
+      the pass takes such a row, N deletes the key's lineage links and then the `deleted`
+      edges it reads, each at the version read, or where either delete fails, at a later
+      turn that reads the keys of its page's range whose edges an erasure's keep marked and
+      finds no row of the key under either name, reading both names' rows, tombstones
+      included, at sequential consistency. While both builds serve, a row living on under
+      the namespace's name with every edge `deleted` is judged by N alone: an N-1 worker's
+      turn takes its tombstone in the shadow as a delete's, with the history there, and
+      leaves the row served under the namespace's name; N finds a key by that history, so
+      once an N-1 turn took it, N does not judge the row either, and it stays served there,
+      as such a row does on N-1. No candidate arm selects N's `deleted` edge of an erasure,
+      and the counts of either build take it under the label it records; an N-1 turn that
+      takes a row an erasure kept leaves the key's marked edges, and N deletes the key's
+      links and those edges at its next reading of that page, and N-1's own erasure purges
+      delete every edge of their keys, so N does not find the rows such a purge kept there,
+      nor those any erasure purge before the upgrade kept: no edge names them. A rollback
+      needs no step: N-1 reads N's `deleted` edges of an erasure as any other, an erasure
+      purge of both names deletes them with the rest, and N-1 leaves the rows living on
+      under the namespace's name as it found them.
+      `tests/unit/test_decision_shadow_residue.py` and `tests/unit/test_decision_purge.py`
+      (`test_an_erasure_that_keeps_the_row_there_writes_its_edges_deleted`) check N's side;
+      the mixed-version gate does not check this rule.
+
 1480. **A derive writes again each held extractor link that carries other label columns
       than its owner head** (no migration, no setting, no wire field, no stored form;
       `item_links_write.plan`, `Owned.relabelled_held`). An extractor whose scan stopped at

@@ -3965,6 +3965,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pin_edges(ORG, [edge], _UUID, ch=ch)
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
+    # The `deleted` edges of an erasure's keep, each at its read version, and what is left.
+    await store.delete_at_read(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
     await store.kept_edges(ORG, NS, 20, scope=LabelScope(targets=(NS,)), ch=ch)
     # A decision filter's check of the keys found: by one origin, and by `recorded` (any).
@@ -3979,6 +3981,10 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace's name alone left rows.
     await store.shadow_keys(ORG, NS, 2000, after="k0", ch=ch)
     await store.shadow_edges(ORG, NS, ["k1"], ch=ch)
+    # The keys of the page's range whose edges an erasure's keep marked, with the page's
+    # bound and without.
+    await store.erasure_marks(ORG, NS, 2000, after="k0", ch=ch)
+    await store.erasure_marks(ORG, NS, 2000, after="k0", upto="k9", ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
