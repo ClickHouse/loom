@@ -39,6 +39,7 @@ class _Factory:
     class_field: str
     forwarded: set[str]
     job: str
+    constructor: ast.FunctionDef | ast.AsyncFunctionDef | None
 
     @property
     def field(self) -> str:
@@ -455,7 +456,7 @@ def _factory_nodes(
                 return None
             if method is constructor:
                 forwarded = supplied
-        return _Factory(nodes, table, field, forwarded, job)
+        return _Factory(nodes, table, field, forwarded, job, constructor)
     return None
 
 
@@ -658,4 +659,10 @@ def _method_sources(
                     forwarded.add(dest)
     if method.decorator_list or isinstance(method, ast.AsyncFunctionDef):
         supplied.clear()
-    return [n for n in nodes if n not in forwarded] + inherited, supplied
+    visible = [n for n in nodes if n not in forwarded] + inherited
+    # Storing the constructor input does not preserve it across later writes.
+    if method.name == "__init__" and len(args) > 1:
+        mapping = args[1].arg
+        if mapping in supplied and _mutated(visible, mapping):
+            supplied.discard(mapping)
+    return visible, supplied

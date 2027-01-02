@@ -2463,6 +2463,34 @@ async def test_a_factory_handler_can_dispatch_a_nested_mapping(source: str, mapp
         assert order[:5] == rows[:5]
 
 
+@pytest.mark.parametrize("base", ["unrelated", "forwarded", "replacement"])
+async def test_a_copy_uses_the_returned_class_initializer(base: str) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    rows[3] = _factory_loop(
+        "        def copy(self, data): return self.__class__(data, self.meter)\n"
+        "        def execute(self): return list(self.apply_rules([]))"
+    )
+    if base != "unrelated":
+        rows[3].body = rows[3].body.replace(
+            "self.data = data; self.meter = meter", "super().__init__(data, meter)"
+        )
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter):\n"
+        "        self.data = data; self.meter = meter"
+        + ("; self.data = {}" if base == "replacement" else ""),
+        6,
+    )
+    rows[9].body = "def bundle(job, bundle): return job.copy(data=bundle).execute()\n"
+    order = await _order(state, rows, _CALLBACK)
+    if base == "replacement":
+        assert order[:5] == rows[:5]
+    else:
+        assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
+
+
 @pytest.mark.parametrize("rebind", [True, False])
 @pytest.mark.parametrize("receiver", ["self", "other"])
 @pytest.mark.parametrize(
@@ -2573,6 +2601,32 @@ async def test_an_outer_loop_can_pass_a_different_job_to_a_nested_handler(receiv
     order = await _order(state, rows, _CALLBACK)
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is (receiver == "self")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if not data: return self.default\n        return CALL",
+        "if not data: raise ValueError(self.default)\n        return CALL",
+        "if data: return CALL\n        return self.default",
+        "return CALL if data else self.default",
+        "return data and CALL",
+    ],
+)
+async def test_an_entry_can_exit_before_using_the_registered_handler(body: str) -> None:
+    state, rows = _job_case("self.default = 7")
+    rows[2], rows[4] = rows[4], rows[2]
+    rows[0] = _unit(
+        "api",
+        "Job::apply_rules",
+        "    def apply_rules(self, data):\n        "
+        + body.replace("CALL", "self.handlers['round'](self, self.data['round'])"),
+        10,
+    )
+    rows[0].via = "both"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
 
 
 async def test_a_competing_return_can_bypass_a_guarded_handler() -> None:
@@ -3251,3 +3305,74 @@ async def test_a_shadowed_constructor_does_not_select_an_unrelated_child_method(
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await _order(state, rows, query)
     assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+
+
+@pytest.mark.parametrize(
+    ("argument", "change", "source", "matches"),
+    [
+        ("", "if data is None: data = self.data", "data", True),
+        ("None", "if data is None: data = self.data", "data", True),
+        ("{'base': 11}", "if data is None: data = self.data", "data", False),
+        ("data={'base': 11}", "if data is None: data = self.data", "data", False),
+        ("", "self.data = {'base': 11}", "self.data", False),
+        ("", "if data is None: return 7", "self.data", False),
+        ("", "if self.data: raise ValueError()", "self.data", False),
+        ("", "data = self.data\n        if data is False: return 7", "data", True),
+        ("", "data = self.data\n        if data is not None: return 7", "data", False),
+        ("", "if data is None: return 7\n        data = self.data", "data", False),
+        ("", "self.data.clear()", "self.data", False),
+        ("", "data = self.data; del data['round']", "data", False),
+        ("", "data = self.data; data.update(base=11)", "data", False),
+    ],
+)
+async def test_a_loop_must_keep_the_constructor_mapping_until_it_collects_handlers(
+    argument: str, change: str, source: str, matches: bool
+) -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _unit(
+        "api",
+        "Job::apply_rules",
+        "    def apply_rules(self, data=None):\n"
+        f"        {change}\n"
+        f"        pairs = [(self.handlers[k], v) for k, v in {source}.items()]\n"
+        "        for transform, value in pairs:\n"
+        "            return transform(self, value)",
+        10,
+    )
+    rows[0].via = "both"
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}").replace("[]", argument)
+    order = await _order(state, rows, query)
+    if matches:
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize("inherited", [True, False])
+@pytest.mark.parametrize("change", ["pass", "self.data = {'base': 11}", "data.clear()"])
+async def test_a_constructor_can_change_the_mapping_before_dispatch(
+    inherited: bool, change: str
+) -> None:
+    if inherited:
+        params = "data, meter, handlers"
+        state, rows, base = _base_case(
+            params,
+            params,
+            f"self.data = data; self.meter = meter; self.handlers = handlers; {change}",
+        )
+        rows.append(base)
+    else:
+        state, rows = _job_case(change)
+    rows[0] = _loop_entry()
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if change == "pass":
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group

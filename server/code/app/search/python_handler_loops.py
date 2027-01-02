@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from server.code.app.search.python_bindings import binding_counts
 from server.code.app.search.python_context_manager import _arguments
-from server.code.app.search.python_handler_tables import _bound_fields, _Factory
+from server.code.app.search.python_handler_tables import _bound_fields, _Factory, _mutated
 
 
 def _alias_resolver(
@@ -61,11 +61,69 @@ class _LoopInput:
     receiver: str
     field: str
     mapping: str
-    aliases: set[str]
+    aliases: dict[str, ast.Assign]
     generated: bool
 
 
-def _handler_slots(value: ast.expr, source: _LoopInput) -> set[int]:
+def _input_aliases(
+    fn: ast.FunctionDef, action: ast.Call | None, counts: Counter[str], mapping: str
+) -> dict[str, ast.Assign]:
+    """An optional input aliases the stored mapping only on the branch the caller takes."""
+    params = fn.args.posonlyargs + fn.args.args
+    bound = _arguments(fn, action, bound=True) if action else None
+    missing = {
+        arg.arg
+        for arg, default in zip(reversed(params), reversed(fn.args.defaults), strict=False)
+        if bound is not None
+        and isinstance(value := bound.get(arg.arg, default), ast.Constant)
+        and value.value is None
+        and counts[arg.arg] == 2
+    }
+    assignments = list(fn.body)
+    for stmt in fn.body:
+        match stmt:
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=name), ops=[op], comparators=[ast.Constant(value=None)]
+                )
+            ) if name in missing:
+                if isinstance(op, ast.Is):
+                    assignments.extend(stmt.body)
+                elif isinstance(op, ast.IsNot):
+                    assignments.extend(stmt.orelse)
+    return {
+        target.id: stmt
+        for stmt in assignments
+        if isinstance(stmt, ast.Assign)
+        and isinstance(stmt.value, ast.Attribute)
+        and isinstance(stmt.value.value, ast.Name)
+        and stmt.value.value.id == params[0].arg
+        and stmt.value.attr == mapping
+        for target in stmt.targets
+        if isinstance(target, ast.Name) and counts[target.id] == 1 + (target.id in missing)
+    }
+
+
+def _exits_before(nodes: list[ast.AST], loop: ast.For, inputs: _LoopInput) -> bool:
+    exits = {n for n in nodes if isinstance(n, (ast.Return, ast.Raise)) and n.lineno < loop.lineno}
+    if not exits:
+        return False
+    # The literal dictionary cannot take a boolean or null identity branch.
+    for node in nodes:
+        match node:
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=name),
+                    ops=[ast.Is()],
+                    comparators=[ast.Constant(value=True | False | None)],
+                )
+            ) if name in inputs.aliases and inputs.aliases[name].lineno < node.lineno:
+                for stmt in node.body:
+                    exits.difference_update(ast.walk(stmt))
+    return bool(exits)
+
+
+def _handler_slots(value: ast.expr, source: _LoopInput, iterations: set[ast.Call]) -> set[int]:
     if isinstance(value, ast.IfExp) and isinstance(value.body, ast.List) and not value.body.elts:
         value = value.orelse
     if (
@@ -112,6 +170,7 @@ def _handler_slots(value: ast.expr, source: _LoopInput) -> set[int]:
         and mapping.attr == source.mapping
     ):
         return set()
+    iterations.add(loop.iter)
     slots = set()
     for i, part in enumerate(value.elt.elts):
         match part:
@@ -126,6 +185,7 @@ def _collected(
     nodes: list[ast.AST], source: ast.Name, inputs: _LoopInput, bindings: int
 ) -> set[int]:
     """Every assignment must read the same table or the cache filled from that table."""
+    iterations: set[ast.Call] = set()
     reads = {source}
     caches: set[str] = set()
     loaded: set[str] = set()
@@ -147,7 +207,7 @@ def _collected(
                 ):
                     loaded.add(value.attr)
                     continue
-                indices = _handler_slots(value, inputs)
+                indices = _handler_slots(value, inputs, iterations)
                 if not indices:
                     return set()
                 slots = indices if slots is None else slots & indices
@@ -159,7 +219,8 @@ def _collected(
                     ):
                         caches.add(target.attr)
     if (
-        bindings
+        not slots
+        or bindings
         or not loaded <= caches
         or any(
             isinstance(n, ast.Name)
@@ -170,7 +231,16 @@ def _collected(
         )
     ):
         return set()
-    return slots or set()
+    # A generated iterator can read the mapping. Other calls can change it before collection.
+    last = max((call.lineno, call.col_offset) for call in iterations)
+    before: list[ast.AST] = [
+        n
+        for n in nodes
+        if isinstance(n, (ast.expr, ast.stmt))
+        and (n.lineno, n.col_offset) < last
+        and n not in iterations
+    ]
+    return set() if _mutated(before, inputs.mapping) else slots
 
 
 def _iterates_handlers(
@@ -178,6 +248,7 @@ def _iterates_handlers(
     nodes: list[ast.AST],
     factory: _Factory,
     initializers: list[ast.FunctionDef | ast.AsyncFunctionDef | None],
+    action: ast.Call | None,
 ) -> bool:
     """A factory can collect indexed handlers and pass the job to each one in a loop."""
     if not any(isinstance(n, ast.For) for n in nodes) or not (
@@ -186,31 +257,14 @@ def _iterates_handlers(
         return False
     receiver = (fn.args.posonlyargs + fn.args.args)[0].arg
     counts = binding_counts(nodes)
-    # An optional argument can fall back to the mapping stored on the job.
-    optional = {
-        arg.arg
-        for arg, default in zip(
-            reversed(fn.args.posonlyargs + fn.args.args), reversed(fn.args.defaults), strict=False
-        )
-        if isinstance(default, ast.Constant) and default.value is None
-    }
-    aliases = {
-        target.id
-        for stmt in nodes
-        if isinstance(stmt, ast.Assign)
-        and isinstance(stmt.value, ast.Attribute)
-        and isinstance(stmt.value.value, ast.Name)
-        and stmt.value.value.id == receiver
-        and stmt.value.attr == mapping
-        for target in stmt.targets
-        if isinstance(target, ast.Name) and counts[target.id] == 1 + (target.id in optional)
-    }
+    aliases = _input_aliases(fn, action, counts, mapping)
     inputs = _LoopInput(receiver, factory.field, mapping, aliases, not initializers)
     for loop in nodes:
         if not (
             isinstance(loop, ast.For)
             and isinstance(loop.iter, ast.Name)
             and isinstance(loop.target, ast.Tuple)
+            and not _exits_before(nodes, loop, inputs)
             and (slots := _collected(nodes, loop.iter, inputs, counts[loop.iter.id]))
         ):
             continue
@@ -443,13 +497,13 @@ def _constructs_copy(factory: _Factory, fn: ast.FunctionDef, owner: ast.Call, va
             and not fn.args.kwonlyargs
             and _copies_fields(fn, receiver, fn.args.kwarg.arg, mapping)
         )
-    initializers = [
-        m for m in factory.nodes if isinstance(m, ast.FunctionDef) and m.name == "__init__"
-    ]
-    if len(initializers) != 1 or not (mapping := _input_field(factory, [initializers[0]])):
+    constructor = factory.constructor
+    if not isinstance(constructor, ast.FunctionDef) or not (
+        mapping := _input_field(factory, [constructor])
+    ):
         return False
     passed = _arguments(fn, owner, bound=True)
-    fields = _arguments(initializers[0], call, bound=True)
+    fields = _arguments(constructor, call, bound=True)
     if not passed or not fields or not factory.forwarded <= fields.keys():
         return False
     nested = fields.pop(mapping)

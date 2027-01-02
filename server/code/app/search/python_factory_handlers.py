@@ -104,7 +104,7 @@ def _overrides_table(call: ast.Call, positional: list[ast.arg]) -> bool:
 
 def _example(
     query: str, page: list[CodeUnit], hidden: list[CodeUnit]
-) -> tuple[ast.Call, CodeUnit] | None:
+) -> tuple[ast.Call, CodeUnit, ast.Call] | None:
     parts = query.split("`")
     if len(parts) % 2 == 0 or any(not p.strip() or "#" in p for p in parts[1::2]):
         return None
@@ -180,7 +180,7 @@ def _example(
     # Beyond the example input, each argument needs a known parameter.
     if len(action.args) > (len(params) if fn else 1):
         return None
-    return None if _overrides_table(action, params) else (call, entry)
+    return None if _overrides_table(action, params) else (call, entry, action)
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,6 +413,7 @@ class _DispatchSources:
     nodes: list[ast.AST]
     complete: bool
     remaining: int
+    initializers: list[ast.FunctionDef | ast.AsyncFunctionDef | None]
 
 
 def _neighbors(
@@ -427,7 +428,9 @@ def _neighbors(
     owners = {entry.symbol.rpartition("::")[0], factory.job} - {""}
     scopes = {module, *owners, *(owner.partition("::")[0] for owner in owners)}
     groups: dict[tuple[str, str], list[CodeUnit]] = {}
-    sources = _DispatchSources({}, {}, {}, {}, [], True, 4 * MAX_BODY_CHARS)
+    sources = _DispatchSources({}, {}, {}, {}, [], True, 4 * MAX_BODY_CHARS, [])
+    if factory.constructor:
+        sources.initializers.append(factory.constructor)
     for unit in units:
         if unit.kind != "function" or unit.symbol == entry.symbol:
             continue
@@ -451,6 +454,10 @@ def _neighbors(
                     fn = None
         if prefix in owners and factory.class_field and name == "__init__" and not fn:
             return None
+        # An entry can be inherited. Only the constructed class determines
+        # which positional parameter receives the example input.
+        if name == "__init__" and prefix == factory.job:
+            sources.initializers.append(fn)
         key = ("" if prefix in owners else prefix, name)
         sources.definitions.setdefault(key, []).append(fn)
         if not fn:
@@ -510,6 +517,17 @@ def _concrete(fn: ast.FunctionDef) -> bool:
             or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
         )
         for stmt in fn.body
+    )
+
+
+def _competing_exit(fn: ast.FunctionDef, nodes: list[ast.AST]) -> bool:
+    # A branch can return a field from the initializer without calling a helper.
+    # Only the final unconditional return establishes the result of a direct call.
+    final = fn.body[-1]
+    return any(
+        isinstance(node, (ast.IfExp, ast.BoolOp, ast.Raise))
+        or (isinstance(node, ast.Return) and node is not final)
+        for node in nodes
     )
 
 
@@ -584,6 +602,7 @@ def _callback_sources(
     units: list[CodeUnit],
     hidden: list[CodeUnit],
     entry: CodeUnit,
+    action: ast.Call,
     module: str,
     factory: _Factory,
     targets: dict[str, _Dispatch],
@@ -641,7 +660,11 @@ def _callback_sources(
                     return None, False
                 concrete = True
             if current.owns_job and _iterates_handlers(
-                method, body, factory, sources.definitions.get(("", "__init__"), [])
+                method,
+                body,
+                factory,
+                sources.initializers,
+                action if current == root else None,
             ):
                 direct = [target for key, target in targets.items() if key in outer_keys]
                 if (
@@ -662,6 +685,8 @@ def _callback_sources(
                     complete = complete and recursive
                 else:
                     pending.update(direct)
+            elif current == root and _competing_exit(method, body):
+                return None, False
             complete = complete and same_job
             if method is first:
                 sources.nodes.extend(body)
@@ -785,6 +810,7 @@ def _select(
     query: str,
     setup: ast.Call,
     entry: CodeUnit,
+    action: ast.Call,
     fixed: int,
 ) -> tuple[tuple[int, ...], public_import.RankedSources | None] | None:
     units = rows + hidden
@@ -846,6 +872,7 @@ def _select(
         units,
         hidden,
         entry,
+        action,
         module,
         factory,
         {key: _Dispatch(module, name) for key, (_, name) in requested.items()},
