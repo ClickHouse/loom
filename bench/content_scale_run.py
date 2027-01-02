@@ -66,7 +66,6 @@ import asyncio
 import contextlib
 import functools
 import itertools
-import json
 import multiprocessing
 import queue
 import secrets
@@ -78,7 +77,6 @@ from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
-from pathlib import Path
 from typing import Any, NamedTuple
 from unittest import mock
 
@@ -648,8 +646,8 @@ def rig_generator(path: str) -> tuple[corpus.Spec, Results]:
     its section of a run's results, the spec with the rig's check and filtered check. A
     check that failed or never ran does not refuse it: a corpus drawn from it is load, not
     evidence, and its points join no fit unless its check passed (`content_scale_fit.fit`).
-    ValueError when the file names no spec."""
-    found = json.loads(Path(path).read_text())
+    ValueError when the file holds no JSON object or names no spec."""
+    found = gates.read_object(path)
     if not found.get("spec"):
         raise ValueError(f"{path} names no generator spec: --rig takes the rig's output")
     spec = corpus.Spec(**found["spec"])
