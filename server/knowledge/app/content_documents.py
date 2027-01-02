@@ -93,12 +93,17 @@ def text_segments(row: Mapping[str, Any], text: Text) -> list[Segment]:
 
 
 def original_rows(
-    data: bytes, key: SealingKey, org_id: int, ns_id: int, row: Mapping[str, Any]
+    data: bytes,
+    key: SealingKey,
+    org_id: int,
+    ns_id: int,
+    row: Mapping[str, Any],
+    hold_no: int = 0,
 ) -> tuple[dict[str, Any], ...]:
-    """The `document_blobs` rows of an upload's original `data`, written by `row`'s writer:
-    its parts of at most `ORIGINAL_PART_BYTES`, each sealed under the namespace's source-0
-    sealing subkey `key` at its place, and the size of the whole original on each, so a read
-    knows when it holds every part."""
+    """The `document_blobs` rows of an original `data`, written by `row`'s writer: its parts
+    of at most `ORIGINAL_PART_BYTES`, each sealed at its place under `key`, the namespace's
+    source-0 sealing subkey, or with `hold_no` that hold's (`content_seal.hold_sealing_key`),
+    and the size of the whole original on each, so a read knows when it holds every part."""
     sha = hashlib.sha256(data).hexdigest()
     parts = [data[i : i + ORIGINAL_PART_BYTES] for i in range(0, len(data), ORIGINAL_PART_BYTES)]
     who = {c: str(row.get(c) or "-") for c in ("agent", "user_id", "session_id")}
@@ -106,10 +111,10 @@ def original_rows(
         {
             **who,
             "sha256": sha,
-            "hold_no": 0,
+            "hold_no": hold_no,
             "part": n,
             "data": content_seal.seal_original(
-                part, key, content_seal.original_place(org_id, ns_id, sha, 0, n)
+                part, key, content_seal.original_place(org_id, ns_id, sha, hold_no, n)
             ),
             "size": len(data),
         }

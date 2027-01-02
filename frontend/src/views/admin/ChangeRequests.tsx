@@ -14,16 +14,20 @@ import { CHANGES_ASKED } from "../../lib/worklistWords";
 export const HEADING = CHANGES_ASKED;
 export const LOADING = "Loading the changes agents ask for";
 export const THINGS = "the changes agents ask for";
+export const MORE_WAIT =
+  "Agents ask to change more memories than this list holds. Those asked about earlier show here as these are decided.";
 
 const PAGE = 20;
 
-/** The pages read, in order; `total` counts the cards of every page. */
+/** The pages read, in order; `total` counts the cards of every page, and `truncated` says
+ *  more memories wait than the list holds. */
 interface Loaded {
   cards: ChangeRequest[];
   next: string;
   total: number;
+  truncated: boolean;
 }
-const NOTHING: Loaded = { cards: [], next: "", total: 0 };
+const NOTHING: Loaded = { cards: [], next: "", total: 0, truncated: false };
 
 /** A change that was decided, and where its card stood. */
 interface Decided {
@@ -72,7 +76,12 @@ export function ChangeRequests({ onEmpty, onLast }: { onEmpty: (empty: boolean) 
           const before = asked.cursor
             ? (loaded?.cards ?? []).filter((c) => !cards.some((r) => r.memory_id === c.memory_id))
             : [];
-          setLoaded({ cards: [...before, ...cards], next: page.next_cursor ?? "", total });
+          setLoaded({
+            cards: [...before, ...cards],
+            next: page.next_cursor ?? "",
+            total,
+            truncated: page.truncated ?? false,
+          });
           // A change made in the drawer moved the count the tab and the sidebar's badge show.
           // After a decision here it is read again already.
           if (loaded && !decided.current && loaded.total !== total) reviewDecided();
@@ -159,6 +168,7 @@ export function ChangeRequests({ onEmpty, onLast }: { onEmpty: (empty: boolean) 
           Load more
         </BusyButton>
       )}
+      {error === null && loaded?.truncated && !loaded.next && <p className="text-xs text-text-muted">{MORE_WAIT}</p>}
     </section>
   );
 }

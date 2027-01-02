@@ -295,7 +295,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 
 | Method and path | Needs | What it is |
 | --- | --- | --- |
-| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
+| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs and namespaces the caller may read. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
 | `POST /v1/admin/bots.list` | `org_admin or platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`). |

@@ -216,7 +216,7 @@ export function Users() {
   const options = data
     ? [
         // Each counts the accounts loaded, as its filter lists them (the toolbar says when
-        // they are the first of more).
+        // they are the first of more). Where the last activity is withheld, Active shows none.
         { value: "all", label: "All", count: data.users.length },
         {
           value: "pending",
@@ -224,7 +224,11 @@ export function Users() {
           count: filtered(data, "pending").length,
           icon: "clock" as const,
         },
-        { value: "active7d", label: "Active last 7d", count: filtered(data, "active7d").length },
+        {
+          value: "active7d",
+          label: "Active last 7d",
+          count: activityUnread(data) ? null : filtered(data, "active7d").length,
+        },
       ]
     : [];
   const serviceAccounts = (
@@ -326,7 +330,7 @@ export function Users() {
                 >
                   {options.map((o) => (
                     <Select.Item key={o.value} value={o.value}>
-                      {dataCurrent ? `${o.label} ${o.count.toLocaleString()}` : o.label}
+                      {dataCurrent && o.count !== null ? `${o.label} ${o.count.toLocaleString()}` : o.label}
                     </Select.Item>
                   ))}
                 </Select>
@@ -388,6 +392,7 @@ export function Users() {
                 orgAdminCount={data?.org_admin_count ?? null}
                 onUsersChanged={() => setReads((n) => n + 1)}
                 aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
+                activityUnread={activityUnread(data)}
               />
               <ListPager
                 label="Users pages"
@@ -445,6 +450,14 @@ const UNREAD_MORE = "Loom couldn't check which namespaces you can read just now.
 
 /** Whether the answer says the listing could not be read. */
 const listingUnread = (d: AdminUsersResult): boolean => (d.degraded ?? []).some((n) => n.startsWith(UNREAD_NOTE));
+
+/** The note of an answer whose last activity Loom could not judge by the audit rows the
+ *  caller may read: every `last_active` is null, so none of them means "never". */
+const ACTIVITY_UNREAD_NOTE = "identity: last_active_unread";
+
+/** Whether the answer withholds every account's last activity. */
+const activityUnread = (d: AdminUsersResult): boolean =>
+  (d.degraded ?? []).some((n) => n.startsWith(ACTIVITY_UNREAD_NOTE));
 
 /** The loaded accounts the filter keeps; the pages are cut here. */
 function filtered(data: AdminUsersResult | null, filter: Filter): AdminUserRow[] {
@@ -623,6 +636,7 @@ function UserListTable({
   orgAdminCount,
   onUsersChanged,
   aliasesOf,
+  activityUnread,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
@@ -634,6 +648,8 @@ function UserListTable({
   onUsersChanged: () => void;
   /** The org whose people's email aliases the reader may enter and remove, or null. */
   aliasesOf: string | null;
+  /** The answer withholds every last activity: a missing one is unknown, not "never". */
+  activityUnread: boolean;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
@@ -653,7 +669,9 @@ function UserListTable({
         filter === "pending"
           ? "No pending elevation requests."
           : filter === "active7d"
-            ? "No users active in the last 7 days."
+            ? activityUnread
+              ? "Loom couldn't judge when these users were last active just now."
+              : "No users active in the last 7 days."
             : "No users to show."
       }
       headers={[...USER_HEADERS, ...(adminsOf ? [ACTIONS_HEADER] : [])]}
@@ -712,7 +730,7 @@ function UserListTable({
           {
             label: (
               <span className="text-xs text-text-muted">
-                {u.last_active ? <ListTime time={u.last_active} quiet /> : "never"}
+                {u.last_active ? <ListTime time={u.last_active} quiet /> : activityUnread ? "unknown" : "never"}
               </span>
             ),
           },

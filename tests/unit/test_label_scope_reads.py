@@ -1551,6 +1551,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _CUTOVER,
     ),
+    "server.knowledge.store.content_cutover:named_originals": (
+        "the content tier's cutover copy, which serves no caller: it reads the originals "
+        "main's versions of a namespace name, whatever label they carry, to copy each onto "
+        "the namespace's content shard once"
+    ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
     "server.memory.store.instructions:_moved_sql": (
         "the versions a move left at the identities of the instruction-file refs a read "

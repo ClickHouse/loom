@@ -16916,7 +16916,7 @@ pub struct AdminUsersOutput {
     #[serde(default = "default_admin_users_output_total_pending_elevations")]
     pub total_pending_elevations: Integer,
     #[serde(default = "default_admin_users_output_total_active_last_7d")]
-    pub total_active_last_7d: Integer,
+    pub total_active_last_7d: Option<Integer>,
     pub platform_admins_configured: Vec<String>,
     #[serde(default = "default_admin_users_output_org_admin_count")]
     pub org_admin_count: Option<Integer>,
@@ -109498,6 +109498,8 @@ pub struct ChangeRequestsOutput {
     pub cards: Vec<ChangeRequestCard>,
     #[serde(default = "default_change_requests_output_total")]
     pub total: Integer,
+    #[serde(default = "default_change_requests_output_truncated")]
+    pub truncated: bool,
     #[serde(default = "default_change_requests_output_next_cursor")]
     pub next_cursor: String,
 }

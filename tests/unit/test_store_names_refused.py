@@ -445,7 +445,9 @@ async def test_the_admin_ledger_reads_leave_out_a_store_s_rows() -> None:
     ch = LocalCH(*(local_ddl(t) for t in tables), *rows)
     tail = await admin_store.events_tail(3600, 10, ch=ch)
     assert {r["namespace"] for r in tail} == {"team"}
-    [summary] = await admin_store.audit_summary(3600, ch=ch)
+    lists = await admin_store.audit_label_lists(3600, ch=ch)
+    assert [(r["org"], r["labels"]) for r in lists] == [("o", "")]
+    [summary] = await admin_store.audit_summary(3600, [("o", "")], ch=ch)
     assert int(summary["cnt"]) == 1
     cost = await admin_store.fleet_cost(3600, 10, "namespace", ch=ch)
     assert [r["key"] for r in cost] == ["team"]

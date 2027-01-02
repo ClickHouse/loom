@@ -1213,6 +1213,11 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # Postgres unit's delete inside its copy transaction.
         ("server/cli/cell_move_copy.py", "clear_ch"): 1,
         ("server/cli/cell_move_copy.py", "copy_pg_unit"): 1,
+        # The content cutover's step 9: a migrated namespace's documents-class rows, from
+        # the table its caller passes, a cell table with a `vector_class` column
+        # (`loom.vector_centroids`, `loom.chunk_vector_state`), neither of which carries a
+        # projection.
+        ("server/knowledge/store/content_cutover.py", "delete_documents_class"): 1,
     }
 )
 
@@ -1281,6 +1286,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # the embedding tables of `reembed._TABLES`.
         ("server/knowledge/workers/retired_purge.py", "purge_document_tombstones", "purge_page"): 1,
         ("server/memory/app/reembed.py", "reembed_all", "delete_off_model"): 1,
+        # Step 9's loop over the census tables with a `vector_class` column, read from the
+        # schema at run time: `loom.vector_centroids` and `loom.chunk_vector_state`, neither
+        # of which carries a projection.
+        ("server/knowledge/app/content_cutover_run.py", "finish", "delete_documents_class"): 1,
     }
 )
 
