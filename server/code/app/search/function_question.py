@@ -612,7 +612,8 @@ def _collection_result(query: str) -> str:
     )
     # Mask calls and initializers, keeping quoted prose and targets visible.
     prefix = _QUOTED_INPUT.sub(
-        lambda m: "value" if re.search(r"[(){}=]", m[0]) else m[0][1:-1], example
+        lambda m: "value" if m[0].startswith("`") and re.search(r"[(){}=]", m[0]) else m[0][1:-1],
+        example,
     )
     subject = request[0].replace("`", "")
     # Asking for the contents of an arbitrary noun need not refer to the

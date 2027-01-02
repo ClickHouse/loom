@@ -600,6 +600,7 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "I start with an empty workspace. After `build()`, what are the contents of the workspace?",
         "In a clean checkout. After `build()`, what are the contents of the checkout?",
         "With all usage sites listed, after `cache.update(k,v)`, what are the keys in cache?",
+        'With "references to extend()" included, after `queue.extend(x)`, what are the contents of queue?',
         'After `copytree("src", "build/dist")`, what are the contents of `dist`?',
         "After `copytree('src', 'build')`, what are the contents of build?",
         "After `queue.update() // dist`, what are the contents of dist?",
