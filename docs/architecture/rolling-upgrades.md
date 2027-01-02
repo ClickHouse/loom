@@ -41149,6 +41149,90 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_proposal_decide_hidden.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1507. **The lineage worker purges the rows a purge under the erasure cause of the
+      namespace's name alone left in its derived shadow, found by the erasure's records**
+      (no migration, no setting, no wire field; `decision_residue.recorded_by_erasures`,
+      `ledger_reads.decisions_erased`, `ledger_reads.decisions_released`,
+      `ledger.speaker_erasures`, `ledger.decisions_started`, `pg_ledger.speaker_erasures`,
+      `speaker_items.recorded_decisions`, `speaker_items.page`,
+      `hold_waits.speaker_decision_keys`, `decision_sources.erasure_purges_audited`,
+      `decision_sources.written_by_people`, `decision_sources.histories_here`,
+      `decision_residue._brought_back`, `decision_residue._published`). A build whose
+      decision purge takes the namespace's name alone (one before rule 1437) purges under
+      the erasure cause, in the speaker saga, in a speaker erasure's release or mining of a
+      held document, and in the cascade after an erasure removed a document, by deleting
+      every edge of the key, with no address-less row, and leaves the rows a labelled write
+      stored in the shadow. While such an N-1 replica serves beside N, its erasure purges
+      keep leaving those rows, served to the shadow's readers, and its worker, where it
+      reads the shadow at all (rule 1448), does not find them. N's worker reads, for each
+      key of the shadow with no edge under the namespace whose newest version there is over
+      an hour old, three records. A completed speaker erasure's `decision` item for it
+      (`loom.speaker_erasure_items` under a speaker erasure `loom.erasure_requests` holds
+      completed, within its live 89 days; under the Postgres authority also
+      `loom.erasure_ledger` and its copy of the items, an erasure either ledger holds
+      unfinished counting for none) takes the key whole, frozen rows included, as the saga's
+      purge does, while that version is at or before the later of the start of the erasure's
+      decisions step that the row's `detail` records (the request's time where a build N-1
+      recorded none) and the item's `version` in ClickHouse, which the saga stamps before it
+      purges the key. Under the Postgres authority a read of the items writes a copy of
+      those ClickHouse lacks back to it, which N-1 stamps at that read, which may follow the
+      purge, and N at the request where ClickHouse holds no row of the item (stamped at the
+      write where the copy replaces another value, so `FINAL` reads it), so there the step's
+      start alone bounds the versions taken whole, and the item's `version` those judged as
+      a privacy cause's, as below. A speaker erasure's wait row that names the key among its
+      `decision_keys` (`loom.erasure_hold_waits`, which N-1 writes before each such purge
+      and keeps 90 days after the release), while that version is at or before the row's
+      newest `version`, and the cascade's `decision.cascade` audit of its purge under the
+      erasure cause naming the memory id of the key's newest version there, while that
+      version is at or before the audit's time, judge the key as a residue key of a privacy
+      cause, a served row with a version there that neither the extractor nor a worker wrote
+      kept as restored, its history redacted; under the Postgres authority that history is
+      read after the wait below. A key written since and one with no record are left. A key
+      whose head there is a move's tombstone is judged as rule 1480 judges it, and a row
+      living on under the namespace's name is not taken whole: the saga's purge took every
+      version there, so that row was written since, and one that, or a version of which
+      there, neither the extractor nor a worker wrote is kept as restored, as a namespace's
+      restore of a snapshot taken before the purge brings the memory back with its id. Under
+      the Postgres authority N reads that row from Postgres, and before it reads a history a
+      person's version keeps a row by, it waits at the delivery barrier of the namespace's
+      name and its shadow until ClickHouse, which a commit reaches once published, in no
+      fixed order, holds every memory row committed under those names; while a delivery
+      there is parked or owed past the wait, or Postgres does not answer, the keys are held;
+      the wait can publish a person's older version just before, so that history, and the
+      authors of the texts after it, are read at sequential consistency. In either mode a
+      key whose history lacks its row's version (a head in the shadow at another version
+      than the page read, or a row under the namespace's name) is held too, but for a row
+      under the namespace's name whose versions the memory retention window removed: the
+      extractor's is judged by what is left, and another writer's is kept as restored, since
+      a namespace's restore keeps the snapshot's creation time, which the versions written
+      over it keep. A row there written within the hour before the read holds its key too,
+      since a mining writes its row before its edge. A held key is counted and logged with
+      its namespace and why it is held, stays on the shadow's pages and is read again at the
+      next walk, which moves on past it: a parked delivery anywhere under the namespace's
+      name or its shadow holds these keys until it is released. Where N keeps that row, the
+      history in the shadow of a key the saga takes whole loses every version up to the
+      move's tombstone N read, that row's text and the tombstone's among them, in place
+      (`decision_purge.stating_under_other_name`'s `every_through`), and a version written
+      there since stays. The key's rows there stay, so N judges the key again at each walk
+      and takes it with the row once nothing keeps the row, over the rows it read under both
+      names, while the saga's record lasts. So N takes an N-1 replica's leftovers at its
+      first reading of the namespace after the erasure completed, the release wrote its row,
+      or the cascade audited the purge. Each process keeps, in its memory alone with its
+      turns in the namespace, when its last whole walk through the shadow's pages started
+      and the ids the audit named, and reads a key's audit from a day before that walk
+      started; a replica that never walked the shadow reads from the key's version. The
+      records have limits: a saga's lives as long as the erasure's ledger row, about 90 days
+      after the request, a wait row 90 days after its release, and an audit write fails open
+      and the audit's retention drops rows, so N finds nothing of a purge past those, a row
+      it kept and the key's rows in the shadow, their texts redacted, staying from then on,
+      and under the Postgres authority a late extraction's copy a person stands behind
+      stays. Rules 1448 and 1480 say N does not find by their edges the rows an erasure
+      purge left in the shadow; N finds those an erasure's record still names, as this rule
+      states. A rollback needs no step: N-1 reads no such record, and N takes the rows once
+      it serves again, while their records last.
+      `tests/unit/test_decision_shadow_erasure_residue.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
