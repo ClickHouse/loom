@@ -419,7 +419,8 @@ release versions (`from_version`, `to_version`) or commit shas. It combines the 
 ledger's file lists in the window (a floor) with `git blame -w -M -L` on the mirror,
 each blamed commit mapped to its PR. On a release-branch namespace it also reads the
 trunk namespace's ledger, only when the caller may read the trunk; otherwise the
-trunk's rows are left out and `legs.ledger.skipped` names it. A release version
+trunk's rows are left out, and `legs.ledger.skipped` names the trunk when `code.repos`
+lists it to the caller. A release version
 resolves to its branch namespace's indexed head when the caller may read that
 namespace, else through the mirror's branch or `-new` tag. A window end read from the
 mirror (a sha, a tag, a branch) resolves only
@@ -1734,8 +1735,9 @@ Both namespaces are authorized before any read, failing closed: one the caller c
 refuses the call, as in every named fan-out. `overlaps: true` adds the other namespaces of
 the same repository that change a definition `namespace` changes against the same
 `against`; a candidate the caller cannot read, or that has no index yet, is skipped and
-named in `overlaps_skipped`. At most 16 readable candidates are compared; an unreadable one
-takes no slot. Each list is cut at `limit`
+named in `overlaps_skipped`, an unreadable one only when `code.repos` lists it to the
+caller. At most 16 readable candidates are compared; an unreadable one takes no slot.
+Each list is cut at `limit`
 (default 100, at most 500). Only the file lists (`files_added_total`, `files_removed_total`,
 `files_changed_total`) and the definition lists (`definitions_total`, and each overlap's own
 `definitions_total`) carry a total; `overlaps` and `overlaps_skipped` carry none, and

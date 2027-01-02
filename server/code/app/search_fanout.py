@@ -418,7 +418,7 @@ async def readable_subset(
     a trunk or sibling namespace); a list the caller named goes through `authorize`, which
     fails closed. One whose grant could not be read is skipped too and noted
     (`identity: fanout_unverified`), naming no namespace. Each readable one counts as one
-    the reply serves from."""
+    the reply serves from. An answer shows the rest only through `listed_skips`."""
     from server.auth.authz import row_reach
     from server.observability import degradations
     from server.operations.base import Role
@@ -435,6 +435,17 @@ async def readable_subset(
         if not ok
     ]
     return readable, skipped
+
+
+async def listed_skips(org: str, skipped: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Those of `skipped` (`readable_subset`'s) whose namespace `code.repos` lists to the
+    caller (`repos.listed`), in order: the ones an answer may name. A namespace hidden
+    from the caller is neither named nor counted. No skip, no read."""
+    from server.auth.context import current_auth
+    from server.code.app.repos import listed
+
+    shown = await listed(current_auth(), org, [s["namespace"] for s in skipped])
+    return [s for s in skipped if s["namespace"] in shown]
 
 
 def fanout_cap() -> int:

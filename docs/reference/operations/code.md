@@ -328,7 +328,7 @@ Which merged PRs last touched these lines, between release A and B?
 | `latest_pr` | `int` | the newest PR among those blame named (0 when none) |
 | `lines` | `dict[str, Any]` | {total, attributed, noise, outside_window, unmapped} |
 | `unmapped_commits` | `list[str]` | In-window commits whose lines no PR claims (direct pushes), in blame order; at most 20. |
-| `legs` | `dict[str, Any]` | {blame{status, warm, ms, window_commits, graph_truncated}, ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable}, introduced{status ok\|skipped, ms, git_calls, demoted, promoted, blameless}} |
+| `legs` | `dict[str, Any]` | {blame{status, warm, ms, window_commits, graph_truncated}, ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable and `code.repos` lists it to the caller}, introduced{status ok\|skipped, ms, git_calls… |
 | `first_release_basis` | `str` | How `first_release` was derived; "" when the mirror has no branch-cut tags. |
 | `tracker_namespace` | `str` | The tracker namespace bound to this code namespace; "" when none is bound. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed; the candidates stand without `has_test` / `caused_by` / `fixes`. |
@@ -378,7 +378,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `definitions_complete` | `bool` | False when more paths differ than the definition read covers; the definitions listed are those of the first paths in order. |
 | `truncated` | `bool` | True when any list above was cut at `limit`. |
 | `overlaps` | `list[BranchDiffOverlap]` | With `overlaps`: the other readable namespaces of the repository that change a definition `namespace` changes, against the same `against`. |
-| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable`, `not_indexed` or `over_cap`. |
+| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable` (only one `code.repos` lists to the caller), `not_indexed` or `over_cap`. |
 | `as_of` | `dict[str, Any]` | Provenance and freshness of `namespace`'s index (branch, commit, lag_commits, stale). |
 | `against_as_of` | `dict[str, Any]` | The same for `against`'s index. |
 

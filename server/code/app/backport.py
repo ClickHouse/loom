@@ -935,9 +935,7 @@ async def branches_in_reach(
     cannot read takes no place. Of those it skipped ahead of the last one kept, the ones
     `code.repos` lists to the caller are named (a branch just added to the registry and
     not yet joined); a hidden one is neither named nor counted."""
-    from server.auth.context import current_auth
     from server.code.app import search_fanout as fanout
-    from server.code.app.repos import listed
 
     branches = resolve_branches(org, code_ns, wanted)
     if wanted:
@@ -945,7 +943,7 @@ async def branches_in_reach(
             await fanout.authorize(org, [b for b, _ in branches], op=op)
         return branches, []
     kept: list[tuple[str, str]] = []
-    refused: list[str] = []
+    refused: list[dict[str, str]] = []
     at = 0
     while len(kept) < MAX_BRANCHES and at < len(branches):
         page = branches[at : at + MAX_BRANCHES - len(kept)]
@@ -953,6 +951,5 @@ async def branches_in_reach(
         readable, skipped = await fanout.readable_subset(org, [b for b, _ in page])
         keep = set(readable)
         kept += [b for b in page if b[0] in keep]
-        refused += [skip["namespace"] for skip in skipped]
-    shown = await listed(current_auth(), org, refused)
-    return kept, [{"namespace": ns, "reason": "not_readable"} for ns in refused if ns in shown]
+        refused += skipped
+    return kept, await fanout.listed_skips(org, refused)

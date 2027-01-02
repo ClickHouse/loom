@@ -600,7 +600,8 @@ class CodeBlameRangeOutput(AudienceEcho):
     # most 20.
     unmapped_commits: list[str] = Field(default_factory=list)
     # {blame{status, warm, ms, window_commits, graph_truncated},
-    #  ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable},
+    #  ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable
+    #  and `code.repos` lists it to the caller},
     #  introduced{status ok|skipped, ms, git_calls, demoted, promoted, blameless}}
     legs: dict[str, Any] = Field(default_factory=dict)
     # How `first_release` was derived; "" when the mirror has no branch-cut tags.
