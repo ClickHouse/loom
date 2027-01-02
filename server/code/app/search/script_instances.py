@@ -205,12 +205,44 @@ def _activated(ctor: _Function, helper: str, positive: set[bytes]) -> bool:
     return not any(n.type == "return_statement" for n in named_descendants(ctor.body))
 
 
+def _stable(function: _Function, assigned: dict[str, Any], protected: set[str]) -> bool:
+    from server.code.app.search.continued_hit import _write
+
+    # An async or generator method can run the assignment after the caller
+    # checks its result, or never run it at all.
+    if any(c.type in {"async", "*"} for c in function.body.parent.children):
+        return False
+    for node in named_descendants(function.body):
+        if node.type == "this":
+            parent = node.parent
+            while parent.type in {
+                "parenthesized_expression",
+                "as_expression",
+                "non_null_expression",
+            }:
+                parent = parent.parent
+            # A call such as Object.assign(this, ...) can replace a method
+            # without a member assignment in the visible source.
+            if parent.type in {"arguments", "variable_declarator"}:
+                return False
+        if (
+            node.type not in {"member_expression", "subscript_expression"}
+            or node.child_by_field_name("object").type != "this"
+            or not _write(node)
+        ):
+            continue
+        if node.type == "subscript_expression":
+            return False
+        name = node.child_by_field_name("property").text.decode()
+        if name in protected and assigned.get(name) != node:
+            return False
+    return True
+
+
 def _installed(
     initializer: _Function, target: str, worker: _Function, ctor: _Function, caller: _Function
 ) -> bool:
     """The same initializer must install the second call and a private call made by the first."""
-    from server.code.app.search.continued_hit import _write
-
     assigned: dict[str, Any] = {}
     for step in _children(initializer.body):
         if step.type in {"lexical_declaration", "variable_declaration"}:
@@ -227,24 +259,11 @@ def _installed(
         if expr.child_by_field_name("right").type == "arrow_function":
             assigned[prop] = left
     dependencies = {name for name in assigned if name.startswith("#") and worker.arguments(name)}
-    if target not in assigned or not dependencies:
+    first = caller.body.parent.child_by_field_name("name").text.decode()
+    if first in assigned or target not in assigned or not dependencies:
         return False
-    # A conditional write can replace an installed function before either call.
-    protected = {*dependencies, target}
-    for function in (initializer, worker, ctor, caller):
-        for node in named_descendants(function.body):
-            if (
-                node.type not in {"member_expression", "subscript_expression"}
-                or node.child_by_field_name("object").type != "this"
-                or not _write(node)
-            ):
-                continue
-            if node.type == "subscript_expression":
-                return False
-            name = node.child_by_field_name("property").text.decode()
-            if name in protected and assigned[name] != node:
-                return False
-    return True
+    protected = {*dependencies, first, target}
+    return all(_stable(fn, assigned, protected) for fn in (initializer, worker, ctor, caller))
 
 
 def _trace(
