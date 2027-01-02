@@ -2013,9 +2013,9 @@ class MemoryGetByIdOutput(
 
     # False when no live row carries this id in the org, the row is past its
     # `expires_at`, its namespace is soft-deleted or the caller cannot read it, or the
-    # caller can read more than one holding it. A restored namespace keeps the ids: use
-    # memory.get by key. With a time field: true when a version of the id's key answers
-    # (`verdict` is `value` or `redacted`).
+    # caller can read more than one holding it (use memory.get by key). A restored
+    # namespace keeps the ids. With a time field: true when a version of the id's key
+    # answers (`verdict` is `value` or `redacted`).
     found: bool
     # What the answer covers: the past-time block with a time field, else the memory read
     # and what the request's audience withheld.
