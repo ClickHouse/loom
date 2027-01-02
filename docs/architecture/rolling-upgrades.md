@@ -39980,7 +39980,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_change_request_labels.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1474. **`/v1/admin/audit.summary`, the last activity of `admin.users` and the `grants` file
+1477. **`/v1/admin/audit.summary`, the last activity of `admin.users` and the `grants` file
       of an evidence pack count only the audit rows their caller would be served** (no
       migration, no setting, no stored form; `admin.users`' `total_active_last_7d` may be
       null; `admin_repo.audit_label_lists`, `admin_repo.audit_summary`,
