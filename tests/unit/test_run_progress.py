@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.auth import authz
 from server.code.app.repo_scope import Repository
 from server.core.ch import sequential_reads_active
 from server.core.errors import NotFoundError, RunChecksLimitError
@@ -486,14 +487,23 @@ async def _state_of_run(
 
 
 @pytest.mark.asyncio
-async def test_run_get_counts_every_open_question_of_the_run(
+async def test_run_get_counts_the_open_questions_the_caller_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A run waits on a person since its oldest open question, one that waits in another
-    namespace included; a question of a run of the same id in another namespace does not
-    count."""
+    """A run waits on a person since its oldest open question in its own namespace or in
+    another the caller reads, each other namespace checked once; one routed into a
+    namespace the caller does not read does not count, nor does a question of a run of the
+    same id in another namespace."""
+    checked: list[str] = []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
+        checked.append(ns)
+        return ns != "secret"
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
     questions = [
         _asked_in("n", ago_min=5),
+        _asked_in("team", ago_min=20),
         _asked_in("secret", ago_min=30),
         _asked_in("other", ago_min=90, run_ns="other"),
     ]
@@ -503,8 +513,9 @@ async def test_run_get_counts_every_open_question_of_the_run(
     assert (view.state, view.reason, view.state_since) == (
         "waiting_on_person",
         "question",
-        "2030-01-01T08:30:00.000Z",
+        "2030-01-01T08:40:00.000Z",
     )
+    assert sorted(checked) == ["secret", "team"]
     (read,) = ch.statements("q_run_id IN")
     assert read.params["run_ids"] == ["r1"]
 

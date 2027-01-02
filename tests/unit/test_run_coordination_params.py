@@ -24,6 +24,7 @@ from server.core.repo_base import query_all_sliced
 from server.memory.store import records
 from server.tasks.api.models_run import RunActiveInput
 from server.tasks.app import run_active
+from server.tasks.app.questions import RUN_QUESTION_NAMESPACES
 from server.tasks.domain.run_states import (
     BRANCH_CHARS,
     CHECK_ID_CHARS,
@@ -435,6 +436,34 @@ async def test_the_presence_read_binds_each_list_in_one_field() -> None:
     )
     (statement,) = ch.statements()
     assert {"nss", "actors", "clients", "repo_ids"} <= set(statement.params)
+    assert _widest_field(ch) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
+async def test_the_presence_read_excludes_more_namespaces_than_one_field_carries() -> None:
+    """The namespaces the presence read leaves out hold the org's restricted ones the
+    caller does not read, which no wire field bounds: past one field they bind in as many
+    as they need, each name once, one term each."""
+    names = [f"{i:04d}".ljust(256, "r") for i in range(600)]
+    ch = RecordingCH().on("FROM loom.run_state", [])
+    await run_state.repo_states(ch, "o", ["0123456789"], exclude_nss=names)
+    (statement,) = ch.statements()
+    bound = [value for key, value in statement.params.items() if key.startswith("nss")]
+    assert len(bound) > 1 and [name for part in bound for name in part] == names
+    assert statement.sql.count("namespace NOT IN {nss") == len(bound)
+    assert _widest_field(ch) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_runs_questions_read_binds_every_namespace_it_checked() -> None:
+    """run.get's read of a run's questions binds the namespaces it checked, at most
+    `RUN_QUESTION_NAMESPACES` of the longest names: each parameter fits one field."""
+    names = [f"{i:04d}".ljust(128, "q") for i in range(RUN_QUESTION_NAMESPACES)]
+    ch = RecordingCH().on("FROM loom.tasks", [])
+    await questions.for_run("o", "n" * 128, "r" * 128, nss=names, ch=ch)
+    (statement,) = ch.statements()
+    bound = [value for key, value in statement.params.items() if key.startswith("nss")]
+    assert [name for part in bound for name in part] == names
     assert _widest_field(ch) <= FIELD_BYTES
 
 

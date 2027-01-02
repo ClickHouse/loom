@@ -1,9 +1,9 @@
 """`run.active`: the runs it lists and in what order, the filters it binds, the window
 of closed runs, the idle window of one call, what it marks truncated, the runs it leaves
 out (erased, closed by their run row, of a namespace the caller does not read), the runs
-of a pull request, what a run waits on (its open questions, counted wherever they wait
-and named only where the caller reads, and its task blocked on a person), and the
-statements it sends."""
+of a pull request, what a run waits on (its open questions, counted in its own namespace
+and in those the caller reads, and its task blocked on a person), and the statements it
+sends."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from server.auth import authz
+from server.auth.directory import ClassificationUnavailable
 from server.code.app import run_links
 from server.code.app.repo_scope import Repository
 from server.code.domain.index.repos import RegistryUnread
@@ -58,6 +60,9 @@ class _Grants:
     async def may_be_restricted(self, org: str, ns: str) -> bool:
         return ns in self.restricted
 
+    async def restricted_names(self, org: str) -> set[str]:
+        return set(self.restricted)
+
     def registry(self, org: str) -> dict[str, Repository]:
         if self.registry_unread:
             raise RegistryUnread("o")
@@ -81,7 +86,9 @@ def grants(monkeypatch: pytest.MonkeyPatch) -> _Grants:
     monkeypatch.setattr(run_active, "own_actor_spellings", spellings)
     monkeypatch.setattr(run_active, "readable_subset", readable)
     monkeypatch.setattr(run_visibility, "row_reach", held.reach)
+    monkeypatch.setattr(authz, "row_reach", held.reach)
     monkeypatch.setattr(run_visibility, "may_be_restricted", held.may_be_restricted)
+    monkeypatch.setattr(run_visibility, "_restricted_names", held.restricted_names)
     monkeypatch.setattr(run_visibility, "is_restricted_cached", lambda o, ns: ns in held.restricted)
     monkeypatch.setattr(run_visibility, "repositories_by_id", held.registry)
     monkeypatch.setattr(settings, "run_stuck_idle_seconds", 600)
@@ -522,13 +529,12 @@ async def test_open_questions_wait_on_a_person_since_the_oldest(
 
 
 @pytest.mark.asyncio
-async def test_a_question_in_a_namespace_the_caller_cannot_read_counts_and_is_not_named(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_question_in_a_namespace_the_caller_cannot_read_neither_counts_nor_is_named(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
 ) -> None:
-    """A question routed with `to` into a namespace the caller does not read counts in
-    `open_questions` and in the state's start; the link names the readable one, and a run
-    whose only question waits there names none. The question namespaces outside the call's
-    are checked once, together."""
+    """A question routed with `to` into a namespace the caller does not read counts
+    neither in `open_questions` nor in the state's start, and the link names the oldest
+    readable one. The question namespaces other than each run's own are checked once."""
     both, only = _state("both"), _state("only")
     questions = [
         _asked("both", "n", "q-mine", ago_min=5),
@@ -537,42 +543,46 @@ async def test_a_question_in_a_namespace_the_caller_cannot_read_counts_and_is_no
         _asked("only", "team", "q-team", ago_min=20),
         _asked("only", "secret-2", "q-hidden-3", ago_min=10),
     ]
-    checked: list[list[str]] = []
-    readable = run_active.readable_subset
-
-    async def recorded(org: str, namespace: str, names: list[str]) -> list[str]:
-        checked.append(list(names))
-        return [n for n in await readable(org, namespace, names) if n != "secret-2"]
-
-    monkeypatch.setattr(run_active, "readable_subset", recorded)
+    grants.unread.add("secret-2")
     _install(monkeypatch, [both, only], questions=questions)
     out = await _active()
     by_id = {r.run_id: r for r in out.runs}
-    assert checked == [[], ["secret", "secret-2", "team"]], "one check of the others"
+    assert sorted(ns for ns, _ in grants.asked) == ["secret", "secret-2", "team"]
     run = by_id["both"]
     assert (run.state, run.reason, run.open_questions, run.state_since) == (
         "waiting_on_person",
         "question",
-        2,
-        "2030-01-01T10:30:00.000Z",
+        1,
+        "2030-01-01T11:55:00.000Z",
     )
     assert run.oldest_question is not None and run.oldest_question.question_id == "q-mine"
     run = by_id["only"]
-    assert (run.open_questions, run.state_since) == (3, "2030-01-01T11:30:00.000Z")
+    assert (run.open_questions, run.state_since) == (1, "2030-01-01T11:40:00.000Z")
     assert run.oldest_question is not None and run.oldest_question.question_id == "q-team"
     body = out.model_dump_json()
     assert "secret" not in body and "q-hidden" not in body
 
 
 @pytest.mark.asyncio
-async def test_a_run_whose_only_question_is_unreadable_waits_and_names_none(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_run_whose_only_question_is_unreadable_does_not_wait_on_it(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
 ) -> None:
-    row = _state("r1")
-    _install(monkeypatch, [row], questions=[_asked("r1", "secret", "q-hidden", ago_min=5)])
-    (run,) = (await _active()).runs
-    assert (run.state, run.reason, run.open_questions) == ("waiting_on_person", "question", 1)
-    assert run.oldest_question is None and "oldest_question" not in run.model_dump()
+    """Nor does one whose namespace's check cannot be verified, which is noted."""
+
+    async def reach(org: str, ns: str, role: Any = None) -> bool | None:
+        return None if ns == "unsure" else ns not in grants.unread
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    rows = [_state("r1"), _state("r2")]
+    questions = [
+        _asked("r1", "secret", "q-hidden", ago_min=5),
+        _asked("r2", "unsure", "q-unsure", ago_min=5),
+    ]
+    _install(monkeypatch, rows, questions=questions)
+    for run in (await _active()).runs:
+        assert (run.state, run.reason, run.open_questions) == ("working", "", 0)
+        assert run.oldest_question is None and "oldest_question" not in run.model_dump()
+    assert "identity: question_reads_unverified" in degradations.current()
 
 
 @pytest.mark.asyncio
@@ -822,30 +832,29 @@ async def test_an_active_linked_run_with_no_live_state_lists_its_open_questions(
 
 
 @pytest.mark.asyncio
-async def test_a_linked_run_in_another_namespace_names_a_question_there_only_once_checked(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_linked_run_in_another_namespace_names_its_own_question_unchecked(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
 ) -> None:
-    """A run of a pull request in a namespace outside the call's: a question waiting in
-    that namespace is named only when `readable_subset` admits it, in the one check of the
-    question namespaces; listing the run admits nothing."""
+    """A run of a pull request in a namespace outside the call's is shown in full, so its
+    tier read that namespace: a question waiting there counts and is named with no other
+    check, and one routed into a namespace the caller does not read neither counts nor is
+    named."""
     linked = _state("linked", namespace="team")
     _linked(monkeypatch, [_link(linked)])
-    admitted = {"team"}
-    checked: list[list[str]] = []
-
-    async def recorded(org: str, namespace: str, names: list[str]) -> list[str]:
-        checked.append(list(names))
-        return [namespace, *(n for n in names if n in admitted)]
-
-    monkeypatch.setattr(run_active, "readable_subset", recorded)
-    questions = [_asked("linked", "team", "q-team", ago_min=5, run_ns="team")]
+    questions = [
+        _asked("linked", "team", "q-team", ago_min=5, run_ns="team"),
+        _asked("linked", "secret", "q-secret", ago_min=50, run_ns="team"),
+    ]
     _install(monkeypatch, [linked], questions=questions)
     (run,) = (await _active(repos=["acme/api"], pr_number=PR)).runs
-    assert checked == [[], ["team"]], "the run's namespace is checked with the others"
+    assert (run.state, run.open_questions, run.state_since) == (
+        "waiting_on_person",
+        1,
+        "2030-01-01T11:55:00.000Z",
+    )
     assert run.oldest_question is not None and run.oldest_question.question_id == "q-team"
-    admitted.clear()
-    (run,) = (await _active(repos=["acme/api"], pr_number=PR)).runs
-    assert (run.state, run.open_questions, run.oldest_question) == ("waiting_on_person", 1, None)
+    assert grants.asked.count(("team", Role.VIEWER)) == 1, "the tier's check alone"
+    assert ("secret", Role.VIEWER) in grants.asked
 
 
 @pytest.mark.asyncio
@@ -1081,7 +1090,7 @@ async def test_a_maintainer_sees_only_the_presence_of_another_namespaces_run(
     assert out.presence_scope == "maintainers"
     (read,) = ch.statements("presence = 'on'")
     assert (read.params["repo_ids"], read.params["nss"]) == ([REPO_ID], ["n"])
-    assert "PREWHERE org = {org:String} AND NOT has({nss:Array(String)}, namespace)" in read.sql
+    assert "PREWHERE org = {org:String} AND namespace NOT IN {nss:Array(String)}" in read.sql
     heads = {tuple(map(tuple, s.params["pairs"])): s.sql for s in ch.statements("agent_runs")}
     assert "goal" not in heads[(("other", "ben-run"),)]
     assert "goal" in heads[(("n", "mine"),)]
@@ -1098,14 +1107,13 @@ async def test_a_presence_row_waits_on_its_task_and_questions_and_names_neither(
     question `question` with the count, with no `oldest_question` and no check of the
     namespace the question waits in."""
     grants.admin = {CODE_NS}
-    checked: list[list[str]] = []
-    readable = run_active.readable_subset
+    checked: list[str] = []
 
-    async def recorded(org: str, namespace: str, names: list[str]) -> list[str]:
-        checked.append(list(names))
-        return await readable(org, namespace, names)
+    async def reach(org: str, ns: str, role: Any = None) -> bool:
+        checked.append(ns)
+        return ns not in grants.unread
 
-    monkeypatch.setattr(run_active, "readable_subset", recorded)
+    monkeypatch.setattr(authz, "row_reach", reach)
     blocked = _theirs(task_id=TASK, task_inbox="work-other")
     ch = _install(
         monkeypatch,
@@ -1129,7 +1137,7 @@ async def test_a_presence_row_waits_on_its_task_and_questions_and_names_neither(
         1,
     )
     assert all(set(r) <= ACTIVE_PRESENCE_KEYS for r in by_id.values())
-    assert checked == [[]], "no question namespace of a presence row is checked"
+    assert checked == [], "no question of a presence row's own namespace is checked"
     (tasks,) = ch.statements(TASKS_READ)
     assert [tuple(p) for p in tasks.params["pairs"]] == [("work-other", TASK)]
     body = out.model_dump_json()
@@ -1138,11 +1146,11 @@ async def test_a_presence_row_waits_on_its_task_and_questions_and_names_neither(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("acme")
-async def test_a_question_routed_into_a_presence_rows_namespace_is_not_named(
+async def test_a_question_routed_into_a_presence_rows_namespace_neither_counts_nor_is_named(
     monkeypatch: pytest.MonkeyPatch, grants: _Grants
 ) -> None:
     """Listing a run as presence does not make its namespace readable: the caller's own
-    run's question routed with `to` into `other` counts, and is not named."""
+    run's question routed with `to` into `other` is not counted, nor named."""
     grants.admin = {CODE_NS}
     _install(
         monkeypatch,
@@ -1154,7 +1162,7 @@ async def test_a_question_routed_into_a_presence_rows_namespace_is_not_named(
     by_id = {r.run_id: r for r in out.runs}
     assert by_id["ben-run"].presence_only is True
     mine = by_id["mine"]
-    assert (mine.state, mine.reason, mine.open_questions) == ("waiting_on_person", "question", 1)
+    assert (mine.state, mine.reason, mine.open_questions) == ("working", "", 0)
     assert mine.oldest_question is None
     assert "q-routed" not in out.model_dump_json()
 
@@ -1194,6 +1202,31 @@ async def test_the_presence_read_follows_the_scope_and_the_callers_audience(
     assert len(ch.statements("presence = 'on'")) == (1 if listed else 0)
     if scope == "off":
         assert not grants.asked, "scope off asks no grant"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("acme")
+async def test_a_presence_rows_questions_count_in_its_namespace_and_those_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """A run shown as presence counts its questions in its own namespace, whose run its
+    presence shows, and in a namespace the caller reads; one routed into a namespace the
+    caller does not read counts in neither its count nor its state."""
+    grants.admin = {CODE_NS}
+    questions = [
+        _asked("ben-run", "other", "q-own", ago_min=5, run_ns="other"),
+        _asked("ben-run", "team", "q-team", ago_min=9, run_ns="other"),
+        _asked("ben-run", "secret", "q-secret", ago_min=30, run_ns="other"),
+    ]
+    _install(monkeypatch, [], presence=[_theirs()], questions=questions)
+    (run,) = (await _active(repos=["acme/api"])).runs
+    assert run.presence_only and "oldest_question" not in run.model_dump()
+    assert (run.state, run.reason, run.open_questions, run.state_since) == (
+        "waiting_on_person",
+        "question",
+        2,
+        "2030-01-01T11:51:00.000Z",
+    )
 
 
 @pytest.mark.asyncio
@@ -1364,6 +1397,66 @@ async def test_the_presence_read_past_its_bound_answers_truncated(
     assert out.truncated and [r.run_id for r in out.runs] == ["b0", "b1"]
     (read,) = ch.statements("presence = 'on'")
     assert "LIMIT 3" in read.sql
+
+
+def _presence_statement(rows: list[dict[str, Any]]) -> Any:
+    """The presence read as its statement answers it: the rows of the namespaces it does
+    not exclude, newest activity first, at most its LIMIT."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        limit = int(sql.split("LIMIT", 1)[1].split()[0])
+        kept = [r for r in rows if r["namespace"] not in params["nss"]]
+        return sorted(kept, key=lambda r: r["last_activity_at"], reverse=True)[:limit]
+
+    return answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("acme")
+async def test_a_restricted_namespaces_runs_take_no_place_in_the_presence_read(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """The presence read excludes the restricted namespaces the caller does not read
+    before its limit, so their newer runs neither push out a run it shows nor set
+    `truncated`; a restricted namespace the caller reads is read, its runs whole."""
+    grants.admin = {CODE_NS}
+    grants.restricted = {"vault", "open-vault"}
+    grants.unread.add("vault")
+    monkeypatch.setattr(state_store, "PRESENCE_ROWS", 2)
+    sealed = [_theirs(f"s{i}", namespace="vault", ago_min=i + 1) for i in range(3)]
+    shown = [_theirs("b0", ago_min=4), _theirs("t0", namespace="open-vault", ago_min=5)]
+    heads = [_head(row) for row in [*sealed, *shown]]
+    ch = _install(monkeypatch, [], heads=heads, presence=_presence_statement([*sealed, *shown]))
+    out = await _active(repos=["acme/api"])
+    assert [(r.run_id, r.presence_only) for r in out.runs] == [("b0", True), ("t0", False)]
+    assert not out.truncated
+    (read,) = ch.statements("presence = 'on'")
+    assert read.params["nss"] == ["n", "vault"]
+    # Past the limit by a run it shows.
+    rows = [*shown, _theirs("b1", ago_min=6)]
+    _install(
+        monkeypatch, [], heads=[_head(row) for row in rows], presence=_presence_statement(rows)
+    )
+    out = await _active(repos=["acme/api"])
+    assert out.truncated and {r.run_id for r in out.runs} == {"b0", "t0"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("acme")
+async def test_a_restricted_set_that_cannot_be_read_reads_no_presence_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    grants.admin = {CODE_NS}
+
+    async def unread(org: str) -> set[str]:
+        raise ClassificationUnavailable("o")
+
+    monkeypatch.setattr(run_visibility, "_restricted_names", unread)
+    ch = _install(monkeypatch, [_state("mine")], presence=[_theirs()])
+    out = await _active(repos=["acme/api"])
+    assert [r.run_id for r in out.runs] == ["mine"] and not out.truncated
+    assert not ch.statements("presence = 'on'")
+    assert any(d.startswith("run_presence: restricted_unread") for d in degradations.current())
 
 
 @pytest.mark.asyncio

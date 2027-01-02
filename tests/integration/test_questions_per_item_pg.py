@@ -125,7 +125,7 @@ async def test_the_question_reads_leave_out_what_the_caller_is_not_served(
 ) -> None:
     listed = await pg_tasks.namespace_open_questions(ORG, "team", [], limit=10, left=left)
     assert _named(asked, listed) == served
-    of_run = await pg_tasks.run_questions(ORG, "team", "run-1", limit=10, left=left)
+    of_run = await pg_tasks.run_questions(ORG, "team", "run-1", nss=["team"], limit=10, left=left)
     assert _named(asked, of_run) == served
     tasks = await pg_tasks.list_tasks(ORG, inbox="questions-team", left_out=left)
     assert _named(asked, tasks) == served

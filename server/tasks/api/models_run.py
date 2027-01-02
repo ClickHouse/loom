@@ -1211,9 +1211,10 @@ class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     # The commits and pull requests the run produced, and why each pending commit is
     # pending; empty when they cannot be read (`run_get: code_failed` in `degraded`).
     code: RunCode = Field(default_factory=RunCode)
-    # The questions the run asked a person (question.ask), newest first, at most 50; a
-    # question waiting in a namespace you cannot read is left out. Empty when they cannot
-    # be read (`run_get: questions_failed` in `degraded`).
+    # The questions the run asked a person (question.ask), newest first, at most 50 of
+    # those you read: a question waiting in a namespace you cannot read is left out and
+    # takes no place among them. Empty when they cannot be read (`run_get:
+    # questions_failed` in `degraded`).
     questions: list[QuestionSummary] = Field(default_factory=list)
     # Who sees the run, on your own run only: you, the readers of its namespace and, while
     # it shows its presence, its repository's maintainers or readers; null on another's.
@@ -1332,8 +1333,9 @@ class ActiveRun(BaseModel):
     presence_only: bool = False
     # What the run reports changing; only with `with_intents`.
     intents: IntentSummary | None = None
-    # How many open questions the active run asked, wherever they wait: one routed with
-    # `to` into a namespace you do not read counts too; 0 for a closed run.
+    # How many open questions the active run asked that wait in its namespace or in one
+    # you read: one routed with `to` into a namespace you do not read is not counted; 0 for
+    # a closed run.
     open_questions: int = 0
     # The run's user, as run.begin took it.
     user_id: str | None = None
@@ -1362,8 +1364,8 @@ class ActiveRun(BaseModel):
     pr_numbers: list[int] | None = None
     # Who sees the run; only on the caller's own runs.
     visible_to: list[VisibleTo] | None = None
-    # The run's oldest open question that waits in a namespace you read, to open and
-    # answer; absent when it has none there, and on a presence row.
+    # The oldest open question `open_questions` counts, to open and answer; absent when it
+    # counts none, and on a presence row.
     oldest_question: QuestionRef | None = None
 
 

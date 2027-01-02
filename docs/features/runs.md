@@ -41,7 +41,7 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `checks`, `check_runs`             | stored            | `run.progress` and `run.complete`: the checks the run ran, in `loom.run_checks`, read as one summary a check name and the newest 200 ([checks](#checks))                                                                                                                                                                                                                                                                                                                     |
 | `intents`, `intents_expired`       | stored            | `run.intent`: the files and symbols the run reported changing, each with its `repo_id`, in the repository of its live state, or in any repository when it has no live state naming one, the most recently reported first ([intents and overlaps](#intents-and-overlaps)), with the rows the code index placed only when you read that repository's code index; `intents_expired` is true for a run begun more than 30 days ago that lists none: any it reported have expired |
 | `code`                             | stored            | `run.progress` and `run.complete`: the commits the run made and the pull requests they resolved to, in `loom.code_run_links` ([commits and pull requests](#commits-and-pull-requests))                                                                                                                                                                                                                                                                                       |
-| `questions`                        | stored            | `question.ask`: the questions the run asked a person, newest first, the 50 newest, each with its status and, once answered, the answer ([questions](tasks-and-decisions.md#questions)); a question in another namespace's inbox only when you read that namespace; when your grant there cannot be read, it is left out and `degraded` names `identity: question_reads_unverified`                                                                                           |
+| `questions`                        | stored            | `question.ask`: the questions the run asked a person, newest first, the 50 newest of those you read, each with its status and, once answered, the answer ([questions](tasks-and-decisions.md#questions)); a question in another namespace's inbox only when you read that namespace, and no other takes a place among the 50; when your grant there cannot be read, it is left out and `degraded` names `identity: question_reads_unverified`                                |
 
 On `run.get`, `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and none of the
 `recalled_keys` the run's close sent is served to you; on `run.complete`, when the log is off.
@@ -546,21 +546,22 @@ and `visible_to`, who sees the run. A run of another namespace listed as presenc
 carries only its presence fields, with `presence_only` true
 ([who sees a run](#who-sees-a-run)).
 
-- **Open questions.** `open_questions` counts every open question of an active run,
-  one asked with `to` into the inbox of a namespace you do not read included: the run
-  waits on a person either way, so its state and `state_since` count it too.
-  `oldest_question` (`question_id`, `inbox`, `namespace`) names the run's oldest open
-  question in a namespace you read, to answer with `question.answer`; it is absent when
-  every open question of the run waits in a namespace you do not read, and nothing in
-  the answer names such a question. A run listed as presence carries `open_questions`
-  and never `oldest_question`.
+- **Open questions.** `open_questions` counts the open questions of an active run that
+  wait in its own namespace or in a namespace you read, and its state and `state_since`
+  count the same ones: a question asked with `to` into the inbox of a namespace you do
+  not read is neither counted nor named. When your grant on such a namespace cannot be
+  read, its questions are left out and `degraded` names
+  `identity: question_reads_unverified`. `oldest_question` (`question_id`, `inbox`,
+  `namespace`) names the oldest of them, to answer with `question.answer`. A run listed
+  as presence carries `open_questions` and never `oldest_question`.
 - **Order.** The caller's own runs come first, then the runs waiting on a person,
   stuck, working, unknown and closed, each group newest activity first.
 - **Open or closed.** The run row decides, as for `run.get`: a run that a server
   predating live state closed lists as closed. An erased run is not listed.
 - **Truncated.** One call reads the newest 5,000 runs by activity that its filters
   other than `states` keep, and the newest 2,000 runs of other namespaces it reads by
-  repository. `truncated` is true when more matched, when `limit` cut the list, or when
+  repository, leaving out before that limit the restricted namespaces you do not read.
+  `truncated` is true when more matched, when `limit` cut the list, or when
   a `with_intents` read of contested files or symbols reached its 5,000 keys (named in
   `degraded` as `run_active: contested_paths_cut` or `contested_symbols_cut`).
 - **Left out.** Runs the server opens itself (`mcp-`, `cur-` and `curq-` ids) have no
@@ -735,10 +736,10 @@ names an agent, a served item or a request opens it.
   checks, overlaps, open questions, pull requests and, on your runs, who sees them. A
   presence row ([who sees a run](#who-sees-a-run)) names the person, client and branch
   and opens no detail; it says whom to ask for read.
-- **Open questions.** On your run, "Answer 2 open questions" opens the oldest one you can
-  read (`oldest_question`); on another person's run the count opens it without asking you
-  to answer. When every open question waits in an inbox you do not read, the count opens
-  nothing and says so.
+- **Open questions.** On your run, "Answer 2 open questions" opens the oldest one
+  (`oldest_question`); on another person's run the count opens it without asking you to
+  answer. A question routed into the inbox of another namespace you do not read is not
+  counted.
 - **Overlaps.** One overlap is a warning badge naming the file or symbol and the other
   run; several are a button, "3 overlaps", that lists them. The count is of overlaps, one a
   file or symbol, not of runs: one other run can overlap on several files.
@@ -958,7 +959,9 @@ on, so a change applies to the next call. A maintainer is decided per repository
 the grant on its trunk code namespace, once per request. A check that cannot be
 verified, or a code registry that cannot be read, shows nothing: the answer names the
 check under `degraded` (`identity: run_visibility_unverified`), and `run.active` names
-the registry there (`run_presence: registry_unread`) and in `repos_read`.
+the registry there (`run_presence: registry_unread`) and in `repos_read`. When the
+restricted namespaces cannot be told, `run.active` reads no presence and `degraded` names
+`run_presence: restricted_unread`.
 
 Your own runs carry `visible_to` in `run.active` and `run.get`: `you`, the readers of
 the namespace (`namespace_readers`), and, while the run shows its presence, the scope is

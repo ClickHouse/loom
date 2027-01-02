@@ -166,7 +166,8 @@ async def test_the_question_reads_answer_their_rows(ch: clickhouse_local.KeptCH)
         anyones["task_id"],
         elsewhere["task_id"],
     ]
-    asked = await store.for_run(ORG, "team", "run-1", ch=ch)
+    assert await store.run_namespaces(ORG, "team", "run-1", limit=10, ch=ch) == ["ops", "team"]
+    asked = await store.for_run(ORG, "team", "run-1", nss=["ops", "team"], ch=ch)
     assert [r["task_id"] for r in asked] == [
         elsewhere["task_id"],
         answered["task_id"],

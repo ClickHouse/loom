@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.core.ch_params import none_of
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import UNIX_EPOCH
 from server.core.repo_base import query_all_sliced
@@ -206,24 +207,26 @@ async def repo_states(
     in every namespace of the org but `exclude_nss`, newest activity first, at most
     `PRESENCE_ROWS` + 1. `clients` and `actors` keep those runs alone. The org's rows are
     read through the `repo_id` bloom index; repository, presence and status are a row's
-    newest, so they apply after FINAL. Every list is bounded by its wire field (10
-    repository ids or the caller's own runs' few, 20 namespaces, 10 clients, 20 actors),
-    so each binds as one field. Each row is whole: a run of a namespace the caller reads
-    is listed in full, and the caller keeps of every other one its
-    `PRESENCE_STATE_COLUMNS` alone, once its tier is known."""
+    newest, so they apply after FINAL. Every other list is bounded by its wire field (10
+    repository ids or the caller's own runs' few, 10 clients, 20 actors), so each binds
+    as one field; `exclude_nss`, the call's namespaces and those the caller is shown no
+    run of, binds in as many as it needs (`none_of`). Each row is whole: a run of a
+    namespace the caller reads is listed in full, and the caller keeps of every other one
+    its `PRESENCE_STATE_COLUMNS` alone, once its tier is known."""
     given: dict[str, Any] = {"clients": list(clients), "actors": list(actors)}
     bound = {name: value for name, value in given.items() if value}
     filters = "\n".join(_FLEET_FILTERS[name] for name in bound)
+    excluded, excluded_params = none_of("namespace", list(exclude_nss), "nss")
     rows = await ch.query_all(
         f"""
         SELECT {_SELECT} FROM loom.run_state FINAL
-        PREWHERE org = {{org:String}} AND NOT has({{nss:Array(String)}}, namespace)
+        PREWHERE org = {{org:String}} AND {excluded}
         WHERE repo_id IN {{repo_ids:Array(String)}} AND presence = 'on' AND status = 'active'
         {filters}
         ORDER BY last_activity_at DESC
         LIMIT {PRESENCE_ROWS + 1}
         """,
-        params={"org": org, "repo_ids": list(repo_ids), "nss": list(exclude_nss), **bound},
+        params={"org": org, "repo_ids": list(repo_ids), **excluded_params, **bound},
     )
     return cast("list[RunStateRow]", rows)
 

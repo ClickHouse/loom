@@ -26,6 +26,7 @@ from typing import Any, NamedTuple, TypedDict, cast
 
 from pydantic import TypeAdapter
 
+from server.auth import authz
 from server.code.app import run_links
 from server.code.app.call_identity import own_actor_spellings
 from server.code.domain.run_links import SUBJECT_CHARS, CommitRef, RunRef, commit_time
@@ -647,11 +648,12 @@ async def run_waits(
     ch: Any, org: str, rows: Sequence[Mapping[str, Any]], *, concurrency: int = 1
 ) -> dict[tuple[str, str], RunWaits]:
     """What each run of `rows` (live-state rows) waits on, by `(namespace, run_id)`: its
-    open questions wherever they wait, those the request is served (`per_item.reading`,
-    `per_item.counted_groups`), and the task its row names when that task is
-    blocked on a person. A task is read by the inbox the row holds (`task_inbox_of`), so a
-    row with none has no task wait. The two reads run side by side, `concurrency` slices
-    of each at once."""
+    open questions that the request is served (`per_item.reading`,
+    `per_item.counted_groups`) and that wait in its own namespace or in another the
+    caller reads (`readable_among`, each other namespace checked once), and the task its
+    row names when that task is blocked on a person. A task is read by the inbox the row
+    holds (`task_inbox_of`), so a row with none has no task wait. The two reads run side
+    by side, `concurrency` slices of each at once."""
     if not rows:
         return {}
     # Each run's task as `task_waits` answers it: its inbox and its id spelled canonically.
@@ -672,10 +674,19 @@ async def run_waits(
         ),
         task_repo.task_waits(org, list(tasks.values()), concurrency=concurrency, ch=ch),
     )
-    asked = await per_item.counted_groups(org, counts)
+    asked = [
+        q
+        for q in await per_item.counted_groups(org, counts)
+        if (str(q["run_ns"]), str(q["rid"])) in tasks
+    ]
+    # A question asked with `to` waits in its inbox owner's namespace, which the caller
+    # may not read.
+    others = {str(q["namespace"]) for q in asked if q["namespace"] != q["run_ns"]}
+    readable = set(await authz.readable_among(org, others, unverified="question_reads_unverified"))
     by_run: dict[tuple[str, str], list[OpenCountRow]] = {}
     for q in asked:
-        by_run.setdefault((str(q["run_ns"]), str(q["rid"])), []).append(q)
+        if q["namespace"] == q["run_ns"] or q["namespace"] in readable:
+            by_run.setdefault((str(q["run_ns"]), str(q["rid"])), []).append(q)
     since = {(str(t["inbox"]), str(t["tid"])): t["updated_at"] for t in blocked}
     out: dict[tuple[str, str], RunWaits] = {}
     for pair, task in tasks.items():

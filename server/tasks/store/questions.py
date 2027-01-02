@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 from server.core import pg
+from server.core.ch_params import one_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.tasks.store import pg_tasks
 from server.tasks.store.rows import (
@@ -95,27 +96,55 @@ async def open_for_run(
     )
 
 
+async def run_namespaces(
+    org: str, run_ns: str, run_id: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces a run's questions wait in, at most `limit`, by name: its own, and
+    each one a question asked with `to` waits in. A question's namespace is the same in
+    every version of its row, so the read needs no FINAL."""
+    if pg.enabled():
+        return await pg_tasks.run_question_namespaces(org, run_ns, run_id, limit=limit)
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT DISTINCT namespace FROM loom.tasks "
+        f"{_RUN_FILTER}"
+        "ORDER BY namespace LIMIT {limit:UInt32}",
+        params={"org": org, "run_ns": run_ns, "rid": run_id, "limit": int(limit)},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
 async def for_run(
     org: str,
     run_ns: str,
     run_id: str,
     *,
+    nss: Sequence[str],
     limit: int = 50,
     left: LeftOut = NONE_LEFT_OUT,
     ch: _CHClient | None = None,
 ) -> list[TaskRow]:
-    """Every question a run asked that `left` keeps, newest first, with the person it is
-    for."""
+    """Every question a run asked that waits in a namespace of `nss` and that `left`
+    keeps, newest first, with the person it is for. `nss` binds in as many parameters as
+    it needs (`one_of`)."""
     if pg.enabled():
-        return await pg_tasks.run_questions(org, run_ns, run_id, limit=limit, left=left)
+        return await pg_tasks.run_questions(org, run_ns, run_id, nss=nss, limit=limit, left=left)
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "run_ns": run_ns, "rid": run_id, "limit": int(limit)}
+    waits_in, nss_params = one_of("namespace", list(nss), "nss")
+    params: dict[str, Any] = {
+        "org": org,
+        "run_ns": run_ns,
+        "rid": run_id,
+        "limit": int(limit),
+        **nss_params,
+    }
     left_cond = per_item_candidates(left, params, prefix=" AND ")
     return cast(
         "list[TaskRow]",
         await ch.query_all(
             f"SELECT {TASK_COLS}, q_addressed_to FROM loom.tasks FINAL "
             f"{_RUN_FILTER}"
+            f"AND {waits_in} "
             f"WHERE is_deleted = 0{left_cond} "
             "ORDER BY created_at DESC, task_id LIMIT {limit:UInt32} "
             f"{_BLOOM_EXACT_OFF}",

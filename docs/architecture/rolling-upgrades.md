@@ -40763,6 +40763,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **A run's questions and open-question count hold only what the caller reads, and
+      the presence read leaves out the runs it shows no one before its limit** (no
+      migration, no setting, no stored column, no wire field;
+      `questions.run_namespaces`, `questions_for_run`, `run_progress.run_waits`,
+      `run_visibility.namespaces_at_none`). N's `run.get` reads the namespaces a run's
+      questions wait in, checks each, and binds the run's own and the readable ones in its
+      read of the 50 newest; N-1 reads the 50 newest in every namespace and leaves out the
+      unreadable ones after that limit, so it can list fewer, or none. N's `run.active`
+      `open_questions`, state and `state_since`, and N's `run.get` state, count a run's
+      open questions in its own namespace and in those the caller reads; N-1 counts every
+      one, so the same run can read `waiting_on_person` with a count from N-1 and
+      `working` with none from N. A dashboard page of N shows an N-1 count that names no
+      question with the tip it shows today. N's presence read excludes the restricted
+      namespaces the caller does not read before its 2,000 rows and sets `truncated` only
+      when a run it lists lies past them; N-1's runs of those namespaces take places and
+      can set `truncated`. Where the restricted set cannot be read, N reads no presence
+      and names `run_presence: restricted_unread`, and N-1 reads it and drops those runs.
+      A call is answered by the build of the replica it reaches, so each holds for every
+      call once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_run_active.py`, `tests/unit/test_run_progress.py` and
+      `tests/unit/test_questions_ask.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

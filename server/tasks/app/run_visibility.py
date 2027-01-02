@@ -26,6 +26,7 @@ from typing import Any
 
 from server.auth.authz import may_be_restricted, row_reach
 from server.auth.context import current_auth
+from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.repo_scope import Repository, repositories_by_id
 from server.code.domain.index.repos import RegistryUnread
@@ -164,6 +165,39 @@ async def _reach(org: str, repo: Repository | None) -> RepoReach:
     return RepoReach("reader", repo.name) if viewer is True else NO_REACH
 
 
+async def _readable(org: str, namespaces: Iterable[str]) -> dict[str, bool | None]:
+    """The caller's read of each of `namespaces` (`row_reach`, viewer), each asked once
+    per request; a verdict that could not be verified answers None and is noted."""
+    names = set(namespaces)
+    memo = _memo(org)
+    todo = sorted(names - memo.readable.keys())
+    verdicts = await _each(todo, lambda ns: row_reach(org, ns, Role.VIEWER))
+    if None in verdicts:
+        degradations.partial("identity", _UNVERIFIED)
+    memo.readable.update(zip(todo, verdicts, strict=True))
+    return {ns: memo.readable[ns] for ns in names}
+
+
+async def _restricted_names(org: str) -> set[str]:
+    """Every namespace of `org` restricted by its directory row or its repository config.
+    Raises `ClassificationUnavailable` when the directory cannot be read."""
+    return directory().restricted_code_namespaces(org) | await directory().restricted_set(org)
+
+
+async def namespaces_at_none(org: str) -> list[str] | None:
+    """The namespaces of `org` whose every run `tiers` answers at NONE, whatever its
+    repository and presence: the restricted ones the caller does not read, by name, read
+    with the verdicts `tiers` reads. A read by repository leaves them out before its
+    limit. None when the restricted set cannot be read, where `tiers` counts every
+    namespace the caller does not read as restricted."""
+    try:
+        restricted = await _restricted_names(org)
+    except ClassificationUnavailable:
+        return None
+    readable = await _readable(org, restricted)
+    return sorted(ns for ns, ok in readable.items() if not ok)
+
+
 async def tiers(
     org: str, items: Iterable[TierInput], *, scope: PresenceScope, hides_answer: bool = False
 ) -> dict[Pair, Tier]:
@@ -177,12 +211,7 @@ async def tiers(
     repository."""
     runs = list(items)
     memo = _memo(org)
-    todo = sorted({i.namespace for i in runs} - memo.readable.keys())
-    verdicts = await _each(todo, lambda ns: row_reach(org, ns, Role.VIEWER))
-    if None in verdicts:
-        degradations.partial("identity", _UNVERIFIED)
-    memo.readable.update(zip(todo, verdicts, strict=True))
-    readable = {i.namespace: memo.readable[i.namespace] for i in runs}
+    readable = await _readable(org, (i.namespace for i in runs))
     if hides_answer and None in readable.values():  # the server's failure
         note_answered_unverified()
     shown = [i for i in runs if scope != "off" and i.presence == "on" and not readable[i.namespace]]

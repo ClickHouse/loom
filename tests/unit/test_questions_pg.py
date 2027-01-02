@@ -161,10 +161,19 @@ async def test_a_runs_questions_read_by_its_run_id(sent: _Sent) -> None:
         | {"task_id": task_id, "created_at": AWARE, "updated_at": AWARE}
         | {"q_addressed_to": "human:maya@x.test"}
     ]
-    (row,) = await store.for_run(ORG, "team", "run-1", ch=ch)  # type: ignore[arg-type]
+    (row,) = await store.for_run(ORG, "team", "run-1", nss=["team", "ops"], ch=ch)  # type: ignore[arg-type]
     assert row["task_id"] == task_id and row["created_at"] == NAIVE
     assert row["q_addressed_to"] == "human:maya@x.test"
-    assert "ORDER BY created_at DESC, task_id LIMIT $4" in sent[0][0]
+    ((sql, args),) = sent
+    assert "namespace = ANY($5::text[])" in sql
+    assert "ORDER BY created_at DESC, task_id LIMIT $4" in sql
+    assert args == (ORG, "team", "run-1", 50, ["team", "ops"])
+    sent.clear()
+    sent.answer = [{"namespace": "ops"}, {"namespace": "team"}]
+    assert await store.run_namespaces(ORG, "team", "run-1", limit=513, ch=ch) == ["ops", "team"]  # type: ignore[arg-type]
+    ((sql, args),) = sent
+    assert "SELECT DISTINCT namespace" in sql and "ORDER BY namespace LIMIT $4" in sql
+    assert args == (ORG, "team", "run-1", 513)
 
 
 async def test_the_open_counts_of_runs_take_one_statement(sent: _Sent) -> None:

@@ -217,29 +217,28 @@ def _asked(namespace: str, n: int, ago_min: int, question_id: str) -> dict[str, 
     }
 
 
-def test_waits_count_every_open_question_wherever_it_waits() -> None:
-    asked = [_asked("team", 2, 5, "q-team"), _asked("secret", 1, 40, "q-secret")]
+def test_waits_count_every_open_question_they_are_given() -> None:
+    asked = [_asked("team", 2, 5, "q-team"), _asked("ops", 1, 40, "q-ops")]
     assert waits_of(asked, None) == Waits(
         open_questions=3, oldest_question_at=NOW - timedelta(minutes=40)
     )
     assert waits_of([], NOW) == Waits(blocked_since=NOW)
 
 
-def test_the_oldest_question_is_named_only_in_a_readable_namespace() -> None:
+def test_the_oldest_question_is_named_with_its_inbox_ties_broken_by_id() -> None:
     asked = [
         _asked("team", 2, 5, "q-team"),
-        _asked("secret", 1, 40, "q-secret"),
         _asked("ops", 1, 5, "q-ops"),
     ]
     # Asked in the same second: the id breaks the tie.
-    assert oldest_question(asked, {"team", "ops"}) == {
+    assert oldest_question(asked) == {
         "question_id": "q-ops",
         "inbox": "questions-ops",
         "namespace": "ops",
     }
-    named = oldest_question(asked, {"secret", "team"})
-    assert named is not None and named["question_id"] == "q-secret"
-    assert oldest_question(asked, {"other"}) is None
+    named = oldest_question([*asked, _asked("eng", 1, 40, "q-eng")])
+    assert named is not None and named["question_id"] == "q-eng"
+    assert oldest_question([]) is None
 
 
 # ------------------------------------------------------------------- merge

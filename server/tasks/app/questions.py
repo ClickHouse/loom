@@ -178,6 +178,9 @@ COUNT_CAP: Final = 1000
 
 # The questions run.get lists for one run, newest first.
 RUN_QUESTIONS: Final = 50  # not a setting: run.get's bound
+# The namespaces a run's questions wait in that run.get checks before it reads them. A run
+# asks into a few; past it a namespace would go unchecked, so the read fails.
+RUN_QUESTION_NAMESPACES: Final = 512  # not a setting: a bound on one request's reach checks
 
 
 # ---------------------------------------------------------------- texts
@@ -1348,18 +1351,28 @@ async def open_questions_for(
 async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[QuestionSummary]:
     """The questions a run asked that the caller is served (`per_item.listed`), newest
     first: those whose inbox belongs to the run's namespace, and those in another
-    namespace the caller reads. The answers' decisions are read once per decision
-    namespace, each namespace is checked once, and the answers' item sets once. A title
-    served notes its question's item set (`per_item.note_read`), as a served answer
-    notes its own (`answer_view`)."""
+    namespace the caller reads. The namespaces they wait in are read and checked first,
+    each once, and the read binds the readable ones before its limit, so a question the
+    caller cannot read takes no place in the page. More namespaces than
+    `RUN_QUESTION_NAMESPACES` fail the read. The answers' decisions are read once per
+    decision namespace, and the answers' item sets once. A title served notes its
+    question's item set (`per_item.note_read`), as a served answer notes its own
+    (`answer_view`)."""
+    names = await store.run_namespaces(org, run_ns, run_id, limit=RUN_QUESTION_NAMESPACES + 1)
+    if len(names) > RUN_QUESTION_NAMESPACES:
+        raise RuntimeError(
+            f"the run's questions wait in more than {RUN_QUESTION_NAMESPACES} namespaces"
+        )
+    readable = {run_ns} | await _readable_of(org, set(names) - {run_ns})
+    nss = sorted(readable)
     rows = await per_item.listed(
-        org, lambda left: store.for_run(org, run_ns, run_id, limit=RUN_QUESTIONS, left=left)
+        org,
+        lambda left: store.for_run(org, run_ns, run_id, nss=nss, limit=RUN_QUESTIONS, left=left),
     )
-    readable = {run_ns} | await _readable_of(org, {str(r["namespace"]) for r in rows} - {run_ns})
     kept: list[tuple[TaskRow, Brief]] = []
     for r in rows:
         brief = parse_brief(_loads(r.get("brief"), {}))
-        if str(r["namespace"]) in readable and brief is not None:
+        if brief is not None:
             kept.append((r, brief))
     refs: dict[str, set[tuple[str, str]]] = {}
     for r, _ in kept:

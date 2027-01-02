@@ -122,6 +122,15 @@ def _events(world: World, question_id: str) -> list[dict[str, Any]]:  # noqa: F8
     return [e for e in world.fake.events if e["task_id"] == question_id]
 
 
+def _run_store(for_run: Any) -> SimpleNamespace:
+    """The run's question reads: `for_run`'s rows, which wait in the run's namespace."""
+
+    async def run_namespaces(org: str, namespace: str, run_id: str, *, limit: int) -> list[str]:
+        return [namespace]
+
+    return SimpleNamespace(run_namespaces=run_namespaces, for_run=for_run)
+
+
 # --- asking ---------------------------------------------------------------------------------
 
 
@@ -340,7 +349,7 @@ async def test_a_runs_questions_check_their_answers_sets_in_one_read(
         return [t for t in world.fake.tasks.values() if t["kind"] == "question"]
 
     monkeypatch.setattr(per_item, "refused_sets", refused_sets)
-    monkeypatch.setattr(questions, "store", SimpleNamespace(for_run=for_run))
+    monkeypatch.setattr(questions, "store", _run_store(for_run))
     lines.refused = frozenset({11})
     listed = {q.question_id: q.answer for q in await questions.questions_for_run(ORG, NS, RUN)}
     assert [sets for sets in checked if sets & {9, 11}] == [{9, 11}]
@@ -558,7 +567,7 @@ async def test_a_question_served_notes_its_item_set_for_the_readers_record(
         return [_row(world, labelled.question_id), row]
 
     lines.refused = frozenset()
-    monkeypatch.setattr(questions, "store", SimpleNamespace(for_run=for_run))
+    monkeypatch.setattr(questions, "store", _run_store(for_run))
     with request_work.collect_served() as served:
         listed = await questions.questions_for_run(ORG, NS, RUN)
     assert [q.answer is not None and q.answer.note for q in listed] == [

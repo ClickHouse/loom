@@ -2793,7 +2793,8 @@ async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run's live-state reads: one run's row, as run.progress and run.get read it
     (their handlers stop at a missing run row), the rows of several runs, with and
     without the liveness window, run.active's read of several namespaces, bare and with
-    every filter it binds, and the read of the caller's runs on one branch."""
+    every filter it binds, its presence read of other namespaces by repository, and the
+    read of the caller's runs on one branch."""
     from server.tasks.store import run_state
 
     await run_state.fetch_state(ch, ORG, NS, "r1")
@@ -2819,6 +2820,14 @@ async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         actors=["human:ana@x.io"],
         repo_ids=["0123456789"],
         branches=["feat/x"],
+    )
+    await run_state.repo_states(
+        ch,
+        ORG,
+        ["0123456789"],
+        exclude_nss=[NS, "vault"],
+        clients=["codex"],
+        actors=["human:ana@x.io"],
     )
 
 
@@ -2846,10 +2855,10 @@ async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The question statements: a run's open questions and its questions (the `q_run_id`
-    bloom reads), the open questions of the runs `run.active` lists, a namespace's open
-    questions for its caller and the counts of several namespaces (both by the question
-    inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
+    """The question statements: a run's open questions, the namespaces its questions wait
+    in and its questions in those (the `q_run_id` bloom reads), the open questions of the
+    runs `run.active` lists, a namespace's open questions for its caller and the counts of
+    several namespaces (both by the question inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
     wait on a person and the labelled lines of a cursor page's tasks (each by the whole
     key), `task.list` with `for_me` and with refused labelled lines left out by set and
     every one, `task.counts` with `for_me` and the labelled lines it subtracts per item
@@ -2859,7 +2868,8 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     me = ["human:ana@x.io"]
     await questions.open_for_run(ORG, NS, "r1", limit=6, ch=ch)
-    await questions.for_run(ORG, NS, "r1", ch=ch)
+    await questions.run_namespaces(ORG, NS, "r1", limit=513, ch=ch)
+    await questions.for_run(ORG, NS, "r1", nss=[NS, "team"], ch=ch)
     await questions.open_counts_by_run(ORG, ["r1", "r2"], ch=ch)
     await questions.open_for_namespace(ORG, NS, me, limit=1001, ch=ch)
     await questions.question_counts(ORG, [NS, "team"], me, ch=ch)

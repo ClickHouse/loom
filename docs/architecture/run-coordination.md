@@ -328,16 +328,19 @@ whose row is active, what it waits on (`Waits`, read by `run_waits` in
   row per asking run and question namespace: the count, the oldest `created_at`, and that
   question's id and inbox (one tuple `argMin`, ties broken by id). A question asked with
   `to` waits in its inbox owner's namespace, so a run has a row for each namespace its
-  questions wait in. `waits_of` sums the count and takes the oldest time over every row:
-  waiting is a fact of the run, the same for every reader of its namespace, so a routed
-  question counts whether or not the reader reads the namespace it waits in. Rows are
-  matched to runs by `(q_run_namespace, q_run_id)`, never by the run id alone.
+  questions wait in. `run_waits` keeps the rows of the run's own namespace and of each
+  other namespace the caller reads, checked once a request with `readable_among`; one
+  whose check cannot be verified is left out and `degraded` names
+  `identity: question_reads_unverified`. `waits_of` sums the count and takes the oldest
+  time over the rows kept, so a question routed into a namespace the reader does not read
+  counts neither in the count nor in the state. Rows are matched to runs by
+  `(q_run_namespace, q_run_id)`, never by the run id alone.
 - **The run's task.** `task_waits` in `server/tasks/store/repo.py` reads the task the row
   names by the `tasks` key `(inbox, task_id)`, with the inbox `task_inbox_of` stored when
   the run named the task, and keeps it when it is blocked on `human`. A row with no
   `task_inbox` (a task id that is no Loom task, or a task the writer could not read) has
-  no task wait. As for a question, the wait counts for every reader of the run's
-  namespace, whether or not the reader reads the task's. Never by `task_id` alone: it
+  no task wait. The wait counts for every reader of the run's namespace, whether or not
+  the reader reads the task's. Never by `task_id` alone: it
   sits past `inbox` in the key and has no skip index, so that read would scan every task
   of the org on each poll.
 
@@ -476,10 +479,14 @@ With `repos`, or `my_repos` (the repositories of the caller's own active rows, t
 `MY_REPOS` most recently active), and `run_presence_scope` not `off`, another
 statement reads the runs of other namespaces in the repositories whose presence the
 caller may see ([who sees a run](#who-sees-a-run)): `repo_states` reads
-`loom.run_state FINAL` with `org` and the namespaces already read excluded in
-`PREWHERE`, and `repo_id IN`, `presence = 'on'` and `status = 'active'` in `WHERE`, after
+`loom.run_state FINAL` with `org` and, excluded in `PREWHERE`, the namespaces already
+read and those whose every run is at tier NONE for the caller (`namespaces_at_none`: the
+restricted namespaces it does not read, each checked once a request as the tiers check
+it), and `repo_id IN`, `presence = 'on'` and `status = 'active'` in `WHERE`, after
 `FINAL`, through the `repo_id` bloom index, newest activity first, at most
-`PRESENCE_ROWS` (2,000) and one more that sets `truncated`. It runs beside the
+`PRESENCE_ROWS` (2,000) and one more. The excluded names bind in as many parameters as
+they need. `truncated` is set when more than 2,000 of the rows read are listed, so no run
+the caller is not shown takes a place or sets it. It runs beside the
 namespace read, except under `my_repos`, whose repositories come from that read. The
 request is priced as shape `presence` (`OP_SHAPE_BUDGETS_P99_MS`). Each row is tiered as
 soon as it is read, one shown as presence keeps only its `PRESENCE_STATE_COLUMNS`, and
@@ -493,17 +500,15 @@ reports an audience: each answers `none`. `repos_read` answers each repository a
 for, with the caller's audience and why no presence was read. The scope is read once per
 call, so the tiers, the causes and `presence_scope` of one answer agree.
 
-A listed run answers `open_questions`, the count its state was computed from, and
-`oldest_question` from its rows whose namespace the caller reads: the call's namespaces,
-and the other question namespaces checked once, together, with `readable_subset` (a
-namespace whose check cannot run is not read). A listed run's own namespace is checked
-with them when it is outside the call's, as for a pull request's run. A reader of a
-run's namespace therefore sees that the run waits on a question routed into a namespace
-the reader does not read, and since when, and nothing that names that question: its id,
-inbox and namespace stay out of the answer, as `run.get`'s `questions` leaves it out. A
-run shown as presence answers `open_questions` and the state its waits give, read from
-its whole live-state row before its presence facts drop its task, and never
-`oldest_question`: the namespaces of its questions are not checked.
+A listed run answers `open_questions`, the count its state was computed from: its open
+questions in its own namespace and in each other one the caller reads ([states](#states)).
+A run shown in full answers `oldest_question`, the oldest of them: the caller reads its
+namespace, as its tier says, and every other one it counts. A question routed into a
+namespace the reader does not read is neither counted nor named, as `run.get`'s
+`questions` leaves it out. A run shown as presence answers `open_questions` and the state
+its waits give, read from its whole live-state row before its presence facts drop its
+task: its questions in its own namespace, whose run its presence shows, and in the
+namespaces the caller reads; never `oldest_question`.
 
 With `with_intents`, the runs the cut keeps carry their intents (`board_intents` in
 `server/tasks/app/run_board.py`). `path_counts` counts each listed run's files in its
@@ -945,7 +950,11 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
   The worklist's read and `question_counts` read the question inboxes the namespaces own
   (`loom.task_inboxes`, whose owner never changes), so they meet those inboxes' sort-key
   ranges rather than the org's whole question history, and the worklist counts and lists
-  in one read of up to 1,001 rows. `questions_for_run` checks each other namespace once.
+  in one read of up to 1,001 rows. `questions_for_run` reads the namespaces the run's
+  questions wait in first (`run_namespaces`, no `FINAL`, at most 512 and one more, past
+  which the read fails and `run.get` answers `run_get: questions_failed`), checks each
+  other namespace once, and binds the run's own and the readable ones in the read of its
+  50 newest, so a question the caller cannot read takes no place in the page.
 
 ## Intents and overlaps
 
@@ -1194,7 +1203,9 @@ field fails until the disclosure names it.
 It fails closed. A `row_reach` verdict that could not be verified counts as no, for the
 namespace and for the audience, and is noted as `identity: run_visibility_unverified`. A run of a restricted namespace is NONE to whoever does
 not read it, as a restricted namespace answers such a caller as a name that does not
-exist, and one whose classification cannot be read counts as restricted. A registry that
+exist, and one whose classification cannot be read counts as restricted. A presence read
+whose restricted set cannot be read reads no run and notes
+`run_presence: restricted_unread`. A registry that
 cannot be read answers `none` for every repository, so no presence and no hidden
 overlap, and notes `run_presence: registry_unread`. A stored `presence` other than `on`
 reads as `off`, and an unknown scope is refused when the settings load. A run of a
@@ -1213,10 +1224,9 @@ that sees nothing, which overstates who sees the run and never understates it.
 
 Three answers are an accepted residual risk. A read that finds no run and one whose runs
 are all at tier NONE do the same statements up to the tier step, so only their timing
-can differ. The row limits are applied before the tiers: runs at tier NONE take their
-share of the presence read's 2,000 rows and of each contested read's 5,000 keys, so
-they can set `truncated`, which says that more matched than one call reads, never which
-run or namespace. And a reader of a code index who has an active run of their own in
+can differ. The contested reads' limits are applied before the tiers: runs at tier NONE
+take their share of each contested read's 5,000 keys, so they can set `truncated`, which
+says that more matched than one call reads, never which run or namespace. And a reader of a code index who has an active run of their own in
 the repository can send arbitrary paths with `run.intent` to learn whether some run
 touches them: each probed path is written as that run's intent, seen by its namespace
 and its repository's maintainers, each call leaves a request ledger row, and the answer
@@ -1489,21 +1499,21 @@ over decision records that no step has yet.
 - A run outside the namespaces a caller reads is answered only at its tier, through the
   allow-list projections of `server/tasks/domain/run_visibility.py`, and only when its
   person chose presence, the scope is not `off` and its namespace is not restricted; at
-  tier NONE it is neither answered nor counted, beyond its share of the row limits of
-  the presence read and the contested reads.
+  tier NONE it is neither answered nor counted, beyond its share of the contested reads'
+  row limits. The presence read leaves its namespace out before its limit.
 - A presence audience is decided per repository from the grant on its trunk code
   namespace, once per request, and any check that cannot be verified shows nothing.
 - A run in a namespace the caller cannot read, outside a narrowed token's scope, or
   opened by the server itself answers as missing (404), never 403.
-- A run's open-question count, its waiting state and that state's `state_since` include
-  every open question the run asked, one routed with `to` into a namespace the reader
-  cannot read included, and nothing in `run.active` or `run.get` names such a question:
-  `oldest_question` comes only from a namespace the reader reads.
+- A run's open-question count, its waiting state and that state's `state_since` count
+  the open questions the run asked in its own namespace and in those the reader reads; one
+  routed with `to` into a namespace the reader cannot read is neither counted nor named in
+  `run.active` or `run.get`.
 - A run whose task is blocked on a person reads `task_blocked`, with `state_since` the
   task's last change, for every reader of the run's namespace, one who cannot read the
   task's namespace included, and only for a task the run's writer could read when it
-  named it (`task_inbox_of`). Waiting is a fact of the run, as for a question, and no
-  answer names the task's inbox.
+  named it (`task_inbox_of`). Waiting is a fact of the run, and no answer names the
+  task's inbox.
 - Every `run_state` write reads the row it builds on under `own_write_reads()` and takes
   its version by the version rule; no write takes the column's default.
 - No run coordination statement reads `loom.agent_events`.
@@ -1579,7 +1589,7 @@ over decision records that no step has yet.
 - `server/tasks/domain/run_visibility.py` — `Tier`, `tier_of`, the allow-lists,
   `project_active`, `project_linked`, `project_overlap`, `hidden_overlap`, `rank_seen`,
   `project_overlaps`, `visible_to`; `server/tasks/app/run_visibility.py` — `audiences`,
-  `tiers`, `seen_overlaps`, `visible_for`.
+  `tiers`, `namespaces_at_none`, `seen_overlaps`, `visible_for`.
 - `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on, and
   `requested_run_id`; `run_person`, the person of a run;
   `server/observability/run_context.py` — `claimed_run`, `set_claimed_run`.

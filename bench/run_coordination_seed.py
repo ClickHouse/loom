@@ -1302,7 +1302,8 @@ _STATEMENT_LABEL = """
 multiIf(position(query, 'GROUP BY repo_id, path') > 0, 'contested_paths',
         position(query, 'GROUP BY repo_id, symbol') > 0, 'contested_symbols',
         position(query, 'uniqExact(path) AS n') > 0, 'path_counts',
-        position(query, 'loom.run_state') > 0 AND position(query, 'NOT has(') > 0, 'presence',
+        position(query, 'loom.run_state') > 0
+            AND position(query, 'namespace NOT IN') > 0, 'presence',
         position(query, 'loom.run_state') > 0
             AND position(query, '(namespace, run_id) IN') > 0, 'states_of',
         position(query, 'loom.run_state') > 0, 'fleet',
@@ -2045,7 +2046,9 @@ async def _question_reads(
         ),
         (
             "bench.questions_for_run",
-            lambda: [question_store.for_run(org, ns, rid, ch=ch) for ns, rid in sample_runs],
+            lambda: [
+                question_store.for_run(org, ns, rid, nss=[ns], ch=ch) for ns, rid in sample_runs
+            ],
         ),
         (
             "bench.questions_poll_in_inbox",

@@ -405,7 +405,8 @@ async def test_the_question_reads_answer_from_the_columns_a_create_writes(dsn: s
 
     opened = await question_store.open_for_run(ORG, "team", "run-1", limit=6)
     assert ids(opened) == [mayas["task_id"], anyones["task_id"], elsewhere["task_id"]]
-    asked = await question_store.for_run(ORG, "team", "run-1")
+    assert await question_store.run_namespaces(ORG, "team", "run-1", limit=10) == ["ops", "team"]
+    asked = await question_store.for_run(ORG, "team", "run-1", nss=["ops", "team"])
     assert ids(asked) == [elsewhere["task_id"], answered["task_id"], anyones["task_id"]] + [
         mayas["task_id"]
     ]

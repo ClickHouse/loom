@@ -4,7 +4,8 @@ only by a caller whose identities it names; a labelled one is left out by a refu
 `every`; a namespace count binds the refused sets (`question_line_sets`, then `left.sets`)
 and answers one row per group; a run's count groups by the labelled questions' item set;
 the inbox count correction answers the rows whose readers leave the caller out as
-`hidden`; and the sixth-question limit read counts every open question."""
+`hidden`; the sixth-question limit read counts every open question; and a run's questions
+read binds the namespaces they wait in."""
 
 from __future__ import annotations
 
@@ -104,9 +105,28 @@ async def test_the_question_reads_leave_out_what_the_caller_is_not_served(
 ) -> None:
     listed = await store.open_for_namespace(ORG, "team", [], limit=10, left=left, ch=ch)
     assert _named(listed) == served
-    assert _named(await store.for_run(ORG, "team", "run-1", left=left, ch=ch)) == served
+    assert (
+        _named(await store.for_run(ORG, "team", "run-1", nss=["team"], left=left, ch=ch)) == served
+    )
     tasks = await repo.list_tasks(ORG, inbox="questions-team", left_out=left, ch=ch)
     assert _named(tasks) == served
+
+
+async def test_a_runs_questions_read_binds_the_namespaces_they_wait_in(
+    ch: clickhouse_local.KeptCH,
+) -> None:
+    """A question asked with `to` waits in its inbox owner's namespace: the read of the
+    run's namespaces names it, and a read of the run's questions that does not bind that
+    namespace leaves it out before its limit."""
+    routed = "00000000-0000-0000-0000-000000000004"
+    row = _question(routed, "2026-06-01 12:00:04", inbox="questions-ops", namespace="ops")
+    await ch.insert("loom.tasks", [row])
+    assert await store.run_namespaces(ORG, "team", "run-1", limit=10, ch=ch) == ["ops", "team"]
+    assert await store.run_namespaces(ORG, "team", "run-1", limit=1, ch=ch) == ["ops"]
+    newest = await store.for_run(ORG, "team", "run-1", nss=["team"], limit=1, ch=ch)
+    assert _named(newest) == {"labelled"}
+    newest = await store.for_run(ORG, "team", "run-1", nss=["ops", "team"], limit=1, ch=ch)
+    assert [str(r["task_id"]) for r in newest] == [routed]
 
 
 async def test_the_limit_read_counts_every_open_question_with_its_line(

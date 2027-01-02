@@ -1118,18 +1118,39 @@ async def run_open_questions(
     ]
 
 
-async def run_questions(
-    org: str, run_ns: str, run_id: str, *, limit: int, left: LeftOut = NONE_LEFT_OUT
-) -> list[TaskRow]:
-    """Every question a run asked that `left` keeps, newest first, with the person it is
-    for."""
+async def run_question_namespaces(org: str, run_ns: str, run_id: str, *, limit: int) -> list[str]:
+    """`questions.run_namespaces`: the namespaces a run's questions wait in, at most
+    `limit`, by name."""
     if pg.unstorable((org, run_ns, run_id)):
         return []
-    args: list[Any] = [org, run_ns, run_id, int(limit)]
+    rows = await pg.fetch(
+        f"SELECT DISTINCT namespace FROM loom.tasks WHERE {_OF_RUN} ORDER BY namespace LIMIT $4",
+        org,
+        run_ns,
+        run_id,
+        int(limit),
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def run_questions(
+    org: str,
+    run_ns: str,
+    run_id: str,
+    *,
+    nss: Sequence[str],
+    limit: int,
+    left: LeftOut = NONE_LEFT_OUT,
+) -> list[TaskRow]:
+    """Every question a run asked that waits in a namespace of `nss` and that `left`
+    keeps, newest first, with the person it is for."""
+    if pg.unstorable((org, run_ns, run_id)):
+        return []
+    args: list[Any] = [org, run_ns, run_id, int(limit), list(nss)]
     left_cond = per_item_candidates_pg(left, args, prefix=" AND ")
     rows = await pg.fetch(
-        f"SELECT {_COLS}, q_addressed_to FROM loom.tasks WHERE {_OF_RUN}"
-        f"{left_cond} ORDER BY created_at DESC, task_id LIMIT $4",
+        f"SELECT {_COLS}, q_addressed_to FROM loom.tasks WHERE {_OF_RUN} "
+        f"AND namespace = ANY($5::text[]){left_cond} ORDER BY created_at DESC, task_id LIMIT $4",
         *args,
     )
     return [_task(r, ["q_addressed_to"]) for r in rows]

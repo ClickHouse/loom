@@ -237,7 +237,7 @@ Replay one run: goal, status, final response, the memories it used, the memory_k
 | `intents` | `list[IntentView]` | What the run reported changing in its repository (run.intent), the most recently reported first, at most 500. |
 | `intents_expired` | `bool` | True when the run began more than 30 days ago, longer than intents are kept, and it lists none: any it reported have expired. |
 | `code` | `RunCode` | The commits and pull requests the run produced, and why each pending commit is pending; empty when they cannot be read (`run_get: code_failed` in `degraded`). |
-| `questions` | `list[QuestionSummary]` | The questions the run asked a person (question.ask), newest first, at most 50; a question waiting in a namespace you cannot read is left out. |
+| `questions` | `list[QuestionSummary]` | The questions the run asked a person (question.ask), newest first, at most 50 of those you read: a question waiting in a namespace you cannot read is left out and takes no place among them. |
 | `visible_to` | `list[VisibleTo] \| None` | Who sees the run, on your own run only: you, the readers of its namespace and, while it shows its presence, its repository's maintainers or readers; null on another's. |
 | `cwd` | `str \| None` | The run's working directory, as its client recorded it, on your own run only; null on another's and when none was recorded. |
 

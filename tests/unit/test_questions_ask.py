@@ -619,18 +619,12 @@ async def test_a_runs_questions_and_decisions_elsewhere_are_read_only_where_the_
         "is_deleted": 0,
     }
     away = await ask(to="questions-ops", question="Which runner image does the release use?")
-
-    async def for_run(
-        org: str, namespace: str, run_id: str, *, limit: int, left: Any = None
-    ) -> list[Any]:
-        return [t for t in world.fake.tasks.values() if t["kind"] == "question"]
-
     reach: dict[str, bool | None] = {}
 
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return reach.get(ns, True)
 
-    monkeypatch.setattr(questions, "store", SimpleNamespace(for_run=for_run))
+    _run_store(world, monkeypatch)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     # the inbox's namespace, then the decision's, each read, refused and unread alone
     for which in ("ops", "elsewhere"):
@@ -648,6 +642,88 @@ async def test_a_runs_questions_and_decisions_elsewhere_are_read_only_where_the_
             unread = "identity: question_reads_unverified" in degradations.current()
             assert unread is (verdict is None)
             assert not fail_closed.answered_unverified()  # a listing marks nothing
+
+
+def _run_store(world: World, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The run's question reads over the world's tasks, as the statements answer them:
+    the namespaces they wait in, by name, at most `limit`, and the newest first (the last
+    asked) of those waiting in `nss`, at most `limit`. Answers the `nss` each list read
+    bound."""
+    bound: list[list[str]] = []
+
+    def asked() -> list[dict[str, Any]]:
+        return [t for t in reversed(world.fake.tasks.values()) if t["kind"] == "question"]
+
+    async def run_namespaces(org: str, namespace: str, run_id: str, *, limit: int) -> list[str]:
+        return sorted({str(t["namespace"]) for t in asked()})[:limit]
+
+    async def for_run(
+        org: str,
+        namespace: str,
+        run_id: str,
+        *,
+        nss: list[str],
+        limit: int,
+        left: Any = None,
+    ) -> list[Any]:
+        bound.append(list(nss))
+        return [t for t in asked() if t["namespace"] in nss][:limit]
+
+    found = SimpleNamespace(run_namespaces=run_namespaces, for_run=for_run)
+    monkeypatch.setattr(questions, "store", found)
+    return bound
+
+
+def _ops_inbox(world: World) -> None:
+    world.fake.inboxes[(ORG, "questions-ops")] = {
+        "org": ORG,
+        "inbox": "questions-ops",
+        "owner_namespace": "ops",
+        "owner_agent": "questions",
+        "posters": [],
+        "accept_disclosure": ["internal"],
+        "created_by": QUESTION_INBOX_CREATOR,
+        "is_deleted": 0,
+    }
+
+
+async def test_a_runs_newest_questions_are_those_of_the_namespaces_the_caller_reads(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Newer questions routed into a namespace the caller does not read take no place in
+    the page: the read binds the namespaces the caller reads before its limit. Each
+    namespace is checked once."""
+    _ops_inbox(world)
+    mine = [(await ask(question=f"Which image for job {i}?")).question_id for i in range(2)]
+    for i in range(3):
+        await ask(to="questions-ops", question=f"Which runner for stage {i}?")
+    checked: list[str] = []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
+        checked.append(ns)
+        return ns != "ops"
+
+    bound = _run_store(world, monkeypatch)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(questions, "RUN_QUESTIONS", 2)
+    listed = [q.question_id for q in await questions.questions_for_run(ORG, NS, RUN)]
+    assert listed == mine[::-1]
+    assert bound == [[NS]] and checked == ["ops"]
+
+
+async def test_a_run_whose_questions_wait_in_more_namespaces_than_one_check_lists_none(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace past the bound would go unchecked, and its questions could be the
+    newest: the read fails, which `run.get` answers as `run_get: questions_failed`."""
+    _ops_inbox(world)
+    await ask()
+    await ask(to="questions-ops", question="Which runner for the release?")
+    bound = _run_store(world, monkeypatch)
+    monkeypatch.setattr(questions, "RUN_QUESTION_NAMESPACES", 1)
+    with pytest.raises(RuntimeError, match="more than 1 namespaces"):
+        await questions.questions_for_run(ORG, NS, RUN)
+    assert bound == []
 
 
 async def test_an_owner_whose_grant_cannot_be_read_is_not_searched_and_is_named(

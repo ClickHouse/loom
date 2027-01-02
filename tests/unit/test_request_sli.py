@@ -1858,12 +1858,18 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # draft the caller named.
         ("server/knowledge/app/drafts.py", "get_reads", cond),
         # The runs of other namespaces that Loom lists or names on its own (presence rows
-        # and overlaps), and the caller's audience on their repositories: an unverified
-        # verdict shows nothing of a run and refuses nothing, and is named in `degraded`
+        # and overlaps), the restricted namespaces a presence read leaves out, and the
+        # caller's audience on their repositories: an unverified verdict shows nothing of a
+        # run and refuses nothing, and is named in `degraded`
         # (`identity: run_visibility_unverified`). The runs linked to a pull request,
-        # which the caller asked for, mark (`hides_answer`).
+        # which the caller asked for, mark: `tiers` with `hides_answer` marks after
+        # `_readable` answers.
         ("server/tasks/app/run_visibility.py", "_reach", never),
-        ("server/tasks/app/run_visibility.py", "tiers", cond),
+        ("server/tasks/app/run_visibility.py", "_readable", never),
+        # (a run's open questions routed into another namespace, which Loom finds itself:
+        # one whose check cannot be verified is not counted, and `degraded` names
+        # `identity: question_reads_unverified`)
+        ("server/tasks/app/run_progress.py", "run_waits", never),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),

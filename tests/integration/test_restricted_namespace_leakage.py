@@ -666,12 +666,12 @@ def _routed_question(base: str, seed: _Seed, ch_client, mint_test_token) -> tupl
 
 
 @pytest.mark.parametrize("who", ["claim_only", "grant_only"])
-def test_a_question_routed_into_the_restricted_namespace_counts_and_is_not_named(
+def test_a_question_routed_into_the_restricted_namespace_neither_counts_nor_is_named(
     control_plane_url, seed, tokens, who, ch_client, mint_test_token
 ) -> None:
     """A reader of the run's namespace whom the restricted namespace refuses sees the run
-    wait on a person for one open question, and nothing that names the question, its
-    inbox or the namespace it waits in."""
+    wait on no question, and nothing that names the question, its inbox or the namespace
+    it waits in."""
     run_id, question_id, inbox = _routed_question(
         control_plane_url, seed, ch_client, mint_test_token
     )
@@ -683,11 +683,7 @@ def test_a_question_routed_into_the_restricted_namespace_counts_and_is_not_named
     )
     assert r.status_code == 200, r.text
     (run,) = [run for run in r.json()["runs"] if run["run_id"] == run_id]
-    assert (run["state"], run["reason"], run["open_questions"]) == (
-        "waiting_on_person",
-        "question",
-        1,
-    ), run
+    assert run["open_questions"] == 0 and run["reason"] != "question", run
     assert "oldest_question" not in run, run
     # Other runs of the namespace come from other cases; this run and the envelope are
     # what this one answers.
@@ -699,7 +695,7 @@ def test_a_question_routed_into_the_restricted_namespace_counts_and_is_not_named
         {"org": seed.org, "namespace": seed.ns_mem, "agent": "probe", "run_id": run_id},
     )
     assert story.status_code == 200, story.text
-    assert (story.json()["state"]["reason"], story.json()["questions"]) == ("question", [])
+    assert story.json()["state"]["reason"] != "question" and story.json()["questions"] == []
     for named in (seed.ns_code, inbox, question_id, seed.nonce):
         assert named not in seen and named not in story.text, (who, named, seen[:600])
 

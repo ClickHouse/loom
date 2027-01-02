@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple, cast
@@ -42,7 +42,7 @@ from server.core.datetimes import iso_utc_ms, naive_utc_now_ms
 from server.core.errors import OneRepoRequiredError, ValidationError
 from server.knowledge.app.readable import readable_subset
 from server.memory.domain.trust import fold_principal
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 from server.tasks.api.models_run import (
@@ -168,8 +168,7 @@ async def handle_run_active(input: RunActiveInput) -> RunActiveOutput:
         rows = [*rows, *found.rows]
         heads, checks, waits = await _reads(input, rows, tiers, waited)
         listed, cut = _build(input, plan, rows, heads, checks, waits, tiers, now)
-        readable = await _question_namespaces(input, plan, listed)
-        runs, board_cut = await _views(input, plan, listed, scope, readable)
+        runs, board_cut = await _views(input, plan, listed, scope)
         truncated = truncated or cut or found.truncated or board_cut
     for tier, states in _tally(runs).items():
         metrics.record_run_active_rows(states, tier=tier)
@@ -382,20 +381,31 @@ async def _read_presence(
 ) -> _Found:
     """The runs of other namespaces in `repo_ids`, each tiered at once under `scope`: a
     run at no listed tier is dropped there, and one shown as presence is kept as `_found`
-    keeps it. The request is priced as shape `presence`."""
+    keeps it. The read leaves out the namespaces whose runs are at tier NONE
+    (`namespaces_at_none`) before its limit, and `truncated` counts the runs listed, so
+    neither depends on a run the caller is not shown. A restricted set that cannot be
+    read reads none, noted as `run_presence: restricted_unread`. The request is priced
+    as shape `presence`."""
     note_budget_shape("presence")
+    unlisted = await run_visibility.namespaces_at_none(input.org)
+    if unlisted is None:
+        degradations.partial("run_presence", "restricted_unread")
+        return _Found([], {}, False, [])
     found = await state_store.repo_states(
         get_client(),
         input.org,
         repo_ids,
-        exclude_nss=plan.namespaces,
+        exclude_nss=[*plan.namespaces, *unlisted],
         clients=input.clients,
         actors=plan.actors,
     )
-    kept = found[: state_store.PRESENCE_ROWS]
-    tiers = await run_visibility.tiers(input.org, map(run_visibility.tier_input, kept), scope=scope)
-    listed = [row for row in kept if tiers[_pair(row)] in _LISTED]
-    return _found(listed, tiers, len(found) > state_store.PRESENCE_ROWS)
+    tiers = await run_visibility.tiers(
+        input.org, map(run_visibility.tier_input, found), scope=scope
+    )
+    listed = [row for row in found if tiers[_pair(row)] in _LISTED]
+    return _found(
+        listed[: state_store.PRESENCE_ROWS], tiers, len(listed) > state_store.PRESENCE_ROWS
+    )
 
 
 def _found(rows: Sequence[RunStateRow], tiers: Mapping[Pair, Tier], truncated: bool) -> _Found:
@@ -545,24 +555,6 @@ def _build(
     return listed[: input.limit], len(listed) > input.limit
 
 
-async def _question_namespaces(
-    input: RunActiveInput, plan: _Plan, listed: Sequence[_Listed]
-) -> set[str]:
-    """The namespaces whose open questions an answer may name (`oldest_question`): the
-    call's, and those of the questions of the runs shown in full that the caller reads
-    besides, checked in one `readable_subset` call. Listing a run does not make its
-    namespace one of them: a pull request's run in a namespace outside the call's is
-    checked with the rest, and a run shown as presence names no question. A question
-    asked with `to` waits in its inbox owner's namespace, which the caller may not read:
-    it counts in `open_questions` and is never named."""
-    read = set(plan.namespaces)
-    full = (run for run in listed if run.tier is Tier.FULL)
-    others = sorted({str(q["namespace"]) for run in full for q in run.questions} - read)
-    if others:
-        read.update(await readable_subset(input.org, input.namespace, others))
-    return read
-
-
 def _in_window(facts: StateFacts, now: datetime, window_s: int) -> bool:
     """Whether a run is listed by its status: active, or closed within `window_s`
     seconds. A run its run row closed is judged by that close, whatever its live state
@@ -578,7 +570,6 @@ async def _views(
     plan: _Plan,
     listed: Sequence[_Listed],
     scope: PresenceScope,
-    readable: Collection[str],
 ) -> tuple[list[dict[str, Any]], bool]:
     """The `ActiveRun` of each run the cut keeps, projected to its tier, and whether the
     intents read was cut: with `with_intents` each carries its intents, and the caller's
@@ -599,7 +590,7 @@ async def _views(
     refused = await per_item.refused_sets(input.org, [run.stored for run in listed])
     views = [
         project_active(
-            _view(input, run, intents.get(_pair(run.stored)), scope, readable, refused=refused),
+            _view(input, run, intents.get(_pair(run.stored)), scope, refused=refused),
             run.tier,
             own=run.own,
         )
@@ -613,14 +604,13 @@ def _view(
     run: _Listed,
     intents: dict[str, Any] | None,
     scope: PresenceScope,
-    readable: Collection[str],
     *,
     refused: frozenset[int],
 ) -> dict[str, Any]:
     """The whole `ActiveRun` of a run listed, before its tier's projection: its identity
-    and live state, its goal, its state, its checks, its open questions (counted wherever
-    they wait and, on a run shown in full, the oldest named only in a `readable`
-    namespace), whether it is the caller's own, its intents when asked for, on the
+    and live state, its goal, its state, its checks, its open questions (those `run_waits`
+    counts and, on a run shown in full, the oldest named), whether it is the caller's
+    own, its intents when asked for, on the
     caller's own runs shown in full its working directory and who sees it under `scope`,
     and, with `pr_number`, the pull request it is linked to. A run with no live-state row
     takes its identity from its run row. Its `doing` and `last_action` read as its line
@@ -654,9 +644,7 @@ def _view(
         "presence_only": False,
         "intents": intents,
         "open_questions": run.waits.open_questions,
-        "oldest_question": oldest_question(run.questions, readable)
-        if run.tier is Tier.FULL
-        else None,
+        "oldest_question": oldest_question(run.questions) if run.tier is Tier.FULL else None,
         "own": run.own,
         "cwd": (head.get("cwd") or None) if whole_own else None,
         "visible_to": run_visibility.visible_for(
