@@ -8,10 +8,11 @@ namespace the caller administers or has a row of its own in. A session the calle
 nothing of answers as one that does not exist, never with a 403 that confirms it.
 
 The cost and the reads are read side by side, each inside what is left of the op's latency
-budget, and one that fails or is late leaves the other; the cut past the namespaces served
-is counted beside them, and one that fails marks no cut. The whole receipt is cached for
-30 s per caller, reach, label scope, session and window: a later page checks the reach again
-and is cut from it."""
+budget, and one that fails or is late leaves the other; whether the caller is served a
+memory from a namespace past the first page of those the session was served from is read
+beside them, and a read of it that fails marks no cut. The whole receipt is cached for 30 s
+per caller, reach, label scope, session and window: a later page checks the reach again and
+is cut from it."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import time
 from collections.abc import Awaitable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -33,9 +34,10 @@ from server.code.app.coding_session_reach import session_reach
 from server.code.domain.agent_use_cursor import Offset, decode_offset, encode_offset
 from server.core import label_scope
 from server.core.background import gather_or_cancel
-from server.core.ch import statement_timeout, stops_when_cut
+from server.core.ch import op_named, statement_timeout, stops_when_cut
 from server.core.datetimes import utc_now
-from server.core.errors import LoomServerError, ValidationError
+from server.core.diagnostics import private_work
+from server.core.errors import BackendTimeoutError, LoomServerError, ValidationError
 from server.core.naming import ANONYMOUS_IDS
 from server.core.session_sql import SessionRows
 from server.core.ttl_cache import TtlCache
@@ -106,8 +108,8 @@ class _Halves:
     reads: _Reads | None
     states: Sequence[Mapping[str, Any]]  # of the session's runs; none when unread
     failed: Exception | None  # the error of the half that is None
-    # Whether the memories the caller is served came from more namespaces than one read
-    # lists (`session_memory.served_past_cap`); False when unread.
+    # Whether the caller is served a memory from a namespace past the first page of those
+    # the session was served from (`_served_past`); False when unread.
     past_cap: bool
 
 
@@ -211,7 +213,7 @@ async def _whole(
         own_actors=own.actors,
         widened=since < asked,
         cut=cut,
-        # Runs or calls already cut: no count of the namespaces served changes the answer.
+        # Runs or calls already cut: no check of the namespaces served changes the answer.
         found=() if cut else served,
         unverified=reach.unverified,
     )
@@ -260,9 +262,10 @@ async def _receipt(
     caller is served (the judged servings): a receipt of a memory hidden from the caller
     shows nothing, and a session seen only through such receipts answers as one that does
     not exist. Where nothing shows while a half failed, or while a failed wait for
-    publication withheld servings, that error is raised instead. `found` are the
-    namespaces the session was served from, unchecked (`session_memory.served_namespaces`),
-    for the cut past them; `cut` is the cut of its runs and calls."""
+    publication withheld servings, that error is raised instead. `found` is the first page
+    of the namespaces the session was served from, unchecked
+    (`session_memory.served_namespaces`), for the cut past it; `cut` is the cut of its runs
+    and calls."""
     halves = await _halves(rows, runs, connections, steps="reads" in input.include, found=found)
     cost, reads = halves.cost, halves.reads
     ledger, turns = (cost.ledger, cost.turns) if cost else ([], [])
@@ -342,11 +345,11 @@ async def _halves(
     steps: bool,
     found: Sequence[str],
 ) -> _Halves:
-    """The cost and the reads, the live state of `runs`, and whether the memories the
-    caller is served came from more namespaces than `found` lists. One that fails or runs
-    out of time is noted and left out, a cut that is unread marking none; the first half's
-    error is raised when neither half came. Both halves are read whichever was asked for,
-    since each tells where the caller has rows of its own."""
+    """The cost and the reads, the live state of `runs`, and whether the caller is served a
+    memory from a namespace past `found` (`_served_past`). One that fails or runs out of
+    time is noted and left out, a cut that is unread marking none; the first half's error
+    is raised when neither half came. Both halves are read whichever was asked for, since
+    each tells where the caller has rows of its own."""
     left_s = request_time_left_s(OP)
     bound = nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_HALF_S, left_s))
     with bound, stops_when_cut():
@@ -354,7 +357,7 @@ async def _halves(
             _tried(_cost(rows, connections), "cost_unread"),
             _tried(_reads(rows, steps=steps), "reads_unread"),
             _tried(states_of_runs(rows.org, runs), "runs_unread"),
-            _tried(session_memory.served_past_cap(rows, found), "cut_unread"),
+            _tried(_served_past(rows, found, left_s), "cut_unread"),
         )
     failed = [half for half in (cost, reads) if isinstance(half, Exception)]
     if len(failed) == 2:
@@ -366,6 +369,44 @@ async def _halves(
         failed=failed[0] if failed else None,
         past_cap=past_cap is True,
     )
+
+
+async def _served_past(rows: SessionRows, found: Sequence[str], left_s: float) -> bool:
+    """Whether the caller is served a memory of the session from a namespace its servings
+    do not read: one past `found`, the first page of the namespaces the session was served
+    from (`session_memory.served_namespaces`, in name order), that is not among
+    `rows.namespaces`. Each page past it is checked for reach (`session_reach`), and the
+    namespaces of the page the caller reads for a receipt it is served
+    (`session_memory.serves_any`), until one holds such a receipt or the pages end. So a
+    namespace it does not read, or where it is served none of the receipts it sees, marks
+    no cut however many there are, and one where it is served a memory marks the cut
+    wherever it sorts. The pages are read as private work: whether there is a page past the
+    first, and how many, follows namespaces hidden from the caller. A page not started
+    within `left_s`, the seconds the halves are given, fails the check."""
+    if len(found) <= session_memory.NAMESPACES_MAX:
+        return False
+    deadline = time.monotonic() + max(_MIN_HALF_S, left_s)
+    read = set(rows.namespaces)
+    after = max(found)
+    with private_work(logs_after=True), op_named():
+        while True:
+            if time.monotonic() > deadline:
+                raise BackendTimeoutError("the namespaces past the first page took too long")
+            page = await session_memory.served_namespaces(
+                rows.org,
+                rows.session_id,
+                rows.runs,
+                since=rows.since,
+                until=rows.until,
+                after=after,
+            )
+            reach = await session_reach(rows.org, [ns for ns in page if ns not in read])
+            past = replace(rows, namespaces=reach.readable, admin=reach.admin)
+            if reach.readable and await session_memory.serves_any(past):
+                return True
+            if len(page) <= session_memory.NAMESPACES_MAX:
+                return False
+            after = page[-1]
 
 
 async def _tried[T](read: Awaitable[T], effect: str) -> T | Exception:

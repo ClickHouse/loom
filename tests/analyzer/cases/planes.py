@@ -2049,9 +2049,10 @@ async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
-    run alone; the memories served, and the cut of the namespaces served, to a caller every
-    row is served and to one whose labels may hide a row of a namespace; and the checks of
-    the derived shadows' label sets that tell those apart."""
+    run alone; the memories served, and whether namespaces past the first page of those
+    served from hold one, to a caller every row is served and to one whose labels may hide
+    a row of a namespace; and the checks of the derived shadows' label sets that tell those
+    apart."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -2072,8 +2073,8 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     hiding = LabelScope(targets=(NS, "n2"), unheld={NS: (LAPSED,)})
     await receipt_reads.session_servings(rows, ch=ch)
     await receipt_reads.session_servings(rows, Judged(hiding, [NS]), ch=ch)
-    await receipt_reads.served_past_cap(rows, ch=ch)
-    await receipt_reads.served_past_cap(rows, Judged(hiding, [NS]), ch=ch)
+    await receipt_reads.serves_any(rows, ch=ch)
+    await receipt_reads.serves_any(rows, Judged(hiding, [NS]), ch=ch)
     await reads.memory_shadows_holding_other_sets(
         ORG, {f"{NS}~derived": frozenset({7}), "n2~derived": frozenset()}, ch=ch
     )

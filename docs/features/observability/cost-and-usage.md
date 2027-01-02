@@ -787,12 +787,15 @@ What a receipt leaves out:
   and counted only when you are served every row of its key, and one no row holds now is
   left out. A session that reached a namespace you administer only through such memories
   is not found there. Under the Postgres memory authority, when the wait for ClickHouse to
-  hold what Postgres committed fails, those namespaces' memories are left out and
-  `degraded` names `session: servings_unpublished`; when that leaves the receipt nothing
-  to show, the request answers 503 so you can retry, not `no_such_session`.
-- Memories served in more than 512 namespaces: `coverage.truncated` is set only when you
-  read each of the first 513 and see in each a memory you are served; when that count
-  cannot be read, it is not set and `degraded` names `session: cut_unread`.
+  hold every memory row Postgres committed there fails, those namespaces' memories are
+  left out and `degraded` names `session: servings_unpublished`; when that leaves the
+  receipt nothing to show, the request answers 503 so you can retry, not
+  `no_such_session`.
+- Memories served in namespaces past the first 513 by name, when the session was served
+  from more: `coverage.truncated` is set when you read one of those namespaces and are
+  served a memory there, and never for one you do not read or where you are served none;
+  when that check cannot be read, it is not set and `degraded` names
+  `session: cut_unread`.
 
 `session.list` lists a session for 30 days after its last run, and only one whose client
 began a run; `session.receipt` answers any session by its id. Its `memories_served` counts

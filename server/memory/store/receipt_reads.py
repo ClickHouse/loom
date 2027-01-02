@@ -18,8 +18,8 @@ from the run rows of the keys' own namespace. `session_servings` lists the memor
 coding session was served, and `served_counts` counts them for a page of sessions;
 where the caller's labels may hide a row, both judge each receipt by the rows of its key
 (`_EVERY_ROW_SERVED`), the count in a statement of its own (`judged_served_counts`).
-`served_past_cap` tells whether more namespaces than `receipt_namespaces` lists hold a
-receipt the caller sees, kept as `session_servings` keeps it.
+`serves_any` tells whether some namespaces, those `receipt_namespaces` lists past its first
+page, hold a receipt the caller sees, kept as `session_servings` keeps it.
 """
 
 from __future__ import annotations
@@ -934,7 +934,8 @@ async def runs_behind_keys(
 
 # The memories one session's receipt lists; past it the read says it is cut.
 SERVINGS_MAX = 5_000  # not a setting: the timeline's step bound
-# The namespaces one session is looked for in; past it the read says it is cut.
+# The namespaces a session was served from that one read lists; one past it says there are
+# more.
 NAMESPACES_MAX = 512  # not a setting: what one parameter of names carries
 # The answer a receipt belongs to: its request, or its second for a read that had none.
 _ANSWER = "if(request_id = '', concat('@', toString(toUnixTimestamp(ts))), request_id)"
@@ -1018,24 +1019,28 @@ async def receipt_namespaces(
     *,
     since: datetime,
     until: datetime,
+    after: str = "",
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The namespaces a memory was served from in the session, at most NAMESPACES_MAX + 1.
-    In every namespace of the org, since where a session read is the question: the caller
-    checks each."""
+    """The namespaces a memory was served from in the session whose names sort after
+    `after`, in name order, at most NAMESPACES_MAX + 1: one past the bound says the next
+    page starts after the last. In every namespace of the org, since where a session read
+    is the question: the caller checks each."""
     head = (
         "SELECT DISTINCT namespace AS ns FROM loom.read_receipts"
-        f" WHERE org = {{org:String}} AND {WINDOW} AND kind = 'memory'"
+        f" WHERE org = {{org:String}} AND namespace > {{after:String}} AND {WINDOW}"
+        " AND kind = 'memory'"
     )
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT ns FROM ({head} AND {BY_SESSION} UNION ALL {head} AND {BY_RUN})"
-        f" LIMIT {NAMESPACES_MAX + 1}",
+        f" ORDER BY ns LIMIT {NAMESPACES_MAX + 1}",
         params={
             "org": org,
             "sid": session_id,
             "runs": list(runs),
             "since": since,
             "until": until,
+            "after": after,
         },
     )
     return [str(r["ns"]) for r in rows]
@@ -1063,11 +1068,11 @@ def _served_only(judged: Judged | None, params: dict[str, Any], key: str) -> str
     return f"WHERE ns NOT IN {{judged:Array(String)}} OR (ns, {key}) IN ({served})"
 
 
-async def served_past_cap(
+async def serves_any(
     rows: SessionRows, judged: Judged | None = None, *, ch: _CHClient | None = None
 ) -> bool:
-    """Whether more than NAMESPACES_MAX of `rows.namespaces` hold a receipt of the session
-    the caller may see (`seen`), kept as `session_servings` keeps it where `judged`."""
+    """Whether one of `rows.namespaces` holds a receipt of the session the caller may see
+    (`seen`), kept as `session_servings` keeps it where `judged`."""
     params = rows.params()
     receipts = labelled(
         "namespace AS ns, item_key AS mem_key",
@@ -1075,17 +1080,10 @@ async def served_past_cap(
         f"kind = 'memory' AND {seen('actor')}",
     )
     found = await (ch or _default_client()).query_all(
-        f"""
-        SELECT count() AS n
-        FROM (
-            SELECT DISTINCT ns FROM ({receipts})
-            {_served_only(judged, params, "mem_key")}
-            LIMIT {NAMESPACES_MAX + 1}
-        )
-        """,
+        f"SELECT 1 AS served FROM ({receipts}) {_served_only(judged, params, 'mem_key')} LIMIT 1",
         params=params,
     )
-    return bool(found) and int(found[0]["n"]) > NAMESPACES_MAX
+    return bool(found)
 
 
 async def session_servings(

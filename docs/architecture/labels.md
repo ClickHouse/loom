@@ -7206,15 +7206,21 @@ statement, the count and the list alike.
   where the session's calls, turns or runs lie in it or a serving there is kept, so a
   session it reached only through receipts of memories hidden from it answers as one that
   does not exist (`no_such_session`).
-- The namespaces the session was served from are found unjudged, at most 513, and each is
-  judged by the reads that serve from it. More than 512 marks the receipt `truncated` only
-  where the caller reads every one of the 513 and each holds a receipt it sees, kept as its
-  servings are kept (`session_memory.served_past_cap`, through
-  `receipt_reads.served_past_cap` as private work, read beside the receipt's halves; a count
-  that fails marks no cut and notes `session: cut_unread`). A namespace it does not read,
-  one where it sees only another person's receipts, or one where the judgment keeps none,
-  marks no cut, and a cut past the 513 found is not judged; a caller that administers every
-  one and whose scope hides no row there needs no count statement.
+- The namespaces the session was served from are found unjudged, in name order, a page of
+  at most 513 at a time, and each is judged by the reads that serve from it. The servings
+  read every namespace of the first page the caller reads. When the first page is full,
+  the receipt is marked `truncated` only where a namespace past it, which the servings do
+  not read, holds a receipt the caller sees, kept as its servings are kept
+  (`session_receipt._served_past`, read beside the receipt's halves). Each page past the
+  first is checked for reach, and the namespaces of it the caller reads are checked in one
+  statement (`session_memory.serves_any`, through `receipt_reads.serves_any`), until one
+  holds such a receipt or the pages end. A namespace it does not read, one where it sees
+  only another person's receipts, or one where the judgment keeps none marks no cut
+  however many there are, and one where it is served a memory marks the cut wherever it
+  sorts. The pages and their checks run as private work, since whether there is a page
+  past the first follows namespaces hidden from the caller. A check that fails, or a page
+  not started within the seconds the halves are given, marks no cut and notes
+  `session: cut_unread`.
 - The count of a page of sessions reads every receipt of the page first and counts again,
   as private work, only the namespaces it judges (`receipt_reads.judged_served_counts`):
   whether that second statement runs follows the receipts of the page, those of memories
@@ -7225,10 +7231,15 @@ statement, the count and the list alike.
   their keys, so the request holds its store figures back where the org may hold a labelled
   row (`request_work.withhold_store_parts_in`, or `withhold_store_parts_under` over the
   receipt's scope).
-- Under the Postgres memory authority each judged read waits for ClickHouse to hold what
-  Postgres committed in the judged namespaces and their shadows that the scope admits
-  (`pg_validation.published_reads`). A wait that fails withholds those namespaces: the
-  list keeps none of their receipts, the count counts none, the cut is not marked, and the
+- Under the Postgres memory authority each judged read waits, as private work, for
+  ClickHouse to hold every memory row Postgres committed in the judged namespaces and their
+  shadows, those the scope leaves out too, and refuses while a delivery owing one is parked
+  (`pg_validation.admit_review_rows`, through `session_memory._every_row_published`). A row
+  the caller does not read hides its key only once ClickHouse holds it, so a wait for the
+  revisions the scope admits alone would keep the receipts of a key whose hidden row is
+  still in flight. So whether the wait passes follows revisions the caller does not read,
+  as the judgment itself does. A wait that fails withholds those namespaces: the list
+  keeps none of their receipts, the count counts none, the cut is not marked, and the
   answer notes `session: servings_unpublished`. Where the withheld servings leave
   `session.receipt` nothing to show, it answers the wait's error (a retryable 503), as for a
   half that failed, not `no_such_session`.
