@@ -50,7 +50,7 @@ export interface AdminUsersOutput {
   next_cursor?: string | null;
   truncated?: boolean;
   total_pending_elevations?: number;
-  total_active_last_7d?: number;
+  total_active_last_7d?: number | null;
   platform_admins_configured: string[];
   org_admin_count?: number | null;
 }
@@ -675,6 +675,7 @@ export interface AuditListOutput {
   document_hmacs?: string[] | null;
   document_sha256s?: string[] | null;
   document_sha256_of?: Record<string, string> | null;
+  documents_withheld?: boolean | null;
 }
 
 export interface AuditMirrorPurgesInput {
@@ -15126,8 +15127,10 @@ export interface KnowledgeSourceConsolidateOutput {
   offers?: ConsolidateGrantOffer[];
   /** A dry run: send it back to confirm. It covers the registrations, the options and the live grants on every collection named and above, never the counts. '' when… */
   preview_sha256?: string;
-  /** True when your labels may hide a copy in a namespace the consolidation counts, or the org's removal entries could not be read or number more than… */
+  /** True when a registration the consolidation counts is read per item (read_per_item), or your labels may hide a copy in a namespace it counts, or the org's… */
   counts_withheld?: boolean;
+  /** True when the counts are withheld because a registration the consolidation counts is read per item, whose copies each item's list admits: only a request with… */
+  read_per_item?: boolean;
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -16029,6 +16032,8 @@ export interface KnowledgeSourceBotThreads {
   keep_channels?: string[];
   /** Bot and member ids, as `exclude_authors` names them, whose threads are kept in any channel; none by default. */
   keep_authors?: string[];
+  /** Channel name prefixes, such as `alerts-` (1-80 characters once casefolded, no whitespace or `#`, matched case-insensitively), whose channels' bot-only threads… */
+  keep_channel_prefixes?: string[];
 }
 
 export interface RuleOut {
@@ -16320,7 +16325,7 @@ export interface KnowledgeSourceInspectOutput {
   secret_allow_pattern_count?: number;
   /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
-  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null… */
+  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels, channel name prefixes and authors whose such… */
   bot_threads?: KnowledgeSourceBotThreads | null;
   /** Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role… */
   disclosure?: string;
@@ -16500,7 +16505,7 @@ export interface KnowledgeSourceEntry {
   secret_allow_pattern_count?: number;
   /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
-  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null… */
+  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels, channel name prefixes and authors whose such… */
   bot_threads?: KnowledgeSourceBotThreads | null;
   /** Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role… */
   disclosure?: string;
@@ -18705,7 +18710,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   losing_reach?: string[];
   /** More readers than listed: over 200, or a parent you cannot see grants someone not listed. */
   losing_reach_truncated?: boolean;
-  /** With a switch: the decisions mined from the source's copies that move and those that retire and, with a narrowing, the kept decisions with a version that moves… */
+  /** With a switch: the decisions mined from the source's copies that move or retire and, with a narrowing, the kept decisions with a version that moves or is… */
   decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
@@ -21640,6 +21645,7 @@ export interface MemoryChangeRequestsOutput {
   audience?: string | null;
   cards?: ChangeRequestCard[];
   total?: number;
+  truncated?: boolean;
   next_cursor?: string;
 }
 

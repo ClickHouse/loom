@@ -44,6 +44,16 @@ def _page() -> list[CodeUnit]:
     return units
 
 
+@pytest.mark.parametrize(
+    "condition", ["MAX_ROWS < 5", "LIMIT <= 3", "MIN < MAX", "LIMIT < 1 and ROWS > 0"]
+)
+async def test_a_comparison_is_not_a_generic_declaration(condition: str) -> None:
+    units, st = _page(), _state(3)
+    order = await _order(st, units, _QUESTION[:-1] + f" when {condition}?")
+    assert [u.unit_id for u in order[:3]] == ["1", "7", "3"]
+    assert st.body_group == ("1", "7")
+
+
 @pytest.mark.parametrize("decay", [0.0, 0.3])
 async def test_named_methods_keep_their_own_bodies_and_every_reserved_position(
     monkeypatch: pytest.MonkeyPatch, decay: float

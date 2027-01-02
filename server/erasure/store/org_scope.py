@@ -20,6 +20,10 @@ in `CONTENT_KEY_TABLES`, which the content key step deletes in one transaction
 shard step deletes; in `PG_ORG_KEPT` with its reason; or is the audit outbox, which the
 job publishes. The source worker accounts are revoked at their workers before the first
 batch.
+
+`loom.control_state`, in `ORG_STEP`, is reached through the control state's own backend, and
+under Postgres through the ClickHouse one too, which keeps what was written before the
+deployment moved (`delete_control_state`, `control_state_residue`).
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from server.core import (
     ch_names,
     content_directory,
     content_keys,
+    control_state,
     object_store,
     pg,
     pg_code_repos,
@@ -55,6 +60,7 @@ from server.erasure.store.mutations import (
     run_mutation,
 )
 from server.insights.domain.audit_chain import RECEIPT_TABLES
+from server.memory.domain.lineage import MOVE_STAMP_PREFIX
 from server.settings import settings
 
 # The content writers' batch logs, keyed by the content directory's ids.
@@ -96,6 +102,10 @@ ORG_STEP: dict[str, str] = {
     # authority, and the job's delete (`delete_batch_logs`) and its count
     # (`count_batch_logs`) reach it by that id.
     BATCH_LOGS: "org_scope.delete_batch_logs",
+    # No `org` column: each feature's keys name their subject. Those that name an org, the
+    # decision moves' stamps, are deleted by prefix (`delete_control_state`) and counted
+    # (`control_state_residue`); the other features' keys name no org.
+    "loom.control_state": "org_scope.delete_control_state",
 }
 
 # The targets of a refreshable view that rebuilds them whole from tables the delete takes,
@@ -142,11 +152,6 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),
     "loom.carry_acks": ("deployment", "each process's column-list fingerprints; 1-day TTL."),
     "loom.cell_heartbeats": ("deployment", "each process's heartbeat on a cell."),
-    "loom.control_state": (
-        "deployment",
-        "versioned control state of a feature, one key per subject; names and ids only; its "
-        "owning feature deletes a subject's key.",
-    ),
     "loom.deployment_config": ("deployment", "the deployment's own configuration rows."),
     "loom.embedder_calibration": ("deployment", "the embedder's measured distribution."),
     "loom.frontend_assets": ("deployment", "the dashboard's built files."),
@@ -842,6 +847,41 @@ async def count_left(table: str, orgs: Sequence[str]) -> dict[str, int]:
         return await count_orgs(table, orgs)
     ids = await org_deletions.content_ids(list(orgs))
     return await count_batch_logs(ids) if ids else {}
+
+
+def _control_stores() -> list[control_state.ControlStore]:
+    """The control-state backends that may hold an org's keys: the authority's, and under
+    Postgres the ClickHouse one too (`control_state.KeeperControlState`), which keeps the
+    keys a move wrote before the deployment moved to the Postgres authority."""
+    if pg.enabled():
+        return [control_state.control_state(), control_state.KeeperControlState()]
+    return [control_state.control_state()]
+
+
+async def _control_keys(
+    org: str, state: control_state.ControlStore
+) -> list[control_state.Versioned]:
+    """The keys of `state` that name `org`: its decision moves' stamps, each
+    `<MOVE_STAMP_PREFIX><org>/<memory id>`. A key under the prefix with a `/` after it is
+    another org's, whose name starts with `<org>/`."""
+    prefix = f"{MOVE_STAMP_PREFIX}{org}/"
+    held = await state.read_prefix(prefix)
+    return [v for v in held if "/" not in v.key[len(prefix) :]]
+
+
+async def delete_control_state(org: str) -> None:
+    """Delete the control-state keys that name `org` in each backend that may hold them
+    (`_control_stores`, `_control_keys`); one written again since its read is left to the
+    count (`control_state_residue`)."""
+    for state in _control_stores():
+        for held in await _control_keys(org, state):
+            await state.delete_if(held.key, held.rev, held.gen)
+
+
+async def control_state_residue(org: str) -> int:
+    """The control-state keys that name `org` left in each backend that may hold them
+    (`_control_stores`, `_control_keys`)."""
+    return sum([len(await _control_keys(org, state)) for state in _control_stores()])
 
 
 def bucket_prefix(org: str) -> str:

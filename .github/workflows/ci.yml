@@ -249,7 +249,7 @@ jobs:
       # The cl100k file the hosted embedders count with, into tiktoken's cache: a unit test
       # reaches no network to fetch it.
       - name: Fetch the cl100k encoding
-        run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+        run: make cl100k
       # The clickhouse binary (as clickhouse-local and clickhouse-format) for the
       # unit tests that run production SQL locally, such as the pending-grant
       # checks. The run's release, so the parser and engine are the
@@ -472,6 +472,10 @@ jobs:
       # The runner image's Maven and JDK: a JVM build compiles inside the sandbox.
       - name: Check Maven and a JDK
         run: mvn -v
+      # The cl100k file the hosted embedders count with, into tiktoken's cache: a unit test
+      # reaches no network to fetch it.
+      - name: Fetch the cl100k encoding
+        run: make cl100k
       - name: pytest hostile sandbox suite and the sandboxed JVM build
         env:
           LOOM_TEST_REQUIRE_SANDBOX: "1"
@@ -511,6 +515,10 @@ jobs:
       # the default model directory the unit tests read.
       - name: Fetch the local models' tokenizer files
         run: python -c 'from server.embedding import local_models as m; [print(m.tokenizer_dir(a)) for a in m.PINNED]'
+      # The cl100k file the hosted embedders count with, into tiktoken's cache: a unit test
+      # reaches no network to fetch it.
+      - name: Fetch the cl100k encoding
+        run: make cl100k
       - name: pytest the local_model cases
         env:
           LOOM_TEST_REQUIRE_LOCAL_MODEL: "1"

@@ -27,6 +27,38 @@ class PreviewPair:
     model: str
 
 
+@dataclass(frozen=True)
+class DeferredSource:
+    """Source changes to apply together if room remains after risk annotation."""
+
+    changes: tuple[tuple[CodeUnit, CodeUnit], ...]
+    extra_tokens: int
+
+    def apply(self, page: list[CodeUnit]) -> list[CodeUnit] | None:
+        # Never move annotations onto another span or install half a group.
+        updates: dict[int, CodeUnit] = {}
+        for unit, source in self.changes:
+            if (
+                not any(unit is current for current in page)
+                or unit.unit_id != source.unit_id
+                or unit.path != source.path
+                or unit.start_line != source.start_line
+                or unit.end_line != source.end_line
+            ):
+                return None
+            updates[id(unit)] = unit.model_copy(
+                update={
+                    "body": source.body,
+                    "next": source.next,
+                    "signature": source.signature,
+                    "description": source.description,
+                    "elided": source.elided,
+                    "granularity": source.granularity,
+                }
+            )
+        return [updates.get(id(u), u) for u in page]
+
+
 @dataclass
 class CodeSearchResult:
     units: list[CodeUnit] = dc_field(default_factory=list)
@@ -71,6 +103,7 @@ class CodeSearchResult:
     # budgeted). The continuation cursor stores its ids so the next page is
     # a point read, not a re-search (code/app/search_cursor.py).
     pool: list[CodeUnit] = dc_field(default_factory=list)
+    deferred_source: DeferredSource | None = None
     # A continuation's declaration is rebuilt from live chunks on a later page.
     signature_parts: dict[str, tuple[str, ...]] = dc_field(default_factory=dict)
     # Constrained search: a pattern / path filter narrowed both legs' pools;
@@ -208,12 +241,16 @@ class _SearchState:
     script_definitions: dict[str, dict[str, Any]] = dc_field(default_factory=dict)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
+    # Physical ranges for the two Go helpers that build a result.
+    go_result_windows: dict[str, tuple[int, int]] = dc_field(default_factory=dict)
     # Only retained through first-page serving, to verify a split factory.
     script_parts: list[CodeUnit] | None = None
     # Only the subject check can ignore a verified example's input.
     group_question: str = ""
     # These hits explain the same call, but their bodies are optional.
     supporting_ids: tuple[str, ...] = ()
+    # A function may have a continuation outside the distinct first page.
+    repeated_units: list[CodeUnit] = dc_field(default_factory=list)
     named_method_id: str = ""
     imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again

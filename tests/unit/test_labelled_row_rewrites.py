@@ -5143,13 +5143,14 @@ def _asked(monkeypatch: pytest.MonkeyPatch, memory_id: str) -> tuple[list[str], 
         value_sha256="", base_version=1, base_sha256="", agent="a", user_id="-",
         session_id="-", asked_by="", asked_agent="bot", asked=1, agents=1,
         last_asked=datetime(2021, 5, 2), last_version=1,
+        place=change_domain.Place(datetime(2021, 5, 2), memory_id, ASKED),
     )  # fmt: skip
 
     async def ready(_migration: int) -> None:
         return None
 
     async def waiting(*_a: Any, **_kw: Any) -> Any:
-        return ([] if decided else [change]), {}
+        return None if decided else change
 
     async def texts(*_a: Any, **_kw: Any) -> dict[Any, Any]:
         return {
@@ -5158,7 +5159,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch, memory_id: str) -> tuple[list[str], 
             )
         }
 
-    async def put(rows: list[dict[str, Any]]) -> None:
+    async def put(rows: list[dict[str, Any]], **_: Any) -> None:
         decided.extend(r["state"] for r in rows)
 
     async def emit(event_type: str, **_: Any) -> str:
@@ -5166,7 +5167,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch, memory_id: str) -> tuple[list[str], 
         return ""
 
     monkeypatch.setattr(change_requests, "require_fleet_cached", ready)
-    monkeypatch.setattr(change_requests, "_open_changes", waiting)
+    monkeypatch.setattr(change_requests, "_open_change", waiting)
     monkeypatch.setattr(change_store, "texts", texts)
     monkeypatch.setattr(change_store, "put", put)
     monkeypatch.setattr(audit, "emit", emit)

@@ -151,6 +151,9 @@ class _World:
             self.shadow_reads.append((org, ns))
             return []
 
+        async def erasure_marks(org: str, ns: str, limit: int, **kw: Any) -> dict[str, str]:
+            return {}
+
         async def by_identity(keys: Any, **kw: Any) -> Any:
             return {k: self.rows[k[5]] for k in keys if k[5] in self.rows}
 
@@ -222,6 +225,7 @@ class _World:
             ("extractor_namespaces", extractor_namespaces),
             ("unbacked_keys", unbacked_keys),
             ("shadow_keys", shadow_keys),
+            ("erasure_marks", erasure_marks),
             ("edges_of_decisions", edges_of_decisions),
             ("content_authors", content_authors),
             ("write_edges", write_edges),

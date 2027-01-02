@@ -552,6 +552,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
+            "server.memory.store.past_time_search:_heads_today",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_live_heads_sql",
@@ -1256,14 +1257,23 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.knowledge.store.item_links:co_mentions",
             # the code plane's closing catch-up (`closing.catch_up`, in the PR history
             # worker), over records under `code:closing/` that carry no label columns
             "server.knowledge.store.item_links:derivation_totals",
             "server.knowledge.store.item_links:derivations_by_prefix",
-            "server.knowledge.store.item_links:mention_forms_since",
         ),
         _BACKGROUND,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.item_links:_co_mentions",
+            "server.knowledge.store.item_links:_mention_forms",
+        ),
+        "build the entity suggestion pass's reads, whose one row per pair every admin of the "
+        "namespace is served: each reads only the namespace's own links that carry no label "
+        "set and no removal entry (`item_links._EVERY_READER`), which every reader of it "
+        "reads whatever grants or settings change later, less the copies a read of the "
+        "namespace withholds now",
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
@@ -1443,6 +1453,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the mirror cites, whatever its labels, which tells a mining's review records from a "
         "copy's: it serves no row"
     ),
+    "server.memory.store.decision_moves:redacted_keys": (
+        "a move's removal's read of which extractor's decision keys at its source hold a "
+        "redacted version, under either name and whatever their labels: a read with no "
+        "caller's scope, which returns keys and serves no row, and a key a label condition "
+        "left out would have a change request a redaction deleted there carried back"
+    ),
     "server.memory.store.decision_sources:shadow_keys": (
         "the lineage worker's read of the extractor's keys under a namespace's derived shadow "
         "with their edges under the namespace, whatever their labels: a worker's read with no "
@@ -1518,6 +1534,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "answer only leaves more of a trace's hits that name no row out "
         "(`key_holders.trace_hits_read`)"
     ),
+    "server.memory.store.reads:memory_shadows_holding_other_sets": (
+        "which derived shadows hold a memory row of a label set outside each one's live sets, "
+        "past the label condition: it reads label set ids alone and serves no row, and its "
+        "answer only makes a coding session's receipts in more namespaces judged "
+        "(`key_holders.reads_every_memory_set_in`)"
+    ),
     "server.memory.store.receipt_reads:_every_row_served": (
         "the memory keys a coding session's receipts name that the caller is served every row "
         "of: it reads the rows of both names of each namespace where the caller's label "
@@ -1544,6 +1566,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.content_cutover:vectors",
         ),
         _CUTOVER,
+    ),
+    "server.knowledge.store.content_cutover:named_originals": (
+        "the content tier's cutover copy, which serves no caller: it reads the originals "
+        "main's versions of a namespace name, whatever label they carry, to copy each onto "
+        "the namespace's content shard once"
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
     "server.memory.store.instructions:_moved_sql": (

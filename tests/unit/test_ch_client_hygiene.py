@@ -12,9 +12,11 @@ and best-effort work never waits for a slot.
 from __future__ import annotations
 
 import asyncio
+import gc
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,7 +25,7 @@ from clickhouse_connect.driver.binding import use_form_encoding
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.core.ch as ch_mod
-from server.core import ch_errors, ch_writes, tenant_pool
+from server.core import ch_errors, ch_writes, rmt_carry, tenant_pool
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.core.tenant_pool import TenantPool
 from server.settings import settings
@@ -159,6 +161,30 @@ def test_class_deadlines_come_from_settings_and_a_scope_wins(
     monkeypatch.setattr(settings, "ch_timeout_read_s", 0.0)
     assert ch_mod.class_timeout_s("read") == 0.0
     assert "max_execution_time" not in ch_mod.statement_settings("SELECT 1")
+
+
+@pytest.mark.parametrize(
+    ("read_s", "ceiling_s", "deadline_s"),
+    [
+        (30.0, 30.0, 30.0),
+        (10.0, 30.0, 10.0),
+        (30.0, 10.0, 10.0),
+        (0.0, 30.0, 30.0),
+        (30.0, 0.0, 30.0),
+        (0.0, 0.0, 0.0),
+    ],
+)
+def test_a_caller_shaped_reads_deadline_is_the_smaller_bound_that_is_set(
+    monkeypatch: pytest.MonkeyPatch, read_s: float, ceiling_s: float, deadline_s: float
+) -> None:
+    """One attempt of a caller-shaped read ends at the smaller of the read class's
+    deadline and the caller-shaped ceiling, a 0 setting bounding nothing, and 0 where
+    neither is set. A `statement_timeout` scope stands in for the read class's."""
+    monkeypatch.setattr(settings, "ch_timeout_read_s", read_s)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", ceiling_s)
+    assert ch_mod.caller_shaped_read_deadline_s() == deadline_s
+    with ch_mod.statement_timeout(5):
+        assert ch_mod.caller_shaped_read_deadline_s() == 5.0
 
 
 async def test_every_statement_sends_its_class_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -326,28 +352,121 @@ def test_a_token_the_caller_set_is_kept() -> None:
     assert out["insert_deduplication_token"] == "replay:t" and out["insert_deduplicate"] == 1
 
 
-def test_token_is_stable_for_a_batch_and_distinct_across_nonces() -> None:
-    rows = [{"a": 1, "v": [0.1] * 1536}, {"a": 2, "v": [0.2] * 1536}]
-    t1 = ch_writes.insert_dedup_token("loom.t", ["a", "v"], rows, "n1")
-    assert t1 == ch_writes.insert_dedup_token("loom.t", ["a", "v"], rows, "n1")
-    assert t1 != ch_writes.insert_dedup_token("loom.t", ["a", "v"], rows, "n2")
-    assert t1 != ch_writes.insert_dedup_token("loom.u", ["a", "v"], rows, "n1")
-    assert t1 != ch_writes.insert_dedup_token("loom.t", ["a", "v"], rows[:1], "n1")
-    assert len(t1) == 40
+def test_each_insert_draws_a_token_of_its_own() -> None:
+    """Two inserts never share a token, so two of equal content both land; every attempt at
+    one resends the token it drew (`test_insert_retries_a_dropped_socket_under_one_token`)."""
+    first = ch_writes.insert_dedup_token()
+    assert first != ch_writes.insert_dedup_token() and len(first) == 32
 
 
-def test_token_reads_a_long_value_by_its_length_and_prefix() -> None:
-    """An uploaded original is not hashed whole on the event loop: the nonce
-    already tells batches apart."""
-    big = b"%PDF" + b"\0" * (8 << 20)
-    token = ch_writes.insert_dedup_token
-    assert token("loom.t", ["d"], [{"d": big}], "n") == token(
-        "loom.t", ["d"], [{"d": big[:-1] + b"x"}], "n"
-    )
-    assert token("loom.t", ["d"], [{"d": big}], "n") != token(
-        "loom.t", ["d"], [{"d": big[:-1]}], "n"
-    )
-    assert token("loom.t", ["d"], [{"d": "x"}], "n") != token("loom.t", ["d"], [{"d": b"x"}], "n")
+class _Unread:
+    """A value the insert's token must not read."""
+
+    def __repr__(self) -> str:
+        raise AssertionError("the token read a value")
+
+
+async def test_an_inserts_token_reads_none_of_its_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the token reads a row's values: each insert draws a token of its own,
+    which already names it, and reading every cell of a large batch on the event loop cost
+    a write about as much CPU as the driver's serialization of its rows."""
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake)
+    await c.insert("loom.t", [{"a": 1, "b": _Unread()}, {"a": 2, "b": _Unread()}])
+    [sent] = [s for k, _t, s in fake.calls if k == "insert"]
+    assert len(sent["insert_deduplication_token"]) == 32
+
+
+async def test_each_part_of_a_carried_batch_takes_a_token_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the two inserts a carried batch is sent as, its rows with a stored
+    version and those without, share their caller's token: ClickHouse would drop the
+    second, of as many rows, as a retry of the first. Without a caller's token, each part
+    draws its own (`test_insert_retries_a_dropped_socket_under_one_token`)."""
+    sent: list[tuple[int, Any]] = []
+
+    async def no_guard(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def batch(_self: Any, _table: str, rows: Any, settings: Any, *_a: Any) -> None:
+        sent.append((len(rows), (settings or {}).get("insert_deduplication_token")))
+
+    async def two_parts(_ch: Any, _table: str, rows: Any) -> Any:
+        return [rows[:1], rows[1:]]
+
+    monkeypatch.setattr(ch_mod, "guard_pending_schema", no_guard)
+    monkeypatch.setattr(ch_mod.CHClient, "_insert_batch", batch)
+    monkeypatch.setattr(rmt_carry, "carries", lambda table: table == "loom.t")
+    monkeypatch.setattr(rmt_carry, "carry_unknown_columns", two_parts)
+    rows = [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
+    await ch_mod.CHClient().insert("loom.t", rows, settings={"insert_deduplication_token": "t"})
+    assert sent == [(1, "t:0"), (1, "t:1")]
+
+
+async def test_a_big_inserts_value_lists_leave_the_loop_free_between_slices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An insert's rows are checked and turned into value lists a slice at a time, and the
+    other tasks run between two slices."""
+    rows = [{"a": i, "b": str(i)} for i in range(2 * ch_mod._ROWS_A_TURN + 1)]
+    ticks, seen = 0, []
+    convert = ch_mod._insert_data
+
+    def counted(some: Any, columns: Any, types: Any) -> list[tuple[Any, ...]]:
+        seen.append((len(some), ticks))
+        return convert(some, columns, types)
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(ch_mod, "_insert_data", counted)
+    ticker = asyncio.create_task(tick())
+    await asyncio.sleep(0)
+    data = await ch_mod._value_lists("loom.t", rows, ["a", "b"], ["Int64", "String"])
+    ticker.cancel()
+    with suppress(asyncio.CancelledError):
+        await ticker
+    assert data == [(r["a"], r["b"]) for r in rows]
+    assert [n for n, _ in seen] == [ch_mod._ROWS_A_TURN, ch_mod._ROWS_A_TURN, 1]
+    assert seen[0][1] < seen[1][1] < seen[2][1]
+
+
+@pytest.mark.parametrize(
+    ("columns", "types"),
+    [(["a", "b", "t"], ["Int64", "String", "DateTime"]), (["a"], ["Int64"]), (["a", "t"], None)],
+)
+def test_an_inserts_value_rows_drop_out_of_the_collectors_walk(
+    columns: list[str], types: list[str] | None
+) -> None:
+    """Fails when an insert's rows go to the driver as lists: the collector tracks a list for
+    good, so every full collection walked each row of every large insert in flight, and while
+    eight content batches sent their rows those walks were the loop's longest holds. A tuple
+    of plain values is dropped from the collector's lists at its first pass."""
+    rows = [{"a": i, "b": str(i), "t": datetime(2026, 1, 1)} for i in range(3)]
+    data = ch_mod._insert_data(rows, columns, types)
+    assert [len(values) for values in data] == [len(columns)] * 3
+    assert [values[0] for values in data] == [0, 1, 2]
+    gc.collect()
+    assert [gc.is_tracked(values) for values in data] == [False] * 3
+
+
+async def test_an_insert_row_of_other_keys_is_named_and_no_insert_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake)
+    rows: list[dict[str, Any]] = [{"a": i, "b": "x"} for i in range(ch_mod._ROWS_A_TURN + 2)]
+    rows[-1] = {"a": 1, "c": "x"}
+    late = ch_mod._ROWS_A_TURN + 1
+    with pytest.raises(ValueError, match=rf"row {late} keys differ .* \['b'\], extra \['c'\]"):
+        await c.insert("loom.t", rows)
+    assert not [k for k, *_ in fake.calls if k == "insert"]
 
 
 async def test_execute_insert_gets_a_token_and_a_mutation_does_not(

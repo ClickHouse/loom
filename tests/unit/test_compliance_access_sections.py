@@ -343,6 +343,25 @@ async def test_a_folded_persons_activity_is_the_latest_under_any_of_their_spelli
     ]
 
 
+async def test_a_withheld_last_activity_is_marked_on_every_grant_not_left_null(
+    monkeypatch,
+) -> None:
+    """Where `admin.users` would withhold the last activity, each row says so beside its
+    null `last_active`, so the file holds no null that reads as no activity; with the
+    activity judged, no row carries the mark."""
+    world = World().install(monkeypatch)
+    world.namespaces["acme"] = ["team"]
+    _team_world(world)
+    rows = [r for p in await section_pages("grants") for r in p]
+    assert not any("last_active_withheld" in r for r in rows)
+    world.activity_withheld = True
+    rows = [r for p in await section_pages("grants") for r in p]
+    assert [(r["subject"], r["last_active"], r["last_active_withheld"]) for r in rows] == [
+        ("ana@example.com", None, True),
+        ("bo@example.com", None, True),
+    ]
+
+
 async def test_bots_list_the_registry_then_each_consent(monkeypatch) -> None:
     world = World().install(monkeypatch)
     world.registry = [{"name": "b1", "org": "acme"}, {"name": "x9", "org": "globex"}]

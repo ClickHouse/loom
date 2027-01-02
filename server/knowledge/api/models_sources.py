@@ -109,8 +109,10 @@ from server.knowledge.domain.revalidation import LastPass
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
 from server.knowledge.domain.slack import (
     BOT_THREAD_KEEPS_MAX,
+    BOT_THREAD_PREFIX_RE,
     EXCLUDE_AUTHOR_RE,
     EXCLUDE_AUTHORS_MAX,
+    bot_thread_prefix,
 )
 from server.knowledge.domain.source_containers import (
     CONTAINER_ID_MAX,
@@ -552,7 +554,8 @@ _EXCLUDE_AUTHORS_VIEW = (
 )
 _BOT_THREADS_VIEW = (
     "Namespace admins only, for a chat source: whether it leaves out the threads no person "
-    "wrote in, and the channels and authors whose such threads it keeps; null for others."
+    "wrote in, and the channels, channel name prefixes and authors whose such threads it "
+    "keeps; null for others."
 )
 
 
@@ -579,6 +582,35 @@ class KnowledgeSourceBotThreads(ClosedModel):
         description="Bot and member ids, as `exclude_authors` names them, whose threads are "
         "kept in any channel; none by default.",
     )
+    keep_channel_prefixes: list[Annotated[str, Field(pattern=BOT_THREAD_PREFIX_RE.pattern)]] = (
+        Field(
+            default_factory=list,
+            max_length=BOT_THREAD_KEEPS_MAX,
+            description="Channel name prefixes, such as `alerts-` (1-80 characters once "
+            "casefolded, no whitespace or `#`, matched case-insensitively), whose channels' "
+            "bot-only threads are kept while the channel's current name starts with one, a "
+            "name the sync has not read matching none; none by default.",
+        )
+    )
+
+    @field_validator("keep_channel_prefixes", mode="before")
+    @classmethod
+    def _casefold_prefixes(cls, v: Any) -> Any:
+        """Each prefix as the rule stores and matches it: casefolded, without surrounding
+        spaces."""
+        if isinstance(v, list):
+            return [p.strip().casefold() if isinstance(p, str) else p for p in v]
+        return v
+
+    @field_validator("keep_channel_prefixes")
+    @classmethod
+    def _stored_prefixes(cls, v: list[str]) -> list[str]:
+        """Refuse a prefix the stored check (`bot_thread_prefix`) would refuse: the pattern
+        runs on the wire's regex engine, whose whitespace class is narrower than Python's,
+        and a stored rule the check refuses blocks the source."""
+        if not all(bot_thread_prefix(p) for p in v):
+            raise ValueError("a channel name prefix holds whitespace or `#`")
+        return v
 
 
 class KnowledgeSourceSetRetentionOutput(BaseModel):
@@ -4976,9 +5008,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         None,
         description="Namespace admins only, for a chat source, sent with no other change but "
         "`secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source "
-        "leaves out the threads no person wrote in, and the channels and authors whose such "
-        "threads it keeps. It replaces the stored rule, which is off by default, from the "
-        "next pass; null leaves it as stored.",
+        "leaves out the threads no person wrote in, and the channels, channel name prefixes "
+        "and authors whose such threads it keeps. It replaces the stored rule, which is off "
+        "by default, from the next pass; null leaves it as stored.",
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
@@ -6720,9 +6752,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     decisions: DecisionSwitchPreview | None = Field(
         None,
         description="With a switch: the decisions mined from the source's copies that move "
-        "and those that retire and, with a narrowing, the kept decisions with a version that "
-        "moves or is stated again, as of this preview and outside `preview_sha256`; null "
-        "otherwise.",
+        "or retire and, with a narrowing, the kept decisions with a version that moves or is "
+        "restated, outside `preview_sha256`; null otherwise or when your labels may hide a "
+        "row.",
     )
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
@@ -6796,11 +6828,16 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     its permission clock has been past its bound for more than 7 days or is not known; 409
     copies_unresolved while a registration's copies cannot be found; 409
     labels_not_repointable while a labelled or kept row carries a per-item copy of an item
-    a collection-wide survivor holds. A caller whose labels may hide a copy in a namespace
-    it counts is answered no count, and its confirm is refused 422 labels_leave_rows_out.
-    While its removal entries cannot be judged (they or its label scope cannot be read, the
-    gate check of a lapsed one cannot verify, or the org holds more than
-    label_removals_max), it is answered no count and its confirm is refused 503
+    a collection-wide survivor holds. Where a registration it counts is read per item, whose
+    copies each item's list admits, a request with a principal, or narrowed to an audience,
+    is answered no count (read_per_item), and its confirm is refused 422 read_per_item:
+    grant the readers who lose reach first, add the duplicate's items to a survivor that
+    reads an item list with knowledge.source.update (add_items), then remove the duplicate
+    with knowledge.source.remove, or record its duplicate_reason. A caller whose labels may
+    hide a copy in a namespace it counts is answered no count, and its confirm is refused
+    422 labels_leave_rows_out. While its removal entries cannot be judged (they or its label
+    scope cannot be read, the gate check of a lapsed one cannot verify, or the org holds
+    more than label_removals_max), it is answered no count and its confirm is refused 503
     label_state_unavailable: past the bound, again until the org holds fewer entries or an
     operator raises LOOM_LABEL_REMOVALS_MAX."""
 
@@ -6886,7 +6923,9 @@ class ConsolidateGrantOffer(BaseModel):
 class ConsolidateRetiring(BaseModel):
     """One retiring registration: what it holds against the survivor and what the confirm
     does with it. Each count is null, and the answer's `counts_withheld` true, for a caller
-    whose labels may hide a copy in a namespace the consolidation counts."""
+    whose labels may hide a copy in a namespace the consolidation counts, and for a request
+    with a principal, or narrowed to an audience, where a registration it counts is read
+    per item."""
 
     namespace: str = Field(description="The registration's namespace.")
     name: str = Field(description="The registration's name.")
@@ -6918,9 +6957,9 @@ class ConsolidateRetiring(BaseModel):
         ge=0,
         description="Labelled and kept rows carrying a per-item copy of an item only it "
         "holds, among the first 2,000 of its copies, at most 1,000: served to nobody after "
-        "it is retired, and listed label_item_gone. Null when counts_withheld, and for a "
-        "registration read per item in an org that may hold a labelled row: those rows sit "
-        "in any namespace, under labels each item's list decides.",
+        "it is retired, and listed label_item_gone; 0 for one read collection-wide. Null "
+        "when counts_withheld, as it is for every request with a principal where a "
+        "registration is read per item.",
     )
     labelled_rows_truncated: bool | None = Field(
         False,
@@ -6993,9 +7032,21 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
     )
     counts_withheld: bool = Field(
         False,
-        description="True when your labels may hide a copy in a namespace the consolidation "
-        "counts, or the org's removal entries could not be read or number more than "
-        "label_removals_max: each retiring registration's counts are null and no item is "
-        "named. Only a caller whose labels hide no copy confirms it, and no caller while the "
-        "entries cannot be judged (503 label_state_unavailable).",
+        description="True when a registration the consolidation counts is read per item "
+        "(read_per_item), or your labels may hide a copy in a namespace it counts, or the "
+        "org's removal entries could not be read or number more than label_removals_max: "
+        "each retiring registration's counts are null and no item is named. The same "
+        "caller's confirm is refused: 422 read_per_item, 422 labels_leave_rows_out where its "
+        "labels may hide a copy, or 503 label_state_unavailable while the entries cannot be "
+        "judged.",
+    )
+    read_per_item: bool = Field(
+        False,
+        description="True when the counts are withheld because a registration the "
+        "consolidation counts is read per item, whose copies each item's list admits: only "
+        "a request with no principal and not narrowed to an audience is answered them or "
+        "confirms it (422 read_per_item). Finish by hand: grant the readers who lose reach "
+        "first, add the duplicate's items to a survivor that reads an item list with "
+        "knowledge.source.update (add_items), then remove the duplicate with "
+        "knowledge.source.remove, or record its duplicate_reason.",
     )

@@ -17,8 +17,8 @@ the literal dict is the same.
 
 from __future__ import annotations
 
-import hashlib
 import re
+import uuid
 from collections.abc import Callable, Hashable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -237,46 +237,12 @@ def unawaited_insert_settings() -> dict[str, Any]:
     return {**async_insert_settings(), "wait_for_async_insert": 0}
 
 
-# Bytes of a str or bytes value the token reads.
-_PREFIX = 64
-
-
-def _token_feed(h: Any, v: Any) -> None:
-    # The batch's nonce already makes the token unique, so a long value is fed
-    # as its length and a prefix: vectors (thousands of floats per row), and
-    # text or bytes (an uploaded original can be megabytes).
-    if isinstance(v, (list, tuple)):
-        h.update(f"[{len(v)}".encode())
-        for x in v[:4]:
-            h.update(repr(x).encode())
-        h.update(b"]")
-    elif isinstance(v, (str, bytes, bytearray)):
-        head = v[:_PREFIX]
-        h.update(f"{type(v).__name__}{len(v)}:".encode())
-        h.update(head.encode() if isinstance(head, str) else bytes(head))
-    else:
-        h.update(repr(v).encode())
-
-
-def insert_dedup_token(
-    table: str, columns: list[str], rows: list[dict[str, Any]], nonce: str
-) -> str:
-    """`insert_deduplication_token` for one batch: a sha1 of
-    the table, the column list, every row's values and a nonce the caller
-    draws once per batch. Every attempt at the same batch — loom's retry
-    and the driver's own retry after a peer close — sends the same token,
-    so ClickHouse keeps exactly one copy; two batches of identical content
-    draw different nonces and both land."""
-    h = hashlib.sha1()
-    h.update(table.encode())
-    h.update(",".join(columns).encode())
-    h.update(str(len(rows)).encode())
-    for r in rows:
-        for c in columns:
-            _token_feed(h, r.get(c))
-        h.update(b"\n")
-    h.update(nonce.encode())
-    return h.hexdigest()
+def insert_dedup_token() -> str:
+    """A new `insert_deduplication_token` for one insert, drawn once for it: every attempt
+    at the insert, loom's retry and the driver's own retry after a peer close, sends it, so
+    ClickHouse keeps one copy. Two inserts draw two tokens, so two of equal content both
+    land, and so do two parts of one batch. It reads none of the insert's values."""
+    return uuid.uuid4().hex
 
 
 def dedup_settings(token: str, base: dict[str, Any] | None) -> dict[str, Any]:

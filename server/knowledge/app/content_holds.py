@@ -27,9 +27,9 @@ Steps 1 and 3 reach the source copy of the namespace's flipped move too, until i
 The release leg (`release_holds`, from the source governance worker) applies the rule again
 for each hold let go, then deletes its key and the source keys under it; the user erasures a
 hold kept a document from run once no active hold names it (`content_erasure.finish_waits`).
-A wait's rows go 90 days after its done row (`forget_done_waits`, the compaction pass). The
-batch logs carry no head the rule writes, so a content restore applies it again to each
-namespace it brings back that holds or held a hold (`rule_after_restore`).
+A wait's rows go 90 days after its done row (`forget_done_waits`). The batch logs carry no
+head the rule writes, so a content restore applies it again to each namespace it brings back
+that holds or held a hold (`rule_after_restore`).
 """
 
 from __future__ import annotations
@@ -170,19 +170,7 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
     (`content_writer._send_to_source_copies`), so that copy lacks none the namespace's
     shards hold when the rule runs there. A version whose source key no hold keeps gets no
     row, and the rule erases it. The rows written."""
-    if not holds.shard.doc_holds:
-        return 0
-    async with pg.transaction() as conn:
-        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.shard.doc_holds])
-    by_shard: dict[int, set[bytes]] = {}
-    for doc_key, _ in holds.shard.docs:
-        by_shard.setdefault(entry.shard_of(doc_key), set()).add(doc_key)
-    lacking: list[store.Lacking] = []
-    for shard_id, doc_keys in sorted(by_shard.items()):
-        c = await content_directory.writer_client(shard_id)
-        mine = holds.shard.of_docs(doc_keys)
-        lacking += await store.lacking(c, entry.org_id, entry.ns_id, mine)
-    rows = await _held_key_rows(entry, holds.owner, lacking) if lacking else {}
+    rows = await lacking_rows(entry, holds)
     if not rows:
         return 0
     carries = [
@@ -194,6 +182,27 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
         raise _not_taken()
     await _read_back(entry, written)
     return len(written)
+
+
+async def lacking_rows(entry: Entry, holds: Holds) -> dict[tuple[str, int], list[dict[str, Any]]]:
+    """The `held_keys` row of each version a document target of `holds` names that lacks
+    one, by (source_uri, content_version), each read on the shard that holds its document's
+    bucket, with a key made for each hold that has none: the version's document key
+    re-wrapped under the hold's key. A version whose source key no hold keeps gets no
+    row."""
+    if not holds.shard.doc_holds:
+        return {}
+    async with pg.transaction() as conn:
+        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.shard.doc_holds])
+    by_shard: dict[int, set[bytes]] = {}
+    for doc_key, _ in holds.shard.docs:
+        by_shard.setdefault(entry.shard_of(doc_key), set()).add(doc_key)
+    lacking: list[store.Lacking] = []
+    for shard_id, doc_keys in sorted(by_shard.items()):
+        c = await content_directory.writer_client(shard_id)
+        mine = holds.shard.of_docs(doc_keys)
+        lacking += await store.lacking(c, entry.org_id, entry.ns_id, mine)
+    return await _held_key_rows(entry, holds.owner, lacking) if lacking else {}
 
 
 def _not_taken() -> BackendUnavailableError:
@@ -545,9 +554,8 @@ def erasure_id(saga: str) -> UUID:
 
 
 async def forget_done_waits(c: Any, before: datetime) -> int:
-    """The compaction pass's step on the shard behind `c`: every row of each wait whose done
-    row was written before `before` deleted, `content_hold_release_page` keys a read. The
-    waits deleted."""
+    """Every row of each wait on the shard behind `c` whose done row was written before
+    `before`, deleted by key, `content_hold_release_page` keys a read. The waits deleted."""
     return await store.forget_done(c, before, int(settings.content_hold_release_page))
 
 
@@ -558,6 +566,7 @@ __all__ = [
     "erasure_id",
     "forget_done_waits",
     "kept_source_keys",
+    "lacking_rows",
     "owner_of",
     "read",
     "read_on",

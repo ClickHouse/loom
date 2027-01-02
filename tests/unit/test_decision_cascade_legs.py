@@ -1308,6 +1308,41 @@ async def test_a_revive_that_finds_the_row_served_clears_its_stamp_strictly(
     assert batch.counts == Counter()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("found", [M2, M1], ids=["the row read", "a later row"])
+async def test_a_revive_that_read_a_document_restores_stamp_finishes_the_row_found_served(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    """The pass read a.md's edge carrying a document restore's stamp, between that
+    restore's stamp and its row; the restore then brought the row back and let the review
+    lease go before its live write, and the revive stamped over the stamp and found the row
+    served. Fails when the revive clears the stamps as for a person's restore: the document
+    restore's live write then misses the version the revive moved, and the row reads as a
+    person's restore no person made, which a removal before the next pass keeps (R8). It
+    turns the own edges live, as that restore would have, and counts the row restored; a
+    later row at the key, mined since, is no restore's to finish, and the stamps are
+    cleared."""
+
+    async def restore_row(org: str, ns: str, key: str) -> MemoryRestoreOutput:
+        return MemoryRestoreOutput(restored=False, memory_id=found, version=10)
+
+    monkeypatch.setattr(acts.decision_lineage, "restore_row", restore_row)
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    edges = _retired_twice()
+    edges[0] = replace(edges[0], kept_by="document")
+    batch = _batch(head, edges, gone=set())
+    finished = found == M2
+    assert await acts.act(batch, KEY, Verdict("revive", "deleted")) is finished
+    stamp = {"state": "retired", "cause": "deleted", "kept_by": "document", "pass_id": ""}
+    then = (
+        {"state": "live", "pass_id": "p1", "judged_version": 10}
+        if finished
+        else {"state": "retired", "cause": "deleted", "pass_id": ""}
+    )
+    assert fake.named("set_edge_state") == [(["a.md", "b.md"], stamp), (["a.md", "b.md"], then)]
+    assert batch.counts == (Counter(restored=1) if finished else Counter())
+
+
 def test_only_a_key_r3_may_revive_is_checked_for_another_writer() -> None:
     """The other-writer read runs for the keys R3 may revive: a cascade tombstone, every
     own document live, an own edge retired within 14 days."""

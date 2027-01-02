@@ -303,6 +303,9 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                     kwargs[pname] = c["operator"]
                 elif pname == "hidden":
                     kwargs[pname] = hidden
+                elif pname == "collections":
+                    # A signed-in summary always names the collections it reads.
+                    kwargs[pname] = [(ORG, "col-x")] if c["scoped"] else None
                 continue
             value: Any
             if pname == "group_by":
@@ -311,6 +314,8 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                 value = ORG
             elif pname in ("namespace", "ns"):
                 value = NS
+            elif pname == "served":
+                value = [(ORG, "")]
             elif p.annotation in ("int", int):
                 value = 10
             elif p.annotation in ("float", float):
