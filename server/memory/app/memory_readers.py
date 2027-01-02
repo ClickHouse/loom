@@ -25,6 +25,7 @@ from server.memory.domain.memory_readers import (
     declared_principals,
     grant_list,
     install_principal_resolver,
+    kept_caller,
     normalize_readers,
     readers_of,
     revoke_list,
@@ -106,7 +107,7 @@ async def _change(input: Any, *, grant: bool) -> Any:
             continue
         current = readers_of(row)
         nxt = (
-            grant_list(current, principal, row.user_id, principals)
+            grant_list(current, principal, row.user_id, kept_caller(principals))
             if grant
             else revoke_list(current, principal)
         )

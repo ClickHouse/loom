@@ -120,23 +120,31 @@ def can_change(
     return row_user in principals
 
 
+def kept_caller(principals: Collection[str]) -> str | None:
+    """One id to leave on a first grant of a shared row: an unprefixed user id
+    when the caller has one, else one other user id, else the agent id."""
+    real = [ident for ident in principals if ident and ident not in _OPEN]
+    users = [ident for ident in real if not ident.startswith(("agent:", "group:"))]
+    plain = [ident for ident in users if ":" not in ident]
+    pool = plain or users or real
+    return sorted(pool)[0] if pool else None
+
+
 def grant_list(
     readers: Sequence[str],
     principal: str,
     row_user: str,
-    keep: Collection[str] = (),
+    keep: str | None = None,
 ) -> list[str]:
     """The list after adding `principal`. The first grant on an open row keeps
-    the row's user, or the caller when that user is the shared one, so they can
-    still read it and revoke."""
+    the row's user, or one caller id when that user is the shared one, so they
+    can still read it and revoke."""
     base = list(readers)
     if not base:
         if row_user not in _OPEN:
             base.append(row_user)
-        else:
-            for ident in sorted(ident for ident in keep if ident and ident not in _OPEN):
-                if ident not in base:
-                    base.append(ident)
+        elif keep and keep not in _OPEN and keep not in base:
+            base.append(keep)
     if principal not in base:
         base.append(principal)
     return base

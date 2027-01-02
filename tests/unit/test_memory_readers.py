@@ -14,6 +14,7 @@ from server.memory.domain.memory_readers import (
     caller_principals,
     can_change,
     grant_list,
+    kept_caller,
     normalize_readers,
     reach_sql,
     revoke_list,
@@ -55,7 +56,9 @@ def test_grant_seeds_the_row_user_and_revoke_clears() -> None:
 
 
 def test_grant_on_a_shared_row_keeps_the_caller() -> None:
-    assert grant_list([], "dr_rao", "-", keep=["alice"]) == ["alice", "dr_rao"]
+    assert kept_caller(["user:alice", "alice", "agent:clinic"]) == "alice"
+    assert kept_caller(["agent:clinic"]) == "agent:clinic"
+    assert grant_list([], "dr_rao", "-", keep="alice") == ["alice", "dr_rao"]
 
 
 def test_can_change_an_open_row_only_as_its_user() -> None:
