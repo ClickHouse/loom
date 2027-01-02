@@ -35,6 +35,22 @@ MODEL = "claude-opus-5-5"
 LOOM_TOOLS = ({"name": "Bash"}, {"name": "mcp__plugin_loom_loom__loom_code_search"})
 
 
+def loom_log(*, plugins=("clickhouse-loom",), server="connected", primer=True):
+    """The start of a Loom session's stream-json output: its SessionStart hook's output,
+    then the init row with the plugin's skills, the Loom server and its tools."""
+    init = {
+        "type": "system",
+        "subtype": "init",
+        "plugins": [{"name": name} for name in plugins],
+        "skills": ["clickhouse-loom:loom-code", "clickhouse-loom:loom-memory"],
+        "mcp_servers": [{"name": "plugin:clickhouse-loom:loom", "status": server}],
+        "tools": ["Bash", "mcp__plugin_clickhouse-loom_loom__loom_code_search"],
+    }
+    start = {"type": "system", "subtype": "hook_response", "hook_event": "SessionStart"}
+    start.update(exit_code=0, stdout="Loom primer\n")
+    return "".join(json.dumps(row) + "\n" for row in ([start] if primer else []) + [init])
+
+
 def main_request(system_chars, *, model=MODEL, instruction=INSTRUCTION, tools=({"name": "Bash"},)):
     return {
         "model": model,
@@ -202,22 +218,26 @@ class RequestSize(TestCase):
             transcript.write_text(json.dumps(row) + "\n")
             context = first_request(folder, INSTRUCTION, MODEL)["hook_context"]
             self.assertEqual(context[0]["code_paths"], ["src/flask/app.py"])
-            # A Loom arm's session must show the plugin and send the Loom server's tools.
-            init = {"type": "system", "subtype": "init", "plugins": [{"name": "clickhouse-loom"}]}
-            for log, tools in (
-                ("session output", LOOM_TOOLS),
-                (json.dumps(init), LOOM_TOOLS[:1]),
+            # A Loom arm's session must pass the audit's plugin and MCP rows.
+            code, memory = {"memory_enabled": False}, {"memory_enabled": True}
+            for log, slot in (
+                ("session output\n", code),
+                (loom_log(plugins=()), code),
+                (loom_log(server="failed"), code),
+                (loom_log(primer=False), memory),
             ):
-                (folder / "agent/claude-code.txt").write_text(log + "\n")
-                (folder / "main-0.json").write_text(json.dumps(main_request(5, tools=tools)))
+                (folder / "agent/claude-code.txt").write_text(log)
                 with (
-                    self.subTest(log=log, tools=tools),
-                    self.assertRaisesRegex(PermissionError, "no loaded plugin or Loom tools"),
+                    self.subTest(log=log, slot=slot),
+                    self.assertRaisesRegex(PermissionError, "audit's plugin or MCP rows"),
                 ):
-                    first_request(folder, INSTRUCTION, MODEL, loom=True)
-            (folder / "main-0.json").write_text(json.dumps(main_request(5, tools=LOOM_TOOLS)))
-            loom = first_request(folder, INSTRUCTION, MODEL, loom=True)
-            self.assertEqual(loom["request_chars"], 5 + len(INSTRUCTION))
+                    first_request(folder, INSTRUCTION, MODEL, slot=slot)
+            # A code-only arm's primer is not required, as the audit does not require it.
+            for log, slot in ((loom_log(primer=False), code), (loom_log(), memory)):
+                (folder / "agent/claude-code.txt").write_text(log)
+                with self.subTest(log=log, slot=slot):
+                    loom = first_request(folder, INSTRUCTION, MODEL, slot=slot)
+                    self.assertEqual(loom["request_chars"], 5 + len(INSTRUCTION))
             (folder / "main-1.json").write_text(json.dumps(main_request(5)))
             with self.assertRaisesRegex(PermissionError, "2 main requests"):
                 first_request(folder, INSTRUCTION, MODEL)
@@ -231,8 +251,8 @@ class Runner:
 
     def __init__(self, wrappers):
         self.wrappers, self.calls, self.texts = list(wrappers), [], {}
-        # Whether the memory arm's session shows no loaded plugin.
-        self.unloaded = False
+        # What the memory arm's session shows as it starts.
+        self.memory_log = loom_log()
 
     def build(self, text):
         image = f"sha256:base-{len(self.texts)}"
@@ -247,10 +267,8 @@ class Runner:
         elif image == "sha256:loom":
             memory = "LOOM_NAMESPACE" in variables
             chars, tools = 16000 if memory else 14000, LOOM_TOOLS
-            plugins = [] if memory and self.unloaded else [{"name": "clickhouse-loom"}]
             (folder / "agent").mkdir()
-            init = {"type": "system", "subtype": "init", "plugins": plugins}
-            (folder / "agent/claude-code.txt").write_text(json.dumps(init) + "\n")
+            (folder / "agent/claude-code.txt").write_text(self.memory_log if memory else loom_log())
         else:
             chars = 10000 + len(self.texts[image]) + self.wrappers.pop(0)
         body = main_request(
@@ -271,9 +289,13 @@ class Measurement(TestCase):
         arms = ("baseline", "loom-scip", "loom-scip-memory")
         self.plan = {
             "schedule": [
-                {"order": order, "task_id": "task", "arm": arm, "mode": "baseline"}
-                if arm == "baseline"
-                else {"order": order, "task_id": "task", "arm": arm, "mode": "natural"}
+                {
+                    "order": order,
+                    "task_id": "task",
+                    "arm": arm,
+                    "mode": "baseline" if arm == "baseline" else "natural",
+                    "memory_enabled": arm.endswith("-memory"),
+                }
                 for order, arm in enumerate(arms * 2)
             ],
             "attempt_scopes": {
@@ -339,11 +361,15 @@ class Measurement(TestCase):
             "task", {"common": "sha256:comm", "loom": "sha256:loom"}, runner.build
         )
 
-    def test_a_loom_session_without_the_plugin_refuses(self):
-        measured, runner = self.measurement([600, 600])
-        runner.unloaded = True
-        with self.assertRaisesRegex(PermissionError, "no loaded plugin or Loom tools"):
-            self.match(measured, runner)
+    def test_a_loom_session_the_audit_would_refuse_refuses(self):
+        for log in (loom_log(plugins=()), loom_log(primer=False)):
+            measured, runner = self.measurement([600, 600])
+            runner.memory_log = log
+            with (
+                self.subTest(log=log),
+                self.assertRaisesRegex(PermissionError, "audit's plugin or MCP rows"),
+            ):
+                self.match(measured, runner)
 
     def test_the_baseline_is_cut_to_the_loom_arms_mean_and_recut_once_for_the_wrapper(self):
         measured, runner = self.measurement([600, 600])

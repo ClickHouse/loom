@@ -27,17 +27,23 @@ def native_mcp_available(result, *, configured):
     return status == "disabled" and tools == 0
 
 
-def plugin_treatment(result, tree, frozen, *, loaded, memory):
-    """A Loom attempt ran the frozen plugin: loaded with both Loom skills listed and, in a
-    memory arm, its SessionStart primer delivered; a baseline attempt none of it. A
+def treatment_shown(result, *, loaded, memory):
+    """A Loom session shows the plugin loaded with both Loom skills listed and, in a
+    memory arm, its SessionStart primer delivered; a baseline session none of it. A
     code-only arm's primer is not checked: the plugin prints none when the MCP connection
-    already carries the code scope, and a scope line when its lookup was slower. Both
-    images were built from the same context, whose plugin tree must be the frozen one."""
+    already carries the code scope, and a scope line when its lookup was slower."""
     flags = ("loom_plugin_loaded", "loom_code_skill_loaded", "loom_memory_skill_loaded")
     if memory or not loaded:
         flags += ("loom_primer_delivered",)
+    return all(result.get(flag) is loaded for flag in flags)
+
+
+def plugin_treatment(result, tree, frozen, *, loaded, memory):
+    """A Loom attempt ran the frozen plugin (`treatment_shown`), and a baseline attempt
+    none of it. Both images were built from the same context, whose plugin tree must be
+    the frozen one."""
     return (
-        all(result.get(flag) is loaded for flag in flags)
+        treatment_shown(result, loaded=loaded, memory=memory)
         and tree_sha256(tree) == frozen["tree_sha256"]
     )
 

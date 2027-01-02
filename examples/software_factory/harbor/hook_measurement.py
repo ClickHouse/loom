@@ -28,9 +28,10 @@ from pathlib import Path
 from statistics import fmean
 
 from .engagement import injections
+from .fairness import native_mcp_available, treatment_shown
 from .fake_api import user_text
 from .native_environment import attempt_env
-from .native_metrics import initialization, is_loom_tool
+from .native_metrics import initialization
 from .neutral_guidance import cut, source
 from .plugin_agent import FactoryClaudeCode
 from .project_guidance import task_instruction
@@ -84,11 +85,11 @@ def request_chars(body: dict) -> int:
     )
 
 
-def first_request(folder: Path, instruction: str, model: str, *, loom: bool = False) -> dict:
+def first_request(folder: Path, instruction: str, model: str, *, slot=None) -> dict:
     """The size of the one main request the fake API saved in `folder`, with the hook
     context the session transcript shows. Refuses anything but exactly one request for
-    `model` that carries the instruction and the solver's tools and, for a `loom` arm's
-    session, one that loaded the Loom plugin and sent the Loom server's tools."""
+    `model` that carries the instruction and the solver's tools and, for a Loom arm's
+    `slot`, a session that passes the audit's plugin and MCP rows."""
     found = sorted(folder.glob("main-*.json"))
     if len(found) != 1:
         log = folder / "agent/claude-code.txt"
@@ -100,14 +101,16 @@ def first_request(folder: Path, instruction: str, model: str, *, loom: bool = Fa
     body = json.loads(raw)
     if instruction not in user_text(body) or body.get("model") != model or not body.get("tools"):
         raise PermissionError("The saved request is not the session's main request")
-    # Without the plugin or the Loom server's tools the session adds less than the arm's
-    # attempts do, and the baseline would be cut short; a live attempt like it is a
-    # failed treatment.
-    if loom and not (
-        initialization(folder)["loom_plugin_loaded"] is True
-        and any(is_loom_tool(str(tool.get("name"))) for tool in body["tools"])
-    ):
-        raise PermissionError("The measured Loom session shows no loaded plugin or Loom tools")
+    # A session the audit would refuse for an attempt, one without the plugin, a skill,
+    # a memory arm's primer or the Loom server, adds less than the arm's attempts do, and
+    # the baseline would be cut short.
+    if slot is not None:
+        shown = initialization(folder)
+        if not (
+            treatment_shown(shown, loaded=True, memory=slot["memory_enabled"])
+            and native_mcp_available(shown, configured=True)
+        ):
+            raise PermissionError("The measured Loom session fails the audit's plugin or MCP rows")
     side = folder / "side-requests"
     return {
         "request_chars": request_chars(body),
@@ -199,7 +202,7 @@ class HookMeasurement:
             folder=folder,
             timeout=WAIT_S,
         )
-        row = first_request(folder, instruction, env["ANTHROPIC_MODEL"], loom=slot is not None)
+        row = first_request(folder, instruction, env["ANTHROPIC_MODEL"], slot=slot)
         return {"image": image, **row}
 
     def match(self, task_id, images, build_baseline):
