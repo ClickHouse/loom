@@ -40763,6 +40763,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **A caller's entity and person reads cap an entity kind's namespaces after the
+      caller's reach, never before** (no migration, no setting, no stored column, no wire
+      field; `namespace_ontology.readable_kind_namespaces`, `namespace_ontology.person_kinds`,
+      `namespace_ontology.KIND_NAMESPACE_PAGES_MAX`). N reads the org's namespaces of an
+      entity kind, and its person kinds, in pages of 100 that each pass the caller's reach
+      before the next is read, keeps at most 100 the caller reads, and notes
+      `identity: entity_namespaces_capped` only past 100 readable ones, or
+      `identity: entity_namespaces_unscanned` when 10 pages end with more left. N-1 keeps the
+      first 100 of the org, readable or not, before the reach, and notes
+      `entity_namespaces_capped` whenever the org holds more. So in an org with more than 100
+      namespaces of one kind, `knowledge.get` of an entity address, a links read, a record's
+      live call and joins, and a decision's person filter can answer a record as missing with
+      the note on N-1 and serve it without the note on N, by the replica that serves the
+      call. Both builds read the same ontology rows; N adds a page read of the person kinds
+      after a namespace and kind. A call is answered by the build of the replica it reaches,
+      so the rule holds for every call once every replica runs N, and a rollback needs no
+      step. `tests/unit/test_entity_read.py`, `tests/unit/test_person_addresses.py` and
+      `tests/unit/test_namespace_ontology_entity.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

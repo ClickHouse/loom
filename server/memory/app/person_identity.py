@@ -334,13 +334,10 @@ async def identity_of(
 
 async def _person_pairs(org: str) -> list[tuple[str, str]]:
     """(namespace, kind) of each person kind of the org in a namespace the caller may
-    read; a namespace whose grant cannot be verified is left out and noted
+    read, the cap applied after the reach (`namespace_ontology.person_kinds`); a namespace
+    whose grant cannot be verified is left out and noted
     (`identity: entity_reach_unverified`)."""
-    kinds = await person_kinds(org)
-    if not kinds:
-        return []
-    readable = set(await entity_read.readable_namespaces(org, {ns for ns, _ in kinds}))
-    return [(ns, kind) for ns, kind in kinds if ns in readable]
+    return list(await person_kinds(org, partial(entity_read.readable_namespaces, org)))
 
 
 async def _read_holders(

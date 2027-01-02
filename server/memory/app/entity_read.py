@@ -22,6 +22,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from itertools import batched
 from typing import Final, Literal, cast
 
@@ -32,7 +33,11 @@ from server.core import keyed_hash, namespace_write_marks
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.instances import fleet_at_cached
-from server.identity.app.namespace_ontology import kind_namespaces, load_entity_kinds
+from server.identity.app.namespace_ontology import (
+    kind_namespaces,
+    load_entity_kinds,
+    readable_kind_namespaces,
+)
 from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
 from server.knowledge.domain.addresses import EntityRef, key
 from server.knowledge.domain.item_links import AliasReason
@@ -192,11 +197,10 @@ async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
 
 
 async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]:
-    """kind -> the readable namespaces that hold the kind."""
-    kinds = sorted(set(kinds))
-    held = await asyncio.gather(*(kind_namespaces(org, k) for k in kinds))
-    readable = set(await readable_namespaces(org, {ns for names in held for ns in names}))
-    return {k: [ns for ns in names if ns in readable] for k, names in zip(kinds, held, strict=True)}
+    """kind -> the namespaces that hold the kind the caller may read, by name, the cap
+    applied after the reach (`namespace_ontology.readable_kind_namespaces`)."""
+    held = await readable_kind_namespaces(org, kinds, partial(readable_namespaces, org))
+    return {k: list(names) for k, names in held.items()}
 
 
 def _bounded(addresses: Sequence[str]) -> dict[str, EntityRef]:

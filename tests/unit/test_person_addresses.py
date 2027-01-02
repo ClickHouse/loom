@@ -293,10 +293,28 @@ async def test_an_unverifiable_reach_reads_nothing_and_says_so(
     assert noted == [("identity", "entity_reach_unverified")]
 
 
+async def test_a_readable_person_kind_past_the_first_of_the_org_serves_with_no_note(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """150 namespaces hold a person kind and the caller reads one that sorts past the
+    first 100: its record is a candidate as when the others do not exist, and no answer
+    says a list was cut. Fails when the org's person kinds are cut before the caller's
+    reach is applied."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    people.kinds = [(f"team{n:03}", "person") for n in range(150)]
+    people.reach = {"team120": True}
+    ana = Rec("team120", "ana", "stream:chat", 0, ("k-ana",))
+    people.records.append(ana)
+    assert await _addresses(("k-ana",)) == [ana.address]
+    assert [r["pairs"] for r in people.holders_reads()] == [[("team120", "person")]]
+    assert noted == []
+
+
 async def test_identities_with_no_key_make_no_read(
     people: People, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def never(org: str) -> tuple[tuple[str, str], ...]:
+    async def never(org: str, *_: Any) -> tuple[tuple[str, str], ...]:
         raise AssertionError("no key, no read")
 
     monkeypatch.setattr(person_identity, "person_kinds", never)

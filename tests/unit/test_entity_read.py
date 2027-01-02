@@ -29,6 +29,8 @@ import pytest
 from server.auth import authz
 from server.core import ch as ch_mod
 from server.core import keyed_hash
+from server.identity.app import namespace_ontology
+from server.identity.store import ontology as ontology_store
 from server.knowledge.app import entity_link_reads
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import AliasReason
@@ -116,12 +118,26 @@ class World:
         self.form_reads: list[tuple[list[str], list[str], list[str]]] = []
         self.facet_reads: list[tuple[list[tuple[str, str]], list[str]]] = []
         self.sequential: list[str] = []
+        # the `after` of each read of a kind's namespaces
+        self.kind_reads: list[str] = []
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
             return self.reach.get(ns, False)
 
-        async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
-            return self.kinds.get(kind, ())
+        async def entity_kind_namespaces(
+            org: str,
+            kind: str,
+            *,
+            limit: int,
+            after: str = "",
+            namespaces: Sequence[str] | None = None,
+            **kw: Any,
+        ) -> list[str]:
+            self.kind_reads.append(after)
+            held = sorted(self.kinds.get(kind, ()))
+            return [ns for ns in held if ns > after and (namespaces is None or ns in namespaces)][
+                :limit
+            ]
 
         async def alias_rows(
             org: str, keys: Sequence[int], readable: Sequence[str]
@@ -234,7 +250,7 @@ class World:
         )
         monkeypatch.setattr(keyed_hash, "_label_keys", {})
         keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
-        monkeypatch.setattr(entity_read, "kind_namespaces", kind_namespaces)
+        monkeypatch.setattr(ontology_store, "entity_kind_namespaces", entity_kind_namespaces)
         monkeypatch.setattr(entity_read, "entity_alias_rows", sequenced_alias_rows)
         monkeypatch.setattr(store, "by_keys", by_keys)
         monkeypatch.setattr(store, "by_match_keys", by_match_keys)
@@ -396,6 +412,97 @@ async def test_no_caller_bound_with_sign_in_on_reads_nothing(
     assert set(got.values()) == {entity_read.UNRESOLVED}
     assert world.alias_reads == [[]]
     assert all(nss == [] for nss, _kind, _keys in world.key_reads)
+
+
+def _namespaces(n: int) -> tuple[str, ...]:
+    return tuple(f"ns-{i:03}" for i in range(n))
+
+
+async def test_a_readable_namespace_past_the_first_of_its_kind_serves_with_no_note(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """150 namespaces hold the kind and the caller reads one that sorts past the first 100:
+    its record is served, resolved, joined and live-called as when the others do not
+    exist, and no answer says a list was cut. Fails when the namespaces of the kind are
+    cut before the caller's reach is applied."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    world.kinds["service"] = _namespaces(150)
+    world.reach = {"ns-120": True}
+    world.specs["ns-120"] = {
+        "service": SERVICE.model_copy(
+            update={
+                "live": LiveBinding(registration="inventory", operation="service", key_param="id")
+            }
+        )
+    }
+    world.records += [
+        _record("ns-120", "billing", match=["ticket:aa"]),
+        _record("ns-120", "billing-v2", match=["ticket:aa"]),
+    ]
+    address = "entity:service/billing"
+    served = await entity_read.served_records("acme", [address])
+    assert served[address].record.namespace == "ns-120"
+    assert await entity_read.resolve("acme", [address]) == {
+        address: entity_read.Resolution((address,), "strong", "exact")
+    }
+    assert await entity_read.joined("acme", [address]) == {address: ["entity:service/billing-v2"]}
+    assert await entity_read.live_calls("acme", [address]) == {
+        address: LiveCall("inventory", "service", {"id": "billing"})
+    }
+    assert noted == []
+    assert all(nss == ["ns-120"] for nss, _kind, _keys in world.key_reads)
+
+
+async def test_past_the_cap_the_first_readable_namespaces_are_read_and_noted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap counts the namespaces the caller reads: 101 readable among 300 keep the
+    first 100 of them and note the cut; 100 readable among the same 300 are read whole
+    with no note, however many the caller cannot read lie between and past them."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    world.kinds["service"] = _namespaces(300)
+    readable = _namespaces(300)[::2][:101]  # every other one, up to ns-200
+    world.reach = dict.fromkeys(readable, True)
+    world.records += [_record(ns, "billing") for ns in readable]
+    await entity_read.served_records("acme", ["entity:service/billing"])
+    assert world.key_reads[-1][0] == list(readable[:100])
+    assert noted == [("identity", "entity_namespaces_capped")]
+    noted.clear()
+    world.reach.pop(readable[-1])
+    got = await entity_read.served_records("acme", ["entity:service/billing"])
+    assert world.key_reads[-1][0] == list(readable[:100])
+    assert got["entity:service/billing"].record.namespace == readable[99]
+    assert noted == []
+
+
+async def test_the_pages_of_a_kinds_namespaces_stop_at_their_bound_and_say_so(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller that reads few of the kind's many namespaces is answered after a bounded
+    read: the pages stop after KIND_NAMESPACE_PAGES_MAX, noted, and the namespaces they
+    found readable are read; each page is read once per process however many callers
+    page through it."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACES_MAX", 10)
+    monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACE_PAGES_MAX", 3)
+    world.kinds["service"] = _namespaces(50)
+    world.reach = {"ns-005": True, "ns-025": True, "ns-045": True}
+    world.records += [_record(ns, "billing", seen=i) for i, ns in enumerate(world.reach)]
+    got = await entity_read.served_records("acme", ["entity:service/billing"])
+    assert got["entity:service/billing"].record.namespace == "ns-025"
+    assert world.key_reads[-1][0] == ["ns-005", "ns-025"]
+    assert world.kind_reads == ["", "ns-009", "ns-019"]
+    assert noted == [("identity", "entity_namespaces_unscanned")]
+    noted.clear()
+    # one more page reaches the rest, and the pages read before are not read again
+    monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACE_PAGES_MAX", 5)
+    got = await entity_read.served_records("acme", ["entity:service/billing"])
+    assert got["entity:service/billing"].record.namespace == "ns-045"
+    assert world.kind_reads == ["", "ns-009", "ns-019", "ns-029", "ns-039"]
+    assert noted == []
 
 
 async def test_a_record_carries_its_kinds_live_binding_as_a_call_to_make(world: World) -> None:

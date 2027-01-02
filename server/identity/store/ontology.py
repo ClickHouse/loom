@@ -422,18 +422,30 @@ async def read_vocabulary(
 
 
 async def person_kind_specs(
-    org: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    *,
+    limit: int,
+    after: tuple[str, str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str]]:
     """(namespace, kind, spec) of each entity type of the org, accepted or a follow of the
     org's live type (`_live_type`), whose spec marks its records people, by namespace and
-    kind, at most `limit`."""
+    kind, after `after` (a namespace and kind), at most `limit`."""
+    params: dict[str, Any] = {"org": org, "limit": limit}
+    past = ""
+    if after is not None:
+        past = (
+            "AND namespace >= {after_ns:String} "
+            "AND (namespace, name) > ({after_ns:String}, {after_name:String}) "
+        )
+        params |= {"after_ns": after[0], "after_name": after[1]}
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, name, entity_spec FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND kind = 'entity_type' "
+        f"WHERE org = {{org:String}} {past}AND kind = 'entity_type' "
         f"AND {_live_type('org = {org:String}')} "
         "AND entity_spec != '' AND JSONExtractBool(entity_spec, 'person') "
         "ORDER BY namespace, name LIMIT {limit:UInt32}",
-        params={"org": org, "limit": limit},
+        params=params,
     )
     return [(str(r["namespace"]), str(r["name"]), str(r["entity_spec"])) for r in rows]
 

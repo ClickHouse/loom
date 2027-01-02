@@ -88,6 +88,8 @@ class EntityOntology(Ontology):
             and (r["kind"], r["status"]) == ("entity_type", "accepted")
             and r["entity_spec"]
             and json.loads(r["entity_spec"]).get("person") is True
+            and (r["namespace"], r["name"])
+            > (params.get("after_ns", ""), params.get("after_name", ""))
         )
         return [{"namespace": n, "name": k, "entity_spec": e} for n, k, e in found][
             : params["limit"]
@@ -399,21 +401,70 @@ async def test_the_pages_of_the_namespaces_of_a_kind_skip_the_cache_and_cut_none
     assert "after" not in sent[0].sql and "reach" not in sent[0].sql
 
 
+async def _every(names: list[str]) -> list[str]:
+    return names
+
+
+class _Reads:
+    """The gate of a caller that reads `names`, recording each list of namespaces asked."""
+
+    def __init__(self, *names: str) -> None:
+        self.names = set(names)
+        self.asked: list[list[str]] = []
+
+    async def __call__(self, page: list[str]) -> list[str]:
+        self.asked.append(page)
+        return [ns for ns in page if ns in self.names]
+
+
 async def test_the_person_kinds_are_cached_and_a_register_of_an_entity_type_drops_them(
     table: EntityOntology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(name="service", entity=SPEC)
     await _register(name="employee", entity=PERSON)
-    assert await onto.person_kinds("acme") == (("eng", "employee"),)
+    assert await onto.person_kinds("acme", _every) == (("eng", "employee"),)
     reads = len(table.ch.statements("JSONExtractBool"))
-    assert await onto.person_kinds("acme") == (("eng", "employee"),)
+    assert await onto.person_kinds("acme", _every) == (("eng", "employee"),)
     assert len(table.ch.statements("JSONExtractBool")) == reads
     await _register(namespace="ops", name="member", entity=PERSON)
-    assert await onto.person_kinds("acme") == (("eng", "employee"), ("ops", "member"))
-    assert await onto.person_kinds("other") == ()
+    assert await onto.person_kinds("acme", _every) == (("eng", "employee"), ("ops", "member"))
+    assert await onto.person_kinds("other", _every) == ()
 
 
-async def test_past_the_cap_the_person_kinds_are_the_first_ones_and_noted(
+async def test_the_person_kinds_cap_counts_the_readable_ones_alone(
+    table: EntityOntology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reach applies before the cap: a caller that reads one namespace past the first
+    page is served its kind with no note, one that reads more than the cap is served the
+    first ones it reads, noted, and the pages read are the org's, each once."""
+    from server.observability import degradations
+
+    for ns in ("eng", "ops", "qa", "sre"):
+        await _register(namespace=ns, name="employee", entity=PERSON)
+    await _register(namespace="ops", name="member", entity=PERSON)
+    monkeypatch.setattr(onto, "KIND_NAMESPACES_MAX", 2)
+    degradations.begin()
+    gate = _Reads("sre")
+    assert await onto.person_kinds("acme", gate) == (("sre", "employee"),)
+    assert gate.asked == [["eng", "ops"], ["ops", "qa"], ["sre"]]
+    sent = table.ch.statements("JSONExtractBool")
+    assert [(s.params.get("after_ns"), s.params.get("after_name")) for s in sent] == [
+        (None, None),
+        ("ops", "employee"),
+        ("qa", "employee"),
+    ]
+    assert "(namespace, name) > ({after_ns:String}, {after_name:String})" in sent[1].sql
+    assert degradations.current() == []
+    gate = _Reads("eng", "ops", "sre")
+    assert await onto.person_kinds("acme", gate) == (("eng", "employee"), ("ops", "employee"))
+    assert degradations.current() == ["identity: entity_namespaces_capped"]
+    assert len(table.ch.statements("JSONExtractBool")) == len(sent)
+
+
+async def test_the_pages_of_the_person_kinds_stop_at_their_bound_and_say_so(
     table: EntityOntology,
     fleet: list[int],
     clock: list[datetime],
@@ -421,12 +472,36 @@ async def test_past_the_cap_the_person_kinds_are_the_first_ones_and_noted(
 ) -> None:
     from server.observability import degradations
 
-    for name in ("employee", "member"):
-        await _register(name=name, entity=PERSON)
+    for ns in ("eng", "ops", "qa"):
+        await _register(namespace=ns, name="employee", entity=PERSON)
     monkeypatch.setattr(onto, "KIND_NAMESPACES_MAX", 1)
+    monkeypatch.setattr(onto, "KIND_NAMESPACE_PAGES_MAX", 2)
     degradations.begin()
-    assert await onto.person_kinds("acme") == (("eng", "employee"),)
+    assert await onto.person_kinds("acme", _Reads("qa")) == ()
+    assert degradations.current() == ["identity: entity_namespaces_unscanned"]
+
+
+async def test_the_readable_namespaces_of_several_kinds_are_paged_in_step(
+    table: EntityOntology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One gate call per step judges every kind's page, a kind whose pages end stops,
+    and the cap counts the readable namespaces of each kind apart."""
+    from server.observability import degradations
+
+    for ns in ("a", "b", "c", "d", "e"):
+        await _register(namespace=ns, name="service", entity=SPEC)
+    await _register(namespace="e", name="team", entity=SPEC)
+    monkeypatch.setattr(onto, "KIND_NAMESPACES_MAX", 2)
+    degradations.begin()
+    gate = _Reads("b", "d", "e")
+    got = await onto.readable_kind_namespaces("acme", ["team", "service", "team"], gate)
+    assert got == {"service": ("b", "d"), "team": ("e",)}
+    assert gate.asked == [["a", "b", "e"], ["c", "d"], ["e"]]
     assert degradations.current() == ["identity: entity_namespaces_capped"]
+    # a register of the kind drops its pages
+    await _register(namespace="f", name="team", entity=SPEC)
+    got = await onto.readable_kind_namespaces("acme", ["team"], _Reads("e", "f"))
+    assert got == {"team": ("e", "f")}
 
 
 def test_the_audit_keeps_a_digest_of_the_spec_never_its_patterns() -> None:

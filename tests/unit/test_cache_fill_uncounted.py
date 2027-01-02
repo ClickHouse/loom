@@ -301,6 +301,11 @@ def _content(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
     monkeypatch.setattr(content_directory, "current", store.current)
 
 
+async def _every(names: list[str]) -> list[str]:
+    """The gate of a caller that reads every namespace it is asked about."""
+    return names
+
+
 def _enforced(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
     monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
 
@@ -375,7 +380,11 @@ READS: dict[str, _Read] = {
     "kind_namespaces": _Read(
         "knowledge.get", lambda: namespace_ontology.kind_namespaces(ORG, "person")
     ),
-    "person_kinds": _Read("memory.list", lambda: namespace_ontology.person_kinds(ORG)),
+    "readable_kind_namespaces": _Read(
+        "knowledge.get",
+        lambda: namespace_ontology.readable_kind_namespaces(ORG, ["person"], _every),
+    ),
+    "person_kinds": _Read("memory.list", lambda: namespace_ontology.person_kinds(ORG, _every)),
     "namespace_kinds": _Read("memory.search", lambda: namespace_kinds.kind_map(ORG)),
     "namespace_kinds_postgres": _Read(
         "memory.search", lambda: namespace_kinds.kind_map(ORG), setup=_postgres

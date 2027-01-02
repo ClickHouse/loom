@@ -4140,6 +4140,7 @@
 68af08ec4ee5	DELETE FROM loom.item_links WHERE (org = {org:String} AND relation = ? AND to_key IN {address_keys:Array(UInt64)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightwei
 68b3f2a0f6ea	SELECT DISTINCT cityHash64(namespace, source_uri) AS h FROM (SELECT namespace, source_uri FROM loom.documents WHERE org = {org:String} AND user_id = {uid:String})
 68b89b7e0c4c	DELETE FROM loom.run_intents WHERE (org = {org:String} AND namespace = {ns:String} AND session_id = {sid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweig
+68c793c3d15f	SELECT namespace, name, entity_spec FROM loom.namespace_ontology FINAL WHERE org = {org:String} AND namespace >= {after_ns:String} AND (namespace, name) > ({after_ns:String}, {after_name:String}) AND
 68c8106dd630	ALTER TABLE loom.search_misses DELETE WHERE (org = {org:String} AND (has({spellings:Array(String)}, asker) OR has(arrayMap(u -> lowerUTF8(u), {spellings:Array(String)}), lowerUTF8(user_id)))) AND ({er
 68d344f38ff8	DELETE FROM loom.chunk_terms WHERE ((org = {org:String} AND namespace = {ns:String}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) AND
 68d6f39f085c	SELECT thread_id, title FROM loom.conversation_threads FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND thread_id IN {ids:Array(String)} AND tombstoned_at IS NULL

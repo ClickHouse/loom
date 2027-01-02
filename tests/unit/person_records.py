@@ -7,6 +7,7 @@ bound `history_days` before."""
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -16,7 +17,8 @@ import pytest
 
 from server.auth import authz
 from server.core import instances
-from server.memory.app import entity_read, person_identity
+from server.identity.store import ontology as ontology_store
+from server.memory.app import entity_read
 from server.memory.domain.entity_kinds import pair_ends
 from server.observability import metrics
 from tests.unit.ch_fake import RecordingCH
@@ -28,6 +30,8 @@ HOLDERS = "ARRAY JOIN arrayIntersect(person_keys"
 DECISIONS = "FROM loom.entity_pairs FINAL"
 RECORDS = "FROM loom.entity_records FINAL"
 ENDS = re.compile(r"ends(_\d+)?")
+# the spec an ontology row of a person kind stores
+PERSON_SPEC = json.dumps({"key_pattern": "[a-z0-9-]+", "person": True})
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,8 @@ class People:
         default_factory=lambda: {"people": True, "people-hr": True}
     )
     counter: Counter = field(default_factory=Counter)
+    # the `after` of each read of the org's person kinds
+    kind_reads: list[tuple[str, str] | None] = field(default_factory=list)
 
     def holders_reads(self) -> list[dict[str, Any]]:
         return [s.params for s in self.ch.statements(HOLDERS)]
@@ -186,8 +192,12 @@ def install(monkeypatch: pytest.MonkeyPatch) -> People:
     world.ch.on(HOLDERS, world._holders).on(DECISIONS, world._decisions)
     world.ch.on(RECORDS, world._records).install(monkeypatch)
 
-    async def person_kinds(org: str) -> tuple[tuple[str, str], ...]:
-        return tuple(world.kinds)
+    async def person_kind_specs(
+        org: str, *, limit: int, after: tuple[str, str] | None = None, **kw: Any
+    ) -> list[tuple[str, str, str]]:
+        world.kind_reads.append(after)
+        held = sorted(pair for pair in world.kinds if after is None or pair > after)
+        return [(ns, kind, PERSON_SPEC) for ns, kind in held[:limit]]
 
     async def row_reach(org: str, ns: str, role: Any) -> bool | None:
         return world.reach.get(ns, False)
@@ -195,7 +205,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> People:
     async def fleet_at_cached(migration: int) -> bool:
         return True
 
-    monkeypatch.setattr(person_identity, "person_kinds", person_kinds)
+    monkeypatch.setattr(ontology_store, "person_kind_specs", person_kind_specs)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(entity_read, "fleet_at_cached", fleet_at_cached)
