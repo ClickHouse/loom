@@ -276,7 +276,12 @@ class ProvisioningContracts(unittest.TestCase):
         self.run.side_effect = run
         folder = self.root / "measured"
         folder.mkdir()
-        variables = {"ANTHROPIC_API_KEY": "placeholder", "LOOM_API_KEY": "loom-token"}
+        # Harbor sets the key it does not use to an empty value.
+        variables = {
+            "ANTHROPIC_API_KEY": "placeholder",
+            "ANTHROPIC_AUTH_TOKEN": "",
+            "LOOM_API_KEY": "loom-token",
+        }
 
         def measure(variables):
             self.provision.run_measurement(
@@ -303,7 +308,6 @@ class ProvisioningContracts(unittest.TestCase):
                     self.assertRaisesRegex(PermissionError, "no provider credential"),
                 ):
                     measure({**variables, name: "another-credential"})
-            measure({**variables, "ANTHROPIC_AUTH_TOKEN": ""})
         create, env = calls[0]
         self.assertEqual(create[-5:], ["--entrypoint", "sh", "sha256:image", "-c", "true"])
         self.assertEqual(create[create.index("--network") + 1], "none")

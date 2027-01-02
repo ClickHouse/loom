@@ -482,7 +482,8 @@ class PrepareMeasures(TestCase):
                 }
             )
         )
-        self.snapshots = [{"rows": 1}, {"rows": 1}]
+        # The first read matches the frozen snapshot; a test adds the one after measuring.
+        self.snapshots = [{"rows": 1}]
 
         def build_image(folder, dependency, *, project_instructions, build_owned_image, match):
             def build_baseline(text):
