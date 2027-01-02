@@ -1185,6 +1185,31 @@ async def drop_edges(
     return dropped
 
 
+_LEFT_AT_READ: Final = f"""SELECT DISTINCT {_KEY_COLUMNS} FROM loom.decision_sources
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}
+      AND version <= arrayElement({{vers:Array(UInt64)}}, indexOf({_KEYS}, {_KEY}))"""
+
+
+async def delete_at_read(
+    org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
+) -> set[EdgeKey]:
+    """Delete each edge of `edges`, whatever its state, at the version read and every
+    older one, by its full sort key, and return once the delete applied: an edge another
+    writer wrote at another address, or at the same one since the read, stays. Answers
+    the sort keys of the edges still holding a row at or below their read version."""
+    _read_copies(edges)
+    client = ch or _default_client()
+    left: set[EdgeKey] = set()
+    for part in ch_params.chunks_multi(list(edges), widths=_drop_widths):
+        bound = {"org": org, "keys": [edge_key(e) for e in part], "vers": [e.version for e in part]}
+        with own_write_reads():
+            # a purge's own path (`decision.purge`) does not hold the lineage
+            with governance_journal.not_journalled("store.derived"):
+                await client.execute(f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound)
+            left |= {_key_of(r) for r in await client.query_all(_LEFT_AT_READ, bound)}
+    return left
+
+
 def _is_uuid(text: str) -> bool:
     try:
         uuid.UUID(text)
@@ -1969,11 +1994,11 @@ async def written_by_people(
     keys: Collection[str],
     *,
     since: int = 0,
-    here: bool = False,
+    own_name: bool = False,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The keys of `keys` whose history under `namespace`'s derived shadow (with `here`,
-    under `namespace` itself) holds a version of the extractor's row, numbered above
+    """The keys of `keys` whose history under `namespace`'s derived shadow (with `own_name`,
+    under the namespace's name) holds a version of the extractor's row, numbered above
     `since`, that neither the extractor (`EXTRACTOR_ACTORS`) nor a worker wrote: a
     person's, or a program's on a person's token, such as a restore, whose record on the
     key's edges an erasure's purge deleted. What it answers decides what the lineage
@@ -1984,12 +2009,12 @@ async def written_by_people(
         rows = await query_all_sliced(
             ch or _default_client(),
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions
-            WHERE org = {{org:String}} AND namespace = {{stored:String}} AND {EXTRACTOR_ROWS_SQL}
+            WHERE org = {{org:String}} AND namespace = {{name:String}} AND {EXTRACTOR_ROWS_SQL}
               AND memory_key IN {{keys:Array(String)}} AND version > {{since:UInt64}}
               AND actor NOT IN {{extractor:Array(String)}} AND NOT startsWith(actor, 'worker:')""",
             {
                 "org": org,
-                "stored": namespace if here else shadow_of(namespace),
+                "name": namespace if own_name else shadow_of(namespace),
                 "extractor": sorted(EXTRACTOR_ACTORS),
                 "keys": sorted(set(keys)),
                 "since": since,
@@ -2007,20 +2032,23 @@ async def erasure_marks(
     after: str = "",
     upto: str | None = None,
     ch: _CHClient | None = None,
-) -> list[str]:
-    """The extractor's keys under `namespace` after `after` and up to `upto` (None for no
-    bound), at most `limit` in key order, every edge of which reads `deleted` and one of
-    which an erasure's purge wrote with a mark (`kept_by`): that purge kept the key's row
-    in the namespace's derived shadow, and the lineage worker's residue pass deletes those
-    edges once no row of the key is left under either name (`decision_residue`). The inner
-    read takes the marked edges' keys by the sort key's prefix from the state, cause and
-    mark columns, with no merge, and the outer one merges only those keys' rows. What it
-    answers decides which edges the pass deletes, so it is a decision read."""
+) -> dict[str, str]:
+    """memory_key → the memory id of its newest marked edge, for the extractor's keys
+    under `namespace` after `after` and up to `upto` (None for no bound), at most `limit`
+    in key order, every edge of which reads `deleted` and one of which an erasure's purge
+    wrote with a mark (`kept_by`): that purge kept the key's row, the one that id names,
+    in the namespace's derived shadow, and the lineage worker's residue pass deletes the
+    key's lineage links and edges once no row of the key is left under either name
+    (`decision_residue`). The inner read takes the marked edges' keys by the sort key's
+    prefix from the state, cause and mark columns, with no merge, and the outer one merges
+    only those keys' rows. What it answers decides which edges the pass deletes, so it is
+    a decision read."""
     bound = " AND memory_key <= {upto:String}" if upto is not None else ""
     marked = "state = 'deleted' AND cause = {erasure:String} AND kept_by != ''"
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
-            f"""SELECT memory_key FROM loom.decision_sources FINAL
+            f"""SELECT memory_key, toString(argMaxIf(memory_id, version, {marked})) AS memory_id
+            FROM loom.decision_sources FINAL
             WHERE {_PREFIX} AND memory_key IN (
                 SELECT memory_key FROM loom.decision_sources
                 WHERE {_PREFIX} AND memory_key > {{after:String}}{bound} AND {marked}
@@ -2038,7 +2066,7 @@ async def erasure_marks(
                 "limit": limit,
             },
         )
-    return [str(r["memory_key"]) for r in rows]
+    return {str(r["memory_key"]): str(r["memory_id"]) for r in rows}
 
 
 async def content_authors(

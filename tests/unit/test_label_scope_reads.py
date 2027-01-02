@@ -1256,14 +1256,22 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.knowledge.store.item_links:co_mentions",
             # the code plane's closing catch-up (`closing.catch_up`, in the PR history
             # worker), over records under `code:closing/` that carry no label columns
             "server.knowledge.store.item_links:derivation_totals",
             "server.knowledge.store.item_links:derivations_by_prefix",
-            "server.knowledge.store.item_links:mention_forms_since",
         ),
         _BACKGROUND,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.item_links:co_mentions",
+            "server.knowledge.store.item_links:mention_forms_since",
+        ),
+        "the entity suggestion pass's reads, whose one row per pair every admin of the "
+        "namespace is served: each reads only the namespace's own links that carry no label "
+        "set and no removal entry (`item_links._EVERY_READER`), which every reader of it "
+        "reads whatever grants or settings change later",
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
@@ -1457,10 +1465,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "out would keep a purged decision's text in the shadow"
     ),
     "server.memory.store.decision_sources:written_by_people": (
-        "the lineage worker's read of which extractor keys under a namespace's derived shadow "
-        "hold a version a person wrote, whatever their labels: a worker's read with no caller, "
-        "which keeps the row of such a key a purge under the erasure cause left there; it "
-        "returns keys, never text, and a key it left out would lose a row a person restored"
+        "the lineage worker's read of which extractor keys under a namespace's derived shadow, "
+        "or under its own name, hold a version a person wrote, whatever their labels: a "
+        "worker's read with no caller, which keeps the row of such a key a purge under the "
+        "erasure cause left there or a person brought back; it returns keys, never text, and "
+        "a key it left out would lose a row a person restored"
     ),
     "server.memory.store.decision_purge:versions_stating": (
         "the decision cascade's read of the memory versions of an extractor's decision key "

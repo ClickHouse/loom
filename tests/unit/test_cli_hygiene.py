@@ -452,6 +452,52 @@ def test_loom_knowledge_sync_without_the_embedders_key_prints_one_line_and_exits
     assert captured.out == ""
 
 
+def test_loom_knowledge_sync_under_an_embedder_whose_cl100k_does_not_load_prints_the_boots_refusal_and_exits_2(
+    fresh_load: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The embedder builds with its key, but its first count cannot load the encoding: the
+    sync refuses before its pass with what the boot refuses to start on, where the pass
+    would hold each write as through an embedder outage. Fails with the sync checking only
+    the key and the package."""
+    from server import boot
+    from server.cli import app as cli_app
+    from server.embedding._provider import CL100K_URL, TokenEncoderUnavailable
+
+    async def snapshots() -> list[object]:
+        raise AssertionError("no token state is read without an embedder")
+
+    _stub_embedding_command(monkeypatch, lambda: None)
+    monkeypatch.setattr(boot, "start_token_snapshots", snapshots)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+
+    argv = ["knowledge", "sync", "--org", "acme", "--namespace", "repo"]
+    assert cli_app.main(argv) == 2
+    captured = capsys.readouterr()
+    (line,) = captured.err.strip().splitlines()
+    assert captured.out == ""
+    with pytest.raises(TokenEncoderUnavailable) as refused:
+        boot.require_embedder()
+    assert line == f"✗ {refused.value}"
+    assert "TIKTOKEN_CACHE_DIR" in line and fresh_load == [CL100K_URL]
+
+
+def test_an_embedding_command_whose_cl100k_does_not_load_prints_one_line_and_exits_2(
+    fresh_load: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom reembed` and the rest print the refusal, which names the fix, not a
+    traceback."""
+    from server.cli.dispatch import _dispatch
+    from server.embedding._provider import CL100K_URL, count_tokens, encoder_refusal
+
+    def _func(_: argparse.Namespace) -> int:
+        return count_tokens("a text to embed")
+
+    assert _dispatch(argparse.Namespace(cmd="reembed", func=_func)) == 2
+    (line,) = capsys.readouterr().err.strip().splitlines()
+    assert line == f"✗ {encoder_refusal()}"
+    assert "TIKTOKEN_CACHE_DIR" in line and fresh_load == [CL100K_URL]
+
+
 @pytest.mark.parametrize("llm", [True, False], ids=["with-llm", "embedding-only"])
 def test_loom_reembed_names_a_saved_configuration_that_saves_its_key_empty(
     monkeypatch: pytest.MonkeyPatch,

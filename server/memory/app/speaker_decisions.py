@@ -593,7 +593,7 @@ async def written_since(
     for namespace, page in sorted(by_namespace(set(keys)).items()):
         mine = [k for k in page if purgeable(k)]
         found = await store.written_by_people(
-            org, namespace, [k[4] for k in mine], since=since, here=here
+            org, namespace, [k[4] for k in mine], since=since, own_name=here
         )
         out |= {k for k in mine if k[4] in found}
     return out

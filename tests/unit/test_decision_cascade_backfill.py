@@ -151,8 +151,8 @@ class _World:
             self.shadow_reads.append((org, ns))
             return []
 
-        async def erasure_marks(org: str, ns: str, limit: int, **kw: Any) -> list[str]:
-            return []
+        async def erasure_marks(org: str, ns: str, limit: int, **kw: Any) -> dict[str, str]:
+            return {}
 
         async def by_identity(keys: Any, **kw: Any) -> Any:
             return {k: self.rows[k[5]] for k in keys if k[5] in self.rows}
