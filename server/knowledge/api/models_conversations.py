@@ -590,7 +590,7 @@ class ConversationSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # bare date: through that day's end).
     until: datetime | None = None
     # A repository id as the plugin tags it (`repo:<id>` or `<id>`): only turns stamped with
-    # it, read by words alone. Turns written before the stamp existed never match.
+    # it, in both words and meaning legs. Turns without a matching `repo` stamp never match.
     repo: str | None = Field(default=None, min_length=1, max_length=200)
     # Only the sessions the caller wrote, in every namespace searched.
     mine: bool = False

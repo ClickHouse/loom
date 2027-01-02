@@ -699,6 +699,7 @@ def test_the_journal_files() -> None:
         "563_memory_seq.sql",
         "564_ledger_row_labels.sql",
         "565_memory_readers.sql",
+        "566_conversation_embeddings_repo.sql",
     ]
 
 

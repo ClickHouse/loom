@@ -74,6 +74,13 @@ def readable_metadata(raw: object) -> dict[str, Any] | None:
     return meta
 
 
+def repo_of_metadata(raw: object) -> str:
+    """The turn metadata's `repo` string, matching ClickHouse's
+    `JSONExtractString(metadata, 'repo')`; '' when absent, unreadable, or not a string."""
+    value = (readable_metadata(raw) or {}).get("repo")
+    return value if isinstance(value, str) else ""
+
+
 # The thread-metadata key the titler sets when a thread's title or opening turns read
 # as high, so no later pass asks the model again.
 TITLE_REFUSED = "title_refused"

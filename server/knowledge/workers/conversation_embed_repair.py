@@ -75,6 +75,83 @@ _HELD_WHO: Held[customer.Attribution] = Held()
 _REFUSED_KEYS: Held[str] = Held()
 
 
+@dataclass
+class _RepoBackfillState:
+    clean_at: datetime | None = None
+    full_at: datetime | None = None
+    refused: frozenset[str] = field(default_factory=frozenset)
+
+
+# Per-replica state for rolling-upgrade `repo` catch-up: narrows steady-state scans to a
+# short overlap after a clean full pass, while still revisiting the full window
+# periodically (for backdated turns and delayed embeds) and immediately whenever a
+# previously refused org resumes work.
+_REPO_BACKFILL_STATE = _RepoBackfillState()
+
+
+def _repo_backfill_full_sweep_seconds() -> int:
+    """How often repo catch-up revisits the full repair window after a clean pass:
+    derived from the live repair window (at least `2 * STORE_GRACE_S`, at most 1 hour)."""
+    window_s = settings.conversation_embed_repair_window_seconds
+    return max(2 * conversations.STORE_GRACE_S, min(3_600, window_s // 24))
+
+
+async def _run_repo_backfill(
+    now: datetime,
+    since: datetime,
+    refused: Collection[str],
+    counts: dict[str, int],
+) -> None:
+    """Catch up `repo` on recent embedding rows written by an older build during a
+    rolling upgrade. Isolated so a slow or failing catch-up cannot stall embed repair."""
+    state = _REPO_BACKFILL_STATE
+    current_refused = frozenset(refused)
+    every_s = _repo_backfill_full_sweep_seconds()
+    clock_back = (state.clean_at is not None and now < state.clean_at) or (
+        state.full_at is not None and now < state.full_at
+    )
+    need_full = (
+        state.clean_at is None
+        or state.full_at is None
+        or clock_back
+        or not state.refused.issubset(current_refused)
+        or (now - state.full_at) >= timedelta(seconds=every_s)
+    )
+    backfill_since = (
+        since
+        if need_full or state.clean_at is None
+        else max(since, state.clean_at - timedelta(seconds=2 * conversations.STORE_GRACE_S))
+    )
+    status: dict[str, bool] = {}
+    try:
+        written = await conversation_repo.backfill_embedding_repos(
+            since=backfill_since,
+            exclude_orgs=refused,
+            max_execution_time=max(1, int(min(30.0, pass_context.time_left() - 10.0))),
+            status=status,
+        )
+        counts["repos_backfilled"] = written
+    except Exception as e:  # noqa: BLE001 — repo catch-up must not stall embed repair
+        pass_context.note_failure(e, "conversation embedding repo backfill")
+        if not need_full:
+            state.refused |= current_refused
+        return
+    if written > 0:
+        # An older build wrote unstamped rows: revisit the full window on the next pass.
+        state.clean_at = None
+        state.full_at = None
+        state.refused = frozenset()
+    elif status.get("complete") or status.get("admitted_complete"):
+        state.clean_at = now
+        if need_full:
+            state.full_at = now
+            state.refused = current_refused
+        else:
+            state.refused |= current_refused
+    elif not need_full:
+        state.refused |= current_refused
+
+
 def _try_s() -> float:
     """The longest one try takes under the live settings: its statements, the thread lock's
     wait, and the embed and the probe after it, each with its retries and the request in
@@ -146,7 +223,17 @@ class _Pass:
     apart: bool = False
     counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(
-            ("walked", "tried", "embedded", "failed", "busy", "held", "behind_seconds"), 0
+            (
+                "walked",
+                "tried",
+                "embedded",
+                "failed",
+                "busy",
+                "held",
+                "repos_backfilled",
+                "behind_seconds",
+            ),
+            0,
         )
     )
     busy_threads: set[tuple[str, str, str]] = field(default_factory=set)
@@ -319,4 +406,13 @@ async def run_pass() -> dict[str, int]:
             # How far the first turn the walk left trails the window's end.
             counts["behind_seconds"] = max(0, int((until - left.ts).total_seconds()))
         metrics_gauges.set_conversation_embed_lag(counts["behind_seconds"])
+        # Catch up `repo` on recent embedding rows written with `embedding_dim > 0` by an
+        # older build during a rolling upgrade; `turns_to_embed` skips those rows. Runs
+        # after the walk and isolated so a slow or failing catch-up cannot stall repair.
+        if (
+            not pass_context.stop_requested()
+            and not org_registry.gate_shut()
+            and pass_context.time_left() > _STATEMENTS_S
+        ):
+            await _run_repo_backfill(now, since, run.refused, counts)
         return counts

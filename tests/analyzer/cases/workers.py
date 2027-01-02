@@ -231,11 +231,19 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await conversation_repo.turns_to_embed(
         first[-1] if first else after, since=since, until=until, limit=9, ch=ch
     )
+    await conversation_repo.backfill_embedding_repos(since=since, ch=ch)
+    await conversation_repo.backfill_embedding_repos(since=since, exclude_orgs=("off-org",), ch=ch)
 
 
-# The usage fold's cut always answers one row.
+# The usage fold's cut always answers one row; backfill_embedding_repos answers one
+# open namespace and candidate scope so all three statements' shapes are recorded.
 _FOLD_CUT_ROWS = rows_by_substring(
-    {"max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}]}
+    {
+        "max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}],
+        "ORDER BY h, e.org, e.namespace, e.thread_id": [
+            {"org": ORG, "namespace": NS, "thread_id": "t1", "h": 1}
+        ],
+    }
 )
 
 

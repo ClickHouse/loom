@@ -323,7 +323,7 @@ Find past-session user and assistant turns by words, phrase or meaning.
 | `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance (needs a query) or recent (newest first). |
 | `since` | `datetime \| None` | `None` | Keep turns written at or after this ISO date or time (UTC when no offset is given; a bare date: its 00:00). |
 | `until` | `datetime \| None` | `None` | Keep turns written at or before this ISO date or time (UTC when no offset is given; a bare date: through that day's end). |
-| `repo` | `str \| None` | `None` | A repository id as the plugin tags it (`repo:<id>` or `<id>`): only turns stamped with it, read by words alone. |
+| `repo` | `str \| None` | `None` | A repository id as the plugin tags it (`repo:<id>` or `<id>`): only turns stamped with it, in both words and meaning legs. |
 | `mine` | `bool` | `False` | Only the sessions the caller wrote, in every namespace searched. |
 | `thread_id` | `str \| None` | `None` | optional: scope to one thread |
 | `run_id` | `str \| None` | `None` | optional: filter by run_id; None or "-" = every run |

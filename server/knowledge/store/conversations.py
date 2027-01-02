@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import json
 import math
+import time
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -21,10 +22,10 @@ from pydantic import BaseModel, ConfigDict
 from server.core import label_scope, naming, org_registry, pg, pg_registry, request_work
 from server.core.ch import mutate_org, own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
-from server.core.ch_params import chunks
+from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, fitting, url_width
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import OverloadedError
+from server.core.errors import ErasureUnfinished, OverloadedError
 from server.core.key_range import after_key_params, after_key_sql, upto_key_params, upto_key_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors import codes_state
@@ -232,6 +233,8 @@ class ConversationEmbeddingRow(TypedDict):
     ts: datetime
     # The turn's writer, copied from its message row.
     writer: str
+    # The turn metadata's repository id, '' when absent.
+    repo: str
     # The turn's label set, for a turn its target's derived shadow holds.
     label_set_id: NotRequired[int]
 
@@ -478,6 +481,8 @@ class StoredMessage(BaseModel):
     unsaved: int
     # The latest row's writer, which a re-embed of the stored turn keeps.
     writer: str = ""
+    # The latest row's metadata `repo` string, '' when absent.
+    repo: str = ""
     # The latest row's label set (`MessageInsert.label_set_id`), which its vector row takes.
     label_set_id: int = 0
 
@@ -509,6 +514,7 @@ async def message_state(
                    argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
                    argMax(writer, ts) AS writer,
+                   argMax(JSONExtractString(metadata, 'repo'), ts) AS repo,
                    argMax(label_set_id, ts) AS last_label_set_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
@@ -545,6 +551,7 @@ async def message_state(
         tombstoned=bool(row["tombstoned"]),
         unsaved=int(row["unsaved"]),
         writer=str(row.get("writer") or ""),
+        repo=str(row.get("repo") or ""),
         label_set_id=int(row.get("last_label_set_id") or 0),
     )
     if not pg.enabled():
@@ -2085,7 +2092,8 @@ def _peer_turns(copies: bool) -> str:
         )
         joined = turn_saves.state_join(_THREAD_BOUND)
     return f"""
-    SELECT msg_id, agent, role, run_id, {state}, writer, ts,
+    SELECT msg_id, agent, role, run_id, {state}, writer,
+      JSONExtractString(metadata, 'repo') AS repo, ts,
       substringUTF8(content, 1, {{embedded:UInt32}}) AS full
     FROM loom.conversations{joined}
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -2149,6 +2157,7 @@ def _reconcile_sql(turns: str, copies: bool) -> str:
         f" if({keep}, p.holder.5, e.is_saved) AS is_saved,"
         f" if({keep}, p.holder.6, e.saved_at) AS saved_at,"
         f" if({keep}, p.holder.7, e.writer) AS writer,"
+        f" if({keep}, p.holder.8, e.repo) AS repo,"
         f" if({keep}, NULL, {{now:DateTime}}) AS tombstoned_at)"
         f" FROM (SELECT u.*, if({own}, s.src, u.content_excerpt) AS embedded,"
         f" ({own}) OR lengthUTF8(u.content_excerpt) != {{short:UInt32}} AS known"
@@ -2159,7 +2168,7 @@ def _reconcile_sql(turns: str, copies: bool) -> str:
         + (f" AND {_COPIES}" if copies else "")
         + " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
         " LEFT JOIN (SELECT msg_id, full, 1 AS matched,"
-        " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer), ts) AS holder"
+        " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer, repo), ts) AS holder"
         " FROM (" + _peer_turns(copies) + ") GROUP BY msg_id, full) AS p"
         " ON e.msg_id = p.msg_id AND e.embedded = p.full"
     )
@@ -2351,6 +2360,224 @@ async def turns_to_embed(
         )
         for r in rows
     ]
+
+
+async def _filter_unheld_scopes(
+    ch: _CHClient,
+    rows: list[dict[str, Any]],
+    *,
+    held_ns: set[tuple[str, str]],
+    eligible: list[tuple[str, str, str]],
+    deadline: float,
+) -> tuple[bool, bool]:
+    """Check `erasure_hold` for each candidate scope until done or `deadline` expires.
+    Returns `(skipped_held, hit_deadline)` while keeping already approved scopes."""
+    skipped_held = False
+    for row in rows:
+        if deadline - time.monotonic() <= 0:
+            return skipped_held, True
+        org, ns, tid = str(row["org"]), str(row["namespace"]), str(row["thread_id"])
+        if (org, ns) in held_ns:
+            skipped_held = True
+            continue
+        try:
+            await erasure_hold.hold(
+                org, ns, what="A conversation turn's vector", sessions=(tid,), ch=ch
+            )
+        except ErasureUnfinished as e:
+            skipped_held = True
+            if e.whole_namespace:
+                held_ns.add((org, ns))
+            continue
+        eligible.append((org, ns, tid))
+    return skipped_held, False
+
+
+async def _eligible_embedding_scopes(
+    ch: _CHClient,
+    *,
+    since: datetime,
+    exclude_orgs: Collection[str],
+    cap: int,
+    seed: int,
+    deadline: float,
+    max_pages: int = 20,
+) -> tuple[list[tuple[str, str, str]], bool]:
+    """Page past namespaces held by unfinished erasures and session-held threads until
+    `cap` eligible `(org, namespace, thread_id)` scopes are found, the window ends, or
+    `max_pages`/`deadline` is reached. Returns `(eligible, complete)` where `complete` is
+    True only when the entire window was scanned with no held scopes or truncation."""
+    org_filter = " AND org NOT IN {excluded:Array(String)}" if exclude_orgs else ""
+    e_org_filter = " AND e.org NOT IN {excluded:Array(String)}" if exclude_orgs else ""
+    held_ns: set[tuple[str, str]] = set()
+    after: tuple[int, str, str, str] | None = None
+    eligible: list[tuple[str, str, str]] = []
+    skipped_held = False
+    exhausted = False
+    for _ in range(max_pages):
+        remaining = deadline - time.monotonic()
+        if len(eligible) >= cap or remaining <= 0:
+            break
+        exec_s = max(1, min(120, int(remaining)))
+        page_limit = cap - len(eligible)
+        params: dict[str, Any] = {"since": since, "seed": seed, "limit": page_limit}
+        if exclude_orgs:
+            params["excluded"] = sorted(exclude_orgs)
+        c_held_filter = e_held_filter = after_filter = ""
+        if held_ns:
+            params["held_ns"] = fitting(sorted(held_ns))
+            c_held_filter = (
+                "\n                      AND (org, namespace)"
+                " NOT IN {held_ns:Array(Tuple(String, String))}"
+            )
+            e_held_filter = (
+                "\n                  AND (e.org, e.namespace)"
+                " NOT IN {held_ns:Array(Tuple(String, String))}"
+            )
+        if after is not None:
+            after_filter = (
+                "\n                  AND (cityHash64(e.org, e.namespace, e.thread_id,"
+                " {seed:UInt64}), e.org, e.namespace, e.thread_id)"
+                " > ({after_h:UInt64}, {after_org:String}, {after_ns:String}, {after_tid:String})"
+            )
+            params["after_h"], params["after_org"], params["after_ns"], params["after_tid"] = after
+        with sequential_reads():
+            rows = await ch.query_all(
+                f"""
+                SELECT e.org, e.namespace, e.thread_id,
+                       cityHash64(e.org, e.namespace, e.thread_id, {{seed:UInt64}}) AS h
+                FROM loom.conversation_embeddings AS e FINAL
+                INNER JOIN (
+                    SELECT org, namespace, agent, thread_id, msg_id, label_set_id,
+                           argMax(JSONExtractString(metadata, 'repo'), ts) AS repo
+                    FROM loom.conversations
+                    WHERE ts > {{since:DateTime64(3)}}{org_filter}{c_held_filter}
+                    GROUP BY org, namespace, agent, thread_id, msg_id, label_set_id
+                    HAVING argMax(tombstoned_at, ts) IS NULL AND repo != ''
+                ) AS c
+                    ON e.org = c.org
+                   AND e.namespace = c.namespace
+                   AND e.agent = c.agent
+                   AND e.thread_id = c.thread_id
+                   AND e.msg_id = c.msg_id
+                   AND e.label_set_id = c.label_set_id
+                WHERE e.ts > {{since:DateTime64(3)}}
+                  AND e.repo = ''
+                  AND e.embedding_dim > 0
+                  AND e.tombstoned_at IS NULL{e_org_filter}{e_held_filter}{after_filter}
+                  AND (SELECT count() FROM (
+                      SELECT 1 FROM loom.conversations
+                      WHERE ts > {{since:DateTime64(3)}}
+                        AND tombstoned_at IS NULL
+                        AND JSONExtractString(metadata, 'repo') != ''{org_filter}
+                      LIMIT 1
+                  )) > 0
+                GROUP BY e.org, e.namespace, e.thread_id
+                ORDER BY h, e.org, e.namespace, e.thread_id
+                LIMIT {{limit:UInt32}}
+                SETTINGS max_execution_time = {exec_s}, max_threads = 4,
+                         max_bytes_before_external_group_by = 268435456, max_block_size = 8192
+                """,
+                params=params,
+            )
+        if not rows:
+            exhausted = True
+            break
+        page_held, hit_deadline = await _filter_unheld_scopes(
+            ch, rows, held_ns=held_ns, eligible=eligible, deadline=deadline
+        )
+        skipped_held = skipped_held or page_held
+        if hit_deadline:
+            break
+        if len(rows) < page_limit:
+            exhausted = True
+            break
+        last = rows[-1]
+        after = (int(last["h"]), str(last["org"]), str(last["namespace"]), str(last["thread_id"]))
+    return eligible, exhausted and not skipped_held
+
+
+async def backfill_embedding_repos(
+    *,
+    since: datetime,
+    exclude_orgs: Collection[str] = (),
+    limit: int = 500,
+    max_execution_time: int = 30,
+    status: dict[str, bool] | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Copy `metadata.repo` from live turns onto recent live embedding rows whose `repo` is
+    still empty (turns written by a build without the `repo` column during a rolling
+    upgrade, which `turns_to_embed` skips because they already hold a vector). Matches
+    `label_set_id` so derived-shadow copies never cross-copy `repo`. Pages past held
+    namespaces and session-held threads in a rotating hash order, preserves already
+    approved scopes when the deadline expires during hold checks, chunks writes by
+    percent-encoded URL size with `dedup=False` (keeping `form_params=False` so
+    `ch.execute` returns the written row count), and records scan completion in `status`:
+    `status["admitted_complete"]` is True when every admitted org in the window was
+    cleanly scanned with zero held scopes and zero rows written, and `status["complete"]`
+    additionally requires `exclude_orgs` to be empty."""
+    ch = ch or _default_client()
+    total_s = max(1, min(120, int(max_execution_time)))
+    deadline = time.monotonic() + total_s
+    eligible, complete = await _eligible_embedding_scopes(
+        ch,
+        since=since,
+        exclude_orgs=exclude_orgs,
+        cap=max(1, int(limit)),
+        seed=time.monotonic_ns() & ((1 << 63) - 1),
+        deadline=deadline,
+    )
+    written = 0
+    for idx, part in enumerate(
+        chunks_multi(eligible, widths=lambda row: (url_width(row),), limit=FIELD_BYTES)
+    ):
+        remaining = deadline - time.monotonic()
+        if idx > 0 and remaining <= 0:
+            complete = False
+            break
+        write_exec_s = max(1, min(120, int(max(1.0, remaining))))
+        write_params: dict[str, Any] = {"since": since, "eligible": part}
+        with sequential_reads():
+            written += await ch.execute(
+                f"""
+                INSERT INTO loom.conversation_embeddings
+                SELECT e.* REPLACE (c.repo AS repo)
+                FROM loom.conversation_embeddings AS e FINAL
+                INNER JOIN (
+                    SELECT org, namespace, agent, thread_id, msg_id, label_set_id,
+                           argMax(JSONExtractString(metadata, 'repo'), ts) AS repo
+                    FROM loom.conversations
+                    WHERE ts > {{since:DateTime64(3)}}
+                      AND (org, namespace, thread_id)
+                          IN {{eligible:Array(Tuple(String, String, String))}}
+                    GROUP BY org, namespace, agent, thread_id, msg_id, label_set_id
+                    HAVING argMax(tombstoned_at, ts) IS NULL AND repo != ''
+                ) AS c
+                    ON e.org = c.org
+                   AND e.namespace = c.namespace
+                   AND e.agent = c.agent
+                   AND e.thread_id = c.thread_id
+                   AND e.msg_id = c.msg_id
+                   AND e.label_set_id = c.label_set_id
+                WHERE e.ts > {{since:DateTime64(3)}}
+                  AND (e.org, e.namespace, e.thread_id)
+                      IN {{eligible:Array(Tuple(String, String, String))}}
+                  AND e.repo = ''
+                  AND e.embedding_dim > 0
+                  AND e.tombstoned_at IS NULL
+                SETTINGS max_execution_time = {write_exec_s}, max_threads = 4,
+                         max_bytes_before_external_group_by = 268435456, max_block_size = 8192,
+                         min_insert_block_size_rows = 8192, min_insert_block_size_bytes = 0
+                """,
+                write_params,
+                dedup=False,
+            )
+    if status is not None:
+        admitted_complete = complete and written == 0
+        status["admitted_complete"] = admitted_complete
+        status["complete"] = admitted_complete and not exclude_orgs
+    return written
 
 
 async def titler_candidates(

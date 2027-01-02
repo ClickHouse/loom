@@ -490,11 +490,24 @@ async def test_a_session_gives_at_most_two_hits_a_page(world: World) -> None:
     assert len(page.hits) == 4
 
 
-async def test_a_repository_search_reads_by_words_alone(world: World) -> None:
+async def test_a_repository_search_filters_both_legs(world: World) -> None:
+    world.turns = [("ns", "t1", "m1", "user", 2, "deploy plan")]
     world.evidence = [("ns", "s1", "user", 1, "deploy")]
     world.semantic = [("t1", "m1", 0.1)]
-    await ss.search(_q("deploy", mode="hybrid", repo="2b36"))
-    assert world.vector_queries == [] and world.ranked_evidence[0].repo == "2b36"
+    page = await ss.search(_q("deploy", mode="hybrid", repo="2b36"))
+    assert len(world.vector_queries) == 1
+    assert world.vector_queries[0].repo == "2b36"
+    assert world.ranked_evidence[0].repo == "2b36"
+    assert {h.source for h in page.hits} == {"conversation", "evidence"}
+
+
+async def test_a_repository_search_in_semantic_mode_uses_vectors(world: World) -> None:
+    world.turns = [("ns", "t1", "m1", "user", 1, "rollout strategy")]
+    world.semantic = [("t1", "m1", 0.1)]
+    page = await ss.search(_q("paraphrased question", mode="semantic", repo="2b36"))
+    assert len(world.vector_queries) == 1
+    assert world.vector_queries[0].repo == "2b36"
+    assert [(h.source, h.session_id, h.msg_id) for h in page.hits] == [("conversation", "t1", "m1")]
 
 
 async def test_the_current_session_is_left_out_of_both_legs(world: World) -> None:
