@@ -27,17 +27,23 @@ def native_mcp_available(result, *, configured):
     return status == "disabled" and tools == 0
 
 
-def plugin_treatment(result, tree, frozen, *, loaded, memory):
-    """A Loom attempt ran the frozen plugin: loaded with both Loom skills listed and, in a
-    memory arm, its SessionStart primer delivered; a baseline attempt none of it. A
+def treatment_shown(result, *, loaded, memory):
+    """A Loom session shows the plugin loaded with both Loom skills listed and, in a
+    memory arm, its SessionStart primer delivered; a baseline session none of it. A
     code-only arm's primer is not checked: the plugin prints none when the MCP connection
-    already carries the code scope, and a scope line when its lookup was slower. Both
-    images were built from the same context, whose plugin tree must be the frozen one."""
+    already carries the code scope, and a scope line when its lookup was slower."""
     flags = ("loom_plugin_loaded", "loom_code_skill_loaded", "loom_memory_skill_loaded")
     if memory or not loaded:
         flags += ("loom_primer_delivered",)
+    return all(result.get(flag) is loaded for flag in flags)
+
+
+def plugin_treatment(result, tree, frozen, *, loaded, memory):
+    """A Loom attempt ran the frozen plugin (`treatment_shown`), and a baseline attempt
+    none of it. Both images were built from the same context, whose plugin tree must be
+    the frozen one."""
     return (
-        all(result.get(flag) is loaded for flag in flags)
+        treatment_shown(result, loaded=loaded, memory=memory)
         and tree_sha256(tree) == frozen["tree_sha256"]
     )
 
@@ -120,6 +126,8 @@ def audit_fairness(protocol, entries, *, billing=None):
         loom = slot["mode"] != "baseline"
         build = root / "builds" / slot["task_id"] / "agent"
         baseline_guidance = build / "workspace/CLAUDE.md"
+        neutral = protocol["neutral_guidance"]
+        matched = neutral["tasks"][slot["task_id"]]
         row = {
             "order": order,
             "unique_attempt": order not in seen,
@@ -131,12 +139,17 @@ def audit_fairness(protocol, entries, *, billing=None):
             == claude_code_options(protocol["solver"], protocol["attempt_budget_usd"]),
             "expected_agent_image": config["environment"]["docker_image"]
             == agent_image(protocol["harbor_images"], slot),
+            # The repository has no CLAUDE.md of its own; Loom's instructions and the
+            # baseline's neutral text are the frozen ones.
             "project_guidance_scope": (
                 not baseline_guidance.exists()
                 and not baseline_guidance.is_symlink()
                 and hashlib.sha256((build / "loom-guidance/CLAUDE.md").read_bytes()).hexdigest()
                 == protocol["project_guidance"]["sha256"]
+                and hashlib.sha256((build / "neutral-guidance/CLAUDE.md").read_bytes()).hexdigest()
+                == matched["baseline"]["neutral_sha256"]
             ),
+            "baseline_length_matched": abs(matched["difference"]) <= neutral["tolerance"],
             "native_mcp_available": native_mcp_available(result, configured=loom),
             # The plugin brings the one Loom MCP entry; the task declares none.
             "plugin_env": "mcp_servers" not in config["environment"]

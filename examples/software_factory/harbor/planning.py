@@ -100,6 +100,7 @@ def freeze_plan(
         "schedule_seed": lock["schedule_seed"],
         "memory_histories": prepared["memory_histories"],
         "attempt_scopes": setup["attempt_scopes"],
+        "measurement_scopes": setup["measurement_scopes"],
         "historical_manifest": prepared["historical_manifest"],
         "reference_controls_file": prepared["reference_controls_file"],
         "server_container": runtime["server_container"],

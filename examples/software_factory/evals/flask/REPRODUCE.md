@@ -107,10 +107,16 @@ except that session memory is off.
 All four Loom arms receive the same [retrieval guidance](../../harbor/project-guidance.md)
 in `/workspace/CLAUDE.md`. It routes unchanged indexed source and linked history
 through Loom. Local tools cover source Loom cannot serve, edits, tests and Git.
-The baseline uses the common agent image, which carries Node for the plugin's
+Every agent image starts from a common image, which carries Node for the plugin's
 hooks. The Loom image adds two layers: the plugin checkout and the guidance file.
-Setup checks identical parent layers and image configuration, and the audit checks
-each attempt's expected image, the staged guidance hash and the plugin tree.
+The baseline image adds one: a `/workspace/CLAUDE.md` of public-domain PEP 8 prose
+([source](../../harbor/neutral-guidance/source.json)) cut to the characters the Loom
+arms' instructions and hooks add to a session's first request. Preparation measures
+them per task by running the solver's command against a stand-in for the provider on
+the container's loopback, with no provider credential in the container. It stops if
+the baseline's first request is more than 2% off the Loom arms' mean. Setup checks
+identical parent layers and image configuration, and the audit checks each attempt's
+expected image, the staged guidance and neutral text hashes and the plugin tree.
 The public reproduction manifest retains the exact instructions for the
 configured workflow. Use a published result's serving revision to reproduce it.
 The [Claude Code setup recipe](../../SETUP.md) shows how to use those instructions
@@ -149,7 +155,10 @@ calls; commands that hide tests inside scripts are not classified as test runs.
 Session transcripts supply the text the Loom plugin's hooks added per hook event,
 with the memory keys and files it named; an attempt with no Loom tool call and no
 such text is no Loom use. A Loom attempt whose session shows no loaded plugin is a
-failed treatment, not a result, and stops the run.
+failed treatment, not a result, and stops the run. The report marks a baseline
+attempt whose first-prompt input tokens are more than 15% off a Loom arm's mean for
+the task as unmatched. The provider's count includes the tool definitions, so a Loom
+arm's also counts the Loom server's tools.
 
 The trusted controller retains the dataset's evaluator and reference patches.
 Runtime outputs and task tokens belong outside version control. The resource

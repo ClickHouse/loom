@@ -89,6 +89,10 @@ def number(value):
     return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
 
 
+def signed(value):
+    return value if type(value) in (int, float) and math.isfinite(value) else None
+
+
 def count(value):
     return value if type(value) is int and value >= 0 else None
 
@@ -183,6 +187,35 @@ def public_metadata(value):
             raise ValueError("Study disclosures must be bounded public prose")
         return text
 
+    if "neutral_guidance" in value:
+        neutral, source = value["neutral_guidance"], value["neutral_guidance"]["source"]
+        result["neutral_guidance"] = {
+            "source": {
+                "repository": url(source["repository"]),
+                "path": relative(source["path"]),
+                "commit": hexdigest(source["commit"], 40),
+                **{key: hexdigest(source[key]) for key in ("source_sha256", "vendored_sha256")},
+            },
+            "unit": public_text(neutral["unit"]),
+            "tolerance": number(neutral["tolerance"]),
+            "tasks": {
+                label(task_id): {
+                    **{
+                        key: number(row[key])
+                        for key in (
+                            "target_request_chars",
+                            "baseline_request_chars",
+                            "neutral_chars",
+                            "loom_tool_chars",
+                            "baseline_tool_chars",
+                        )
+                    },
+                    "neutral_sha256": hexdigest(row["neutral_sha256"]),
+                    "difference": signed(row["difference"]),
+                }
+                for task_id, row in neutral["tasks"].items()
+            },
+        }
     if value.get("study_role"):
         result["study_role"] = public_text(value["study_role"])
     if "submission_note" in value:

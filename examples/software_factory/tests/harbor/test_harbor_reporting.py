@@ -76,6 +76,21 @@ class HarborReporting(unittest.TestCase):
                 task: {"source_sha256": "a" * 64, "grader_sha256": "b" * 64} for task in self.tasks
             },
             "cost_basis": {"type": "fixture generation estimate", "infrastructure": "unknown"},
+            "neutral_guidance": {
+                "tolerance": 0.02,
+                "tasks": {
+                    task: {
+                        "target_request_chars": 15000.0,
+                        "arms": {
+                            "loom-scip": {"tool_chars": 9000},
+                            "loom-scip-memory": {"tool_chars": 9100},
+                        },
+                        "baseline": {"request_chars": 15100, "tool_chars": 2000},
+                        "difference": 15100 / 15000 - 1,
+                    }
+                    for task in self.tasks
+                },
+            },
         }
         write(
             self.root / "historical.json",
@@ -456,6 +471,46 @@ class HarborReporting(unittest.TestCase):
         self.assertIn("/jobs/" + failed_view["job_name"] + "/trials/", rows[0]["url"])
         # Every attempt ran, but the failed treatment leaves the run partial, not judging.
         self.assertEqual((charts["complete"], charts["run_status"]), (False, "partial"))
+
+    def test_baseline_first_prompts_are_matched_against_each_loom_arms_task_mean(self):
+        self.build(("baseline", "loom-scip", "loom-scip-memory"))
+        self.add(27)
+        tokens = {"baseline": 20000, "loom-scip": 19000, "loom-scip-memory": 24000}
+        for entry in self.entries:
+            entry["result"]["first_prompt_input_tokens"] = tokens[entry["result"]["arm"]]
+        self.entries[0]["result"]["first_prompt_input_tokens"] = None
+        # A failed treatment had no plugin: its shorter prompt is left out of the mean.
+        schedule = self.protocol["schedule"]
+        failed = next(
+            entry
+            for entry in self.entries
+            if (schedule[entry["order"]]["task_id"], schedule[entry["order"]]["arm"])
+            == (schedule[3]["task_id"], "loom-scip-memory")
+        )
+        failed["result"].update(failed_treatment=True, first_prompt_input_tokens=17000)
+        rows = generate_reports(self.protocol, self.entries)["baseline_length_match"]
+        self.assertEqual(len(rows), 18)
+        by_key = {(row["order"], row["arm"]): row for row in rows}
+        self.assertAlmostEqual(by_key[3, "loom-scip"]["difference"], 20000 / 19000 - 1)
+        self.assertIs(by_key[3, "loom-scip"]["matched"], True)
+        self.assertEqual(
+            by_key[3, "loom-scip-memory"]["loom_mean_first_prompt_input_tokens"], 24000
+        )
+        self.assertIs(by_key[3, "loom-scip-memory"]["matched"], False)
+        self.assertIsNone(by_key[0, "loom-scip"]["matched"])
+        comparison = (self.root / "reports/COMPARISON.md").read_text()
+        self.assertIn("## Baseline length match", comparison)
+        self.assertIn("| scenario-a | 15000 | 15100 | +0.7% | 9050 | 2000 |", comparison)
+        self.assertIn("so a Loom arm's also counts the Loom server's tools", comparison)
+        self.assertIn(
+            "| scenario-b | 0 | Loom + SCIP + historical memory | 20000 | 24000 | -16.7% "
+            "| unmatched |",
+            comparison,
+        )
+        self.assertIn(
+            "| scenario-a | 0 | Loom + SCIP | pending / unknown | 19000 | unknown | unknown |",
+            comparison,
+        )
 
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)

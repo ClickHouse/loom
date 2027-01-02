@@ -21,6 +21,9 @@ from .cohorts import comparison_cohorts
 
 PRIMARY_VIEWS = {name: "no-loom" if name == "baseline" else name for name in PRIMARY}
 VIEW_KIND = "factory-derived-harbor-comparison"
+# A baseline attempt whose first request is this far off a Loom arm's per-task mean, in
+# provider-counted input tokens, is unmatched: reported, never dropped.
+UNMATCHED = 0.15
 NORMALIZED_FIELDS = [
     "result.task_name",
     "result.task_checksum",
@@ -506,6 +509,91 @@ def _engagement_table(arms):
     return "\n".join(lines) + "\n" + "".join(f"\n{note}\n" for note in notes)
 
 
+def _length_match(schedule, observed):
+    """Each observed baseline attempt's first-prompt input tokens against each Loom arm's
+    mean for its task. A failed treatment's session had no plugin, so its prompt is no
+    Loom arm's and counts in no mean."""
+
+    def tokens(slot):
+        entry = observed.get(slot["order"])
+        if not entry or entry["result"].get("failed_treatment") is True:
+            return None
+        return entry["result"].get("first_prompt_input_tokens")
+
+    rows = []
+    for slot in schedule:
+        if slot["mode"] != "baseline" or slot["order"] not in observed:
+            continue
+        for arm in schedule_arms(schedule):
+            if arm == "baseline":
+                continue
+            known = [
+                value
+                for other in schedule
+                if (other["task_id"], other["arm"]) == (slot["task_id"], arm)
+                and (value := tokens(other)) is not None
+            ]
+            mean = fmean(known) if known else None
+            baseline = tokens(slot)
+            difference = baseline / mean - 1 if baseline is not None and mean else None
+            rows.append(
+                {
+                    "task_id": slot["task_id"],
+                    "repeat": slot["repeat"],
+                    "order": slot["order"],
+                    "arm": arm,
+                    "baseline_first_prompt_input_tokens": baseline,
+                    "loom_mean_first_prompt_input_tokens": mean,
+                    "difference": difference,
+                    "matched": None if difference is None else abs(difference) <= UNMATCHED,
+                }
+            )
+    return rows
+
+
+def _length_section(neutral, rows):
+    """How the baseline's neutral CLAUDE.md matched the Loom arms: the characters it was
+    cut to before the run, then each attempt's provider-counted first prompt."""
+    lines = [
+        "The baseline's CLAUDE.md is public-domain PEP 8 prose cut to the length of what "
+        "the Loom arms' instructions and hooks add to a session's first request, measured "
+        "before the live job in sessions that send nothing to the provider (characters of "
+        f"the system prompt and messages; within {neutral['tolerance']:.0%}). The tool "
+        "definitions are not sized; their characters are shown beside.",
+        "",
+        "| Scenario | Loom arms' mean | Baseline | Difference "
+        "| Loom arms' tool definitions | Baseline's tool definitions |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for task, row in sorted(neutral["tasks"].items()):
+        tools = fmean(arm["tool_chars"] for arm in row["arms"].values())
+        lines.append(
+            f"| {task} | {row['target_request_chars']:.0f} "
+            f"| {row['baseline']['request_chars']} | {row['difference']:+.1%} "
+            f"| {tools:.0f} | {row['baseline']['tool_chars']} |"
+        )
+    lines += [
+        "",
+        f"A baseline attempt more than {UNMATCHED:.0%} off a Loom arm's mean first-prompt "
+        "input tokens for its scenario is unmatched. The provider's count includes the "
+        "tool definitions, so a Loom arm's also counts the Loom server's tools.",
+        "",
+        "| Scenario | Repeat | Loom arm | Baseline first-prompt input | Loom arm's mean "
+        "| Difference | Matched |",
+        "|---|---:|---|---:|---:|---:|---|",
+    ]
+    for row in rows:
+        difference = "unknown" if row["difference"] is None else f"{row['difference']:+.1%}"
+        matched = {True: "yes", False: "unmatched", None: "unknown"}[row["matched"]]
+        lines.append(
+            f"| {row['task_id']} | {row['repeat']} | {PRIMARY[row['arm']].label} "
+            f"| {_number(row['baseline_first_prompt_input_tokens'], 0)} "
+            f"| {_number(row['loom_mean_first_prompt_input_tokens'], 0)} "
+            f"| {difference} | {matched} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def _hook_context_section(record):
     """What the plugin's hooks added to one attempt: each injection's event, size, and
     the memory keys and code paths it named."""
@@ -776,6 +864,7 @@ def _generate(
             + attempt_links
             + "\n",
         )
+    length_match = _length_match(schedule, observed)
     report = {
         "schema_version": 1,
         "not_new_executions": True,
@@ -798,6 +887,7 @@ def _generate(
         "pooled_headline": False,
         "all_scenarios_arms": all_scenarios,
         "paired_rows": rows,
+        "baseline_length_match": length_match,
         "scenarios": scenarios,
         "attempts": attempts,
         "native_views": native,
@@ -850,7 +940,10 @@ def _generate(
         "out. Provider cache reads and writes are recorded as observed.\n\n"
     )
     text += " · ".join(f"[{key}]({value})" for key, value in links.items()) + "\n\n"
-    text += "## Loom engagement\n\n" + _engagement_table(primary).rstrip("\n")
+    text += "## Loom engagement\n\n" + _engagement_table(primary) + "\n"
+    text += "## Baseline length match\n\n" + _length_section(
+        protocol["neutral_guidance"], length_match
+    ).rstrip("\n")
     for family, cohort in cohort_reports.items():
         if family != cohorts["default"]:
             text += "\n\n## " + cohort["label"] + "\n\n"
