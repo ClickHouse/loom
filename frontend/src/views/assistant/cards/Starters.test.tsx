@@ -169,6 +169,8 @@ vi.mock("../../../api", async (importOriginal) => {
       throw new ApiError({ status: 404, code: "UNKNOWN_OP" });
     },
     tuneNamespace: () => tuneNamespace(),
+    // The guide editor reads the namespace settings before it opens the draft.
+    getNamespace: async () => null,
     getNamespaceGuide: () => getNamespaceGuide(),
   };
 });
