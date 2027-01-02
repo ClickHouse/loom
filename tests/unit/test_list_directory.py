@@ -25,6 +25,8 @@ from server.knowledge.store.documents import DirectoryEntry
 from server.observability.budget_shape import current_budget_shape
 
 AT = datetime(2026, 5, 17, 12, 0, 0)
+# The digest of a list's filters when it sends none (`_cursor_filters`).
+NO_FILTERS = document_reads._cursor_filters(KnowledgeListInput(org="o", namespace="a"))
 
 
 def _row(namespace: str, uri: str) -> dict[str, Any]:
@@ -80,11 +82,15 @@ async def test_a_cursor_of_the_namespaces_list_with_delimiter_is_another_order(
     sent with `delimiter` answers as one nobody issued rather than CURSOR_ORDER_CHANGED."""
     row = {"ingested_at": AT, "dated_at": AT, "namespace": "team", "source_uri": "docs/a.md"}
     by_time = [
-        document_reads._list_cursor(row, "acme", ["team"], order)  # type: ignore[arg-type]
+        document_reads._list_cursor(row, "acme", ["team"], order, filters=NO_FILTERS)  # type: ignore[arg-type]
         for order in ("ingested", "recent")
     ]
     by_staleness = document_reads._stale_cursor(
-        (False, AT, "team", "docs/a.md"), "acme", ["team"], ""
+        (False, AT, "team", "docs/a.md"),
+        "acme",
+        ["team"],
+        "",
+        filters=NO_FILTERS,
     )
     for cursor in (*by_time, by_staleness):
         with pytest.raises(CursorOrderChangedError):

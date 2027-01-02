@@ -40973,17 +40973,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `stale_since` order, and the cursor of each row a reply cut to its budget resumes
       after (`cursors.seal_bound`), since the position one carries can be a row its caller
       is not served: a mirrored copy the source revoked or gave no answer for, or a marked
-      address whose document is gone. N-1's are readable: a cursor in its form tells that
-      row's time, namespace and address. Each build refuses the other's with a 422, and the
-      client starts the list again from its first page; a folder or deleted-documents list
-      answers the other build's cursor of a list by time as one it did not issue, not
-      `CURSOR_ORDER_CHANGED`. `cursor` takes any length on both builds. N's cursor is about
-      1,550 characters, more for an address past about 850 characters (about 4,300 for one
-      of 2,048). A page of N whose mirrored copies the sources drop reads the mirror again,
-      leaving them out, up to `READS_MAX` times, where N-1 reads it twice and ends the page
-      at the last copy it read: the same request can be answered more rows, and a next page
-      after another row or no next page, by N. Both builds read the same stored rows and
-      store nothing, so a rollback needs no step. `tests/unit/test_source_recheck.py`,
+      address whose document is gone. N's cursor reads back only for the caller it
+      answered and with the same filters. N-1's are readable: a cursor in its form tells
+      that row's time, namespace and address. N refuses N-1's with 422 `CURSOR_INVALID`,
+      N-1 refuses N's with 422 `VALIDATION_FAILED`, and the client starts the list again
+      from its first page; a folder or deleted-documents list answers the other build's
+      cursor of a list by time as one it did not issue, not `CURSOR_ORDER_CHANGED`.
+      `cursor` takes any length on both builds. N's cursor is about 1,640 characters,
+      about 3,000 for a namespace and address past about 990 characters together, and
+      about 4,360 for an address of 2,048 characters. A page of N places each mirrored item
+      by the copy its sources admit, asking first about the copies ahead of the one it
+      would list, and reads the mirror again for the copies the sources drop, leaving them
+      out, up to `READS_MAX` times, where N-1 reads it twice and ends the page at the last
+      copy it read: the same request can be answered more rows, and a next page after
+      another row or no next page, by N. Both builds read the same stored rows and store
+      nothing, so a rollback needs no step. `tests/unit/test_source_recheck.py`,
       `tests/unit/test_knowledge_list_order.py`,
       `tests/unit/test_knowledge_list_namespaces.py` and
       `tests/unit/test_knowledge_list_stale.py` check N's side; the mixed-version gate does

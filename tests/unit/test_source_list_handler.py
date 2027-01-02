@@ -17,6 +17,9 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store import documents
 
+# The digest of a list's filters when it sends none (`_cursor_filters`).
+NO_FILTERS = app._cursor_filters(KnowledgeListInput(org="o", namespace="a"))
+
 
 @pytest.fixture
 def world(monkeypatch):
@@ -89,7 +92,7 @@ async def test_ordinary_copy_wins_whole_family_before_limit_and_cursor(world):
         ("same", "Ordinary", 80)
     ]
     assert result.next_cursor is not None
-    at, ns, uri = app._list_position(result.next_cursor, "acme", ["team"])
+    at, ns, uri = app._list_position(result.next_cursor, "acme", ["team"], filters=NO_FILTERS)
     assert (at.replace(tzinfo=UTC), ns, uri) == (state.ordinary[0]["ingested_at"], "team", "same")
 
 

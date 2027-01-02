@@ -61,6 +61,12 @@ def _position(item: Admitted, order: str = "ingested") -> Position:
     return list_order.position(order, item.document, *_family(item))
 
 
+def _preference(item: Admitted) -> tuple[Position, str, str]:
+    """The order an address picks its copy by, in either list order: the last written
+    first."""
+    return _position(item), *_stored(item)
+
+
 def _same(before: Admitted, after: Admitted) -> bool:
     return (
         before.namespace == after.namespace
@@ -93,10 +99,18 @@ def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None)
     return not asked or (asked <= tags if input.tags_every else bool(asked & tags))
 
 
+# A place an address may be listed at: the copy it would serve there, and the copies its
+# address prefers, each of which must be dropped for it to serve that copy (`_Selection`).
+type Place = tuple[Admitted, tuple[Admitted, ...]]
+
+
 @dataclass
 class _Selection:
-    """One pass of the mirror's stream: the first `size` families after `cursor`. Each
-    family is held with whether another admitted copy lost to the one it serves."""
+    """One pass of the mirror's stream: the first `size` places after `cursor`. An address
+    serves its last written copy its source admits, so each of its copies is a place it
+    may be listed at, with the copies ahead of it, down to the first copy the plan keeps
+    with no ask (`ReadPlan.serves_unasked`). Each place is held with whether that copy
+    ends its address's places with other copies behind it."""
 
     plan: ReadPlan
     input: KnowledgeListInput
@@ -105,23 +119,41 @@ class _Selection:
     size: int
     source_id: str | None = None
     covered: Covered | None = None
-    heap: list[tuple[Position, Admitted, bool]] = field(default_factory=list)
-    pending: list[tuple[Admitted, bool]] = field(default_factory=list)
+    heap: list[tuple[Position, int, Admitted, tuple[Admitted, ...], bool]] = field(
+        default_factory=list
+    )
+    pending: list[tuple[Admitted, tuple[Admitted, ...], bool]] = field(default_factory=list)
     family: Family | None = None
-    winner: Admitted | None = None
-    rival: bool = False  # another admitted copy of `family` lost to `winner`
+    copies: list[Admitted] = field(default_factory=list)
     previous: tuple[str, ...] = ()
 
     @property
     def contested(self) -> set[Family]:
-        """The families selected with more than one admitted copy: when a recheck drops
-        the copy one serves, a second pass serves its next (`select`)."""
-        return {_family(item) for _, item, rival in self.heap if rival}
+        """The families whose last place is a copy the plan keeps with no ask and other
+        copies behind it: when a recheck drops that copy after all, a next pass serves the
+        next (`select`)."""
+        return {_family(item) for *_, item, _, rival in self.heap if rival}
 
-    async def stage(self, item: Admitted | None, rival: bool = False) -> None:
+    async def place(self) -> None:
+        """Stage the places of the family read last: each copy, the preferred first, with
+        the copies ahead of it, until a copy the plan keeps with no ask. A copy above the
+        cursor is staged at no place, but stays ahead of the copies behind it: while its
+        source admits it, the address is listed above the cursor, not below it."""
+        copies, self.copies = self.copies, []
         try:
-            if item is not None and _matches(item, self.input, self.cursor) and self._covers(item):
-                self.pending.append((item, rival))
+            ranked = sorted(copies, key=_preference, reverse=True)
+            for depth, item in enumerate(ranked):
+                last = self.plan.serves_unasked(item)
+                await self.stage(item, tuple(ranked[:depth]), last and depth + 1 < len(ranked))
+                if last:
+                    return
+        except Exception:  # noqa: BLE001 — invalid admitted metadata is a conditional leg failure
+            self.plan.failed = True
+
+    async def stage(self, item: Admitted, ahead: tuple[Admitted, ...], rival: bool) -> None:
+        try:
+            if _matches(item, self.input, self.cursor) and self._covers(item):
+                self.pending.append((item, ahead, rival))
         except Exception:  # noqa: BLE001 — invalid admitted metadata is a conditional leg failure
             self.plan.failed = True
         if len(self.pending) == 64:
@@ -135,8 +167,8 @@ class _Selection:
         if not batch or self.plan.failed or self.plan.unread:
             return
         try:
-            rivals = {_stored(item): rival for item, rival in batch}
-            matching = await self._matching_property_filter([item for item, _ in batch])
+            held = {_stored(item): (ahead, rival) for item, ahead, rival in batch}
+            matching = await self._matching_property_filter([item for item, _, _ in batch])
             shadows = (
                 await store.ordinary_families(
                     self.plan.org,
@@ -148,8 +180,10 @@ class _Selection:
             )
             for item in matching:
                 if _family(item) not in shadows:
+                    ahead, rival = held[_stored(item)]
+                    # Two places of an address at one position sort the preferred first.
                     position = _position(item, self.input.order)
-                    heapq.heappush(self.heap, (position, item, rivals[_stored(item)]))
+                    heapq.heappush(self.heap, (position, -len(ahead), item, ahead, rival))
                     if len(self.heap) > self.size:
                         heapq.heappop(self.heap)
         except Exception:  # noqa: BLE001 — a failed property or shadow read invalidates the mirror leg
@@ -173,9 +207,9 @@ class _Selection:
             try:
                 # A copy search and listing leave out is never staged; a fetch by address
                 # still serves it. A copy no source can answer a recheck for, or one its
-                # source dropped on an earlier pass, is settled before an address picks its
-                # copy, as a fetch confirms before it does; the sources of the copies picked
-                # are asked once the stream is closed (`select`).
+                # source dropped on an earlier pass, is settled before an address's places
+                # are staged, as a fetch confirms before it does; the sources of the copies
+                # picked are asked once the stream is closed (`select`).
                 checked = await self.plan.check(batch, live=False)
                 selected = await self.plan.settle([p for p in checked if self.plan.discoverable(p)])
                 wanted = {(row["namespace"], row["source_uri"]) for row in batch}
@@ -200,29 +234,20 @@ class _Selection:
                 raise ValueError("invalid list discovery family order")
             self.previous = position
             if family != self.family:
-                await self.stage(self.winner, self.rival)
-                self.family, self.winner, self.rival = family, None, False
+                await self.place()
+                self.family = family
             item = admitted.get((namespace, uri))
             try:
                 if item is not None and _family(item) != family:
                     self.plan.failed = True
                 elif item is not None:
-                    # The copy an address serves is its last written one in either
-                    # order; the order places the address by that copy.
-                    self.rival |= self.winner is not None
-                    if self.winner is None or (_position(item), namespace, uri) > (
-                        _position(self.winner),
-                        self.winner.candidate["namespace"],
-                        self.winner.candidate["source_uri"],
-                    ):
-                        self.winner = item
+                    self.copies.append(item)
             except Exception:  # noqa: BLE001 — invalid admitted metadata cannot affect unread status
                 self.plan.failed = True
 
-    async def read(self, coarse: list[str] | None) -> list[Admitted]:
-        """The winning copies of the first `size` families after `cursor`, in the list's
-        order, from one pass of the stream; none when the pass fails, which fails the
-        plan."""
+    async def read(self, coarse: list[str] | None) -> list[Place]:
+        """The first `size` places after `cursor`, in the list's order, from one pass of
+        the stream; none when the pass fails, which fails the plan."""
         # Set on every pass: each batch's check tags the task `knowledge.mirror.check`.
         set_query_tag("knowledge.mirror.select")
         try:
@@ -237,7 +262,7 @@ class _Selection:
                         batch = []
                 if batch:
                     await self.take(batch)
-            await self.stage(self.winner, self.rival)
+            await self.place()
             await self.flush()
         except Exception:  # noqa: BLE001 — fixed metadata discovery failure discloses no partial list
             degradations.partial("knowledge", "mirror_unread")
@@ -245,7 +270,23 @@ class _Selection:
             request_work.mark_mirrored()
         if self.plan.failed or self.plan.unread:
             return []
-        return [item for _, item, _ in sorted(self.heap, reverse=True)]
+        return [(item, ahead) for _, _, item, ahead, _ in sorted(self.heap, reverse=True)]
+
+
+async def _served(plan: ReadPlan, places: list[Place]) -> tuple[list[Admitted], set[Family]]:
+    """The copies `places` serves, in their order, and the families a copy ahead of one of
+    its places serves. A place serves its copy when its copy is kept and every copy ahead
+    of it is dropped; the copies ahead are asked about first, so no copy behind one its
+    source admits is asked about."""
+    ahead = {_stored(copy): copy for _, copies in places for copy in copies}
+    admitted = (
+        {_stored(copy) for copy in await plan.confirm(list(ahead.values()))} if ahead else set()
+    )
+    served_ahead = {
+        _family(item) for item, copies in places if admitted & {_stored(c) for c in copies}
+    }
+    standing = [item for item, copies in places if not admitted & {_stored(c) for c in copies}]
+    return await plan.confirm(standing), served_ahead
 
 
 async def select(
@@ -260,15 +301,15 @@ async def select(
     """Select metadata families, and the position the mirror was read down to when the
     page ends short of copies it did not read; a source inspection selects only its own
     copies, and `covered`, when given, keeps a copy by its served address. The copies
-    picked are confirmed once the pass's stream is closed (`ReadPlan.confirm`). When the
-    sources drop copies of a full pass, or a copy of an address another source holds,
-    another pass from the same place leaves the dropped copies out: an address is then
-    placed by and served from its next copy, as a fetch serves it. Each pass picks the
-    copies kept and twice as many others as the pass before dropped, until the page and
-    the copy past it are kept, a pass reads every copy below the place, or `READS_MAX`
-    passes were made. So a dropped copy shortens no page and places no page's end, but
-    for a page the last pass leaves short with copies below it unread: the position is
-    where that pass stopped."""
+    picked are confirmed once the pass's stream is closed (`ReadPlan.confirm`), with the
+    copies their addresses prefer (`_Selection`): an address is placed by and served from
+    the copy its sources admit, as a fetch serves it. When that leaves a full pass short,
+    or a copy the plan kept with no ask is dropped after all, another pass from the same
+    place leaves the dropped copies out. Each pass picks the places kept and twice as many
+    others as the pass before lost, until the page and the copy past it are kept, a pass
+    reads every copy below the place, or `READS_MAX` passes were made. So a dropped copy
+    shortens no page and places no page's end, but for a page the last pass leaves short
+    with copies below it unread: the position is where that pass stopped."""
     sources = {
         key: original for key, original in plan.discovery_sources.items() if original in namespaces
     }
@@ -279,25 +320,24 @@ async def select(
     coarse = None if pg.enabled() else plan.discovery_keys()
     # The page and the copy past it, which tells whether a next page exists.
     want = size = input.limit + 1
-    reads = 0
-    while True:
+    for _ in range(READS_MAX):
         selection = _Selection(
             plan, input, cursor, sources, size, source_id=source_id, covered=covered
         )
-        picked = await selection.read(coarse)
-        reads += 1
-        kept = await plan.confirm(picked)
+        places = await selection.read(coarse)
+        kept, served_ahead = await _served(plan, places)
         if plan.failed or plan.unread:
             return [], None
-        lost = {_family(item) for item in picked} - {_family(item) for item in kept}
-        full = len(picked) == size
-        if not lost or len(kept) >= want or not (full or lost & selection.contested):
+        picked = {_family(item) for item, _ in places}
+        lost = picked - served_ahead - {_family(item) for item in kept}
+        full = len(places) == size
+        if not lost & selection.contested and (len(kept) >= want or not full):
             return kept[:want], None
-        if reads == READS_MAX:
-            # Still short after the last pass: a full one left copies below it unread,
-            # so the page serves nothing below where it stopped.
-            return kept, _position(picked[-1], input.order) if full else None
         size = 2 * size - len(kept)
+    # Still short after the last pass: a full one left copies below it unread, so the page
+    # serves nothing below where it stopped.
+    short = full and len(kept) < want
+    return kept[:want], (_position(places[-1][0], input.order) if short else None)
 
 
 async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:

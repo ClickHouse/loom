@@ -11,16 +11,19 @@ import pytest
 
 from server.auth import authz
 from server.core.cursors import seal_bound
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, CursorInvalidError
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import document_reads
 from server.knowledge.store import documents as documents_repo
+from tests.unit.principals import acting_as, principal
 
 AT = datetime(2026, 5, 17, 12, 0, 0)
+# The digest of a list's filters when it sends none (`_cursor_filters`).
+NO_FILTERS = document_reads._cursor_filters(KnowledgeListInput(org="o", namespace="a"))
 
 
 def _row(namespace: str, uri: str) -> Any:
-    return {"ingested_at": AT, "namespace": namespace, "source_uri": uri}
+    return {"ingested_at": AT, "dated_at": AT, "namespace": namespace, "source_uri": uri}
 
 
 def test_a_list_names_at_most_a_hundred_namespaces() -> None:
@@ -52,13 +55,21 @@ def test_no_list_cursor_decodes_to_the_row_it_continues_after(
     its caller is not served, or when it does not read back to that row's place."""
     uri = "doc://salary-review"
     if order == "stale_since":
-        cursor = document_reads._stale_cursor((True, AT, "payroll", uri), "acme", namespaces, "")
-        back: Any = document_reads._stale_position(cursor, "acme", namespaces, "")
+        cursor = document_reads._stale_cursor(
+            (True, AT, "payroll", uri), "acme", namespaces, "", filters=NO_FILTERS
+        )
+        back: Any = document_reads._stale_position(
+            cursor, "acme", namespaces, "", filters=NO_FILTERS
+        )
         assert back == (True, AT, "payroll", uri)
     else:
         row: Any = {"ingested_at": AT, "dated_at": AT, "namespace": "payroll", "source_uri": uri}
-        cursor = document_reads._list_cursor(row, "acme", namespaces, order, repo_id)
-        back = document_reads._list_position(cursor, "acme", namespaces, order, repo_id)
+        cursor = document_reads._list_cursor(
+            row, "acme", namespaces, order, repo_id, filters=NO_FILTERS
+        )
+        back = document_reads._list_position(
+            cursor, "acme", namespaces, order, repo_id, filters=NO_FILTERS
+        )
         assert back == (AT, "payroll", uri)
     text = _decoded(cursor)
     for told in (uri, "salary", "payroll", AT.isoformat(), f"{AT:%Y-%m-%d}"):
@@ -66,9 +77,15 @@ def test_no_list_cursor_decodes_to_the_row_it_continues_after(
 
 
 def test_several_namespaces_read_back_their_own_cursor() -> None:
-    cursor = document_reads._list_cursor(_row("b", "doc://a"), "acme", ["a", "b"])
+    cursor = document_reads._list_cursor(
+        _row("b", "doc://a"), "acme", ["a", "b"], filters=NO_FILTERS
+    )
     # The namespaces' order does not matter, only which they are.
-    assert document_reads._list_position(cursor, "acme", ["b", "a"]) == (AT, "b", "doc://a")
+    assert document_reads._list_position(cursor, "acme", ["b", "a"], filters=NO_FILTERS) == (
+        AT,
+        "b",
+        "doc://a",
+    )
 
 
 @pytest.mark.parametrize(
@@ -76,41 +93,43 @@ def test_several_namespaces_read_back_their_own_cursor() -> None:
     [("acme", ["a", "c"]), ("other", ["a", "b"]), ("acme", ["a"])],
 )
 def test_a_several_namespace_cursor_is_refused_elsewhere(org: str, asked: list[str]) -> None:
-    cursor = document_reads._list_cursor(_row("b", "doc://a"), "acme", ["a", "b"])
-    with pytest.raises(ValidationError):
-        document_reads._list_position(cursor, org, asked)
+    cursor = document_reads._list_cursor(
+        _row("b", "doc://a"), "acme", ["a", "b"], filters=NO_FILTERS
+    )
+    with pytest.raises(CursorInvalidError):
+        document_reads._list_position(cursor, org, asked, filters=NO_FILTERS)
 
 
 @pytest.mark.parametrize(("org", "asked"), [("acme", ["b"]), ("other", ["a"])])
 def test_a_one_namespace_cursor_is_refused_elsewhere(org: str, asked: list[str]) -> None:
     """Fails when the cursor of a list of one namespace reads back for another namespace
     or org, as a position there."""
-    cursor = document_reads._list_cursor(_row("a", "doc://a"), "acme", ["a"])
-    with pytest.raises(ValidationError):
-        document_reads._list_position(cursor, org, asked)
+    cursor = document_reads._list_cursor(_row("a", "doc://a"), "acme", ["a"], filters=NO_FILTERS)
+    with pytest.raises(CursorInvalidError):
+        document_reads._list_position(cursor, org, asked, filters=NO_FILTERS)
 
 
 def test_a_one_namespace_cursor_is_refused_for_several() -> None:
-    cursor = document_reads._list_cursor(_row("a", "doc://a"), "acme", ["a"])
-    with pytest.raises(ValidationError):
-        document_reads._list_position(cursor, "acme", ["a", "b"])
+    cursor = document_reads._list_cursor(_row("a", "doc://a"), "acme", ["a"], filters=NO_FILTERS)
+    with pytest.raises(CursorInvalidError):
+        document_reads._list_position(cursor, "acme", ["a", "b"], filters=NO_FILTERS)
 
 
 @pytest.mark.parametrize("namespaces", [["a"], ["a", "b"]])
 @pytest.mark.parametrize("cursor", ["not base64!", "w6k="])
 def test_a_cursor_it_did_not_issue_is_refused(namespaces: list[str], cursor: str) -> None:
-    with pytest.raises(ValidationError):
-        document_reads._list_position(cursor, "acme", namespaces)
+    with pytest.raises(CursorInvalidError):
+        document_reads._list_position(cursor, "acme", namespaces, filters=NO_FILTERS)
 
 
 @pytest.mark.parametrize("namespaces", [["a"], ["a", "b"]])
 def test_a_cursor_with_a_byte_changed_is_refused(namespaces: list[str]) -> None:
-    good = document_reads._list_cursor(_row("a", "doc://a"), "acme", namespaces)
+    good = document_reads._list_cursor(_row("a", "doc://a"), "acme", namespaces, filters=NO_FILTERS)
     raw = bytearray(_decoded(good))
     raw[len(raw) // 2] ^= 1
     tampered = base64.urlsafe_b64encode(bytes(raw)).decode()
-    with pytest.raises(ValidationError):
-        document_reads._list_position(tampered, "acme", namespaces)
+    with pytest.raises(CursorInvalidError):
+        document_reads._list_position(tampered, "acme", namespaces, filters=NO_FILTERS)
 
 
 @pytest.mark.parametrize(
@@ -129,8 +148,80 @@ def test_a_cursor_sealed_for_another_purpose_or_shape_is_refused(
     position of the list, or when a sealed value of another shape fails the request
     rather than being refused as a cursor not issued (422)."""
     scope = document_reads._cursor_scope("acme", ["a", "b"], "ingested")
-    with pytest.raises(ValidationError):
-        document_reads._list_position(seal_bound(purpose, scope, position), "acme", ["a", "b"])
+    with pytest.raises(CursorInvalidError):
+        document_reads._list_position(
+            seal_bound(purpose, scope, position, NO_FILTERS), "acme", ["a", "b"], filters=NO_FILTERS
+        )
+
+
+def _filters(**fields: Any) -> str:
+    return document_reads._cursor_filters(KnowledgeListInput(org="acme", namespace="a", **fields))
+
+
+@pytest.mark.parametrize("order", ["ingested", "recent", "stale_since"])
+def test_a_cursor_reads_back_only_with_the_filters_it_was_answered_with(order: str) -> None:
+    """A list by `uri_prefix` and tag: its cursor reads back with the same filters, sent in
+    any order and with another page size or fields, and is refused CURSOR_INVALID with a
+    filter removed, changed or added. Fails when a cursor cut where a filtered page ended,
+    which can be a copy its caller lost, pages a list it was not answered for."""
+    asked = {"uri_prefix": ["hr/", "ops/"], "tags": ["b", "a"]}
+    filters = _filters(**asked)
+    same = _filters(uri_prefix=["ops/", "hr/"], tags=["a", "b"], limit=7, fields=["title"])
+    assert same == filters
+    if order == "stale_since":
+        cursor = document_reads._stale_cursor(
+            (False, AT, "a", "hr/x"), "acme", ["a"], "", filters=filters
+        )
+        assert document_reads._stale_position(cursor, "acme", ["a"], "", filters=same)
+    else:
+        cursor = document_reads._list_cursor(
+            _row("a", "hr/x"), "acme", ["a"], order, filters=filters
+        )
+        assert document_reads._list_position(cursor, "acme", ["a"], order, filters=same)
+    for other in (
+        _filters(tags=["a", "b"]),
+        _filters(uri_prefix=["hr/"], tags=["a", "b"]),
+        _filters(**asked, include_superseded=True),
+        NO_FILTERS,
+    ):
+        with pytest.raises(CursorInvalidError) as refused:
+            if order == "stale_since":
+                document_reads._stale_position(cursor, "acme", ["a"], "", filters=other)
+            else:
+                document_reads._list_position(cursor, "acme", ["a"], order, filters=other)
+        assert refused.value.code == "CURSOR_INVALID"
+
+
+@pytest.mark.parametrize("order", ["ingested", "recent", "stale_since"])
+def test_a_cursor_reads_back_only_for_the_principal_it_answered(order: str) -> None:
+    """The cursor answered to one principal of the namespaces is refused CURSOR_INVALID for
+    another with the same reach and filters, and for a call with no token. Fails when a
+    cursor handed on, in a shared transcript or a reply's `cut.next`, pages the list of
+    another principal from where the first one's page was cut."""
+    ann = principal("viewer", namespaces=("a",), subject="user:ann", org="acme")
+    bob = principal("viewer", namespaces=("a",), subject="user:bob", org="acme")
+
+    def sealed() -> str:
+        if order == "stale_since":
+            return document_reads._stale_cursor(
+                (False, AT, "a", "hr/x"), "acme", ["a"], "", filters=NO_FILTERS
+            )
+        return document_reads._list_cursor(
+            _row("a", "hr/x"), "acme", ["a"], order, filters=NO_FILTERS
+        )
+
+    def read(cursor: str) -> Any:
+        if order == "stale_since":
+            return document_reads._stale_position(cursor, "acme", ["a"], "", filters=NO_FILTERS)
+        return document_reads._list_position(cursor, "acme", ["a"], order, filters=NO_FILTERS)
+
+    with acting_as(ann):
+        cursor = sealed()
+        assert read(cursor)
+    for other in (bob, None):
+        with acting_as(other), pytest.raises(CursorInvalidError) as refused:
+            read(cursor)
+        assert refused.value.code == "CURSOR_INVALID"
 
 
 async def test_knowledge_list_refuses_a_namespace_the_caller_cannot_read(

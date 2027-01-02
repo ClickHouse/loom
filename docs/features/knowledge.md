@@ -9485,17 +9485,20 @@ into the page. A listing asks about its page and the one copy past it, which tel
 whether a next page exists. When two sources hold one item, a search or listing asks about
 the copy it would serve. If that source revokes the copy or gives no answer, the read
 serves the other copy instead, under the same rule, as a fetch does, and a listing places
-the item by that copy. A copy that can get no answer, in the cases listed below, is
-withheld without a read of its row or an ask, and a listing gives it no place on the page.
-When the source revokes copies of a full page or gives no answer for them, the listing
-reads the mirror again from the start of the page, leaving those copies out, for twice as
-many copies as the page lacks, and then twice as many as the read before lost, until the
-page is full or the mirror has no more copies. So the copies left out neither shorten a
-page nor decide where it ends. A listing reads the mirror at most four times a page. A
-page that still lacks copies after the fourth read serves the rows above the last copy it
-read and ends short with a `next_cursor` after its last row. A page with no row left
-continues from the last copy it read. The cursor is sealed
-([listing by date](#listing-by-date)), so a copy left out is never named in it.
+the item by that copy. A listing weighs each copy of an item as a place the item may take,
+and asks first about the copies the item would serve before it: while one of them is
+admitted, the item is listed there, above or below the page, and the copy behind it is not
+asked about. A copy that can get no answer, in the cases listed below, is withheld without
+a read of its row or an ask, and a listing gives it no place on the page. When the source
+revokes copies of a full page or gives no answer for them, the listing reads the mirror
+again from the start of the page, leaving those copies out, for twice as many copies as
+the page lacks, and then twice as many as the read before lost, until the page is full or
+the mirror has no more copies. So the copies left out neither shorten a page nor decide
+where it ends. A listing reads the mirror at most four times a page. A page that still
+lacks copies after the fourth read serves the rows above the last copy it read and ends
+short with a `next_cursor` after its last row. A page with no row left continues from the
+last copy it read, and the cursor hides that position
+([listing by date](#listing-by-date)).
 
 - **Admitted.** The copy is served.
 - **Revoked.** The copy is left out and counted nowhere.
@@ -9593,13 +9596,19 @@ dashboard's Documents page offers it as the sort **Newest at the source**.
   and the address therefore name one row. `next_cursor` is that position at the page's
   last row, and the next page is the same statement with one comparison of the three
   against it, so a page that ends inside a run of equal dates continues inside the run.
-  The cursor is sealed and tells nothing of the position it holds: a page left empty by
-  copies a source revoked continues from one of those copies.
-- **The cursor names its order.** Send `next_cursor` back with the same `order` and
-  namespaces. A cursor made under the other order is refused with 422
-  `CURSOR_ORDER_CHANGED`: start again without a cursor to change the order. A cursor
-  sent without `order` is read in the default order. Any other cursor this list did not
-  issue for the same namespaces is refused with 422: start the list again.
+  The cursor is sealed, because the position can be a copy the caller is not served: a
+  page left empty by copies a source revoked continues from one of those copies. The
+  position is hidden, and every cursor has one length but for a row whose namespace and
+  address together run past about 990 characters. Where a page ends is not hidden: a
+  writer of the namespace who stores documents of its own can learn from them where such
+  a page stopped.
+- **The cursor names its order.** Send `next_cursor` back with the same `order`,
+  namespaces and filters, from the same caller. A cursor made under the other order is
+  refused with 422 `CURSOR_ORDER_CHANGED`: start again without a cursor to change the
+  order. A cursor sent without `order` is read in the default order. Any other cursor,
+  one this list did not answer this caller with these namespaces and filters, is refused
+  with 422 `CURSOR_INVALID`: start the list again. `limit` and `fields` may change
+  between pages.
 - **Writes between pages.** Each page reads the list as it is then. A document whose text
   is written anew moves to the front of the `ingested` order, behind the pages already read. In the
   `recent` order it keeps its place while its source date is the same; a document with no

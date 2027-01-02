@@ -234,17 +234,17 @@ async def _walk(shape: str, ch: Scanned, monkeypatch: pytest.MonkeyPatch) -> Wal
     for _ in range(10):
         clear_all()
         sent = len(ch.sent)
+        asked = KnowledgeListInput(org=ORG, namespace=NS, limit=1, cursor=cursor, **LISTS[shape])
         with _request() as work, degradations.scoped():
-            out = await document_reads.handle_knowledge_list(
-                KnowledgeListInput(org=ORG, namespace=NS, limit=1, cursor=cursor, **LISTS[shape])
-            )
+            out = await document_reads.handle_knowledge_list(asked)
             timing.append(server_timing_header(1, narrowed=False))
             degraded.append(degradations.current())
         page = out.model_dump()
         cursor = page["next_cursor"]
         # A list by time's cursor is sealed anew on every answer: compared by its place.
         placed = cursor and shape == "by time"
-        at = document_reads._list_position(cursor, ORG, [NS]) if placed else cursor
+        filters = document_reads._cursor_filters(asked)
+        at = document_reads._list_position(cursor, ORG, [NS], filters=filters) if placed else cursor
         pages.append({**page, "next_cursor": at})
         statements.append(ch.sent[sent:])
         ledger.append(request_work_columns(work))

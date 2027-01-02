@@ -7,10 +7,11 @@ wait at most the live timeout together. A read asks about the copies it keeps on
 mirror stream is closed and outside the plan's lock, search and listing only about copies
 they may show; an item two sources hold is served from the other copy when the source of
 the one a read would serve drops it, as a fetch serves it. A listing gives a copy no
-source can answer for no place on its page, and reads once more for the copies its page
-lost. The age is stored in a native row's options, set alone, at most the list bound, and
-only once every live process keeps it. The registry, the mirror, its streams, the clock
-and the source's live answers are fakes."""
+source can answer for no place on its page, asks about the copies an item would serve
+before the one it places, and reads again for the copies its page lost. The age is stored
+in a native row's options, set alone, at most the list bound, and only once every live
+process keeps it. The registry, the mirror, its streams, the clock and the source's live
+answers are fakes."""
 
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
+from server.core.datetimes import to_naive_utc_second
 from server.core.errors import LoomServerError
 from server.core.fresh import Fresh, FreshUnavailable
 from server.knowledge.api.models_knowledge import KnowledgeListInput
@@ -41,6 +43,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     coverage_tally,
+    document_reads,
     permission_recheck,
     read_item,
     source_documents,
@@ -50,10 +53,13 @@ from server.knowledge.app import (
 from server.knowledge.app import source_access as plan_app
 from server.knowledge.app import sources as app
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.app.source_list_proofs import ListProofs
+from server.knowledge.domain import list_order
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import documents as stored_documents
 from server.knowledge.store import sources as store
 from server.knowledge.store.documents import DocumentRow, PageDocument
 from server.live.app import fresh
@@ -1014,6 +1020,202 @@ def test_a_listing_keeps_the_copies_it_serves_when_its_passes_end_short(
     assert stream.opened == 4
 
 
+def test_a_listing_whose_last_pass_reads_every_copy_ends_with_no_place(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twenty copies whose source fails every recheck, on a page of one: the first three
+    passes drop fourteen, and the last reads the six left, fewer than it may pick. The
+    page is empty, and the list ends with no place it was read down to. Fails when a page
+    whose last pass read every copy names a place, which would list a next page of
+    nothing."""
+    for n in range(10, 30):
+        upstream.answers[_uri(n)] = FreshUnavailable(reason="rate_limited")
+    stream = _listed(monkeypatch, *range(10, 30))
+    assert _selected(stream, upstream, limit=1) == ([], None, {"recheck_unavailable": 20})
+    assert upstream.verified == [_uri(n) for n in range(29, 9, -1)]
+    assert stream.opened == source_listing.READS_MAX
+
+
+def _written(mirror: _Mirror, hours: dict[str, float]) -> None:
+    """Each copy written the given hours before NOW."""
+    for uri, before in hours.items():
+        mirror.written[uri] = NOW - timedelta(hours=before)
+
+
+def _place(mirror: _Mirror, uri: str) -> Position:
+    """The place of the copy at `uri` in a list by write time, as a cursor holds it."""
+    return (mirror.written[uri].replace(tzinfo=None), NS, uri.rpartition("#")[0])
+
+
+def test_a_later_pass_serves_an_address_from_its_next_copy_whatever_the_page_holds(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source with an age revokes its copies 5, 4 and 3, written at 10:00, 9:00 and
+    8:00; a source with none holds copy 3 at 7:30, and 2 and 1 below it. The first pass of
+    a page of one loses 5 and 4; the second loses the first copy of 3 with the page and the
+    copy past it kept below it, and serves 3 from its other copy, above them. Fails when a
+    pass ends once it holds enough copies: 3 is then on no page."""
+    mirror.other = True
+    _written(
+        mirror,
+        {
+            _uri(5): 2,
+            _uri(4): 3,
+            _uri(3): 4,
+            _uri(3, OTHER_ID): 4.5,
+            _uri(2, OTHER_ID): 5,
+            _uri(1, OTHER_ID): 6,
+        },
+    )
+    for n in (5, 4, 3):
+        upstream.answers[_uri(n)] = _fresh("no_access")
+    stream = _listed(monkeypatch, 5, 4, 3, other=[3, 2, 1])
+    selected = _selected(stream, upstream, limit=1, source_id=None)
+    assert selected == ([_uri(3, OTHER_ID), _uri(2, OTHER_ID)], None, {})
+    assert upstream.verified == [_uri(5), _uri(4), _uri(3)]
+    assert stream.opened == 2
+
+
+def test_a_walk_serves_an_address_whose_newer_copy_above_the_cursor_is_revoked(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 3 is held by a source with an age, whose copy is newer than item 2 and is
+    revoked, and by a source with none, whose copy is older than item 2. Read a page of one
+    at a time, each page in a request of its own, the list serves every item once, 3 after
+    2 from its other copy. Fails when a page judges an address by a copy above the cursor
+    that its request never asked about, which leaves 3 off every page."""
+    mirror.other = True
+    _written(
+        mirror,
+        {
+            _uri(4, OTHER_ID): 1,
+            _uri(3): 1.5,
+            _uri(2, OTHER_ID): 2,
+            _uri(3, OTHER_ID): 3,
+            _uri(1, OTHER_ID): 4,
+        },
+    )
+    upstream.answers[_uri(3)] = _fresh("no_access")
+    stream = _listed(monkeypatch, 3, other=[4, 3, 2, 1])
+    served: list[str] = []
+    cursor: Position | None = None
+    for _ in range(5):
+        selected, stop, withheld = _selected(
+            stream, upstream, limit=1, cursor=cursor, source_id=None
+        )
+        assert stop is None and withheld == {}
+        served += selected[:1]
+        if len(selected) < 2:
+            break
+        cursor = _place(mirror, selected[0])
+    assert served == [_uri(n, OTHER_ID) for n in (4, 2, 3, 1)]
+
+
+def test_a_walk_through_the_list_serves_every_row_it_can_once(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.list` read a page of one at a time by its cursor, each page a request of
+    its own, over two stored documents and a mirror whose sources drop copies: copy 9 and
+    the newer copy of item 8 are revoked, copy 6 gets no answer, and item 8 is served from
+    its other copy, written below copy 5. Every row a caller can be served is listed once,
+    in the list's order, and no dropped copy is. The copies' projection reads and the
+    page's proofs are stubs. Fails when a page skips a servable row, serves one twice, or
+    places a page's end at a copy left out."""
+    mirror.other = True
+    _written(
+        mirror,
+        {
+            _uri(9): 1,
+            _uri(8): 2,
+            _uri(7, OTHER_ID): 3,
+            _uri(6): 4,
+            _uri(5): 5,
+            _uri(8, OTHER_ID): 7,
+            _uri(3, OTHER_ID): 9,
+        },
+    )
+    for n in (9, 8):
+        upstream.answers[_uri(n)] = _fresh("no_access")
+    upstream.answers[_uri(6)] = FreshUnavailable(reason="rate_limited")
+    _listed(monkeypatch, 9, 8, 6, 5, other=[8, 7, 3])
+    stored = [_stored_row("doc://a", 2.5), _stored_row("doc://b", 8)]
+
+    async def ordinary(
+        org: str, namespaces: list[str], *, cursor: Position | None = None, limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        def place(row: dict[str, Any]) -> Position:
+            return list_order.position("ingested", row, row["namespace"], row["source_uri"])
+
+        rows = sorted(stored, key=place, reverse=True)
+        if cursor is not None:
+            after = (to_naive_utc_second(cursor[0]), *cursor[1:])
+            rows = [row for row in rows if place(row) < after]
+        return rows[:limit]
+
+    async def prepare(org: str, namespaces: list[str]) -> plan_app.ReadPlan:
+        plan = await _plan()
+        plan.marked = True
+        return plan
+
+    async def materialize(
+        plan: plan_app.ReadPlan, items: list[Any], input: KnowledgeListInput
+    ) -> source_listing.Listing:
+        rows = [
+            {
+                **_stored_row(source_listing._family(item)[1], 0),
+                "source_class": "imported",
+                "ingested_at": item.document["ingested_at"],
+                "dated_at": item.document["ingested_at"],
+            }
+            for item in items
+        ]
+        return source_listing.Listing(rows, ListProofs(plan, False, ()))  # type: ignore[arg-type]
+
+    async def readable(org: str, namespace: str, names: list[str]) -> list[str]:
+        return [namespace]
+
+    monkeypatch.setattr(document_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(plan_app, "prepare", prepare)
+    monkeypatch.setattr(stored_documents, "list_with_chunk_counts", ordinary)
+    monkeypatch.setattr(source_listing, "_materialize", materialize)
+    served: list[str] = []
+    cursor: str | None = None
+    for _ in range(10):
+        with request_work.bind(request_work.RequestWork()), coverage_tally.collect():
+            page = asyncio.run(
+                document_reads.handle_knowledge_list(
+                    KnowledgeListInput(org=ORG, namespace=NS, limit=1, cursor=cursor)
+                )
+            )
+        served += [row.source_uri for row in page.rows]
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert cursor is None
+    expected = ["doc://a", "gdrive:file-7", "gdrive:file-5", "gdrive:file-8", "doc://b"]
+    assert served == [*expected, "gdrive:file-3"]
+
+
+def _stored_row(uri: str, hours: float) -> dict[str, Any]:
+    """A stored document's list row, written the given hours before NOW."""
+    at = NOW - timedelta(hours=hours)
+    return {
+        "namespace": NS,
+        "source_uri": uri,
+        "title": uri,
+        "source_class": "asserted",
+        "description": "",
+        "tags": [],
+        "ingested_at": at,
+        "dated_at": at,
+        "superseded_at": None,
+        "chunk_count": 1,
+        "version": 1,
+        "content_sha256": "",
+        "content_preview": "",
+    }
+
+
 def test_a_short_listing_reads_once_for_a_revoked_copy_no_other_source_holds(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1043,8 +1245,9 @@ def test_every_read_serves_the_other_copy_of_an_item_when_the_newer_ones_source_
     """Two sources hold one item. The newer copy is past its source's age, and its source,
     asked, revokes it or gives no answer; the older copy's source sets no age. A fetch
     serves the older copy, and so do a listing and a search, each in a request of its
-    own. Fails when a listing or a search picks the newer copy before its source is asked
-    and drops the item with it."""
+    own; the listing picks the older copy's place behind the newer one in the same read.
+    Fails when a listing or a search picks the newer copy before its source is asked and
+    drops the item with it."""
     mirror.other = True
     mirror.written[_uri(1, OTHER_ID)] = NOW - timedelta(hours=1)
     upstream.answers[_uri(1)] = answer
@@ -1052,7 +1255,7 @@ def test_every_read_serves_the_other_copy_of_an_item_when_the_newer_ones_source_
 
     stream = _listed(monkeypatch, 1, other=[1])
     assert _selected(stream, upstream, limit=10, source_id=None) == ([older], None, withheld)
-    assert stream.opened == 2
+    assert stream.opened == 1
     assert _searched(monkeypatch, _uri(1), older) == ([older], withheld)
 
     async def contents(org: str, namespace: str, uri: str, version: int, revision: int) -> Any:

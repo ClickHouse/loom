@@ -172,9 +172,10 @@ same order and namespaces, or with `repo` for the same repository while the name
 holding its open marks change; a cursor of another order answers 422
 `CURSOR_ORDER_CHANGED`. A `stale_since` page can hold fewer rows than `limit` while a
 `next_cursor` follows: a marked document with no live row is left out. The cursor is
-sealed, so it tells nothing of the document it continues after, which can be one left out
-that way, such as a document removed for privacy whose marks are still open. A stale or
-`mine` list reads the namespaces' own documents, not a
+sealed and hides the document it continues after, which can be one left out that way,
+such as a document removed for privacy whose marks are still open; it reads back only for
+the caller it answered, with the same filters, and any other is refused with 422
+`CURSOR_INVALID`. A stale or `mine` list reads the namespaces' own documents, not a
 [mirrored source's](./knowledge.md#who-reads-a-sources-copies) copies.
 
 Every list row carries `text_owner`, its open `marks` (as `knowledge.get`'s

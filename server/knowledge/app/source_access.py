@@ -971,6 +971,11 @@ class ReadPlan:
         }
         return [item for item in items if _address(item) not in dropped]
 
+    def serves_unasked(self, item: Admitted) -> bool:
+        """Whether `confirm` keeps `item`, a copy `settle` kept, with no ask: it is within
+        its source's recheck age, or its source already admitted it for this plan."""
+        return self._due(item, now()) is None or self._rechecks.get(_address(item)) == "admits"
+
     async def confirm(self, admitted: list[Admitted]) -> list[Admitted]:
         """`admitted` less the copies past their age the source does not admit now: a
         denied one is left out uncounted, one with no answer withheld as

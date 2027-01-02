@@ -52,6 +52,7 @@ def world(monkeypatch):
         unpresented=lambda: [],
         current=lambda _item: not state.expired,
         discoverable=lambda _item: True,
+        serves_unasked=lambda _item: True,
     )
 
     def add(uri, stamp, *, source=SID, allowed=True, tags=("wanted",), title=None, source_class=""):
@@ -240,6 +241,43 @@ async def test_final_selection_barrier_only_catalogs_apply_ordinary_shadows(worl
     final = await source_listing.finish(plan, input, selected, source_id=source_id)
     assert (final is not None) == (source_id is not None)
     assert not plan.unread
+
+
+async def test_a_later_pass_reads_on_when_a_copy_kept_with_no_ask_is_dropped_after_all(world):
+    """Copies a and b are dropped on the first pass of a page of one. On the second, the
+    newer copy of c, which the plan said it keeps with no ask, is dropped after all, as
+    when its source's age passes between the two; the page and the copy past it are kept
+    below it. A third pass serves c from its other copy. Fails when the second pass ends
+    the page because it holds enough copies: c, whose other copy sorts above d, is then on
+    no page."""
+    from server.knowledge.app import source_listing
+
+    state, plan, add = world
+    revoked = {add("gdrive:a", 50), add("gdrive:b", 40), add("gdrive:c", 30)}
+    add("gdrive:c", 25, source=OTHER_SID)
+    for uri, stamp in (("gdrive:d", 20), ("gdrive:e", 15), ("gdrive:f", 10)):
+        add(uri, stamp, source=OTHER_SID)
+    dropped: set[tuple[str, str]] = set()
+
+    def address(item):
+        return item.candidate["namespace"], item.candidate["source_uri"]
+
+    async def confirm(items):
+        dropped.update(address(item) for item in items if address(item) in revoked)
+        return [item for item in items if address(item) not in revoked]
+
+    plan.settle = AsyncMock(
+        side_effect=lambda items: [i for i in items if address(i) not in dropped]
+    )
+    plan.confirm = AsyncMock(side_effect=confirm)
+    selected, stop = await source_listing.select(
+        plan, KnowledgeListInput(org="acme", namespace="team", limit=1), None, namespaces=["team"]
+    )
+    assert [item.candidate["source_uri"] for item in selected] == [
+        "gdrive:c#" + OTHER_SID,
+        "gdrive:d#" + OTHER_SID,
+    ]
+    assert stop is None and state.discovered == 3 * 7
 
 
 async def test_family_winner_is_chosen_before_cursor_so_older_copy_never_reappears(world):

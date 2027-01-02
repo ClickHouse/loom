@@ -21,6 +21,8 @@ from server.knowledge.store import documents, source_documents
 
 NS = "acl-" + "1" * 24
 SID = "11111111-1111-4111-8111-111111111111"
+# The digest of a list's filters when it sends none (`_cursor_filters`).
+NO_FILTERS = app._cursor_filters(KnowledgeListInput(org="o", namespace="a"))
 
 
 @pytest.fixture
@@ -110,7 +112,7 @@ def placed(output: KnowledgeListOutput) -> tuple[dict[str, Any], Any]:
     differs on every render of one position."""
     dumped = output.model_dump()
     cursor = dumped.pop("next_cursor")
-    return dumped, cursor and app._list_position(cursor, "acme", ["team"])
+    return dumped, cursor and app._list_position(cursor, "acme", ["team"], filters=NO_FILTERS)
 
 
 @pytest.mark.parametrize("fields", [None, ["title"]])
@@ -131,8 +133,13 @@ async def test_late_loss_restores_the_whole_ordinary_page_projection_and_cursor(
     assert placed(first) == placed(baseline)
     assert [r.source_uri for r in first.rows] == [r["source_uri"] for r in ordinary[:2]]
     assert first.next_cursor is not None and mixed_cursor is not None
-    assert app._list_position(first.next_cursor, "acme", ["team"]) != app._list_position(
-        mixed_cursor, "acme", ["team"]
+    assert app._list_position(
+        first.next_cursor, "acme", ["team"], filters=NO_FILTERS
+    ) != app._list_position(
+        mixed_cursor,
+        "acme",
+        ["team"],
+        filters=NO_FILTERS,
     )
 
 

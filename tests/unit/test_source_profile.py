@@ -1407,6 +1407,7 @@ def _mirror(
         current=lambda _item: True,
         current_evidence=lambda _evidence: True,
         discoverable=lambda item: item.candidate["source_uri"] not in unlisted,
+        serves_unasked=lambda _item: True,
         discovery_sources={(MIRROR, DRIVE.source_id): DRIVE.namespace},
         discovery_keys=lambda: ["anyone"],
         discovery_tags=lambda: [],
