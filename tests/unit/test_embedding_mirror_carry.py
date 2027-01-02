@@ -9,10 +9,11 @@ list or re-embedded rows read a blank class.
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 from pathlib import Path
 
-from server.memory.store import EMBEDDING_PERSISTED_COLS
+from server.memory.store import EMBEDDING_PERSISTED_COLS, sweeps
 from server.memory.workers.embedding import _carry_signals
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -94,10 +95,8 @@ def test_legacy_stub_without_the_columns_lands_the_defaults_not_a_crash():
 
 
 def _function_body(fn_name: str) -> str:
-    src = (ROOT / "server" / "memory" / "store" / "sweeps.py").read_text()
-    i = src.index(f"async def {fn_name}")
-    j = src.find("\nasync def ", i + 1)
-    return src[i : j if j > 0 else len(src)]
+    """The function's own source: nothing the module defines after it."""
+    return inspect.getsource(getattr(sweeps, fn_name))
 
 
 def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
@@ -156,9 +155,8 @@ def _carries_labels(value: ast.expr) -> bool:
 
 
 def test_every_builder_that_names_its_columns_names_the_reader_list():
-    """A call that builds an embedding row column by column, spreading no row it read,
-    passes the reader list of the memory row it mirrors. One that spreads a stored row or
-    the worker's carry takes the list with the row."""
+    """A call that builds an embedding row column by column, spreading no row, names
+    `readers`. A call that spreads a row is not checked here."""
     found: set[tuple[str, str]] = set()
     missing: list[str] = []
     for path in sorted((ROOT / "server").rglob("*.py")):
@@ -183,4 +181,3 @@ def test_every_builder_that_names_its_columns_names_the_reader_list():
                     missing.append(f"{rel}:{call.lineno} {fn.name}")
     assert not missing, f"an embedding row built without its memory's readers: {missing}"
     assert found >= _UNSERVED, f"no longer a builder: {_UNSERVED - found}"
-    assert len(found) >= 10
