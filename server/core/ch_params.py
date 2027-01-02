@@ -59,7 +59,19 @@ def rendered_width(value: object) -> int:
     """The bytes `value` adds to a bound list parameter: its rendering, and the `, `
     that separates it from its neighbour. Bytes, as the field is measured: a CJK
     character is three of them."""
-    return _utf8_len(format_bind_value(value, top_level=False)) + 2
+    return _width(value) + 2
+
+
+def _width(value: object) -> int:
+    """The bytes of `value` as the driver renders it in a list (`format_bind_value`). The
+    driver writes a number as `str` does and a list or a tuple as its elements joined by `, `
+    in brackets, so those are counted without building the text: a long array of numbers
+    takes a tenth of the time."""
+    if type(value) is int or type(value) is float:
+        return len(str(value))
+    if type(value) is list or type(value) is tuple:
+        return sum(map(_width, value)) + 2 * len(value) if value else 2
+    return _utf8_len(format_bind_value(value, top_level=False))
 
 
 def url_width(value: object) -> int:
@@ -250,9 +262,18 @@ def one_of_unfolded[T](
     clickhouse-local. A list read through a subquery (`IN (SELECT arrayJoin(...))`) is
     kept too, but the query condition cache keeps no filter that holds a subquery, so each
     run of such a statement reads every granule its other conditions leave."""
-    terms, params = _terms(values, name, of, "")
-    listed = terms[0] if len(terms) == 1 else f"arrayConcat({', '.join(terms)})"
+    listed, params = array_unfolded(values, name, of=of)
     return f"has({listed}, {column})", params
+
+
+def array_unfolded[T](
+    values: Sequence[T], name: str, *, of: str = "String"
+) -> tuple[str, dict[str, list[T]]]:
+    """`values` as one array of the statement, and its parameters: `{name:Array(of)}`,
+    a list longer than one form field bound in as many parameters as it takes and joined
+    with `arrayConcat` (`one_of_unfolded`'s list)."""
+    terms, params = _terms(values, name, of, "")
+    return (terms[0] if len(terms) == 1 else f"arrayConcat({', '.join(terms)})"), params
 
 
 def one_of_by_statement[T](
@@ -347,9 +368,19 @@ def encodes(value: object) -> bool:
 def column_file(name: str, column: str, values: Iterable[str]) -> dict[str, Any]:
     """`ExternalData` file arguments for the table `name` of one String `column`, as JSON
     lines, so a value of any bytes travels whole."""
+    return columns_file(name, (column,), ((v,) for v in values))
+
+
+def columns_file(
+    name: str, columns: Sequence[str], rows: Iterable[Sequence[str]]
+) -> dict[str, Any]:
+    """`column_file` for a table of several String `columns`: each of `rows` holds a value
+    for each column, in their order."""
     return {
         "file_name": name,
-        "data": "\n".join(json.dumps({column: v}) for v in values).encode(),
+        "data": "\n".join(
+            json.dumps(dict(zip(columns, row, strict=True))) for row in rows
+        ).encode(),
         "fmt": "JSONEachRow",
-        "structure": [f"{column} String"],
+        "structure": [f"{column} String" for column in columns],
     }

@@ -314,6 +314,7 @@ from server.memory.app import (
     decision_orphans,
     decision_people_read,
     decision_purge,
+    decision_residue,
     decision_review_rights,
     decision_sample,
     decision_versions_read,
@@ -330,6 +331,7 @@ from server.memory.app import (
     projection_failures,
     records,
     run_reads,
+    sensitivity_sweep,
     snapshot_rows,
     speaker_decisions,
 )
@@ -339,8 +341,9 @@ from server.memory.app.search import payload as search_payload
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
-from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
-from server.memory.domain.rollback import RollbackAction
+from server.memory.domain.lineage import AUTHOR_UNREAD, EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.past_time import list_served_statuses
+from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.domain.search_types import RowKey
 from server.memory.store import (
     Identity,
@@ -359,6 +362,7 @@ from server.memory.store import (
     label_item_sets,
     label_rows_by_keys,
     label_sets,
+    memory_shadows_holding_other_sets,
     publication_requests,
     read_chunks,
     read_entity_summaries,
@@ -370,6 +374,7 @@ from server.memory.store import (
     withheld_writer_keys,
 )
 from server.memory.store import blacklist as blacklist_store
+from server.memory.store import change_requests as change_request_store
 from server.memory.store import code_links as code_link_store
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
@@ -1070,7 +1075,8 @@ async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
     """The judgement `speaker.purge_versions` runs before it purges every row of an
     address: the selection and the labels the preview showed, which judge a turn below a
     head, the served decision edge citing a version of it, the map of that version, where
-    the person speaks, and the decision's row. What it answers is purged for good."""
+    the person speaks, and the decision's row, under the key's other name too where the
+    namespace's name holds none. What it answers is purged for good."""
     uri = "zoom://acme/meetings/planning"
     said = sw.meeting(uri, [("Ana Ruiz", sw.SHIP)], revision=1)
     edge = sw.mined_edge(sw.decision("k1", uri), sw.NS, uri, 1, 1)
@@ -1085,10 +1091,12 @@ async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", _answering(client, answers, read))
         await speaker_saga._purge_quoting_below(_speaker_run(), sw.NS, {uri: None})
     # The preview record the selection and the labels shown come from, the edge, the map
-    # it cites, then the row of the decision quoting her there.
+    # it cites, then the row of the decision quoting her there and, with none there, its
+    # row under the key's other name, where a labelled write stores a decision.
     assert "loom.speaker_erasure_items" in read[0], read
-    assert ["loom.decision_sources" in r for r in read[1:]] == [True, False, False], read
+    assert ["loom.decision_sources" in r for r in read[1:]] == [True, False, False, False], read
     assert "loom.discussion_turns" in read[2], read
+    assert all("FROM loom.memory" in r for r in read[3:]), read
 
 
 async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
@@ -1356,13 +1364,13 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
         await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
-        "SELECT agent, user_id, session_id, memory_key, maxIf(updated_at",
+        "SELECT namespace, agent, user_id, session_id, memory_key, maxIf(updated_at",
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
         "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version",
         "SELECT org, toString(memory_id) AS memory_id, namespace",
         "SELECT count() AS n FROM loom.decision_proposals",
-        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL",
+        "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL",
         "SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key",
     ):
         assert any(sent.startswith(sql) for sent, _ in client.sent), sql
@@ -2787,7 +2795,11 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
-    holds, and its residue check, by id too."""
+    holds, its residue check, by id too, a move's check of the change requests the store it
+    moves the keys to lacks, the keys' rows under their other name, the versions there that
+    state a text a version plan purges or scrubs, the page of the shadow's keys whose rows a
+    purge of the namespace's name alone left there, and the keys and edges of an erasure's
+    keep the lineage worker's residue pass deletes."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2819,6 +2831,70 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         "acme", "team", ["note:a"], {"note:a": {"m1"}}, by_id=True, ch=c
     )
     await decision_purge_store.ids_at_other_keys("acme", "team", ["note:a"], {"m1"}, ch=c)
+    await change_request_store.not_held_in(
+        "acme", "team-items", "team", ["m1"], since={"m1": 1}, ch=c
+    )
+    # The rows of the keys' other name, where a labelled write stored a decision, which
+    # the purge and the cascade read.
+    await decision_purge.heads_under_other_name([("acme", "team", "agent-x", "u1", "s1", "k")])
+    # What a whole delete takes from the history of a row a person keeps there, read from
+    # what only its purge deletes: the decision's records, any status, and its memory
+    # versions under the namespace's name.
+    await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
+    # The versions stating a text a version plan purges there, or that of a memory
+    # version it scrubs under the namespace's name, which the redaction reads again to
+    # tell whether it landed; and those stating a text the extractor wrote under either
+    # name, which the lineage worker's residue pass redacts from the history of a row it
+    # keeps, in the shadow and, for a row living on, under the namespace's name.
+    await decision_purge_store.versions_stating(
+        "acme",
+        ("team~derived", "agent-x", "u1", "s1", "k"),
+        ["sha-a"],
+        scrubbed=[2],
+        scrubbed_in="team",
+        keeping=["sha-b"],
+        ch=c,
+    )
+    await decision_purge_store.versions_stating(
+        "acme",
+        ("team~derived", "agent-x", "u1", "s1", "k"),
+        [],
+        keeping=["sha-b"],
+        written_by=["worker:knowledge-source-sync"],
+        ch=c,
+    )
+    await decision_purge.stating_under_own_name(
+        "acme",
+        ("team", "agent-x", "u1", "s1", "k"),
+        keeping=["sha-b"],
+        written_by=["worker:knowledge-source-sync"],
+    )
+    # The page of the shadow's keys the lineage worker reads, and the page's edges, whose
+    # residue a purge of the namespace's name alone left there.
+    await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
+    await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
+    # The keys of the page's range whose edges an erasure's keep marked, whose `deleted`
+    # edges the pass deletes once no row of the key is left under either name, and those
+    # edges, read, deleted at their read versions and read back at sequential consistency.
+    await decision_sources.erasure_marks("acme", "team", 10, after="k", ch=c)
+    await decision_sources.erasure_marks("acme", "team", 10, after="k", upto="m", ch=c)
+    before = len(client.sent)
+    deleted = dataclasses.replace(
+        _EDGE,
+        key=("team", "agent-x", "u1", "s1", "k"),
+        source_uri="",
+        state="deleted",
+        cause="erasure",
+        kept_by="pinned",
+    )
+    async with _reads_answer(client, [decision_sources._row(deleted, 4) | {"changed_at": None}]):
+        await decision_purge.erase_edges("acme", [deleted.key])
+    erased = client.sent[before:]
+    assert [sql.split()[0] for sql, _ in erased] == ["SELECT", "DELETE", "SELECT"]
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in erased)
+    # The rows under the namespace's name of the keys whose head in the shadow is a move's
+    # tombstone: whether the memory lives on there, and after a purge, whether it went.
+    await decision_residue._heads_here("acme", "team", ["k1"])
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
@@ -2827,7 +2903,10 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     whether a kept decision's documents have a copy in the mirror or the collection, a key
     with no row at the source and no copy at the target, the keys whose copy landed,
     the copies a stopped move left, by their rows and their edges, the key's memory
-    versions, every keyed copy's count, and the records a copy reads at both ends."""
+    versions, every keyed copy's count, the count of the change requests a move carries
+    once its purge found the target lacks them, the read of the source's redactions before
+    a removal carries one back, the records a copy reads at both ends, and what judges a
+    row the purge finds under the source's derived shadow."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2848,7 +2927,57 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
         [], 0, {str(head.memory_id)}
     )
-    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
+    mid = str(head.memory_id)
+
+    @asynccontextmanager
+    async def open_fence(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        yield lambda _: None
+
+    async def unraised(*_: Any, **__: Any) -> None:
+        return None
+
+    # The fence a carry draws its stamp in admits it, and the stamps are raised in the
+    # control state, which `test_decision_moves.py` checks.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lease_writes, "fenced_many", open_fence)
+        patch.setattr(m, "_raise_stamps", unraised)
+        await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1)
+        stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
+        carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
+        back = await m._carry_asks(
+            "acme",
+            {"k": [mid]},
+            from_store="team",
+            to_store="team-items",
+            renamed={},
+            stamps=stamps,
+        )
+    assert carried == back == {"k"}
+    # The row a move's purge finds under the source's derived shadow, and for a served one
+    # the edges and the author of its content that tell whether a person stands behind it.
+    there: Any = SimpleNamespace(
+        memory_key="k",
+        memory_id=str(head.memory_id),
+        namespace="team-items~derived",
+        version=3,
+        tombstoned_at=None,
+        status="active",
+        pinned=False,
+        verified_by="",
+        verified_sha256="",
+        tags=[],
+        content_sha256="sha-a",
+    )
+
+    async def under_other_name(idents: list[Any]) -> dict[Any, Any]:
+        return {i: there for i in idents}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_purge, "rows_under_other_name", under_other_name)
+        # No author read: the frozen rule is never guessed, so the row stays.
+        assert await m._apart("acme", "team-items", ["k"]) == m._Apart(
+            {"k": 3}, {"k": there}, {"k": AUTHOR_UNREAD}
+        )
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
@@ -3549,7 +3678,9 @@ async def _past_time_hidden_heads(client: _SettingsRecorder) -> None:
             up_to=None,
             since_s=0,
             margin_s=60,
-            listed=past_time_store.Listed(None, None, now),
+            listed=past_time_store.Listed(
+                None, None, now, list_served_statuses(), stated_dates_only=False
+            ),
             ch=client,  # type: ignore[arg-type]
         )
     assert len(client.sent) == 1
@@ -3878,6 +4009,52 @@ async def _rollback_heads(client: _SettingsRecorder) -> None:
         await namespace_rollback._reinstated("acme", "team", [action], ch=client)
 
 
+async def _rollback_plan(client: _SettingsRecorder) -> None:
+    """A rollback's read of each key's version as of the instant, which decides what is
+    put back as the key's head."""
+    await namespace_rollback.change_rows(
+        "acme",
+        "team",
+        5,
+        memory_keys=None,
+        limit=10,
+        retention_days=None,
+        now=naive_utc_now(),
+        ch=client,
+    )
+
+
+async def _rollback_label_notes(client: _SettingsRecorder) -> None:
+    """A rollback's read of the labels of the versions that come into its caller's reads
+    past the bound, which the request's audit rows are kept under."""
+    await namespace_rollback.note_seen(
+        "acme",
+        "team~derived",
+        RollbackPlan(seen_reinstate=1),
+        memory_keys=["deploy_day"],
+        version_at=5,
+        retention_days=None,
+        now=naive_utc_now(),
+        ch=client,
+    )
+
+
+async def _rollback_seen_notes(client: _SettingsRecorder) -> None:
+    """A rollback's read of the versions that come into its caller's reads within the
+    bound, whose labels the request's audit rows are kept under."""
+    seen = RollbackAction("a", "-", "-", "deploy_day", "reinstate", 0, 1)
+    await namespace_rollback.note_seen(
+        "acme",
+        "team~derived",
+        RollbackPlan(seen=[seen], seen_reinstate=1),
+        memory_keys=["deploy_day"],
+        version_at=5,
+        retention_days=None,
+        now=naive_utc_now(),
+        ch=client,
+    )
+
+
 async def _viewer_compute(client: _SettingsRecorder) -> None:
     """A compute read by a caller who is not an org admin: the compute statement, which
     leaves the held and marked rows out, so its answer decides which calls the caller reads
@@ -4180,6 +4357,14 @@ async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
+    # Which live `high` heads have a live embedding row, whose rows the sweep retires.
+    "high rows with an embedding row": lambda c: sensitivity_sweep.retire_under_high(
+        org="acme",
+        namespace="team",
+        page_size=10,
+        max_keys=None,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "duplicate preview": _duplicate_preview,
     "redacted operand sweep reads": _operand_sweep_reads,
     "decision purge reads": _decision_purge_reads,
@@ -4232,6 +4417,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "stored apart link recheck in the target": _stored_apart_target_recheck,
     # What a rollback puts back over, and whose links it retires.
     "rollback heads": _rollback_heads,
+    # Which version a rollback puts back: the one an `anonymize` expiry wrote, where one did.
+    "rollback plan": _rollback_plan,
+    # Which labels a rollback's audit rows are kept under, for the versions past its bound.
+    "rollback label notes": _rollback_label_notes,
+    # The same for the versions within its bound, read by identity.
+    "rollback seen notes": _rollback_seen_notes,
     # What a copy rule's copy replaces, and whose links it retires.
     "copy heads": lambda c: copy_ops.copy_heads(
         [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c
@@ -6014,6 +6205,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team~derived",
         [7],
         ["loom.memory"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A shadow's memory row of a set no longer stored decides whether a coding session's
+    # receipts there are judged.
+    "shadows' memory rows of other label sets": lambda c: memory_shadows_holding_other_sets(
+        "acme",
+        {"team~derived": frozenset({7}), "ops~derived": frozenset()},
         ch=c,  # type: ignore[arg-type]
     ),
     # A live shared copy at a key no memory row holds decides whether a trace's hit that

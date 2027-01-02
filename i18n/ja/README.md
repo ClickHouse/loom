@@ -24,7 +24,7 @@ ClickHouse Loom: コーディングエージェントのためのコンテキス
 
 <p align="center">
   <!-- languages -->
-  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · 日本語 · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский
+  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · 日本語 · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский · हिन्दी · العربية
   <br>
   <a href="https://loom.clickhouse.com/docs/ja/">ドキュメント</a>
   <!-- /languages -->

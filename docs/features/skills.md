@@ -690,7 +690,7 @@ Names 2 operations this server does not serve:
 
 The sentence refuses nothing and does not change the exit code. Before you publish, read the **Checks** tab of the skill's [page](dashboard.md#skills), which lists every operation the revision names. Publish when a name is another server version's operation or a tool of the session's host, and send the draft back when the text means an operation this server should serve. An answer with no `operations`, which a server one release behind gives, prints nothing more.
 
-A decision the skill is already in changes nothing and answers the current state, so a retry is safe. A skill or a revision that does not exist answers HTTP 404, and a decision the skill's state refuses answers HTTP 409: publishing a revision that is not the latest, rejecting anything but the open draft, archiving a skill that serves nothing.
+A decision the skill is already in changes nothing and answers the current state, so a retry is safe. A skill or a revision that does not exist answers HTTP 404, and a decision the skill's state refuses answers HTTP 409: publishing a revision that was never published and is not the latest, rejecting anything but the open draft, archiving a skill that serves nothing.
 
 The rule compares accounts. Two accounts of one person that the directory does not tie together count as two people, and a draft saved only by service accounts with no person behind their tokens is published by one administrator. [Skill packages](../architecture/skills.md#a-decision) gives the order of a decision and what the rule does not cover.
 

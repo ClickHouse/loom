@@ -970,7 +970,8 @@ class _Edges:
 
         async def _ladder(_org: str, _ns: str, keys: list[str], *, label: Any, **_: Any) -> Any:
             names = label_scope.read_names(label)
-            return {k: [v for v in by_key.get(k, []) if v.namespace in names] for k in keys}, set()
+            listed = {k: [v for v in by_key.get(k, []) if v.namespace in names] for k in keys}
+            return mv.upstream_reads.Ladder(listed, set(), {})
 
         async def _link(*rows: dict[str, Any]) -> None:
             # the redirect row written so far tells a copy from a removal by its order
@@ -1070,7 +1071,8 @@ def test_a_row_whose_postgres_head_the_history_lacks_keeps_the_edges(
     async def _heads(_org: str, _ns: str, keys: list[str], *, label: Any, **_: Any) -> Any:
         # bob's head under the target, committed and not in the history yet.
         held = "ops-alerts" in label_scope.read_names(label) and _FROM in keys
-        return ({("ops-alerts", ("bob", "-", "-", _FROM)): ("id-bob", 3)} if held else {}), set()
+        found = {("ops-alerts", ("bob", "-", "-", _FROM)): ("id-bob", 3)} if held else {}
+        return mv.upstream_reads.PgHeads(found, set(), {})
 
     monkeypatch.setattr(mv.upstream_reads, "pg_head_versions", _heads)
     assert _move(_inp()).old_edges_kept is True

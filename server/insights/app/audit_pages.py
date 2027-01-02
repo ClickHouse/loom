@@ -35,13 +35,14 @@ from typing import Any
 from server.auth import namespace_labels
 from server.auth.fail_closed import noting_unverified_private
 from server.core import audit_label, per_item_scope, request_work
+from server.core.audit_label import PER_DOCUMENT_EVENTS
 from server.core.ch import op_named
 from server.core.cursors import open_bound, seal_bound
 from server.core.datetimes import elapsed_s
 from server.core.diagnostics import private_work
 from server.core.errors import CursorInvalidError, ValidationError
 from server.core.hashing import sha256_text
-from server.insights.store.audit import PER_DOCUMENT_EVENTS, AuditRow
+from server.insights.store.audit import AuditRow
 from server.observability import degradations
 
 # Where a page starts: strictly after the write of this (ts, request_id).
@@ -164,8 +165,8 @@ async def decided[T](work: Coroutine[Any, Any, T]) -> T:
     admit its checks are kept in a set that is dropped (`request_work.platform_access_held`),
     and its checks leave no check a repeat of the call must pass
     (`request_work.handler_checks_unnoted`). The caller notes those for the rows it answers
-    (`audit_label.answered`), whose label scopes replay their own
-    (`namespace_labels._note_taken`). What still reaches the request once it ends: a check
+    (`answered`), which takes again the label scopes those rows need, each replaying its
+    own (`namespace_labels._note_taken`). What still reaches the request once it ends: a check
     it could not verify marks the answer the server's (`note_answered_unverified`), since
     the row left out for it may be one the caller is served, a count that failed marks the
     per-item entry, and the records it logged are logged. A links read holds some of the

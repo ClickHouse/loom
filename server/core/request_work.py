@@ -127,6 +127,12 @@ class RequestWork:
     # slowly, or the read plan's skip reason (`building`, `filtered`, `failed`, ...).
     # Each reason once.
     vector_fallback: list[str] = field(default_factory=list)
+    # How many words, the query's and a glossary definition's names', a content search's
+    # lexical plan dropped to keep each shard's candidate statement within ClickHouse's
+    # limits, and the limit that bound first (`note_lexical_words_dropped`): `ast`, `text`,
+    # `fields` or `value`.
+    lexical_words_dropped: int = 0
+    lexical_words_limit: str = ""
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
     # section whose open mark ranked it lower (the URI cut at _SECTION_URI_CHARS), None
@@ -159,6 +165,10 @@ class RequestWork:
     # (`note_platform_access`), until the transport writes their audit rows
     # (`take_platform_access`).
     platform_access: set[tuple[str, str]] = field(default_factory=set)
+    # By (org, namespace) the call reached through a row another store holds, the subject
+    # fields the `namespace.restricted_access` and `namespace.platform_access` rows it
+    # leaves there carry (`note_access_item`).
+    access_items: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -955,6 +965,25 @@ def note_platform_access(org: str, namespace: str) -> None:
         bag.platform_access.add((org, namespace))
 
 
+def note_access_item(org: str, namespace: str, fields: Mapping[str, Any]) -> None:
+    """Keep `fields` for the `namespace.restricted_access` and `namespace.platform_access`
+    rows the call leaves under (org, namespace), a namespace it reached through a per-item
+    decision its mirror holds (`decision_mirror.collection_of_id`) or whose stored answer
+    served a mirrored item (`gates._stored_answer_admitted`): the label entry those rows are
+    judged by, so they are listed only to a reader the decision is served to. Kept with the
+    pair, whatever the call answers, so no row a check left there is filed without them. A
+    later note for the pair replaces an earlier one. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.access_items[(org, namespace)] = dict(fields)
+
+
+def access_item(org: str, namespace: str) -> dict[str, Any]:
+    """What `note_access_item` kept for (org, namespace); empty for none."""
+    bag = _current.get()
+    return dict(bag.access_items.get((org, namespace), {})) if bag is not None else {}
+
+
 def take_platform_access() -> list[tuple[str, str]]:
     """The pairs `note_platform_access` kept since the last take, sorted, and forget them:
     each audit row is written once."""
@@ -1533,15 +1562,15 @@ async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) ->
     the key or in the namespace, a version of another label set in the shadow;
     `Server-Timing` and the ledger row would tell that row from no row: it holds them
     back (`withhold_store_parts`). Any other read, under the plain filter of its
-    targets, over a derived shadow's own name, which keeps every row there, or with a
-    write's own-writer clause, which reads every shadow, holds them back where the org
-    may hold a labelled row (`withhold_store_parts_in`). The plain filter names no
-    shadow, but a table sorts by namespace name, so once its parts merge, a granule at
-    the edge of a namespace's rows can hold rows of a derived shadow sorted beside it,
-    and a read at a key or a scan there reads them too, their values' bytes included,
-    whatever key it asks: no condition prunes inside a granule. The org check covers
-    every shadow, beside whichever namespace it sorts. An org that holds no labelled row
-    holds no shadow row, and its reads keep their figures."""
+    targets, over a derived shadow's own name with no caller, which keeps every row
+    there, or with a write's own-writer clause, which reads every shadow, holds them
+    back where the org may hold a labelled row (`withhold_store_parts_in`). The plain
+    filter names no shadow, but a table sorts by namespace name, so once its parts
+    merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow
+    sorted beside it, and a read at a key or a scan there reads them too, their values'
+    bytes included, whatever key it asks: no condition prunes inside a granule. The org
+    check covers every shadow, beside whichever namespace it sorts. An org that holds no
+    labelled row holds no shadow row, and its reads keep their figures."""
     if scope.reads_labels:
         withhold_store_parts()
     else:
@@ -1864,6 +1893,16 @@ def note_vector_fallback(reason: str) -> None:
         bag.vector_fallback.append(reason)
 
 
+def note_lexical_words_dropped(count: int, limit: str) -> None:
+    """Note that a content search's lexical plan dropped `count` of its words, those that
+    did not fit beside the rarer ones, at `limit`, none at 0; nothing outside a request. A
+    later plan of the request, a retry's or another search's, replaces it, one that drops
+    none too."""
+    bag = current()
+    if bag is not None:
+        bag.lexical_words_dropped, bag.lexical_words_limit = count, limit
+
+
 def note_schema_skipped(table: str) -> None:
     bag = current()
     if bag is None or not table:
@@ -1928,6 +1967,7 @@ def summary_int(v: Any) -> int | None:
 
 __all__ = [
     "RequestWork",
+    "access_item",
     "admitted_scope",
     "argument_clamps",
     "begin",
@@ -1944,6 +1984,7 @@ __all__ = [
     "mark_stage",
     "memo",
     "next_query_seq",
+    "note_access_item",
     "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",

@@ -3,7 +3,7 @@
 An `anonymize` expiry writes a version whose `redaction_reason` starts with
 `expired:anonymize`, followed by `|<expire_reason>` when the expired write gave one. A
 copy of that version (a delete's tombstone, a later version of a profile) carries the
-stamp, and each holds the columns a redaction clears. A redaction of the expiry's version,
+stamp, and each can hold the columns a redaction clears. A redaction of the expiry's version,
 once it is no longer the key's live head, clears them on that version and on each row it
 chooses whose stored reason starts with the marker, stamps those rows with the call's time
 and leaves their stored reason whole, in `loom.memory` and `loom.memory_versions`, under
@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core import label_scope
 from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryRedactInput
@@ -41,7 +42,7 @@ _KEY = ("o", "n", "a", "-", "-", "spend")
 # The writer's profile, one version of which a model built from the memory.
 _PROFILE = "structured_profile"
 _PROFILE_ID = "00000000-0000-0000-0000-0000000000f1"
-# The columns a redaction clears, as the versions an expiry stamped hold them.
+# The columns a redaction clears, as a version an expiry stamped can hold them.
 _EVIDENCE = "said: a Trek bike"
 _CONCEPTS = ["bikes"]
 _REJECTION = "wrong: it was a Giant"
@@ -62,7 +63,7 @@ _AUTHORITIES = pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 def _expired(
     version: int, stamped: str, *, rejected: bool = True, deleted: bool = False
 ) -> list[str]:
-    """Version `version` of `spend` as an `anonymize` expiry writes it, in the table of
+    """Version `version` of `spend` stamped by an `anonymize` expiry, in the table of
     heads and in the history: the marker value and its hash, the expiry's time, the reason
     `stamped` and the columns a redaction clears, with the rejection reason of a `rejected`
     head or with none over an active one. With `deleted`, the tombstone a delete writes
@@ -102,7 +103,7 @@ def _versions(stamped: str) -> list[str]:
 
 def _profile(version: int, stamped: str = "") -> list[str]:
     """Version `version` of the writer's profile, built from the memory, in both tables.
-    With `stamped`, as an `anonymize` expiry writes it: the marker value and its hash, the
+    With `stamped`, stamped by an `anonymize` expiry: the marker value and its hash, the
     expiry's time and that reason. Either holds the columns a redaction clears."""
     value, sha, at = (
         (ANONYMIZED_VALUE, ANONYMIZED_SHA, f"toDateTime({_EXPIRED_AT})")
@@ -192,7 +193,10 @@ async def test_a_redaction_of_an_expirys_version_scrubs_it_and_keeps_its_reason(
     assert out.redacted and out.redacted_at is not None
     assert (await _held(ch, "memory_versions"))[2] == _scrubbed(out.redacted_at, stamped)
     # The key's bounds as a read of its history takes them (`past_time._BOUNDS_SQL`).
-    bounds = await past_time._bounds(ch, "o", "n", [_KEY[2:]], 3, WHOLE_NAMESPACE)
+    label = await label_scope.scope("o", ["n"])
+    bounds, _ = await past_time._bounds(
+        ch, "o", "n", [_KEY[2:]], 3, WHOLE_NAMESPACE, label=label, kept=None
+    )
     marked = bounds[_KEY[2:]]["n"]
     assert marked.anonymized_through == 2
     assert _epoch(datetime.fromisoformat(str(marked.anonymized_at))) == _epoch(out.redacted_at)

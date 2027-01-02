@@ -1180,9 +1180,10 @@ _TYPED_LIVE_VALUE = (
 _OPEN_REPORTS = "(" + ", ".join(f"'{s}'" for s in OPEN_STATES) + ")"
 # Each regression suite: a publish adds a revision, and only an erasure deletes one.
 _SUITES = f"(SELECT DISTINCT org, namespace, suite FROM loom.knowledge_suites WHERE {_SCOPE})"
-# Each change agents asked of a memory, by its rows as the open page groups them, to be
-# read by `change_requests.OPEN`. The page also leaves out a change the memory's own state
-# settled (`is_settled`), which the count does not read.
+# Each change agents asked of a memory, by its rows as the open read groups them
+# (`store.change_requests.open_changes`), to be read by `change_requests.OPEN`. The list
+# also leaves out a change the memory's own state settled (`is_settled`), which the count
+# does not read.
 _CHANGES = (
     f"(SELECT org, namespace, {change_requests.OPEN_COLUMNS} "
     f"FROM loom.memory_change_requests FINAL WHERE {_SCOPE} "

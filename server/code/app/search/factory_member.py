@@ -40,8 +40,11 @@ _CALL = re.compile(r"\s*(\w+)\.(\w+)\s*\(")
 
 def _factory_call(query: str, start: int) -> tuple[str, str] | None:
     match = _CALL.match(query, start)
-    if not match:
-        return None
+    return (match[1], match[2]) if match and decorator_call(query, match) else None
+
+
+def decorator_call(query: str, match: re.Match[str]) -> tuple[ast.Call, int] | None:
+    """Parse the call starting at the first capture through its closing parenthesis."""
     # A nested argument or a quoted parenthesis can close before the call.
     for close in islice(re.finditer(r"\)", query[match.end() :]), 16):
         end = match.end() + close.end()
@@ -53,7 +56,7 @@ def _factory_call(query: str, start: int) -> tuple[str, str] | None:
             r"\s*(?:\.\w|[\[({+*/%&|^-]|(?:if|else|or)\b)", query[end:]
         ):
             return None
-        return match[1], match[2]
+        return value, end
     return None
 
 

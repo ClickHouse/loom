@@ -14,8 +14,9 @@ by its meeting time. Needs a namespace admin.
 
 Exit 0 when a row was found; 1 when none was ("No deletion recorded for this document.");
 2 on a usage error, when the server refused the call or does not check documents yet, or
-when it found none and left out the namespace's rows of single documents, which it does
-for a caller whose labels may hide one of its documents.
+when it found none and left out deletion rows that name the namespace's documents, which
+it does for a caller whose labels may hide one of its documents. A Zoom link, which no row
+names, exits 1 then too, with a note of the rows left out after the hint.
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ MAX_DAY_DOCUMENTS: Final = 100  # the server's cap on one day's transcripts
 RESTORE_WINDOW: Final = timedelta(days=89)
 NOT_YET: Final = "This server can't check documents yet. Try again after the upgrade."
 NONE: Final = "No deletion recorded for this document."
-# `audit.list`'s `documents_withheld`: the rows of single documents were left out.
+# `audit.list`'s `documents_withheld`: deletion rows that name documents were left out.
 WITHHELD: Final = (
     "Some deletion rows for this namespace's documents are not shown to you, as they may name"
     " a document hidden from you."
@@ -477,7 +478,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     except LoomError as e:
         return refused("audit document", e)
     found = EXIT_OK if _verdict(rows, kinds, known) is not None else EXIT_NEGATIVE
-    if found == EXIT_NEGATIVE and withheld:
+    # No row names a meeting link, the rows left out included, so they leave its answer.
+    meeting = args.value is not None and _is_zoom_link(args.value)
+    if found == EXIT_NEGATIVE and withheld and not meeting:
         # Not a negative: the rows that would answer were not served.
         found = EXIT_FAILED
     if args.json:
@@ -494,7 +497,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         lines = _by_day(args, rows, kinds, known.sha256_of)
     else:
         lines = _of_document(args, rows, kinds, known)
-    if withheld and found == EXIT_OK:
+    if withheld and found != EXIT_FAILED:
         lines += ["", WITHHELD]
     print("\n".join(lines))
     cli_output.print_note_lines(notes)
@@ -505,10 +508,10 @@ async def _read(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
 ) -> tuple[dict[str, str], list[dict[str, Any]], Known, list[str], bool]:
     """(the name -> kind map, the matching rows newest first, what the server answered
-    about the hashes it matched them on, the notes of the pages, whether it left the rows
-    of single documents out (`documents_withheld`)): one source list, then up to five
-    pages of the audit log. The SDK raises `NotAppliedError` on a page that ignored the
-    document fields."""
+    about the hashes it matched them on, the notes of the pages, whether it left out
+    deletion rows that name documents (`documents_withheld`)): one source list, then up to
+    five pages of the audit log. The SDK raises `NotAppliedError` on a page that ignored
+    the document fields."""
     async with _session(args, base_url) as agent:
         kinds = await _kinds(agent)
         rows: list[dict[str, Any]] = []

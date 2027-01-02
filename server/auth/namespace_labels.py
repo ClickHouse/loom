@@ -848,26 +848,50 @@ def install(bot_of: Callable[[AuthInfo], str]) -> None:
 async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
     """The current request's scope over `targets` (sorted; None for every namespace of
     `org`): the entries of each target whose removal lapsed and which the caller does not
-    hold, and the label sets of each target's shadow the request may read
-    (`_with_shadows`). A request with no caller (a worker, auth off) has no reader to hide
-    a row from and reads the plain filter. A read of the removals that fails hides every
-    row that carries one (`_removals`); a grant that cannot be read raises, and the
+    hold, and the label sets of each target's shadow the request may read (`_with_shadows`).
+    A request with no caller (a worker, auth off) has no reader to hide a row from and reads
+    the plain filter. For a caller, a derived shadow's own name among `targets` is read as
+    the scope of its target, of the shadow's readable rows alone unless the target is named
+    too (`label_scope.shadows_alone`): no label state is read for a reserved name, so a
+    scope built for one would keep every row the shadow holds. A shadow's shadow, under
+    which no row is stored, is read as no target. A read of the removals that fails hides
+    every row that carries one (`_removals`); a grant that cannot be read raises, and the
     request fails, as when the org's public grants switch cannot be read (`primitives`).
     Each read that takes the scope notes the shadows it lets in on the running read
-    (`request_work.note_admitted`), whose reply names their targets, on the open count
-    the labelled rows the audience cut, and for the call the platform grants that admitted
-    the checks its build made and the namespaces the audience cut in them
+    (`request_work.note_admitted`), whose reply names their targets, on the open count the
+    labelled rows the audience cut, and for the call the platform grants that admitted the
+    checks its build made and the namespaces the audience cut in them
     (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). A scope taken for
     a check that serves no row (`label_scope.unnoted_scope`) notes none of these; the gate
     checks its build makes still note what they note for the request, the namespaces the
     audience cut among them (`_admission`). Inside `item_loads_apart` a scope it builds
-    loads its items within a bound of its own while the request's `ApartLoads` allow it,
-    and within the request's bounds after."""
+    loads its items within a bound of its own while the request's `ApartLoads` allow it, and
+    within the request's bounds after."""
     from server.auth import context
 
     auth = context.current_auth()
     if auth is None:
         return LabelScope(targets=targets)
+    alone: list[str] = []
+    if targets is not None and any(naming.is_shadow(t) for t in targets):
+        # A shadow's shadow maps to a shadow's own name, under which no row is stored: it
+        # is dropped, so it reads no row and no reserved name reaches the build. A target
+        # read for its shadow alone is one whose own name was not asked.
+        asked = frozenset(targets)
+        mapped = {naming.target_of(t) for t in targets}
+        targets = tuple(sorted(t for t in mapped if not naming.is_shadow(t)))
+        alone = [t for t in targets if t not in asked]
+    found = await _loaded(auth, org, targets)
+    if alone:
+        found = label_scope.shadows_alone(found, alone)
+    _note_taken(found)
+    return found
+
+
+async def _loaded(auth: AuthInfo, org: str, targets: tuple[str, ...] | None) -> LabelScope:
+    """`request_scope`'s scope over `targets` for the caller `auth`: the one the request's
+    memo holds (a write's scope at its addresses first, `judged_at`), or built and kept
+    there. It notes nothing; `request_scope` notes what it answers."""
     bound = scope_memo.get()
     if bound is None or bound[0] is not auth:
         bound = (auth, {})
@@ -880,7 +904,6 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     if found is None:
         found = memo.get(key)
     if found is not None:
-        _note_taken(found)
         return found
     # Each gate check below reads the configured code entries: derive them once per scope.
     # The platform grants that admit the build's checks are the scope's, noted with it, and
@@ -909,7 +932,6 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     if cuts.withheld:
         found = replace(found, withheld=tuple(sorted(cuts.withheld.items())))
     memo[key] = found
-    _note_taken(found)
     log.debug(
         "label scope: org %s, %s targets, %d with unheld entries, %d readable shadows, "
         "summary unread %s",
@@ -1631,10 +1653,25 @@ async def live_set_ids(org: str, shadow: str) -> frozenset[int] | None:
     the copy `shadow_sets` keeps may predate one stored on another replica. None when the
     shadow holds more than `SETS_READ_MAX`, which one read does not list whole. Raises
     what the read raises."""
-    rows = await _read_sets(org, [shadow])
-    if len(rows) > SETS_READ_MAX:
-        return None
-    return frozenset(set_ids.u64(int(r["label_set_id"])) for r in rows)
+    return (await live_set_ids_of(org, [shadow]))[shadow]
+
+
+async def live_set_ids_of(org: str, shadows: Iterable[str]) -> dict[str, frozenset[int] | None]:
+    """`live_set_ids` of each of `shadows`, in one read: None for the shadow the read
+    stopped in past `SETS_READ_MAX` rows and for every shadow sorting after it, whose sets
+    it did not list whole. Raises what the read raises."""
+    asked = sorted(set(shadows))
+    if not asked:
+        return {}
+    rows = await _read_sets(org, asked)
+    cut = str(rows[SETS_READ_MAX]["namespace"]) if len(rows) > SETS_READ_MAX else None
+    found: dict[str, set[int]] = {shadow: set() for shadow in asked}
+    for r in rows[:SETS_READ_MAX]:
+        found[str(r["namespace"])].add(set_ids.u64(int(r["label_set_id"])))
+    return {
+        shadow: None if cut is not None and shadow >= cut else frozenset(ids)
+        for shadow, ids in found.items()
+    }
 
 
 async def _read_sets(org: str, shadows: list[str]) -> list[Any]:

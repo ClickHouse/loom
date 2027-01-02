@@ -783,6 +783,16 @@ What a receipt leaves out:
 - Memories served while read receipts were off, or longer ago than they are kept
   (`coverage.receipts_on`, `coverage.kept_since`).
 - Reads past the first 5,000 memories; `coverage.truncated` says so.
+- Memories your labels hide: in a namespace where they may hide a row, a memory is listed
+  and counted only when you are served every row of its key, and one no row holds now is
+  left out. A session that reached a namespace you administer only through such memories
+  is not found there. Under the Postgres memory authority, when the wait for ClickHouse to
+  hold what Postgres committed fails, those namespaces' memories are left out and
+  `degraded` names `session: servings_unpublished`; when that leaves the receipt nothing
+  to show, the request answers 503 so you can retry, not `no_such_session`.
+- Memories served in more than 512 namespaces: `coverage.truncated` is set only when you
+  read each of the first 513 and see in each a memory you are served; when that count
+  cannot be read, it is not set and `degraded` names `session: cut_unread`.
 
 `session.list` lists a session for 30 days after its last run, and only one whose client
 began a run; `session.receipt` answers any session by its id. Its `memories_served` counts
@@ -926,12 +936,14 @@ so a read of a labelled copy never lands on a copy only other readers' labels ad
 reader that holds the label sets of several copies of the key in one namespace may have its
 read land on any of them. A recall credit, a `memory.ask` citation's credit and its
 `contradicted` mark land on the newest live row of the key in the namespace the returned
-row is stored in (a labelled row's derived shadow), and for a request with a caller among
-the rows its labels admit, so none of them counts on a copy the caller cannot read.
-Neither a read nor a credit lands on a version that only an open publication request lets
-the caller read, which `memory.health` does not count either. Under the Postgres authority
-the row is picked through an index of the live heads, so a namespace-wide read costs one
-head per asked key, not the namespace ([storage
+row is stored in (a labelled row's derived shadow), inside the request's read scope and the
+agent, user, session, set of sessions and run the search or ask was bounded to, and for a
+request with a caller among the rows its labels admit, so none of them counts on a row of
+another agent, user, session or run than the request read, or on a copy its labels hide; a
+key that holds no such row takes none. Neither a read nor a credit lands on a version that
+only an open publication request lets the caller read, which `memory.health` does not count
+either. Under the Postgres authority the row is picked through an index of the live heads,
+so a namespace-wide read costs one head per asked key, not the namespace ([storage
 authority](../../architecture/storage-authority.md#search)). `memory.get` with
 `include_recall_breakdown` reads the key's live rows inside the same scope, those the
 caller's labels admit, a copy in the derived shadow included ([reading labelled

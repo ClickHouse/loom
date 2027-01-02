@@ -990,6 +990,7 @@ async def retire_vectors_for_keys(
     ch: _CHClient | None = None,
     bare: bool = False,
     delivered: bool = False,
+    entity_vectors_first: bool = False,
 ) -> int:
     """Tombstone the live vectors each key had before the given version, the one of
     the unembedded memory row that replaces them: its memory_embeddings rows below
@@ -1004,6 +1005,10 @@ async def retire_vectors_for_keys(
     `delivered`: a delivery's retirement of its old vectors, which only `bare` sends, and
     which runs under its delivery lease and takes no fence under Postgres
     (`refusals.publication`).
+    `entity_vectors_first`: the entity_vectors tombstones are sent before the
+    memory_embeddings ones rather than after them. The memory_embeddings rows are what
+    the sensitivity invariant counts ("a high row has no embedding row"), so a failure of
+    the entity_vectors tombstones leaves the key counted.
     Returns the memory_embeddings rows retired."""
     from server.core.datetimes import naive_utc_now
 
@@ -1013,15 +1018,22 @@ async def retire_vectors_for_keys(
         return 0
     ch = ch or _default_client()
     now = naive_utc_now()
+    # entity_vectors has no version, only a created_at in whole seconds (see the residual above).
+    cutoffs = {key: version_second(v) for key, v in items}
+
+    async def entity_vectors() -> None:
+        await tombstone_entity_vectors_for_keys(list(cutoffs), ts=now, ch=ch, created_by=cutoffs)
+
+    if entity_vectors_first:
+        await entity_vectors()
     if bare:
         n = await _bare_tombstones(items, ch=ch, delivered=delivered)
     else:
         n = await reemit_embedding_rows_for_keys(
             [(key, {"tombstoned_at": now, "version": int(v)}) for key, v in items], ch=ch
         )
-    # entity_vectors has no version, only a created_at in whole seconds (see the residual above).
-    cutoffs = {key: version_second(v) for key, v in items}
-    await tombstone_entity_vectors_for_keys(list(cutoffs), ts=now, ch=ch, created_by=cutoffs)
+    if not entity_vectors_first:
+        await entity_vectors()
     return n
 
 

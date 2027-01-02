@@ -22,6 +22,7 @@ import re
 from collections.abc import Awaitable
 from typing import Any
 
+from server.code.app.search.called_helpers import _SCRIPT
 from server.code.app.search.priors import _noise_path, asks_for_tests
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.trace import (
@@ -443,6 +444,8 @@ async def _name_leg(
     long_report: bool,
     path_prefix: str,
     scope: SearchScope | None,
+    java_methods: dict[str, tuple[str, str] | None] | None = None,
+    script_definitions: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The chunks that define the names of `names`: every name spelled with its owner
     (`Query.clone`), which says which definition is meant, then the first other name
@@ -465,6 +468,8 @@ async def _name_leg(
         qualified=sorted({".".join(name) for name in names if len(name) > 1}),
         per_name=_SYMBOLS_PER_NAME,
     )
+    if java_methods is not None:
+        _java_methods(symbols, java_methods)
 
     def wanted(spelled: list[tuple[str, ...]]) -> list[list[tuple[str, str]]]:
         return named_definitions(
@@ -483,6 +488,24 @@ async def _name_leg(
     keys = [d for name in owned + bare for d in name]
     found = await repo.definition_chunks(org, ns, model, keys, scope=scope)
     chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
+    if script_definitions is not None and scope is None and not path_prefix:
+        # A call example can import other functions alongside the main entry.
+        # Retain their existing rows without relaxing the one bare name rule.
+        for group in bare[1:]:
+            if len(group) != 1 or not (extra := chunk.get(group[0])):
+                continue
+            path, qualified = group[0]
+            if (
+                path.endswith(_SCRIPT)
+                and qualified.count("::") == 1
+                and extra["kind"] == "function"
+                and len(extra.get("symbol_ids") or ()) == 1
+                and sum(s["path"] == path and s["qualified_name"] == qualified for s in symbols)
+                == 1
+            ):
+                script_definitions[qualified.split("::")[1]] = extra
+                if len(script_definitions) == _MAX_PLACES - 1:
+                    break
     if scope is None and (
         parents := _enclosing_functions([k for k in keys if k not in chunk], symbols)
     ):
@@ -494,7 +517,37 @@ async def _name_leg(
     rows = [row for hit in hits(owned) for row in hit]
     rows += next((hit for hit in hits(bare) if hit), [])
     # two spellings of one definition (`save_base`, `Model.save_base`) take one place
-    return list({str(row["chunk_id"]): row for row in rows}.values())
+    rows = list({str(row["chunk_id"]): row for row in rows}.values())
+    # A trait method and an inherent method can share a scope. The chunk
+    # lookup keeps only the first declaration, even when both symbols matched.
+    if len(rows) == 1 and rows[0]["path"].endswith((".py", ".rs")):
+        row = rows[0]
+        matches = sum(
+            s["path"] == row["path"] and s["qualified_name"] == row["scope"] for s in symbols
+        )
+        if matches > 1:
+            return [dict(row, ambiguous_scope=True)]
+    return rows
+
+
+def _java_methods(
+    symbols: list[dict[str, Any]], methods: dict[str, tuple[str, str] | None]
+) -> None:
+    # Count every language before filtering. At the read limit a method
+    # can have another owner beyond the rows we have.
+    counts: dict[str, int] = {}
+    found: dict[str, tuple[str, str] | None] = {}
+    for row in symbols:
+        name = str(row["name"])
+        counts[name] = counts.get(name, 0) + 1
+        path = str(row["path"])
+        if row.get("kind") == "function" and path.endswith(".java"):
+            found[name] = None if name in found else (path, str(row["qualified_name"]))
+    for name, count in counts.items():
+        if count >= _SYMBOLS_PER_NAME:
+            methods[name] = None
+        elif name in found:
+            methods[name] = found[name]
 
 
 def literal_definitions(literals: list[str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -602,6 +655,8 @@ async def _definition_leg(
     path_prefix: str,
     scope: SearchScope | None,
     leg_ms: int | None = None,
+    java_methods: dict[str, tuple[str, str] | None] | None = None,
+    script_definitions: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The definition leg: the chunks of the definitions a text names, at most
     `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
@@ -651,6 +706,9 @@ async def _definition_leg(
                     names,
                     pasted_calls,
                     work=work,
+                    # A fluent call can need the same overload check as an assignment.
+                    java_methods=java_methods if "=" in prose or ")." in prose else None,
+                    script_definitions=script_definitions if "import" in prose else None,
                     asks_tests=asks_tests,
                     long_report=long_report,
                     path_prefix=path_prefix,

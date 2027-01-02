@@ -78,8 +78,10 @@ def reads(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> _Reads:
     return reads
 
 
-def _problems(*, names: bool = False) -> list[Problem]:
-    st = HealthState(out_of_date_gaps=gaps.gaps(), out_of_date_names=names)
+def _problems(*, names: bool = False, counts: bool = True) -> list[Problem]:
+    """The problems a platform admin's `/v1/health` lists (`names` false) or the doctor's
+    (`names` true); `counts` false, anyone else's."""
+    st = HealthState(out_of_date_gaps=gaps.gaps(), out_of_date_names=names, counts_shown=counts)
     return [p for p in collect_problems(settings, st) if p.code.startswith("out_of_date_checks_")]
 
 
@@ -178,6 +180,15 @@ async def test_problems_are_info_and_count_first(reads: _Reads) -> None:
     )
     # info never degrades the deployment
     assert derive_status(True, list(problems.values())) == "ok"
+    # the repositories are every org's: a caller not shown the counts reads none
+    (withheld,) = [
+        p for p in _problems(counts=False) if p.code == "out_of_date_checks_no_github_token"
+    ]
+    assert withheld.message == (
+        "partial: out-of-date checks — one or more repositories whose memories name a PR or "
+        "issue: no GitHub token"
+    )
+    assert (withheld.severity, withheld.fix) == ("info", token.fix)
 
 
 async def test_health_problem_names_no_host(reads: _Reads) -> None:

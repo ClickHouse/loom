@@ -526,7 +526,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the refs the ingest pass recorded in ClickHouse that it lacks (no `ls-remote`, and
   no network call when it is current). Until a host has the mirror, its history reads
   answer `no_git_mirror: cloning <entry>`; `/v1/health?include=mirrors` counts the host's
-  mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
+  mirrors under `mirrors` for a platform admin's token. Disk: every host holds a copy of every mirror (N replicas, N
   copies), but a workers pod in Postgres mode only its shard's
   ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
   user. Network: a host with an empty disk makes one full clone per indexed repository,
@@ -1165,8 +1165,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   each of those git steps, and logs a warning naming it. Such a lock is one a stopped git
   left: with the lock held no git that Loom started runs there, and a shell's or an agent's
   git does not live that long. A younger lock stays, and the step fails with kind `git_lock`
-  until it clears. The pass removes nothing it reaches through a link, and nothing outside
-  the checkout's `.git`; a pass that lost its entry's lease removes nothing.
+  until it clears. By the same rule the pass removes a pack's `.keep` in `objects/pack` that
+  reads `fetch-pack <pid> on <host>`: git writes one on the pack a fetch receives and
+  removes it once the fetch has moved its refs, so one that old is what a stopped fetch
+  left, and no gc merges a kept pack. The pack stays, as a later fetch may already point a
+  ref into it, and the next gc merges it. The pass removes nothing it reaches through a
+  link, and nothing outside the checkout's `.git`; a pass that lost its entry's lease
+  removes nothing. A checkout gc that finds the checkout held (the entry was current, so the
+  pass had not taken the lock) leaves the gc to a later pass. `loom code scip-full` holds
+  the checkout's lock from before it prepares the checkout, and when another process holds
+  it, exits 1 with "checkout held" before writing anything there.
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
   (`var/cron/locks`), `scip.<org>.<namespace>.lock` with both names percent-encoded
@@ -2652,12 +2660,17 @@ file in the mirror (`HEAD.lock`, `shallow.lock`, `packed-refs.lock`, `config.loc
 `gc.pid.lock`, the commit-graph locks under `objects/info` and any `*.lock` under `refs`)
 that is older than `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, the timeout of every fetch, and logs a
 warning naming it. Such a lock is one a stopped fetch or gc left, which would otherwise fail
-every later fetch of that ref with `cannot lock ref`, or every later gc. A younger lock
-stays, and so does every lock while a gc runs. A lock the server cannot remove (a read-only
-mount, another user's file) is logged and stays, and on Windows nothing is removed. A fetch
-job that outlives a killed worker keeps the fetch lock until it exits, at most a minute past
-its own timeout where coreutils' `timeout` is on `PATH`: until then this host's other
-fetches of that mirror wait for it, and the host loop skips the mirror.
+every later fetch of that ref with `cannot lock ref`, or every later gc. By the same rule it
+removes a pack's `.keep` in `objects/pack` that reads `fetch-pack <pid> on <host>`: every
+fetch into a mirror stores what it receives as a pack, and git writes one on that pack and
+removes it once the fetch has moved its refs, so one that old is what a stopped fetch left,
+and no gc or repack merges a kept pack. The pack stays, as a later fetch may already point a
+ref into it, and the next gc or repack merges it. A younger lock or `.keep` stays, and while
+a gc runs nothing is removed. A lock or `.keep` the server cannot remove (a read-only mount,
+another user's file) is logged and stays, and on Windows nothing is removed. A fetch job
+that outlives a killed worker keeps the fetch lock until it exits, at most a minute past its
+own timeout where coreutils' `timeout` is on `PATH`: until then this host's other fetches of
+that mirror wait for it, and the host loop skips the mirror.
 
 ## Measured coverage
 
@@ -3150,9 +3163,10 @@ Across many entries, the `loom.code.tiers_behind` gauge counts those more than
 `code_tier_far_behind` warning of `/v1/health` and `loom doctor`: once an entry's tier with
 no failing record on its watermark trails the fetched tip by more than
 `LOOM_CODE_TIER_FAR_BEHIND_COMMITS` commits, by the lag the ingest pass last counted, it
-counts there, per tier and never by name; `code.repos` gives each entry's lag per tier. A
-tier whose record fails is not counted there, and until it has failed
-`LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
+counts there, per tier and never by name (the count to `loom doctor`, a platform admin's
+token and, with auth off, every caller; anyone else reads the tiers without it);
+`code.repos` gives each entry's lag per tier. A tier whose record fails is not counted
+there, and until it has failed `LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
 `LOOM_CODE_TIER_FAILING_WARN_HOURS`, neither problem shows it. The warning's fix is a longer
 pass budget (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`) or more lanes when the ingest passes keep
 stopping at their budget, and, for a compiler tier, more workers pods under the Postgres

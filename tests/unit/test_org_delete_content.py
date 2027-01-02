@@ -14,15 +14,23 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    EndpointConnectionError,
+    ProxyConnectionError,
+    ReadTimeoutError,
+    SSLError,
+)
 from clickhouse_connect.driver.exceptions import OperationalError
 
 from server.cli import doctor
 from server.clients import clickhouse_cloud
-from server.core import ch, content_directory, content_placement, election_fence, pg
+from server.core import ch, content_directory, content_placement, election_fence, leases, pg
 from server.core.ch_errors import error_code
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
 from server.core.content_placement import Placed
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.erasure.app import org_delete
 from server.erasure.app import org_delete_content as odc
@@ -114,6 +122,11 @@ class _World:
         self.unreached: dict[str, Exception] = {}
         # The longest each cache drop waits for the cluster's replicas, in order.
         self.waits: list[float] = []
+        # The calls that fail, by the name `calls` records them under, and how.
+        self.fails: dict[str, Exception] = {}
+        # What each read of whether ClickHouse still drops a database answers, in order, an
+        # error raised: False once they run out.
+        self.dropping: list[bool | Exception] = []
 
 
 @pytest.fixture
@@ -210,15 +223,29 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise w.down[c]
         return list(w.placed.get(c, {}).values())
 
+    def failing(call: str) -> None:
+        if call in w.fails:
+            raise w.fails[call]
+
     async def insert(c: int, placed: list[Placed]) -> None:
+        failing("insert_placed")
         w.calls.append(("insert_placed", c, placed))
         if w.keeps:
             w.placed.setdefault(c, {}).update({p.ns_id: p for p in placed})
 
     async def drop_database(c: str, database: str) -> None:
+        failing("drop_database")
         w.calls.append(("drop_database", c, database))
 
+    async def dropping(c: str, database: str) -> bool:
+        w.calls.append(("dropping", c, database))
+        answer = w.dropping.pop(0) if w.dropping else False
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
     async def forget_dropped(shard: Shard, c: str) -> bool:
+        failing("forget_backups")
         w.calls.append(("forget_backups", shard.shard))
         return w.backups_left
 
@@ -230,6 +257,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return endpoint
 
     async def drop_cache(c: str, wait_s: float) -> None:
+        failing("drop_cache")
         w.calls.append(("drop_cache", c))
         w.waits.append(wait_s)
 
@@ -270,6 +298,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(content_placement, "org_rows", org_rows)
     monkeypatch.setattr(content_placement, "insert", insert)
     monkeypatch.setattr(org_content, "drop_database", drop_database)
+    monkeypatch.setattr(org_content, "dropping", dropping)
     monkeypatch.setattr(org_content, "drop_cache", drop_cache)
     monkeypatch.setattr(org_content, "cached_bytes", cached_bytes)
     monkeypatch.setattr(content_backups, "forget_dropped", forget_dropped)
@@ -530,6 +559,22 @@ def _failed_connect(cause: Exception) -> BackendUnavailableError:
     return e
 
 
+def _lost_statement(cause: Exception) -> BackendUnavailableError:
+    """A statement on a connected client whose connection dropped with `cause`, and whose
+    resend failed too, wrapped as `CHClient._attempts` wraps it."""
+    e = BackendUnavailableError("ClickHouse is unavailable")
+    e.__cause__ = cause
+    return e
+
+
+def _lease_store_down(cause: Exception) -> leases.LeaseUnavailable:
+    """A lease take the lease store did not answer, raised from `cause` as
+    `leases._store_call` raises Postgres's outage."""
+    e = leases.PostgresLeaseUnavailable("the lease store did not answer", operation="take")
+    e.__cause__ = cause
+    return e
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -551,7 +596,7 @@ async def test_a_pooled_shard_that_does_not_answer_holds_the_shard_step_without_
     record = _record("content_shards", content={"org_id": 7})
     with caplog.at_level("WARNING", logger=odc.log.name):
         assert await odc.shard_step(record, _ample) is False
-    assert "waits for pooled shard 8, which does not answer" in caplog.text
+    assert "waits for pooled shard 8, which cannot answer now" in caplog.text
     assert world.calls == []
 
 
@@ -568,7 +613,7 @@ async def test_a_pooled_shard_wait_logs_what_failed_under_a_failed_connect(
         assert (
             await odc.shard_step(_record("content_shards", content={"org_id": 7}), _ample) is False
         )
-    assert "pooled shard 8, which does not answer: connection refused by c8" in caplog.text
+    assert "pooled shard 8, which cannot answer now: connection refused by c8" in caplog.text
     assert "did not answer" not in caplog.text
 
 
@@ -584,7 +629,7 @@ async def test_a_keeper_that_does_not_answer_holds_the_shard_step_before_any_dro
     record = _record("content_shards", content={"org_id": 7})
     with caplog.at_level("WARNING", logger=odc.log.name):
         assert await odc.shard_step(record, _ample) is False
-    assert "waits for pooled shard 1, which does not answer: connection refused" in caplog.text
+    assert "waits for pooled shard 1, which cannot answer now: connection refused" in caplog.text
     assert not [c for c in world.calls if c[0] in ("insert_placed", "drop_database")]
     world.down = {1: _failed_connect(server_error("Authentication failed", code=516))}
     with pytest.raises(BackendUnavailableError):
@@ -854,7 +899,9 @@ async def test_a_dedicated_shard_keeps_its_ids_before_its_database_and_backups_g
         ("drop_cache", "w.acme:9440"),
         ("drop_cache", "s.acme:9440"),
         ("insert_placed", 1, [kept]),
+        ("dropping", "acme-wh", "acme_db"),
         ("drop_database", "acme-wh", "acme_db"),
+        ("dropping", "acme-wh", "acme_db"),
         ("forget_backups", 9),
         ("drop_cache", "w.acme:9440"),
         ("drop_cache", "s.acme:9440"),
@@ -918,7 +965,7 @@ async def test_a_dedicated_service_that_does_not_answer_its_connect_holds_the_st
     record = _record("content_shards", content={"org_id": 7})
     with caplog.at_level("WARNING", logger=odc.log.name):
         assert await odc.shard_step(record, _ample) is False
-    assert "waits for a service of warehouse acme-wh, which does not answer: " in caplog.text
+    assert "waits for a service of warehouse acme-wh, which cannot answer now: " in caplog.text
     assert not [c for c in world.calls if c[0] in ("drop_cache", "drop_database")]
     world.unreached.clear()
     assert await odc.shard_step(record, _ample) is True
@@ -972,14 +1019,278 @@ async def test_a_keeper_that_does_not_read_its_ids_back_stops_the_drop(world: _W
 
 
 @pytest.mark.parametrize(
+    ("call", "failure", "at"),
+    [
+        ("rows", _lost_statement(ConnectionResetError("connection reset")), "dedicated shard 9"),
+        (
+            "insert_placed",
+            _lost_statement(ConnectionResetError("connection reset")),
+            "pooled shard 1",
+        ),
+        (
+            "drop_database",
+            _lost_statement(ConnectionResetError("connection reset")),
+            "a service of warehouse acme-wh",
+        ),
+        # A replica that lost its Keeper session during the drop.
+        (
+            "drop_database",
+            server_error("Session expired", code=999),
+            "a service of warehouse acme-wh",
+        ),
+        (
+            "forget_backups",
+            _lost_statement(ConnectionResetError("connection reset")),
+            "the backups of shard 9",
+        ),
+        # The lease store the backups' lease is taken from, down with Postgres.
+        (
+            "forget_backups",
+            _lease_store_down(pg.PostgresUnavailableError("Postgres did not answer")),
+            "the backups of shard 9",
+        ),
+    ],
+)
+async def test_a_dedicated_shard_that_cannot_answer_at_its_drop_waits(
+    world: _World, call: str, failure: Exception, at: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the dedicated shard, the keeper, the warehouse's service or the shard's
+    backups cannot answer after the keeper's first read and fail the step, which counts a
+    round: a replica that restarts during the database drop would leave the deletion stuck
+    after three passes, though the same keeper not answering its first read is a wait. Or
+    when the log line names another place than the one that did not answer. The step runs
+    again from the start once it answers."""
+    if call == "rows":
+        world.down = {9: failure}
+    else:
+        world.fails[call] = failure
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        assert await odc.shard_step(record, _ample) is False
+    assert f"waits for {at}, which cannot answer now: " in caplog.text
+    assert not [c for c in world.calls if c[0] == "forget_org"]
+    world.down, world.fails = {}, {}
+    world.calls.clear()
+    assert await odc.shard_step(record, _ample) is True
+    assert ("drop_database", "acme-wh", "acme_db") in world.calls
+
+
+_BUCKET = "https://backups.example/"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ClientError({"Error": {"Code": "AccessDenied", "Message": "Access Denied"}}, "ListObjects"),
+        RuntimeError("the backup store kept 1 object(s) of shard 9"),
+        # botocore's TLS, proxy and timeout errors are OSErrors, which `store_wide` reads as
+        # a dropped connection; its refused or unresolved connect is not.
+        SSLError(endpoint_url=_BUCKET, error="certificate verify failed"),
+        ProxyConnectionError(proxy_url="http://proxy.example:3128", error="refused"),
+        ReadTimeoutError(endpoint_url=_BUCKET),
+        EndpointConnectionError(endpoint_url=_BUCKET),
+        ConnectionClosedError(endpoint_url=_BUCKET),
+    ],
+)
+async def test_a_dedicated_shards_backups_whose_bucket_fails_fail_the_step_naming_them(
+    world: _World, failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a failure of the bucket a dedicated shard's backups are in is taken for a
+    wait: a bucket's TLS or proxy configuration that every pass meets again would keep the
+    deletion waiting for good, never stuck. Or when its log line names the warehouse's
+    service, which an operator would then check in place of the bucket."""
+    world.fails["forget_backups"] = failure
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        with pytest.raises(type(failure)):
+            await odc.shard_step(_record("content_shards", content={"org_id": 7}), _ample)
+    assert "org 'acme' fails on the backups of shard 9: " in caplog.text
+    assert "warehouse acme-wh" not in caplog.text
+    assert not [c for c in world.calls if c[0] == "forget_org"]
+
+
+async def test_a_dedicated_drop_the_service_refuses_fails_the_step(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a drop the service answers with a refusal, which every pass meets again,
+    is taken for a wait, or when no log line names the warehouse, which the round's reason,
+    the error's own text, does not."""
+    world.fails["drop_database"] = server_error("Not enough privileges", code=497)
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        with pytest.raises(type(world.fails["drop_database"])):
+            await odc.shard_step(_record("content_shards", content={"org_id": 7}), _ample)
+    assert "org 'acme' fails on a service of warehouse acme-wh: " in caplog.text
+    assert "Not enough privileges" in caplog.text
+    assert not [c for c in world.calls if c[0] in ("forget_backups", "forget_org")]
+
+
+async def test_a_database_drop_clickhouse_still_runs_is_waited_for_and_not_sent_again(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A drop the client stopped waiting for runs on in ClickHouse, and a second one returns
+    at once, since the database has left the catalog. Fails when the step sends that second
+    drop, then deletes the backups, records the database dropped and forgets the org while
+    ClickHouse still removes its tables. The step goes on once ClickHouse no longer drops
+    it."""
+    world.dropping = [True]
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        assert await odc.shard_step(record, _ample) is False
+    assert ("dropping", "acme-wh", "acme_db") in world.calls
+    sent = ("drop_database", "forget_backups", "forget_org")
+    assert not [c for c in world.calls if c[0] in sent]
+    assert record.dropped_at is None
+    assert (
+        "org 'acme' waits for ClickHouse to finish dropping shard 9's database "
+        "(query id loom-org-delete-drop:acme_db)" in caplog.text
+    )
+    world.calls.clear()
+    assert await odc.shard_step(record, _ample) is True
+    assert [c for c in world.calls if c[0] == "drop_database"] == [
+        ("drop_database", "acme-wh", "acme_db")
+    ]
+
+
+async def test_a_drop_that_returned_while_clickhouse_still_drops_the_database_is_a_wait(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A drop that returned can be the client's resend, which another replica answered at
+    once while the first drop still runs. Fails when the step trusts it and deletes the
+    backups, records the database dropped and forgets the org while ClickHouse still removes
+    its tables."""
+    world.dropping = [False, True]
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 1
+    assert [c[0] for c in world.calls if c[0] in ("dropping", "drop_database")] == [
+        "dropping",
+        "drop_database",
+        "dropping",
+    ]
+    assert not [c for c in world.calls if c[0] in ("forget_backups", "forget_org")]
+    assert (record.rounds, record.dropped_at) == (0, None)
+    assert "waits for ClickHouse to finish dropping shard 9's database" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("failure", "waits"),
+    [
+        # The service does not answer now: no drop is sent, and the org waits.
+        (_lost_statement(ConnectionResetError("connection reset")), True),
+        # A refusal every pass meets again, such as a missing grant, counts a round.
+        (server_error("Not enough privileges", code=497), False),
+    ],
+)
+async def test_a_read_of_the_drop_that_fails_before_it_sends_no_drop(
+    world: _World, failure: Exception, waits: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a read that fails before the drop sends the drop anyway, which could be a
+    second one while the first still runs, or when its failure is not judged as the
+    service's (`_reaching`): a service that cannot answer now would count a round, and a
+    refusal would be waited on for good."""
+    world.dropping = [failure]
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        left = await org_delete._content_shards(org_delete._Pass([record], 600, NOW))
+    assert (left, record.rounds) == ((1, 0) if waits else (0, 1))
+    assert not [c for c in world.calls if c[0] in ("drop_database", "forget_org")]
+    said = "waits for" if waits else "fails on"
+    assert f"org 'acme' {said} a service of warehouse acme-wh" in caplog.text
+
+
+async def test_a_read_that_fails_after_a_failed_drop_raises_its_own_error_from_the_drops(
+    world: _World,
+) -> None:
+    """Fails when the read's failure hides the drop's, which the traceback then cannot show,
+    or when the drop's error is raised in place of the read's, which `_reaching` judges."""
+    cut = BackendTimeoutError(
+        "ClickHouse ddl statement exceeded 300 s", statement_class="ddl", timeout_s=300
+    )
+    refused = server_error("Not enough privileges", code=497)
+    world.fails["drop_database"] = cut
+    world.dropping = [False, refused]
+    with pytest.raises(type(refused)) as raised:
+        await odc._still_dropping("acme-wh", "acme_db")  # type: ignore[arg-type]
+    assert raised.value is refused and raised.value.__context__ is cut
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        # The client's own cut at its DDL deadline, which ends only its wait.
+        BackendTimeoutError(
+            "ClickHouse ddl statement exceeded 300 s", statement_class="ddl", timeout_s=300
+        ),
+        # A resend under the query id of a drop ClickHouse still runs.
+        server_error("Query with id = loom-org-delete-drop:acme_db is already running", code=216),
+        _lost_statement(ConnectionResetError("connection reset")),
+    ],
+)
+async def test_a_drop_that_failed_while_clickhouse_still_runs_it_is_a_wait_not_a_round(
+    world: _World, failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a drop that failed while ClickHouse still runs it counts a round: three
+    passes of a large database's drop would leave the deletion stuck, though ClickHouse
+    finishes it."""
+    world.fails["drop_database"] = failure
+    world.dropping = [False, True]
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("INFO", logger=odc.log.name):
+        assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 1
+    assert (record.rounds, record.step) == (0, "content_shards")
+    assert [c for c in world.calls if c[0] == "dropping"] == [
+        ("dropping", "acme-wh", "acme_db")
+    ] * 2
+    assert "org 'acme' waits for ClickHouse to finish dropping shard 9's database" in caplog.text
+    assert "fails on a service of warehouse acme-wh" not in caplog.text
+
+
+async def test_a_drop_that_failed_and_that_clickhouse_no_longer_runs_fails_the_step(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A timeout alone is no wait: only ClickHouse's own listing tells a drop still under
+    way from one that ended or was killed. Fails when such a drop counts no round, so a drop
+    that fails at every pass would hold the deletion for good, never stuck."""
+    world.fails["drop_database"] = BackendTimeoutError(
+        "ClickHouse ddl statement exceeded 300 s", statement_class="ddl", timeout_s=300
+    )
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        for rounds in (1, 2, 3):
+            assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 0
+            assert record.rounds == rounds
+    assert record.step == org_deletions.STUCK
+    assert record.cursor is not None and set(record.cursor) == {"failed"}
+    assert "org 'acme' fails on a service of warehouse acme-wh: " in caplog.text
+
+
+async def test_a_backup_lease_lost_while_the_backups_are_deleted_is_a_wait_not_a_round(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A lease is lost when the lease store does not answer its renewals until its deadline,
+    or another holder took it after that, as a backup look does. Fails when that counts a
+    round: both clear by themselves, and a lease store down with Postgres for half the
+    lease's TTL inside one deletion would count toward leaving it stuck."""
+    world.fails["forget_backups"] = leases.LeaseLost("content-backup:9")
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 1
+    assert (record.rounds, record.step) == (0, "content_shards")
+    assert not [c for c in world.calls if c[0] == "forget_org"]
+    assert "org 'acme' waits for the backups of shard 9: lease content-backup:9 lost" in caplog.text
+    world.fails.clear()
+    assert await org_delete._content_shards(org_delete._Pass([record], 600, NOW)) == 0
+    assert record.step == org_deletions.ERASE
+
+
+@pytest.mark.parametrize(
     ("cloud", "backups_done", "cached", "drops", "done"),
     [
         ("", False, (2, 0), True, False),  # its service still backs the shard up
         ("svc-1", False, (2, 0), True, True),  # a ClickHouse Cloud service's backups are its own
         ("", True, (2, 10), True, False),  # a replica still caches bytes
         ("", True, (0, 0), False, False),  # a read that names no replica
-        # A replica that does not answer, or a cluster the service does not know: the read
-        # fails, and the step waits with no round counted and the database in place.
+        # A replica that does not answer: the read fails, and the step waits with no round
+        # counted and the database in place.
         ("", True, ConnectionError("replica 2 did not answer"), False, False),
         ("", True, (2, 0), True, True),
     ],
@@ -1003,6 +1314,60 @@ async def test_the_step_holds_until_backups_and_caches_are_gone(
     assert (("forget_backups", 9) in world.calls) is (drops and cloud == "")
     assert (record.dropped_at is not None) is done
     assert any(c[0] == "forget_org" for c in world.calls) is done
+
+
+@pytest.mark.parametrize(
+    ("call", "failure", "waits"),
+    [
+        # A login, a grant or a cluster name the service refuses: every pass meets it again.
+        ("drop_cache", server_error("Authentication failed", code=516), False),
+        ("drop_cache", server_error("Not enough privileges", code=497), False),
+        ("cached_bytes", server_error("Not enough privileges", code=497), False),
+        (
+            "drop_cache",
+            server_error("Requested cluster not found", code=CLUSTER_DOESNT_EXIST),
+            False,
+        ),
+        # A replica that did not finish the drop in the time given, the client's own cut, a
+        # replica or service that does not answer, and a state that clears by itself.
+        (
+            "drop_cache",
+            server_error("Distributed DDL task is not finished on 1 of 2 hosts", code=159),
+            True,
+        ),
+        ("drop_cache", BackendTimeoutError("the statement ran past its deadline"), True),
+        ("cached_bytes", server_error("All connection tries failed", code=279), True),
+        ("cached_bytes", _lost_statement(ConnectionResetError("connection reset")), True),
+        ("drop_cache", server_error("Session expired", code=999), True),
+        ("drop_cache", server_error("Too many simultaneous queries", code=202), True),
+    ],
+)
+async def test_a_connected_services_cache_failure_waits_only_while_it_cannot_answer_now(
+    world: _World,
+    call: str,
+    failure: Exception,
+    waits: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a connected service's refusal, such as a rotated password, a missing grant
+    or a cluster name it does not define, is taken for a wait: the deletion would wait on it
+    at every pass for good, with no round and never stuck, where the same refusal at the
+    connect fails the step. Or when a replica that did not finish or answer, or a state that
+    clears by itself, such as a lost Keeper session in the drop `ON CLUSTER` or too many
+    queries, fails the step and counts a round. No database drops either way."""
+    if call == "cached_bytes":
+        world.cached = failure
+    else:
+        world.fails[call] = failure
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        if waits:
+            assert await odc.shard_step(record, _ample) is False
+        else:
+            with pytest.raises(type(failure)):
+                await odc.shard_step(record, _ample)
+    assert ("org 'acme' fails on a service of warehouse acme-wh: " in caplog.text) is not waits
+    assert not [c for c in world.calls if c[0] in ("drop_database", "forget_org")]
 
 
 @pytest.mark.parametrize("cluster", ["", "default"])
@@ -1209,6 +1574,7 @@ class _Service:
     def __init__(self, unknown: bool = False) -> None:
         self.sent: list[tuple[str, Any, Any]] = []
         self.unknown = unknown
+        self.rows: list[dict[str, int]] = [{"replicas": 3, "cached": 0}]  # what reads answer
 
     def _check(self, sql: str) -> None:
         if self.unknown and ("ON CLUSTER" in sql or "clusterAllReplicas" in sql):
@@ -1221,7 +1587,7 @@ class _Service:
     async def query_all(self, sql: str, params: Any, settings: Any) -> list[dict[str, int]]:
         self.sent.append((sql, params, settings))
         self._check(sql)
-        return [{"replicas": 3, "cached": 0}]
+        return self.rows
 
 
 @pytest.mark.parametrize("cluster", ["default", ""])
@@ -1241,16 +1607,69 @@ async def test_the_cache_statements_read_every_replica_of_the_cluster(
     assert sent == {"skip_unavailable_shards": 0}
 
 
+async def test_a_database_drop_runs_under_its_own_query_id_with_no_limit_on_the_server() -> None:
+    """Fails when the drop runs under a server limit, which ends only the statement while
+    ClickHouse goes on removing the tables where no system table shows it, or under a query
+    id `dropping` does not read."""
+    c = _Service()
+    await org_content.drop_database(c, "acme_db")  # type: ignore[arg-type]
+    assert c.sent == [
+        (
+            "/* content:org_delete_drop */ DROP DATABASE IF EXISTS acme_db SYNC",
+            None,
+            {"max_execution_time": 0, "query_id": "loom-org-delete-drop:acme_db"},
+        )
+    ]
+
+
+@pytest.mark.parametrize("cluster", ["default", ""])
+@pytest.mark.parametrize(
+    ("rows", "dropping"),
+    [
+        ([{"running": 0, "queued": 0}], False),
+        ([], False),
+        ([{"running": 1, "queued": 0}], True),
+        # The drop ended, killed or past a limit, while a reader still holds a table.
+        ([{"running": 0, "queued": 2}], True),
+    ],
+)
+async def test_a_drop_is_read_on_every_replica_by_its_query_id_and_its_due_tables(
+    monkeypatch: pytest.MonkeyPatch, cluster: str, rows: list[dict[str, int]], dropping: bool
+) -> None:
+    """Fails when the read misses a replica the drop still runs on or a table it left queued
+    for removal, or counts a table due more than a minute ahead, as a shard's migrations
+    queue the tables they drop for the server's delay before removal: the step would wait
+    that long with no drop under way."""
+    monkeypatch.setattr(settings, "ch_cluster", cluster)
+    c = _Service()
+    c.rows = rows
+    assert await org_content.dropping(c, "acme_db") is dropping  # type: ignore[arg-type]
+    [(read, params, sent)] = c.sent
+    assert "system.processes WHERE query_id = {query_id:String}" in read
+    # A fake row cannot say when a table is due, so this pins the window: a removal that
+    # failed is queued again a few seconds ahead, past a `<= now()` read.
+    assert (
+        "system.dropped_tables WHERE database = {database:String} "
+        "AND table_dropped_time <= now() + 60" in read
+    )
+    assert ("clusterAllReplicas({cluster:String}" in read) is bool(cluster)
+    assert params == {
+        "query_id": "loom-org-delete-drop:acme_db",
+        "database": "acme_db",
+        **({"cluster": cluster} if cluster else {}),
+    }
+    assert sent == {"skip_unavailable_shards": 0}
+
+
 @pytest.mark.parametrize("cluster", ["default", ""])
 async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time_given(
     monkeypatch: pytest.MonkeyPatch, cluster: str
 ) -> None:
     """Fails when the drop `ON CLUSTER` waits for a replica that is down for the server's
-    `distributed_ddl_task_timeout`, or a profile's output mode hides one that did not
-    finish, rather than fail within the org's share of the pass, when the mode sends status
-    rows before the timeout, which the client then retries as a dropped connection, or when
-    `max_execution_time` fires first, whose error does not say a replica did not finish
-    (tests/integration/test_org_delete_content_pg.py runs it with a replica down)."""
+    `distributed_ddl_task_timeout` rather than fail within the org's share of the pass, or
+    when `max_execution_time` fires first, whose error does not say a replica did not finish
+    (tests/integration/test_org_delete_content_pg.py runs it with a replica down; `execute`
+    gives the statement its output mode)."""
     monkeypatch.setattr(settings, "ch_cluster", cluster)
     c = _Service()
     for wait_s, bound in ((7.9, 7), (0.2, 1)):
@@ -1258,7 +1677,6 @@ async def test_a_cache_drop_on_a_cluster_waits_for_its_replicas_at_most_the_time
         await org_content.drop_cache(c, wait_s)  # type: ignore[arg-type]
         [(_, _, sent)] = c.sent
         bounds = {
-            "distributed_ddl_output_mode": "none",
             "distributed_ddl_task_timeout": bound,
             "max_execution_time": bound + 3,
         }

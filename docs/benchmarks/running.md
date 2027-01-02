@@ -1555,12 +1555,12 @@ has none, and an episode with no question at its depth writes nothing.
 The header's `treatment` records what the run measured, from the replies and the health
 endpoint alone:
 
-| Key                | Holds                                                                                                                                                                                                                                                                                      |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `rows`             | the questions `planned` and `answered`, and the `broken` ones counted by receipt; a question counts once in each arm                                                                                                                                                                       |
-| `asks`             | per arm and kind, the answered `asks` and the share, in percent, with a non-empty `entity_followed`, with `depth` `raw` and with `when_evidence_turns` above 0. A share is over the asks whose reply carried its field, and null when none did                                             |
-| `extraction_cache` | the answered `writes`, the `hits` and `misses` of their extraction completions, and `replayed_pct`, the share that were hits. A count is over the writes whose reply carried it, and null when none did; `replayed_pct` is null when a count is, or when the server reported no completion |
-| `server_drops`     | the `events` block of `GET /v1/health?include=events`, read when the run ends: the telemetry rows the answering process dropped. A request whose ledger row was dropped was served, and no other record tells the two apart                                                                |
+| Key                | Holds                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rows`             | the questions `planned` and `answered`, and the `broken` ones counted by receipt; a question counts once in each arm                                                                                                                                                                                                                                                                               |
+| `asks`             | per arm and kind, the answered `asks` and the share, in percent, with a non-empty `entity_followed`, with `depth` `raw` and with `when_evidence_turns` above 0. A share is over the asks whose reply carried its field, and null when none did                                                                                                                                                     |
+| `extraction_cache` | the answered `writes`, the `hits` and `misses` of their extraction completions, and `replayed_pct`, the share that were hits. A count is over the writes whose reply carried it, and null when none did; `replayed_pct` is null when a count is, or when the server reported no completion                                                                                                         |
+| `server_drops`     | the `events` block of `GET /v1/health?include=events`, read with the run's token when the run ends: the telemetry rows the answering process dropped. A request whose ledger row was dropped was served, and no other record tells the two apart. The counts need a platform admin's token or auth off; with any other token the block holds a `failures_seen` flag in place of each part's counts |
 
 The counters are the totals of the process that answered, since it started. On a server
 with one process they bound the run's drops from above; with several web workers or
@@ -2465,11 +2465,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   showed had their versions ended; the worst case does the same after a deeper first page,
   with a rescoring that never stops early.
 - A resumed run whose namespaces hold a version these sections ended waits past the
-  recount's settle time and runs the masking pass on the shard before it checks its load.
-  The pass deletes those versions' code rows, postings and chunk terms, and the load then
-  writes their documents again, so the keyed searches read one copy of each chunk. The pass
-  keeps a deleted version's org list rows, which whole-org searches read, so the resumed run
-  keeps the `statements` section the earlier run counted before any pass.
+  recount's settle time and runs the masking pass and its daily step on the shard before it
+  checks its load. They delete those versions' code rows, chunk terms, postings and pairs,
+  and the load then writes their documents again, so the keyed searches read one copy of
+  each chunk. The pass keeps a deleted version's org list rows, which whole-org searches
+  read, so the resumed run keeps the `statements` section the earlier run counted before any
+  pass.
 - Right after the load, `vector_layout` holds the most parts a `vector_codes` partition of
   the run's namespaces holds, which the `vector_growth` gate records at rung `L`: the
   rig's recall and rows scanned do not depend on how the stack's merges split a partition.
@@ -2529,11 +2530,11 @@ PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/be
   a run that was cut short, or in which a case skipped or none ran, writes no section; the
   run names the file whole and runs without xdist. The cases need what CI's
   `tenant-isolation` job gives its server and the suite in a Postgres mode
-  (`.github/workflows/ci.yml`), among them auth on, `LOOM_TRUSTED_CALLERS=gateway`, a code
-  repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and the test end-user issuer's
-  variables (`python -m tests.end_user_issuer <dir>`). The server also needs delegation on
-  (`LOOM_AUTH_DELEGATION_ENABLED=true`), which that job leaves off: the delegated read case
-  (`test_a_delegated_read_labels_an_item_as_its_person_reads_it`) skips without it. The
+  (`.github/workflows/ci.yml`), among them auth on, delegation on
+  (`LOOM_AUTH_DELEGATION_ENABLED=true`, without which the delegated read case
+  `test_a_delegated_read_labels_an_item_as_its_person_reads_it` skips),
+  `LOOM_TRUSTED_CALLERS=gateway`, a code repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`,
+  and the test end-user issuer's variables (`python -m tests.end_user_issuer <dir>`). The
   command deselects the cases that skip under the Postgres authority, which
   `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists by test function with the
   reason; the gate fails any other case left out.
@@ -2638,7 +2639,35 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
     --rung-l-section embedder=bench/out/content_scale/embedder.json \
     --out bench/out/content_scale/h1.json
-# The leakage suite and the rung's other suites run on the kept services here.
+# The suites on the kept services, each writing a section `judge` reads with --section.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale suite permissions \
+    --results bench/out/content_scale/h1.json \
+    --out bench/out/content_scale/h1-permissions.json
+# The migration suite, on a fresh Postgres and with main's tables in a database of their
+# own on the kept writer service.
+(
+    export LOOM_PG_DSN=<fresh-dsn> LOOM_CH_HOST=<insert-host> LOOM_CH_PORT=8443 \
+        LOOM_CH_USER=<user> LOOM_CH_PASSWORD=<password> LOOM_CH_DATABASE=loom_migration \
+        LOOM_CH_TELEMETRY_DATABASE=loom_migration_telemetry
+    PYTHONPATH=$PWD .venv/bin/python -m server.cli migrate
+    PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale suite migration \
+        --results bench/out/content_scale/h1.json --texts corpus.jsonl --batch 2000 \
+        --out bench/out/content_scale/h1-migration.json
+)
+LOOM_BASE_URL=<server-url> PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale \
+    suite leakage --results bench/out/content_scale/h1.json \
+    --out bench/out/content_scale/h1-leakage.json
+LOOM_CONTENT_CLOUD_API_KEY=<view-key-id>:<view-key-secret> LOOM_CH_USER=<user> \
+    LOOM_CH_PASSWORD=<password> PYTHONPATH=$PWD .venv/bin/python \
+    -m scripts.gates.fault_gate --target kept --results bench/out/content_scale/h1.json \
+    --out bench/out/content_scale/h1-fault_gate \
+    --faults-section bench/out/content_scale/h1-faults.json
+# The answers on the kept services, with rung L's answers server's ClickHouse at LOOM_CH_*.
+LOOM_ANSWERS_AGENT_TOKEN=<reader-token> PYTHONPATH=$PWD .venv/bin/python \
+    -m bench.content_scale_answers --rung H1 --results bench/out/content_scale/h1.json \
+    --set arguana=bench/out/beir/arguana.json --set scidocs=bench/out/beir/scidocs.json \
+    --agent-command "<agent command>" --today-url http://localhost:7790 \
+    --out bench/out/content_scale/h1-answers.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
     --results bench/out/content_scale/h1.json
 # The generator's run, on services and a Postgres directory of its own (a fresh
@@ -2665,8 +2694,106 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     --results bench/out/content_scale/h1.json \
     --results bench/out/content_scale/h1-generator.json \
     --results bench/out/content_scale/h1-growth.json \
+    --results bench/out/content_scale/h1-answers.json \
+    --section permissions=bench/out/content_scale/h1-permissions.json \
+    --section migration=bench/out/content_scale/h1-migration.json \
+    --section leakage=bench/out/content_scale/h1-leakage.json \
+    --section faults=bench/out/content_scale/h1-faults.json \
     --section embedder=embedder-cost.json --model model.json
 ```
+
+- The suites (`bench/content_scale_suites.py`) run on the services the run kept, which its
+  results name, and refuse to start without them or without the Postgres authority. The
+  permissions and migration suites write their section only once they measured it, so one
+  that fails leaves its gate failing as not measured; the leakage suite's plugin writes its
+  section once every case ran, counting each failed case as a cross-org read.
+  - `permissions`, with the run's `LOOM_PG_DSN`: a mirrored Drive source's copies of
+    `--documents` files, one namespace's documents at `H1` by default, written into a mirror
+    namespace of the ladder's org on the kept shard. A stub upstream that answers as Drive's
+    change list does shares one copy in ten anew, and the server's feed drain applies the
+    changes: `drained_s` runs from the changes to the drain's last acknowledged head row.
+    Then a token the upstream refuses, and an upstream that starts its change list again,
+    must each refuse the reader the changes granted until a permissions listing that started
+    after the gap completes, and the feed must resume from that listing's cursor. The
+    listing applies every copy's list a page of 1,000 files at a time, one page after
+    another: `listing_rate` is its files a second.
+  - `migration`, with a fresh, migrated `LOOM_PG_DSN` of its own, since the cutover places
+    its org by the directory, and main's tables in a database of their own on the kept
+    writer service, which `LOOM_CH_HOST` and `LOOM_CH_PORT` must name. The first
+    `--documents` documents of `--texts` that the load landed, 10^8 by default, are written
+    into main's document tables as an org of their own: each document's text and chunks from
+    this host, and each chunk's vector copied inside ClickHouse from the one the load landed
+    on the kept shard, followed by normal noise of its spread to the served width, so a row
+    takes as many bytes as a provider's vector, on a plain column as under the vector codec
+    (6,540 at 3,072 dimensions). So nothing is embedded again, no vector crosses the
+    network, and the copy cuts out the landed vector. On local stores, with documents of
+    12,000 characters, the writes take 0.4 ms of one core a document here and the copy about
+    112 µs of the writer's CPU a chunk, 37 µs of it drawing the noise, so at 10^8 documents
+    the seeding holds the kept services about 10 more hours, bound by this one process,
+    while the writer spends about 27 CPU-hours over the writes in flight (`--in-flight`);
+    `drop` logs those hours at `--hourly-usd`. The cutover copy then copies the org into a
+    content database of its own (`--database`) on the kept writer service, timed from its
+    start to its last namespace verified: `hours`, with the namespaces whose slice it
+    trained (`trained`) and the code rows it wrote (`codes_written`).
+  - `leakage`: the leakage suite as rung `L` runs it, against a server of this checkout at
+    `LOOM_BASE_URL` whose ClickHouse is the kept writer service, which `LOOM_CH_HOST` and
+    `LOOM_CH_PORT` must name too, since the suite's content case places its shards there.
+  - `faults`: the fault gate's `content` profile with its shards on the kept writer service
+    ([fault gate](../architecture/failure-and-recovery.md#fault-gate)). Its servers and the
+    cell's stores are local. A server reaches the cell and the shards as one ClickHouse
+    user, so the gate reaches the services as the run did, with `LOOM_CH_USER` and
+    `LOOM_CH_PASSWORD`, and adds that user to the cell's replicas, which start with the dev
+    user. `LOOM_CONTENT_CLOUD_API_KEY` is a key of the ladder's organization that can view
+    the services and their backups, with which the gate finds the writer's service and the
+    servers read its backup configuration. It is not the ladder's key, which stops and
+    deletes the services, and no server gets that one.
+- The answers (`bench/content_scale_answers.py --rung H1`) run on the kept services too,
+  under the run's `LOOM_PG_DSN`, with the ClickHouse of rung `L`'s answers server at
+  `LOOM_CH_*`, whose windows they read as [rung `L`'s answers](#rung-ls-answers) do. They
+  take ArguAna and SCIDOCS alone, the two sets rung `L` serves whose licences allow this
+  measurement, and refuse any other set before anything is written. Each set is embedded by
+  the content embedder of the directory namespace and written into that namespace in an
+  access group of its own; a set an earlier run wrote is not written again, and only the
+  vectors that did not land are sent. Each set's reader reads its documents and, drawn from
+  the namespace's other groups, a share of their rows within 5% of 0.3 as the server counts
+  them, which its row records. The section is saved after each set and way.
+  - Inside the distractor namespace: each test query searched by the set's reader through
+    the content search at `knowledge.search`'s lexical weight and fusion depth, paired with
+    today's report query by query. Beside it, the distractors' reach: each query's exact top
+    100 rows of what the reader reads, ranked as the recall check ranks them, counted by
+    document: the corpus documents in the top 10 and in the top 100, the query's relevant
+    documents in each, and how many it has, with their means. The reader's rows are read
+    once and scored against every query of the set on the harness's host. A far distractor
+    set passes the paired check without testing it; the reach shows it, and the gate fails
+    a set without it as not measured.
+  - The self-hosted model: where the namespace's model is the content endpoint's, each set
+    is also written whole into a namespace of its own of the ladder's answers org, read as
+    the shard path plans it, and paired with today's report, which searched at the served
+    model's full width. Under another model this way is not measured.
+  - The agents' tasks: `--agent-tasks` test queries of the two sets, 300 by default, each
+    run by `--agent-command` under the [agent command contract](#run-an-agent-as-a-command)
+    once on each path, with `knowledge.search` as its one tool at a page of 10: on the shard
+    path a tool this process serves over the distractor namespace as the set's reader, which
+    reads the call's body as today's HTTP transport does and serves each set document's
+    title, and today's on `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`, whose
+    calls this process relays with their headers. Today's is searched once in each set's
+    namespace before anything is written, and an error or an empty page refuses the run. The
+    two runs of a task get the same request but for the tool's address, whose path starts
+    with a prefix of the task's own. A task succeeds when a document the reply relies on is
+    among the query's relevant ones; a run past its budget fails, unless today's server
+    still held one of its relayed calls when the run ended, which makes it broken. A run is
+    broken when the agent command crashes or answers outside the contract, or when today's
+    server left one of its relayed calls with no reply by the time the run ended, or
+    answered it with a server error, a 429 or a 401, since an agent whose search failed
+    still replies and its task would count as a failure of today's path. A task whose run
+    broke on either path is left out and replaced by the next test query while the broken
+    tasks stay within a tenth of those asked; past that no task starts and the verdict stays
+    unresolved. No row is written when no agent searched the shard path's tool. The verdict
+    passes when the paired bootstrap's lower bound of the shard path's success minus today's
+    stays above -3 points over 300 tasks or more. Each reply's model dollars, priced from
+    its usage, are saved in the results' spend as they arrive, beside the spend an earlier
+    run saved in `--out`; a reply whose usage has no price, or whose usage by model holds
+    fewer tokens than its totals, stops the run.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -2960,17 +3087,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   10^5 chunks, on writer replicas of 2 × 32 vCPU, with
   `knowledge_content_recount_now_concurrency` and `knowledge_content_recount_range_postings`
   at their defaults, 8 and 5 × 10^7. Each namespace is then one term range, so its recount
-  gains only from the restore bringing 8 namespaces back at once. The figures record how the
-  run was set up: the shard's chunks (`chunks`), its namespaces (`namespaces`), its largest
-  namespace's word postings (`largest_namespace_postings`, the namespace's `sum(postings)`
-  in `term_df` where `term` is not 0, which the recount plans its ranges from), the vCPU the
-  recount ran on in all (`recount_vcpu`) and the two settings' values (`range_postings`,
-  `concurrency`). A run with fewer than 10^9 chunks, a namespace of more than 5 × 10^7 word
-  postings, which would read more than one range, fewer than 64 vCPU, or other namespaces or
-  settings fails the check that the shard was restored as the runbook says, and its remedy
-  is the run done again as the runbook says. They record how it went: the shard's seconds
-  from its restore's start to its serving again (`serving_s`), the seconds each of its
-  `term_df` recount's ranges ran, summed over them (`recount_range_s`), its word postings
+  gains only from the restore bringing 8 namespaces back at once. The restore brings back no
+  more namespaces at once than its process's Postgres pool holds, so the restoring process's
+  `pg_pool_max_size` must be at least 8. The figures record how the run was set up: the
+  shard's chunks (`chunks`), its namespaces (`namespaces`), its largest namespace's word
+  postings (`largest_namespace_postings`, the namespace's `sum(postings)` in `term_df` where
+  `term` is not 0, which the recount plans its ranges from), the vCPU the recount ran on in
+  all (`recount_vcpu`), the restoring process's Postgres pool (`pg_pool_max_size`) and the
+  two settings' values (`range_postings`, `concurrency`). A run with fewer than 10^9 chunks,
+  a namespace of more than 5 × 10^7 word postings, which would read more than one range,
+  fewer than 64 vCPU, a Postgres pool below `concurrency`, or other namespaces or settings
+  fails the check that the shard was restored as the runbook says, and its remedy is the run
+  done again as the runbook says. They record how it went: the shard's seconds from its
+  restore's start to its serving again (`serving_s`), the seconds each of its `term_df`
+  recount's ranges ran, summed over them (`recount_range_s`), its word postings
   (`recount_postings`) and one range statement's postings a second over the threads it ran
   on (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. Its
   recount's ranges share the restore's `concurrency` slots with its namespaces' other steps,
@@ -2980,9 +3110,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   the 4 hours, and the vCPU in all the needed rate takes at that rate a thread. A late
   shard's remedy names what overran. When the vCPU the recount ran on give the needed rate,
   it is more statements at once on the same vCPU, through a higher default
-  `knowledge_content_recount_now_concurrency`, since the check holds the run to the default.
-  Otherwise no recount on the recovery compute makes up for the time, and the remedy names
-  the shard's other steps: its copy and each namespace's own.
+  `knowledge_content_recount_now_concurrency` with a `pg_pool_max_size` at least as high,
+  since the check holds the run to the default. Otherwise no recount on the recovery compute
+  makes up for the time, and the remedy names the shard's other steps: its copy and each
+  namespace's own.
 
 #### Rung H3
 

@@ -28,7 +28,7 @@ import random
 import shutil
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -272,12 +272,12 @@ async def readiness_check() -> readiness.CheckResult:
     """Ready once the warm-up has queued its clones and no clone is running or
     queued here. A failed clone does not count: its remote fails alike on every
     replica, and doctor names it. With the warm-up off nothing is queued at boot,
-    so this waits only for the clones reads start."""
+    so this waits only for the clones reads start. `/v1/health/ready` answers anyone: the
+    reason counts no mirror, as the clones queued at boot count every org's repositories."""
     if _warms_up() and not _LISTED.is_set():
         return readiness.result(False, "mirror warm-up has not listed its clones yet")
     status = await asyncio.to_thread(mirror_status)  # walks the mirror directories
-    cloning = status.get("cloning", 0)
-    return readiness.result(not cloning, f"mirrors cloning: {cloning}")
+    return readiness.result(not status.get("cloning", 0), "a mirror is cloning on this host")
 
 
 # ---- warm-up and the host loop ------------------------------------------------
@@ -386,11 +386,11 @@ async def host_round() -> None:
                 continue
             for cfg in cfgs:
                 await restrict_if_restricted(cfg)
-            async with _host_lock(fetch_lock_path(git_dir)) as fd:
+            with _host_lock(fetch_lock_path(git_dir)) as fd:
                 if fd is not None:
                     async with fetching(git_dir, fd):
                         await _fetch_round(git_dir, cfgs)
-            async with _host_lock(gc_lock_path(git_dir)) as fd:
+            with _host_lock(gc_lock_path(git_dir)) as fd:
                 if fd is not None:
                     await gc_if_due(git_dir, hold=hold_fds(fd))
     # Each sweep derives the entries itself: it reads the errors of that derivation.
@@ -399,10 +399,11 @@ async def host_round() -> None:
     await _publish_mirror_bytes(entries)
 
 
-@contextlib.asynccontextmanager
-async def _host_lock(path: str) -> AsyncIterator[int | None]:
-    """A non-blocking whole-file lock: its descriptor when this process holds it."""
-    fd = await asyncio.to_thread(try_lock, path)
+@contextlib.contextmanager
+def _host_lock(path: str) -> Iterator[int | None]:
+    """A non-blocking whole-file lock: its descriptor when this process holds it. Taken on
+    the loop: a thread a cancellation abandons would leak it until the process exits."""
+    fd = try_lock(path)
     try:
         yield fd
     finally:
@@ -520,7 +521,9 @@ async def gc_if_due(git_dir: str, *, hold: Sequence[int] = ()) -> None:
     only when the disk holds a second copy of what the gc rewrites plus the margin (the
     new pack is written beside the old one); without that room it waits another
     interval. Nothing unreachable is pruned, and a kept pack (a checkout's packs shared
-    with its mirror) is never rewritten. Between gcs, more than `code_mirror_gc_pack_limit`
+    with its mirror) is never rewritten. The `.keep` a stopped fetch left is removed first,
+    by the judge of the mirror's fetch or of the checkout's pass (`git_locks.remove_stale`),
+    so its pack is merged like any other. Between gcs, more than `code_mirror_gc_pack_limit`
     packs get a geometric repack, which merges the small ones and leaves the large one,
     under the same room check. The git job inherits the descriptors in `hold`: the lock
     of the checkout it runs in (`git_locks`), or the mirror's gc lock. First, with the gc
@@ -724,7 +727,7 @@ async def sweep() -> list[str]:
     root = settings.code_repos_root
     if not await asyncio.to_thread(os.path.isdir, root):
         return []
-    async with _host_lock(f"{root.rstrip('/')}/.sweep-lock") as fd:
+    with _host_lock(f"{root.rstrip('/')}/.sweep-lock") as fd:
         if fd is None:
             return []
         named = await _named_paths()

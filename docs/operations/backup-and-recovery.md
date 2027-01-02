@@ -1049,9 +1049,11 @@ lost shard, or one org's namespaces of a shard, from its backup and the batch lo
 since ([restore](../architecture/content-shards.md#restore)). A whole shard's restore brings
 its namespaces back several at once and recounts their term counts on the writer replicas of
 the service it restores into, up to `LOOM_KNOWLEDGE_CONTENT_RECOUNT_NOW_CONCURRENCY`
-statements at once (8 by default). On replicas of at least 2 × 32 vCPU a shard of 10^9
-chunks serves again in about 3 hours: scale them up before the run and back once it ends. On
-unscaled replicas the recount alone takes about 5 hours and slows the shard's other writes.
+statements at once (8 by default). It brings back no more namespaces at once than its
+Postgres pool holds, so run the command with `LOOM_PG_POOL_MAX_SIZE` (20 by default) no
+lower than that setting. On replicas of at least 2 × 32 vCPU a shard of 10^9 chunks serves
+again in about 3 hours: scale them up before the run and back once it ends. On unscaled
+replicas the recount alone takes about 5 hours and slows the shard's other writes.
 Scale the target of a
 [split](../architecture/content-shards.md#a-namespace-larger-than-a-shard) the same way
 before its step 4.
@@ -1777,7 +1779,7 @@ journal store leaves its `restore.reconciled` record
 ([verifying the audit log](#verifying-the-audit-log-after-a-restore)). Every step it runs
 is idempotent, so a reconcile cut off, or one that exits 1, is run again whole before the
 deployment starts; the knowledge deliveries it held are listed as parked by
-`GET /v1/health?include=postgres` until a run completes.
+`GET /v1/health?include=postgres`, for a platform admin's token, until a run completes.
 An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
 erasures. After a Postgres restore it rebuilds it again after them when the registry has a
 delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the

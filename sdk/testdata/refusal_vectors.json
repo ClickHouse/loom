@@ -1039,6 +1039,29 @@
       }
     },
     {
+      "name": "search_outlived_horizon",
+      "kind": "http",
+      "status": 503,
+      "body": {
+        "detail": {
+          "code": "BACKEND_UNAVAILABLE",
+          "message": "refused: search_outlived_horizon",
+          "reason": "search_outlived_horizon",
+          "category": "dependency",
+          "retryable": true,
+          "next_step": "Retry shortly."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "search_outlived_horizon",
+        "code": "BACKEND_UNAVAILABLE",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
       "name": "screen_unavailable",
       "kind": "http",
       "status": 503,

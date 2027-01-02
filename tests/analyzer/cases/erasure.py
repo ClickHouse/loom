@@ -7,7 +7,7 @@ the census (the Substrate registry), the exports, the request ledger reads, the 
 list's reads; under a legal hold, the reads of what it keeps, the document steps and
 counts under each filter mode, and the hold-wait rows; a person's entity rows, the plan's
 reads and the step's deletes and counts; a label erasure's reads of the turns a capture
-stored apart."""
+stored apart; an org deletion's read of a dedicated shard's database drop."""
 
 from __future__ import annotations
 
@@ -1115,6 +1115,14 @@ async def _replica_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         erasure_mutations.replica_cluster = real
 
 
+async def _org_delete_dropping(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """An org deletion's read of whether ClickHouse still drops a dedicated shard's
+    database, on the connected server and on every replica of a cluster."""
+    from server.erasure.store import org_content
+
+    await org_content.dropping(ch, "acme_db")  # type: ignore[arg-type]
+
+
 def cases() -> list[Case]:
     steps: list[Case] = []
     for module in STEP_MODULES:
@@ -1287,5 +1295,11 @@ def cases() -> list[Case]:
             _replica_reads,
             {"cluster": ("", "default")},
             rows=_replica_rows,
+        ),
+        Case(
+            "erasure.org_delete_dropping",
+            "server.erasure.store.org_content",
+            _org_delete_dropping,
+            {"ch_cluster": ("", "default")},
         ),
     ]

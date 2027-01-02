@@ -677,10 +677,15 @@ that org's admins gave it, audited in the org.
   may show notes them where its answer is used: the gate checks of a label scope each time
   a read takes the scope (`namespace_labels._note_taken`), and a links read's check of a
   namespace only for a row it found there and kept, never for one withheld from reads
-  ([links](links.md#resolution-and-visibility)). A stored answer served for an idempotent
-  retry writes them again, and the routes outside the op registry write their own
-  (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
-  to it).
+  ([links](links.md#resolution-and-visibility)). The row of the collection a per-item
+  decision's id is found in names the decision's key and the item's entry once the list
+  of the decision's item admits the caller, and carries an entry no reader is served
+  before then, a call the list refuses included, as the call's restricted-access row
+  there does, where the call leaves one
+  ([per-item decisions](decision-lineage.md#per-item-decisions)). A stored answer served
+  for an idempotent retry writes them again, and the routes outside the op registry write
+  their own (`tests/unit/test_raw_route_platform_access.py` holds every such route that
+  calls the gate to it).
 - **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
   `actor_in`, `in_org`, and `context.caller_in` for the request's caller). Its grants and
   aliases are read under that subject, so a member of the org who shares the operator's
@@ -2021,17 +2026,22 @@ exist:
   `identity: restricted_unread`.
 - `admin.users` leaves the namespace's memberships out of its listing and its counts
   (its grants, its requests and its owner row), and answers a call that names it as a
-  call that names a namespace with no members.
+  call that names a namespace with no members. Its audit rows move no account's last
+  activity there or in an evidence pack's `grants` file.
 - The platform-admin diagnostics that name a namespace, an agent or a request
-  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped
-  by namespace or agent) leave the namespace's rows out in their statements for each
-  caller the gate refuses at viewer, before a group, a sum or a limit, and `events.tail`
-  naming it answers as for a namespace with no events. A number keyed by nothing inside
-  a namespace is whole: `fleet.cost` grouped by org and the counts of `audit.summary`
-  include its rows, while `audit.summary` naming it counts none of them. When the
-  restricted set of an org they read cannot be read, the reads that leave rows out, and
-  `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
-  `audit.summary` naming no namespace do not ask for it.
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` in every
+  grouping), and the counts of `audit.summary`, leave the namespace's rows out in their
+  statements for each caller the gate refuses at viewer, before a group, a sum or a
+  limit, and `events.tail` or `audit.summary` naming it answers as for a namespace with
+  no rows. `fleet.cost` grouped by org counts the namespaces of each org the caller may
+  read: a row that took the others would tell their cost beside the rows grouped by
+  namespace. When the restricted set of an org they read cannot be read, the reads that
+  leave rows out answer 503. `audit.summary` also leaves out, as an org-wide
+  `audit.list` does, the rows of a namespace whose default label the request does not
+  hold and of a collection the caller cannot read, an erasure row under `-` that names
+  one, and a row that names a labelled row the caller's label scope does not admit. Such
+  a row counts for no event type and moves no first or last time
+  ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
   for a code read an answer that is no error), and a code read that names no namespace
@@ -3377,9 +3387,29 @@ org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace`
 strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
 every token caller while the orgs or one decision cannot be read, gets each worker with
 its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
-of its outcome, as `/v1/health` and `ops.health` serve them. The error's text is in the
-server log, and the outcome's strings and the namespace are in `loom.worker_status` for
-an operator with database access. A namespace's rate limit (`ratelimit.set` with
+of its outcome. The error's text is in the server log, and the outcome's strings and the
+namespace are in `loom.worker_status` for an operator with database access. A figure that
+counts every org's rows goes to every caller with auth off, whatever token it sends, and
+to a platform admin. `ops.health` serves the outcome's numbers and flags, the capacity
+class's counts and share, and each table's parts, rows and failed merges' count (a table
+partitioned by org or namespace holds a part per partition and merges each partition
+apart) also to a caller every org admits that reads its org whole, in an org that may
+hold no labelled row, since with one org the figures are that org's and a caller that
+reads part of it, by its grants or its labels, could subtract what it reads. It marks
+those checks `data.figures` `withheld` for any other caller. `/v1/health`, which reads no
+token but a platform admin's, serves the outcome's numbers and flags
+(`?include=workers`), the Postgres delivery counts (`?include=postgres`), the counts
+of the work a process did for every org (the caches' hits and misses, the spans and
+scores, the answers judged, the mirrors by state, the rows queued:
+`?include=llm_cache,embedding_cache,langfuse,events,mirrors` and the default answer's
+`answer_judge`) and its counts of failures and drops, which grow with the work tried for
+every org while a dependency is down, the audit rows lost among them, to a platform
+admin and with auth off alone. Any other caller reads a `failures_seen` flag in place of
+a block's failure counts. Its problem list counts every org's repositories, code-index
+tiers and embedding routes, the orgs a rebuild waits on, the unlisted hosts called, and
+the audit rows lost and orphan trace roots, for those callers alone, and tells anyone else
+what is wrong without the number; the readiness reasons count no repository. A
+namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
@@ -5471,7 +5501,8 @@ no search leg returns it. The other reads that could serve its value follow thre
   `high` in any version is `high` over its whole history
   ([past-time reads](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns));
   `memory.evidence` still does until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
-  `expires_at` until the expiry sweep.
+  `expires_at` until the expiry sweep; `memory.get_by_id` without a time field, like
+  `memory.get`, serves no row past `expires_at`.
   A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
   `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
   `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`
@@ -5672,7 +5703,15 @@ and phone-shaped rows) are cleared by the operator's `loom sensitivity-sweep --a
 which pages through its whole scope until `--limit` candidates are found, in pages of at
 least `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys. The sweep reads unlabelled rows
 only: a row already labelled `medium` that also holds a `high` shape stays `medium` until
-it is set again with `sensitivity: "high"`.
+it is set again with `sensitivity: "high"`. For a live `high` memory whose key still has a
+live embedding row, which `loom.integrity.high_with_embedding` counts, the command with
+`--apply` also retires each live chunk, entity vector and embedding row the key has, in
+that order, and then writes the fence row a `high` write leaves in
+`loom.memory_embeddings`. A key whose retire fails before its embedding rows stays
+counted, and the next run takes it again. A fence row that fails is recorded in
+`loom.memory_drops` (stage `sensitivity_sweep`, reason `fence_failed`), as a write's is,
+so `loom drops` shows it, and the run reports the key as an error. A worker pass does the
+same where the integrity census gives a reading of that count above 0.
 
 A worker pass is bounded:
 
@@ -5720,6 +5759,23 @@ A worker pass is bounded:
   and `PIN` or `PIN code` takes a 3-5 digit value. So epoch timestamps, 19-digit ids,
   prose that names a credential word (`I forgot my password`) and postal codes
   (`PIN: 560001`) are not selected.
+- Once its cursor is stored, it retires what live `high` memories with a live embedding
+  row still have, only where the integrity census gives a reading of
+  `loom.integrity.high_with_embedding` above 0: the list of their keys reads both tables
+  whole, and the census has counted them in slices. Where the census gives no reading (no
+  walk is stored, its first walk has counted none yet, or it has stopped), the pass looks
+  under no `high` row and its outcome says so (`under_high_census` false). It tries up to
+  `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys of the orgs this process takes work for,
+  in the table's sort key order from the first and whatever the window, within half the
+  time the pass has left; a pass that either cap ended before the list did reports
+  `under_high_truncated`. A key whose head was deleted, relabelled or written again since
+  the pass listed it is counted as left and its vectors are not retired. The pass keeps no
+  cursor for these keys, so keys behind that many that fail or are left every time wait
+  for `loom sensitivity-sweep --apply`, which reads every such key in its scope. The
+  command is also the repair where the census gives no reading and, with `--org` (and
+  `--namespace`) to list one scope's keys, where the list of every org's keys does not
+  finish within the read deadline (`LOOM_CH_TIMEOUT_READ_S`): the pass then reports the
+  read as failed and keeps the counts of the keys it had retired.
 
 A redaction (`memory.redact`) scrubs the version it names, that key's derived rows, and
 every version of the user's profiles whose trace names the memory: the structured profile
@@ -5943,13 +5999,26 @@ its isolation lives in ClickHouse:
   ClickHouse, so `loom sql-access` checks it instead: it refuses a grant naming one or a
   wildcard reaching one, and `list` names a grant that a later configuration makes reach
   one.
-- The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high`
-  row's value and hash, a redacted value and every value of a key that was ever `high` are
-  NULL, rejected and deleted rows are absent. A conversation turn has no label and is
+- The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high` row's
+  value and hash, a redacted value and every value of a key that was ever `high` are NULL,
+  rejected and deleted rows are absent. The two memory views also serve a row or a version
+  whose value they withhold without the tags about its text: its set-aside note, the words
+  a person gave when setting the memory aside, which a redaction drops with the value it
+  scrubs, and the `sensitivity:` and `attribute:` tags a write set from the text; a tag
+  that holds one of the three prefixes, in any case, is one of them. The `sensitivity`
+  column still names the row's level. A conversation turn has no sensitivity label and is
   served as written, as `conversation.get` serves it. The memory and conversation views
   read the tables erasure deletes from, which the
-  [residue census](memory-architecture.md#erasure-saga) counts; the ledger views keep
-  their rows with the erased user's identity scrubbed.
+  [residue census](memory-architecture.md#erasure-saga) counts; the ledger views keep their
+  rows with the erased user's identity scrubbed.
+- Neither memory view lists a row that carries a label removal. A Loom read hides such a
+  row from a reader who does not hold the removed namespace once the removal lapsed
+  ([lapsed removals](labels.md#lapsed-removals)); a SQL user carries no label scope, and a
+  view cannot tell whether a removal lapsed. So the two views leave out every row that
+  carries one, and the history every version of a key whose newest version carries one, as
+  a count kept for every reader of a namespace counts only rows that carry none
+  ([reading labelled rows](labels.md#reading-labelled-rows)). A conversation turn is stored
+  with no removal.
 
 Why a scope table and not one row policy per user: ClickHouse ORs a table's permissive
 policies, so a policy per user on every view needs one more policy `TO ALL EXCEPT` every
@@ -6200,7 +6269,9 @@ The outbound calls of a server process pass one check, `egress_check` in
 - the object-store and analytics-export boto3 clients run it before each send, and the
   local model download and the cloud credential refresh before they connect. The
   download checks each redirect's host before it follows it: the model hub redirects a
-  file to a file host on another domain;
+  file to a file host on another domain. The cl100k encoding runs it before tiktoken
+  fetches its file, where the file is not in tiktoken's cache already
+  (`server/embedding/_provider.py`);
 - an absorb's pass checks the hosts of the source deployment's ClickHouse and Postgres,
   which a platform admin names in `instance.absorb`, before it opens either, and the
   operation refuses them in `enforce` before it queues the pass. It refuses an address
@@ -6324,9 +6395,10 @@ provisioning](assistant.md#provisioning)); an older release serving beside this 
 during a rolling upgrade counts them, and its probe reads every kept row at each probe
 interval ([rolling upgrades](rolling-upgrades.md), rule 491). The row is kept as long as
 `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0. `/v1/health` reads
-the last hour's rows across replicas: the `egress_refused` problem counts the hosts, is
-`warn` when a call was refused and `info` when every one was only reported, and names the
-hosts and components only to a platform admin and `loom doctor`.
+the last hour's rows across replicas: the `egress_refused` problem is `warn` when a call
+was refused and `info` when every one was only reported, counts the hosts for a platform
+admin, `loom doctor` and, with auth off, every caller, and names the hosts and components
+only to a platform admin and `loom doctor`.
 `loom settings history outbound_hosts_allowlist` names who changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a

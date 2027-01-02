@@ -920,12 +920,24 @@ refuses, or a name the store cannot hold), which a resend does not change.
 The `extraction_queue` worker replays a deferred request through the same handler. A failed
 replay waits 15 seconds, then 1, 5 and 30 minutes between attempts, and after
 `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` (8) becomes `failed` with `last_error`. A model
-provider or gateway that cannot be reached (no connection, a timeout, 502, 503 or 504)
-spends no attempt, except a read timeout from a `local` model server, which answered too
-slowly for that request; on a `local` provider a replay cut short, at the pass deadline
-(`LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS`) or by a shutdown, spends one too. A replay whose
-model call is held (the org's model calls switched off, or the enqueuer's identity refused
-or asked to wait by the gateway), or whose org is found with no room for a memory before the
+provider or gateway that cannot be reached (no connection, a timeout, 502, 503 or 504), or
+an embedder whose cl100k file does not load, spends no attempt, except a read timeout from a
+`local` model server, which answered too slowly for that request; on a `local` provider a
+replay cut short, at the pass deadline (`LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS`) or by a
+shutdown, spends one too. A replay embeds after its model call, so after a replay could not
+reach a provider, or was held by its org's
+[embedding route](../../architecture/embedding-routes.md), the worker probes the embedder
+that replay embeds with: the deployment's, or the org's route through the route's own
+choice, so a route that does not serve with its fallback on is probed through the
+deployment's embedder. While a process's probe of it goes unanswered, or the route does not
+serve, a replay in that process that would embed with it goes back with no model call and no
+attempt spent, as its write's failure would send it: to `pending`, or `held` for the route's
+wait. Each pass probes it once before the first such replay. While the cl100k file does not
+load, each pass probes every embedder before its first replay, since a routed call counts
+its texts with that file too. A wait for a probe holds no namespace slot, so an outage of
+one embedder neither holds nor delays a namespace another one serves. A replay whose model
+call is held (the org's model calls switched off, or the enqueuer's identity refused or
+asked to wait by the gateway), or whose org is found with no room for a memory before the
 model call, becomes `held` with the reason until the hold ends, also with no attempt spent;
 meanwhile the worker claims other work, none of that enqueuer's requests in the namespace
 (under the Postgres authority, one queued during the hold is claimed once and held with it).

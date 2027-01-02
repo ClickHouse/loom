@@ -981,18 +981,20 @@ it ended and when a refresh was requested; a `live` registration takes no turn, 
 row says nothing of one while none is recorded. Any other reader sees "Sync state is not
 shown for worker sources".
 
-Pause, Resume, Sync now and Retire each ask first, then say what the server answered of
-the stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause,
-with "They are not served while it is paused."), "Its copies are withheld after … and
-deleted on … unless it is resumed and verified." with the answer's two times, "Its stored
-copies will be removed." or "Nothing is stored for this source." Retire of an assigned
-source that held copies says how many are still being removed, or that they are removed,
-from the answer's `documents_pending`. An answer without the word says nothing of the
-copies after a pause, a resume or a sync request; Retire then keeps the sentence the
-source's access gives. The pause of an assigned source shows the two times of its list
-entry before the person confirms. Retire offers no choice for a worker source, whose
-copies always go: a registration's are read only by its owner, and an assigned source's
-by every reader of the namespace.
+Pause, Resume, Sync now and Retire each ask first, then say what the server answered of the
+stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause, with
+"They are not served while it is paused."), "Its copies are withheld after … and deleted on
+… unless it is resumed and verified." with the answer's two times, "Its stored copies will
+be removed." or "No copy you can read is stored for this source." Retire of a source
+assigned with namespace access says how many copies are still being removed, or that they
+are removed, from the answer's `documents_pending`, and that its copies are being removed
+where the answer withholds that count; Retire of a mirrored assignment, whose copies are
+only queued for the mirror, says "Its stored copies will be removed." An answer without the
+word says nothing of the copies after a pause, a resume or a sync request; Retire then
+keeps the sentence the source's access gives. The pause of an assigned source shows the two
+times of its list entry before the person confirms. Retire offers no choice for a worker
+source, whose copies always go: a registration's are read only by its owner, and an
+assigned source's by every reader of the namespace.
 
 On the Documents page, Add a source also chooses the destination. The **Destination** select
 lists the place the dialog opened from first, then every collection the person writes or
@@ -1834,7 +1836,9 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   not listed. `losing_reach_truncated` is true past 200, or when a collection above that
   you cannot see grants someone not listed. `decisions` counts the decisions mined from
   the copies that only they support: `move` those a person confirmed, pinned or edited,
-  or whose outcome was recorded, and `retire` the unreviewed ones.
+  or whose outcome was recorded, and `retire` the unreviewed ones. It is null for a
+  caller whose labels may hide a row of the namespace, since a decision carries the
+  labels of the documents it was mined from.
   `loom knowledge source assign --dry-run` prints who loses reach and the `move` count as
   `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them before
   the save. Once the switch is stored, the unreviewed ones are removed and mined again
@@ -1936,7 +1940,11 @@ switch does, and a widening is saved with Confirm.
 ### Access counts
 
 To a namespace admin, `knowledge.source.list` and `inspect` answer three counts for each
-assigned source. Every other caller gets none of the three keys:
+assigned source, but for one whose copies live in the namespace where the admin's labels
+may hide a document of the namespace, or could not be read: the turn counted every document
+once
+([labels](../architecture/labels.md#reading-labelled-rows)). Every other caller gets none
+of the three keys:
 
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
@@ -1978,11 +1986,14 @@ notes: paused. Its copies are withheld after 2030-01-02T00:00:00+00:00 and delet
 ```
 
 Nothing verifies a paused source, so its copies stop being served at the first time and
-are deleted at the second; a source that holds no copy answers "Nothing is stored for
-this source." `--resume` answers "Stored copies are kept."; it needs the admin role on
-the namespace, as assigning the source does, where a pause needs writer. A paused source
-refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command that
-resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
+are deleted at the second; a source that holds no copy you can read answers "No copy you
+can read is stored for this source." Where your labels may hide a document of the
+namespace, or could not be read, a pause answers `expiring` with the two times and
+`counts_withheld` true, whether or not the source holds a copy you can read. `--resume`
+answers "Stored copies are kept."; it needs the admin
+role on the namespace, as assigning the source does, where a pause needs writer. A paused
+source refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command
+that resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
 `retry_after_s` 30) while a live server runs a build that does not store the
 assignment's worker subject, or no heartbeat has been read
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
@@ -2141,7 +2152,10 @@ completed and listed at least one document, so a listing that failed or came bac
 removes nothing. A turn that ends with `access_revoked` retires every copy of the
 source once its last commit is recorded, the observed ones among them, so legal holds
 that cannot be read delay neither the commit nor its `revoked` status.
-`knowledge.source.list` shows how many copies the last turn retired as `sync.removed`.
+`knowledge.source.list` shows how many copies the last turn retired as `sync.removed`; of
+a source with namespace access it answers 0, with `counts_withheld: true`, to a caller
+whose labels may hide a document of the namespace, as the turn counted every copy it
+retired.
 
 A full turn that would retire more than a share of the source holds the retirement. When
 the listing no longer names more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of the
@@ -2420,8 +2434,11 @@ default and never under one hour. Past it the retirement worker
 (`knowledge_source_retire`) retires the copies the source wrote, and only those: a
 document a member of the namespace wrote is never retired, whatever its address or tags.
 The source stays in the namespace with its name and status, and `sync.copies_expired_at`
-says when its copies went. The dashboard's row says "Copies removed" with how long the
-connection went unchecked, until a turn ends after it.
+says when its copies went, to a reader shown the source's turn counts: the pass runs only
+where the source holds a copy, so a mirrored assignment's, and a namespace assignment's to
+a reader whose labels may hide a document of the namespace, is empty. The dashboard's row
+says "Copies removed" with how long the connection went unchecked, until a turn ends after
+it.
 
 Loom stops serving the copies earlier, and deletes nothing: after
 `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 36 hours (129,600 seconds) at the
@@ -2526,7 +2543,8 @@ and `knowledge.source.inspect` is true while an assigned source is not paused, i
 turn ended `ok` or `importing`, and nobody verified it for more than a day: its copies
 are still served. The list's `copy_counts` holds `silent_sources`, how many of the
 namespace's assigned sources are silent, and `expired_sources_week`, how many lost their
-copies to the bound within the last seven days.
+copies to the bound within the last seven days, of those whose `sync.copies_expired_at` it
+shows.
 
 #### Removing an assigned source
 
@@ -2542,7 +2560,10 @@ loom knowledge source remove --namespace fleet-scout --name notes --confirm note
 `--confirm` is the source's name typed again; without it nothing is sent. The call
 stops the source, then retires its copies for up to 20 seconds and answers
 `{name, documents_pending}`, where `documents_pending` is the number of copies still
-live. What is removed, and when:
+live. Where your labels may hide a document of the namespace, it is null with
+`documents_withheld`
+([counts over every document](../architecture/labels.md#counts-over-every-document)). What
+is removed, and when:
 
 - The copies the source wrote, and only those: a document a member of the namespace
   wrote is never retired, whatever its address or tags. They always go: restorably
@@ -3041,12 +3062,14 @@ least `viewer`.
 
 When a full listing of a source shown to every reader of its namespace completes, Loom
 reads the fields its copies carry, the copies that listing left, without holding up the
-listing. A field an example relies on that none of them carries is missing and flags the
-card. An incremental turn reads only what changed, so it changes no verdict, and a field
-only a few copies carry is not missing. A `github` source lists each repository whole at
-its own times, so its fields are read after a turn that ends one of those listings, once
-every repository has had one. A mirrored source's fields are not read, since they would
-come from its mirror.
+listing. Every reader of the namespace is shown the same fields, so a copy under a
+removal entry, which a reader who lacks the entry is not served, adds none. A field an
+example relies on that none of them carries is missing and flags the card. An incremental
+turn reads only what changed, so it changes no verdict, and a field only a few copies
+carry is not missing. A `github` source lists each repository whole at its own times, so
+its fields are read after a turn that ends one of those listings, once every repository
+has had one. A mirrored source's fields are not read, since they would come from its
+mirror.
 
 `knowledge.catalog` with the `probe` part answers the card's `examples`, the last run in
 `probe` (`ran_at`, `failing`, `hit_at_1`, and each example's `outcome`, `card_rank` and
@@ -3168,6 +3191,21 @@ it to choose where to search.
   whose budget store or ledger did not answer; the answer's `degraded` list then names
   `rate_unread` or `cost_unread`. A word's `reason`, why it is unproven, is shown to a
   namespace admin and is `''` for any other reader.
+- A source whose copies live in the namespace (a source with a shared connection, a source
+  worker's registration, or a source assigned to a worker subject with namespace access)
+  has its copies counted whole, a copy under a removal entry included, and its spend books
+  every copy's writes. To a caller whose labels may hide a document of the namespace, or
+  could not be read, its card answers `documents` and `cost_30d` null, each item's
+  `documents`, `oldest_at` and `newest_at` null, `progress` with no figure, and
+  `mode_advice` with no `signals` and no `demote_live` move, which reads the spend and the
+  reads of the copies, and says so with `counts_withheld: true`. The flag is set only when
+  the request fills a part that reads such a figure (`items` or `mode_advice`, both filled
+  by default, `progress`, or `cost_30d` to a namespace admin) and left out otherwise
+  ([counts over every document](../architecture/labels.md#counts-over-every-document)).
+  The Catalogue shows such a card's documents as "Withheld: your labels may hide
+  documents of this namespace, or could not be read.", and `loom sources catalog` prints
+  `documents withheld`, in place of the dash of a source whose copies were not counted
+  yet.
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day
   ([mode advice](../architecture/source-contract.md#mode-advice)), with `computed_at` the
@@ -3178,8 +3216,9 @@ it to choose where to search.
   `modes`, sending `to.days` as `kind_options.rolling_days`
   ([the admin's choice](../architecture/source-contract.md#the-admins-choice)). Either call
   clears the move, and nothing moves a mode on its own. Only a namespace admin reads a
-  move's figures (`signals`, which include spend), and `applicable` is true for a caller who
-  may set the mode. It is null when no move applies now.
+  move's figures (`signals`, which include spend), and none where the card's counts are
+  withheld (`counts_withheld`), and `applicable` is true for a caller who may set the mode.
+  It is null when no move applies now.
 - An item answers its key, name, follow state, confirmation, listing state, description
   and tags, its copies' count and date range, and `content_state` (`behind` past the
   content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies
@@ -4968,30 +5007,88 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
   new dry run (`preview_changed`).
 
+The counts go only to an admin served every copy they count: the survivor's, each
+retiring registration's and those of the upstream's other registrations kept without a
+reason. While one of those registrations is read per item, each item's list decides who
+reads its copies, so a request with a principal, or one narrowed to an audience, is shown
+no counts (`counts_withheld` and `read_per_item`). With neither `extend` nor
+`keep_reason`, every registration named retires whatever it holds, so the dry run still
+answers `preview_sha256` and the confirm retires them without counting, and the dialog
+offers it. The survivor's copies per item are not checked, and the labels and decisions
+citing their copies of items the survivor holds move to the survivor's copies, as in any
+consolidation. Your labels do not decide it, as they do not decide a removal by hand. The
+confirm answers `VALIDATION_FAILED` (422) with `reason: per_item_into_collection_wide` for
+a registration read per item retiring into a survivor read collection-wide, whatever
+options it sends: a label names only a per-item copy, and only a count finds the labelled
+rows that would be served to nobody. Otherwise it answers `reason: read_per_item` for
+`extend` or `keep_reason`, whose outcome the counts decide. The dry run then answers no
+hash. Pick a
+survivor read per item, consolidate from a request with no principal, as on a single-user
+server, or finish it by hand, as the dialog says:
+
+1. Grant the readers listed as losing reach first, with the grants the dialog offers.
+2. To keep the duplicate's items, add the entries of its item list the survivor's lacks
+   to the survivor with `knowledge.source.update` and `add_items`, to a survivor that
+   reads an item list. Send only the missing entries: one the survivor names in another
+   form replaces the survivor's.
+3. After the survivor's next complete listing, remove the duplicate with its documents
+   (`knowledge.source.remove` with `delete_documents: true`).
+
+Or keep the duplicate with `knowledge.source.update` and `duplicate_reason`. The
+survivor's items and the duplicate's copies end as a consolidation leaves them, but
+nothing is re-pointed first: where both copies are read per item, rows labelled with the
+duplicate's copy of an item both hold are served to nobody and listed for deletion, where
+a consolidation moves them to the survivor's copy; and where the duplicate is read
+collection-wide, the decisions mined from its copies are judged as for any removed
+source. None of the consolidation's checks runs.
+
+Where neither the survivor nor a retiring registration is read per item, the counts were
+withheld for another registration of the upstream kept without a reason, one the call
+does not name; a confirm with neither option still retires them. To send an option, or to
+have the survivor's readiness counted, finish that one first: remove it as above, or
+record its `duplicate_reason` if it stays. The consolidation then runs for an admin whose
+labels hide no copy, with its counts and checks. `knowledge.source.list` shows each
+registration's `access`.
+
+While none of those registrations is read per item, the counts go only to an admin whose
+labels hide no copy in a namespace the consolidation counts: one that holds every lapsed
+removal entry of each of those namespaces. Any other admin's dry run answers
+`counts_withheld: true`, with each count null, no item named, an `outcome` that `extend`
+or `keep_reason` leaves to the counts null, and no `preview_sha256`; its confirm answers
+`VALIDATION_FAILED` (422, `reason: labels_leave_rows_out`). The dialog then says why and
+offers no confirm. When your labels cannot be read, the dry run shows no counts and the
+dialog says to retry; a confirm then answers `BACKEND_UNAVAILABLE` (503), which a retry
+clears. When the org holds more label removal entries than `LOOM_LABEL_REMOVALS_MAX`, no
+admin is shown the counts: the dialog names the setting, and a confirm answers
+`BACKEND_UNAVAILABLE` (503) until the org holds fewer entries or an operator raises it.
+An offered grant counts a source's items only where your labels hide no copy in its
+namespace.
+
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
 and leaves it until a later consolidation finds the survivor holding them, or
 `keep_reason`, which keeps it with that reason as its `duplicate_reason`. Where the
-survivor reads no item list, or its list names every entry already, `extend` adds
-nothing and the call answers `BAD_CONFIG` (422, `reason: not_extendable`): the survivor's
-selection and next listing decide whether it takes those items. A confirm sent again after
-its extension ran finds the survivor's list naming every entry, takes that as the
+survivor reads no item list, or its list names every entry already, `extend` adds nothing
+and the call answers `BAD_CONFIG` (422, `reason: not_extendable`): the survivor's
+selection and next listing decide whether it takes those items. A confirm sent again
+after its extension ran finds the survivor's list naming every entry, takes that as the
 extension in place and adds nothing. Once the survivor's next listing holds the extended
 registration's items, its outcome is `retire` and the old hash answers `preview_changed`:
-the new dry run lists its readers before a confirm retires it. The confirm records each step before it runs, and
-each step is idempotent, so one sent again after a failure repeats none a previous attempt
-finished. It answers `done` per registration, and lists
+the new dry run lists its readers before a confirm retires it. The confirm records each
+step before it runs, and each step is idempotent, so one sent again after a failure
+repeats none a previous attempt finished. It answers `done` per registration, and lists
 no one losing reach: that is the dry run's to say.
 
 Where both copies are read per item, the confirm moves each labelled or kept row's entry
 for an item both hold to the survivor's copy, whose list then decides who reads the row.
 A label entry names a per-item copy, so a per-item registration whose survivor is read
 collection-wide cannot carry its rows over: while a labelled or kept row carries its copy
-of an item the survivor holds, the dry run and the confirm answer `PRECONDITION_FAILED`
-(409, `reason: labels_not_repointable`). Pick a survivor read per item, or keep the
-registration with a reason. A row that another write moved while the confirm re-pointed
-its label answers `OVERLOADED` (503, `reason: labels_moving`) before the registration is
-retired: send the same confirm again.
+of an item the survivor holds, the dry run and the confirm of a request with no principal
+answer `PRECONDITION_FAILED` (409, `reason: labels_not_repointable`), and any other
+request's confirm is refused `per_item_into_collection_wide` whatever the rows hold. Pick
+a survivor read per item, or keep the registration with a reason. A row that another
+write moved while the confirm re-pointed its label answers `OVERLOADED` (503, `reason:
+labels_moving`) before the registration is retired: send the same confirm again.
 
 ```bash
 loom call knowledge.source.consolidate --org acme \
@@ -5275,7 +5372,10 @@ Health → Sources shows **Retry failed** on a source with failed items to a nam
 admin, one entry per class. A mirrored source keeps its
 failed items under its mirror, and its `sync` shows no counts (`failed_counts` is null),
 so its row has no **Retry failed**: `sync_now` with `retry` re-queues its items, and the
-answer's `requeued` is null, as its counts would describe what the mirror holds.
+answer's `requeued` is null, as its counts would describe what the mirror holds. For a
+source with a shared connection `requeued` is null too, with the request recorded, to an
+administrator whose labels may hide a document of the namespace: the failed items count
+every document the turns tried.
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
 are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned
@@ -5288,8 +5388,8 @@ copies takes the request from its owner or a namespace administrator: its next t
 the sync worker's pass reads every selected resource once. `loom knowledge source
 update --pause` pauses a registration ("Stored copies are kept and are not served while
 it is paused.") and `--resume` resumes it; `loom knowledge source remove` prints "Its
-stored copies will be removed." or "Nothing is stored for this source." on standard
-error, beside its JSON answer
+stored copies will be removed." or "No copy you can read is stored for this source." on
+standard error, beside its JSON answer
 ([pause, resume and refresh on request](../architecture/mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request)).
 
 | `starts`                             | The answer                                                            | What happens                                                                                                                                                         |
@@ -5741,22 +5841,25 @@ turn; a second refusal stops the pass as a failure does.
 A pass spends one search request for each 100 pages the search returns. The rate check
 counts one lookup for each 100 pages the source stores (a pass looks up as many as 4 for
 each 100), and two passes a bound must fit in a quarter of the source's rate budget: its
-declared `default` rate, else the store's published one (about 2.9 requests a second).
-The search returns every page the integration shares, so a source whose items are a few
-pages or databases of a large workspace lists far more pages than it stores; the last
-pass's count of them is what the budget is checked against. A pass due
-runs in the source's next sync turn, which can end `knowledge_source_sync_interval_seconds`
-plus twice `knowledge_source_sync_max_pass_seconds` after the turn before it started: one
-turn may start its sync pass and the next end its own. So no bound below twice that holds:
-4,200 seconds (70 minutes) at the defaults. An add or update that sets a bound below the
+declared `default` rate, else the store's published one (about 2.9 requests a second). The
+search returns every page the integration shares, so a source whose items are a few pages
+or databases of a large workspace lists far more pages than it stores; the last pass's
+count of them is what the budget is checked against. A pass due runs in the source's next
+sync turn, which can end `knowledge_source_sync_interval_seconds` plus twice
+`knowledge_source_sync_max_pass_seconds` after the turn before it started: one turn may
+start its sync pass and the next end its own. So no bound below twice that holds: 4,200
+seconds (70 minutes) at the defaults. An add or update that sets a bound below the
 smallest the source holds is refused with 422 `VALIDATION_FAILED`, reason
 `cadence_unmeetable`, whose `detail.smallest_s` is that smallest bound, rounded up to a
 minute: 5,340 seconds for 100,000 pages at 3 requests a second, and whose `detail.binds`
 says what sets it, `turns` or `rate`. A source that grows past its bound after it is set
-keeps its bound, and its passes run as often as the turns and the budget let them. An add
-or update that sends the option answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
-`retry_after_s` 30) until every Loom process runs the build that holds the bound
-([rolling upgrades](../architecture/rolling-upgrades.md)).
+keeps its bound, and its passes run as often as the turns and the budget let them. So an
+update by an administrator whose labels may hide a document of the namespace, or could
+not be read, is refused only a bound below the turns' floor, with `binds` `turns`, and any
+larger bound is accepted, since the smallest bound the rate sets counts every page the
+source stores. An add or update that sends the option answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
+build that holds the bound ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `knowledge.source.list` and `.inspect` answer the pass as `sync.unshare`: the `bound_s`,
 when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the page ids its
@@ -5796,14 +5899,26 @@ legal hold keeps back, as `listing` with no count or digest.
 the last 30 days, counted by mechanism and cause, each with its newest time, and its
 newest listing decision (when, the pass, the listing's item count and digest, the profile
 digest, how many documents it retired). For a source whose copies live in a mirror, no
-caller is answered them. `loom knowledge source inspect` prints them as a
-block, each digest cut to its first 8 characters, and the dashboard's source details show
-them under **Retirements**:
+caller is answered them, and for any other source, whatever its kind, no administrator
+whose labels may hide a document of the namespace, or could not be read, who is answered
+`counts_withheld: true` instead: each counts every document the source's turns retired or
+listed. `loom knowledge source inspect` prints them as a block, each digest cut to its
+first 8 characters, and the dashboard's source details show them under **Retirements**:
 
 ```text
 retirements (30 days):
   listing	gone from Google Drive	3	last 2026-12-01T09:30:00+00:00
 last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profile -, 3 retired
+```
+
+An inspect answer that withheld its counts over every document of the namespace from
+its caller (`counts_withheld: true`), whichever blocks those were for the caller's role,
+prints one line after the fields, with the cause: `your labels may hide a document of
+this namespace`, or `your labels could not be read` where `degraded` notes
+`knowledge.source.inspect: label_scope_unread`. The mining line gives the same cause:
+
+```text
+counts over every document of the namespace: not shown (your labels may hide a document of this namespace)
 ```
 
 ### Pausing a source
@@ -5937,7 +6052,7 @@ not end `ok` leaves the listing as it was. `knowledge.source.list` and
 | Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                                                                                                        |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, unless your labels may hide a document of the namespace, or could not be read; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                         |
 | `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                                                                                                                                           |
 | `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                                                                                                                                   |
 | `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -5954,7 +6069,9 @@ as `first_full_at`, `last_full_at`, `progress` and `last_good_pass`, with the fi
 source's `knowledge.source.list` entry answers the caller ([every source's
 health](#every-sources-health)). `knowledge.catalog` answers `progress` on each card when
 `fields` names `progress`, with the card's own `engine` word, and for a mirrored source
-the documents the caller may read.
+the documents the caller may read; for an assigned source whose copies live in the
+namespace, where the caller's labels may hide a document of the namespace, or could not be
+read, it answers no figure.
 `loom knowledge source list --progress` prints one row a source:
 
 ```text
@@ -6006,8 +6123,12 @@ never a record that reads as nothing missed. A Slack listing, a `notion` workspa
 and a `github` source's repository listings span many turns, and their counts of items kept
 out one by one (`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn
 that ended the listing kept out; when that Slack turn could not list every channel of the
-follow item, `excluded` is in `uncounted`. A summary that could not be read answers `null`
-and names `unread_failed` in `degraded`. `loom knowledge source list --unread` prints one
+follow item, `excluded` is in `uncounted`. Of a source assigned with namespace access, an
+admin whose labels may hide a document of the namespace, or could not be read, gets the
+listing's id and time with no count or item and every reason in `uncounted`, which the CLI
+prints as `unknown` and the dashboard shows as not known, never as nothing missed
+([labels](../architecture/labels.md#reading-labelled-rows)). A summary that could not be
+read answers `null` and names `unread_failed` in `degraded`. `loom knowledge source list --unread` prints one
 row a source:
 
 ```text
@@ -6462,25 +6583,28 @@ whose sync block the caller is shown, and null to every other caller: its switch
 whether it is rolling (`rolling`, left out when it is not), the containers it mines
 (`select`, each value with the name the source's items show for it), its exclusions, its
 daily budget and whether that is the deployment's, its quiet period and, while its switch
-is on, what it spent in the current UTC day, the documents queued for
-the next day's budget and pending, and whether its stored documents are still being
-found (`discovering`); a source whose switch is off answers 0 and false for them, and
-costs no read. A Slack source that mines also answers `pending_notice` while some of its
-read channels wait for a notice that says a language model reads them: how many
-(`count`), their ids (`channels`, each listed in the source's `channels` with status
-`mining_pending_notice`) and the SHA-256 of the source's `notice`, the one to post in
-each, which a confirmation sends as `expected_notice_sha256`; it is left out when none
-waits. Of those sources, one whose documents are never mined answers `not_mined`, the
-sentence that says why: a client reads it first, since the view's other fields are left
-at their zero values. A failed read of the spend or of the discovery state leaves its
-figures at 0 and names `mining_unread` in `degraded`. A failed read of the mail sources'
-cards leaves the `origin` and `default_reason` of a source assigned to a worker subject
-empty, since its card's shape decides its origin, and names `mining_unread`, or
-`mailboxes_unread` to a namespace administrator. A switch sent to a source assigned to a
-worker subject, by `knowledge.source.update` or a later `knowledge.source.worker_assign`,
-stores `set_by_admin` with it, and one the source holds already writes nothing and keeps
-its reason. A native source's switch lives apart from its mining options, so an update of
-it stores no reason: a default whose value the switch no longer has reads `set_by_admin`.
+is on, what it spent in the current UTC day, the documents queued for the next day's
+budget and pending, and whether its stored documents are still being found
+(`discovering`); a source whose switch is off answers 0 and false for them, and costs no
+read, and so does a source with a shared connection or assigned to a worker subject with
+namespace access to a caller whose labels may hide a row of its namespace, whose `sync`
+shows no mining counts either, with `counts_withheld: true`. A Slack source that mines
+also answers `pending_notice` while some of its read channels wait for a notice that says
+a language model reads them: how many (`count`), their ids (`channels`, each listed in the
+source's `channels` with status `mining_pending_notice`) and the SHA-256 of the source's
+`notice`, the one to post in each, which a confirmation sends as `expected_notice_sha256`;
+it is left out when none waits. Of those sources, one whose documents are never mined
+answers `not_mined`, the sentence that says why: a client reads it first, since the view's
+other fields are left at their zero values. A failed read of the spend or of the discovery
+state leaves its figures at 0 and names `mining_unread` in `degraded`. A failed read of
+the mail sources' cards leaves the `origin` and `default_reason` of a source assigned to a
+worker subject empty, since its card's shape decides its origin, and names
+`mining_unread`, or `mailboxes_unread` to a namespace administrator. A switch sent to a
+source assigned to a worker subject, by `knowledge.source.update` or a later
+`knowledge.source.worker_assign`, stores `set_by_admin` with it, and one the source holds
+already writes nothing and keeps its reason. A native source's switch lives apart from its
+mining options, so an update of it stores no reason: a default whose value the switch no
+longer has reads `set_by_admin`.
 
 `loom knowledge source inspect` prints the view in the lines the source card shows,
 from one set of cases both read (`sdk/testdata/mining_view_lines.json`):
@@ -6492,6 +6616,11 @@ Daily budget: $25 (deployment default)
 Spent today (UTC): $3.10
 Quiet period: 6 h (deployment default)
 ```
+
+Where the source's counts were withheld (`counts_withheld`), the day's spend and the
+queue, which read 0, are left out, and while its switch is on one line takes the place of
+the documents waiting: "Mining counts and today's spend are not shown: your labels may
+hide documents of this namespace."
 
 The source card (Library → Sources → a source's details → **Content** → **Decision
 mining**, which the place's administrator sees) shows the same lines. A namespace
@@ -6684,7 +6813,13 @@ out of time after a late start gets the most of that pass's read time. A documen
 started with less than a minute of read time left. A document retired, or held by
 another writer since, is not mined.
 
-A source's `sync` in `list` and `inspect` shows what its last turn did:
+A source's `sync` in `list` and `inspect` shows what its last turn did. A source with a
+shared connection counts over every document it lists, a document under a label's removal
+entry included, so to a caller whose labels may hide a row of its namespace its `sync`
+answers every count 0 or null, `error` empty and no held file, block issue or container,
+with `counts_withheld: true`. When it was asked for and synced, its status and why, its
+probe, health, holds, pause and revocation stay: they tell whether a turn failed, not what
+it counted ([counts over every document](../architecture/labels.md#counts-over-every-document)):
 
 | Field                              | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -6731,6 +6866,15 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `flagged_pinned`                   | 0: the decision mining worker counts the decision rows it tags `source-changed` rather than rewriting them (frozen, or with a recorded outcome) in its pass's outcome (`loom.worker_status`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `rollout`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+Of a source assigned to a worker subject whose copies live in the namespace, a caller whose
+labels may hide a document of the namespace, or could not be read, is shown none of the
+turn's counts, no held file, no `profile_changed` and neither `copies_expired_at` nor
+`last_full_at`, as for a mirrored assignment, and its entry says `counts_withheld`: a turn
+counts every copy once, for every reader, and the age pass writes those two times only
+where the source holds a copy ([labels](../architecture/labels.md#reading-labelled-rows)).
+The source's Content section then says its held files are not shown, as it does for any
+mirrored source, whose held files the server shows no reader.
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on
@@ -7016,7 +7160,9 @@ A document source's row holds:
   this list shows as a state: coverage never reads the budget, and the card shows the
   pause only in its `rate`.
 - `detail`: its last turn's error as the namespace's readers are shown it, empty for a
-  source whose details they are not shown.
+  source whose details they are not shown, and for a source with a shared connection
+  where the caller's labels may hide a row of its namespace, whose `failed_counts`,
+  `progress` counts and `lagging_container` are left out too.
 - `rate`: its upstream budget, as [a source's upstream rate](#a-sources-upstream-rate)
   describes it, shown only where the caller administers the namespace: elsewhere it is
   null, as `knowledge.source.list` shows a namespace's readers no rate. A connected
@@ -13124,7 +13270,9 @@ namespace it may read, and not left out by its label) and leaves the others reti
 whose row the caller is served that stay retired: `replaced` (a newer row or another
 writer's took the key, or a person deleted, blacklisted or redacted its text since) and
 `expired` (retired more than 14 days ago). A decision whose restore failed counts in
-neither, and the answer notes the degradation `decisions_deferred`. The
+neither, and the answer notes the degradation `decisions_deferred`. A decision a person
+already restored with `memory.restore` is left as it is and counts in neither; one a
+restore of another of its documents brought back counts as restored. The
 `decision_cascade` worker's next pass restores a decision the restore left retired, one
 the caller is not served or whose restore failed, only if the pass runs within 14 days
 of the decision's retirement and `decision_cascade_enabled` is on: a restore in the
@@ -13151,26 +13299,32 @@ included, whose privacy record is filed under the shadow's name. An address is l
 once, by its newest deleted document, and not at all while a live document stands there,
 labelled or not, or when the newest deleted document there is one whose
 [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
-address lists as one that holds nothing. Another person's own kept version of a shared
-document, live or deleted, counts only for that person, so the shared document's deletion
-is listed to every other reader. `deleted_only` combines with no filter, order or
-delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). A page
-reads on past the documents removed for privacy until it holds `limit` rows or the list
-ends, and its `next_cursor` stands at the last row it shows, so neither a short page nor
-the cursor tells of one left out. The page holds its store figures back: neither
-`Server-Timing` nor the ledger row counts its statements or the bytes they read. Only its
-time grows with the reads past those documents, and with it `latency_ms` and
-`cost.summary`. A page that finds no row after its last one within 50,000 rows read
-refuses with 503. Each row carries `deleted_at`; `deleted_by`, the person whose delete,
-move, exclusion or source removal deleted it, answered to the namespace's writers ('' for
-other callers and for a sync's own delete); `deleted_source`; `moved_to`, for a moved
-document the namespace it went to when the caller reads it; `decisions_retired`, the
-decisions the cascade retired for it; of those and the ones it has not retired yet,
-`decisions_restorable`, the ones a restore now brings back, with
-`decisions_restorable_until` and `decisions_restorable_ids` (at most 50), each over the
-decisions the caller can read as `decisions_of` counts them, and none for a document
-deleted in its namespace's derived shadow, from which no decision is mined; and
-`deleted_reason`, the first that holds:
+address lists as one that holds nothing. So does the address of a document a labelled
+write moved out of the caller's reach while, under the Postgres memory authority, the
+moved copy waits on its publication to ClickHouse; in an org that may hold labelled rows
+the list answers 503 while Postgres does not answer, and 503 `BACKEND_UNAVAILABLE` with
+`reason: "shadow_owed_too_many"` while more than 1,000 of the shadow's documents wait on
+that publication, parked ones included
+([errors](../reference/errors.md#common-errors-and-what-to-do)). Another person's own
+kept version of a shared document, live or deleted, counts only for that person, so the
+shared document's deletion is listed to every other reader. `deleted_only` combines with
+no filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
+`filter_combination`). A page reads on past the documents removed for privacy until it
+holds `limit` rows or the list ends, and its `next_cursor` stands at the last row it
+shows, so neither a short page nor the cursor tells of one left out. The page holds its
+store figures back: neither `Server-Timing` nor the ledger row counts its statements or
+the bytes they read. Only its time grows with the reads past those documents, and with
+it `latency_ms` and `cost.summary`. A page that finds no row after its last one within
+50,000 rows read refuses with 503. Each row carries `deleted_at`; `deleted_by`, the
+person whose delete, move, exclusion or source removal deleted it, answered to the
+namespace's writers ('' for other callers and for a sync's own delete);
+`deleted_source`; `moved_to`, for a moved document the namespace it went to when the
+caller reads it; `decisions_retired`, the decisions the cascade retired for it; of those
+and the ones it has not retired yet, `decisions_restorable`, the ones a restore now
+brings back, with `decisions_restorable_until` and `decisions_restorable_ids` (at most
+50), each over the decisions the caller can read as `decisions_of` counts them, and none
+for a document deleted in its namespace's derived shadow, from which no decision is
+mined; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |

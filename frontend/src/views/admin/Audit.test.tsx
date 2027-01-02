@@ -11,6 +11,7 @@ import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
+import { WITHHELD } from "./CheckDocument";
 import { ProblemsBanner } from "../../components/ProblemsBanner";
 import { ApiError } from "../../lib/errors";
 
@@ -630,7 +631,19 @@ describe("Audit evidence pack tab", () => {
 
   it.each([
     ["an org admin", { authenticated: true, subject: "ana", org: "dev", roles: ["org_admin"] }],
-    ["auth off", { authenticated: false }],
+    // As `authOffWhoami` answers, in the org the page acts in.
+    ["auth off", { authenticated: false, org: "dev" }],
+    [
+      "a platform admin who administers the org",
+      {
+        authenticated: true,
+        subject: "ana",
+        org: "dev",
+        roles: ["platform_admin", "org_admin"],
+        reads_org: true,
+        org_reach: true,
+      },
+    ],
   ])("is shown to %s", (_, whoami) => {
     useStore.setState({ whoami: whoami as api.WhoAmI });
     render(<Audit />);
@@ -645,6 +658,35 @@ describe("Audit evidence pack tab", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "ana", org: "dev", roles } });
     render(<Audit />);
     expect(tabNames()).not.toContain("Evidence pack");
+  });
+
+  // compliance.export and the pack route take ORG_ADMIN on a token of the page's org.
+  it.each([
+    [
+      "a platform admin who administers its own org and opened another",
+      {
+        authenticated: true,
+        subject: "ana",
+        org: "ops",
+        roles: ["platform_admin", "org_admin"],
+        reads_org: true,
+        org_reach: true,
+      },
+      "dev",
+    ],
+    ["an org admin of another org", { authenticated: true, subject: "ana", org: "other", roles: ["org_admin"] }, "dev"],
+    // The page acts in org `*` for such a token.
+    ["an org admin token of org *", { authenticated: true, subject: "ana", org: "*", roles: ["org_admin"] }, "*"],
+  ])("is hidden from %s, and ?tab=evidence opens Events", async (_, whoami, org) => {
+    useStore.setState({ whoami: whoami as api.WhoAmI, identity: { org, namespace: "ns1", agent: "loom-ui" } });
+    const { unmount } = render(<Audit />);
+    expect(tabNames()).not.toContain("Evidence pack");
+    unmount();
+    window.history.replaceState(null, "", "/admin/activity?tab=evidence");
+    render(<Audit />);
+    expect(screen.getByRole("tab", { name: /Events/ })).toHaveAttribute("aria-selected", "true");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("button", { name: "Export evidence pack" })).toBeNull();
   });
 
   it("opens from ?tab=evidence", async () => {
@@ -1235,6 +1277,27 @@ describe("Audit: states under a filter", () => {
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByText(/ignored the actor filter/)).toBeInTheDocument();
     expect(screen.getByText("Created namespace two (private)")).toBeInTheDocument();
+  });
+
+  // Fails when the list reads as the namespace's whole record while the server left out
+  // deletion rows that name its documents (`documents_withheld`).
+  it("says deletion rows were left out where the first page says so", async () => {
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    render(<Audit />);
+    const note = await screen.findByText(WITHHELD);
+    expect(note.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByText("No audit events in the last 7 days.")).toBeInTheDocument();
+  });
+
+  it("an older page that says deletion rows were left out turns the note on", async () => {
+    vi.mocked(api.listAuditLog)
+      .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"one","created":true}')], next_cursor: "c1" })
+      .mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"two","created":true}')], documents_withheld: true });
+    render(<Audit />);
+    await screen.findByText("Created namespace one (private)");
+    expect(screen.queryByText(WITHHELD)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
   });
 
   it("an empty answer that names the ignored actor filter is the empty state, not the filtered one", async () => {

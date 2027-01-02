@@ -12,13 +12,15 @@ from typing import Any, ClassVar
 
 from server.clients import bedrock
 from server.clients._retry import unavailable_after_retries
+from server.core.token_counter import estimated_tokens
 from server.embedding import routed
 from server.embedding._cache import cached_embed, last_tier
 from server.embedding._provider import (
+    Cl100kCount,
     EmbedderInputTooLarge,
     MalformedEmbedding,
     check_size,
-    count_tokens,
+    check_sizes,
     filled,
     fit_query,
     split_cached,
@@ -105,7 +107,7 @@ def _vectors(data: dict[str, Any], count: int, width: int) -> list[list[float]]:
         raise MalformedEmbedding("Bedrock returned an invalid embedding vector") from exc
 
 
-class BedrockEmbedder:
+class BedrockEmbedder(Cl100kCount):
     # The module that reports this client's usage (usage meter).
     usage_reporter: ClassVar[str] = "server.embedding.bedrock"
     # Not a setting: the share of the stated limit Loom keeps, since the model's own
@@ -122,14 +124,11 @@ class BedrockEmbedder:
         self._model_id = bedrock.model_id(model)
         self._cache_model = f"bedrock:{self._model_id}:{dim}"
 
-    def count_tokens(self, text: str) -> int:
-        return count_tokens(text)
-
     async def _fetch(self, texts: list[str], purpose: str) -> tuple[list[list[float]], int | None]:
+        """The vectors of `texts`, which the caller has checked against the limit, and the
+        tokens billed for them (None where the answer states none)."""
         who = await customer.require()
         await routed.unroutable(query=purpose == "search_query")
-        for text in texts:
-            check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
         body = _body(texts, purpose, self.dim)
         if len(texts) > _BATCH_LIMIT or len(body) > _MAX_REQUEST_BYTES:
             raise EmbedderInputTooLarge("Cohere request exceeds the item or serialized byte limit")
@@ -151,13 +150,17 @@ class BedrockEmbedder:
             billed = _billed_tokens(self.model_name, data)
             return _vectors(data["body"], len(texts), self.dim), billed
 
+    async def _fetch_one(self, text: str, purpose: str) -> tuple[list[float], int | None]:
+        """`_fetch` of one text, refused first past the limit."""
+        check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
+        vectors, billed = await self._fetch([text], purpose)
+        return vectors[0], billed
+
     async def _embed_one_raw(self, text: str) -> list[float]:
-        vectors, _ = await self._fetch([text], "search_query")
-        return vectors[0]
+        return (await self._fetch_one(text, "search_query"))[0]
 
     async def _embed_document_raw(self, text: str) -> list[float]:
-        vectors, _ = await self._fetch([text], "search_document")
-        return vectors[0]
+        return (await self._fetch_one(text, "search_document"))[0]
 
     async def embed(self, text: str) -> list[float]:
         text = fit_query(self, text)
@@ -165,8 +168,8 @@ class BedrockEmbedder:
 
         async def fetch(query: str) -> list[float]:
             nonlocal billed
-            vectors, billed = await self._fetch([query], "search_query")
-            return vectors[0]
+            vec, billed = await self._fetch_one(query, "search_query")
+            return vec
 
         with embedding_span(provider="bedrock", model=self.model_name) as span:
             vec, hit = await cached_embed(self._cache_model, text, fetch, dim=self.dim)
@@ -174,7 +177,7 @@ class BedrockEmbedder:
             span.record_usage(
                 billed_tokens=billed or 0,
                 usage_known=billed is not None,
-                cached_tokens=self.count_tokens(text) if hit else 0,
+                cached_tokens=estimated_tokens(text) if hit else 0,
                 cache_hits=int(hit),
                 cache_misses=int(not hit),
                 called_provider=not hit,
@@ -183,8 +186,7 @@ class BedrockEmbedder:
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         await customer.require()
-        for text in texts:
-            check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
+        await check_sizes(texts, self.max_input_tokens, self.model_name, count=self.count_tokens)
         with embedding_span(provider="bedrock", model=self.model_name) as span:
             results, misses, hits = split_cached(self._cache_model, texts)
             billed: int | None = 0
@@ -196,7 +198,7 @@ class BedrockEmbedder:
             span.record_usage(
                 billed_tokens=billed or 0,
                 usage_known=billed is not None,
-                cached_tokens=sum(self.count_tokens(text) for text in hits),
+                cached_tokens=sum(map(estimated_tokens, hits)),
                 cache_hits=len(hits),
                 cache_misses=len(misses),
                 batch_size=len(texts),

@@ -637,6 +637,8 @@ def test_a_removed_sources_owed_copy_is_retired_in_the_request(work: Any) -> Non
             "reason": queue.REMOVED,
             "mechanism": "source_removed",
             "address_hmacs": [address_hmac(item.org, item.namespace, late[0])],
+            # The namespace lists no lapsed removal entry.
+            "label_hmacs": [],
         },
     )
 

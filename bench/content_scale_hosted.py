@@ -656,11 +656,16 @@ async def rung(
         results["spend"] = [spent]
         print(f"spend: {spent['dollars']:,.2f} dollars over {hours:.2f} h", file=sys.stderr)
         if args.keep_services:
+            # The suites on the kept services (`content_scale_suites`) reach the shard at its
+            # endpoints and database.
             results["kept"] = {
                 "cloud_org": args.cloud_org,
                 "services": list(args.service),
                 "hourly_usd": args.hourly_usd,
                 "at": time.time(),
+                "writer": args.writer,
+                "search": args.search,
+                "database": args.database,
             }
             print("services kept: drop them with `content_scale.py drop`", file=sys.stderr)
         save(results)  # before the drop, so a drop that raises leaves them saved
@@ -2962,9 +2967,12 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
     await masking_pass(shard)
     masking_s = time.monotonic() - started
     after = await version_rows(search, entry, old)
-    compacted = await asyncio.create_task(content_compaction.run([shard]))
-    if compacted.failed or compacted.shards != 1:
-        raise RuntimeError("the compaction pass failed on the shard: its warning says why")
+    # A task of its own: the pass sets its query tag on the context it runs in. The shortest
+    # bound makes the shard's rewrite due.
+    bound = settings.content_compaction_interval_hours
+    await asyncio.create_task(
+        content_compaction.compact_shard(shard, content_compaction.Result(), bound)
+    )
     left = await version_rows(search, entry, old, patched=False)
     folded = not any([await content_passes.patched_parts(writer, t) for t in MASKED_PATCHED])
     statements, parts = await pass_logs(writer, clients, database, since)
@@ -3059,7 +3067,8 @@ async def drop_kept(results: dict[str, Any]) -> list[str]:
     """The services a run kept (`--keep-services`) stopped and deleted, and the hours since
     it ended, or since the last drop, added to its spend at its price; the ids left
     standing, which stay kept from now, so a later drop finds them and logs only its own
-    hours."""
+    hours. Their endpoints are not kept: a suite needs every service, some of which are
+    gone."""
     kept = results.pop("kept")
     now = time.time()
     hours = (now - kept["at"]) / 3600
@@ -3068,5 +3077,10 @@ async def drop_kept(results: dict[str, Any]) -> list[str]:
     print(f"spend: {spent['dollars']:,.2f} dollars over {hours:.2f} h kept", file=sys.stderr)
     left = await drop_services(kept["cloud_org"], kept["services"])
     if left:
-        results["kept"] = {**kept, "services": left, "at": now}
+        results["kept"] = {
+            "cloud_org": kept["cloud_org"],
+            "services": left,
+            "hourly_usd": kept["hourly_usd"],
+            "at": now,
+        }
     return left

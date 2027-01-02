@@ -957,6 +957,21 @@ async def test_a_running_backup_holds_the_next_back(look: _Look) -> None:
     assert look.deleted == []
 
 
+async def test_a_dropped_shards_backups_go_once_no_look_holds_its_lease(look: _Look) -> None:
+    """Fails when a look at the shard that holds its backup lease, and may start a backup of
+    it, fails an org deletion's step, which counts a round, where a backup the service takes
+    is a wait; or when a backup is deleted while the look holds the lease."""
+    dropped = Shard(1, "dedicated", "acme", "ours", "shard_1", "active", 1 << 40)
+    full = _backup(HOUR, full=True)
+    look.listings["0/1"] = [full]
+    look.busy.add("content-backup:1")
+    assert await app.forget_dropped(dropped, "ours-writer:9440") is False
+    assert look.deleted == []
+    look.busy.clear()
+    assert await app.forget_dropped(dropped, "ours-writer:9440") is True
+    assert look.deleted == [f"0/1/{full.name}"]
+
+
 @pytest.mark.parametrize(
     ("concurrency", "started"), [(1, ["shard_1"]), (2, ["shard_1", "shard_3"])]
 )
@@ -1440,6 +1455,39 @@ async def test_the_cloud_api_answers_a_services_backup(monkeypatch: pytest.Monke
     assert str(request.url) == (
         "https://api.example/v1/organizations/org%201/services/svc-1/backups/bk%2F1"
     )
+
+
+async def test_the_cloud_api_lists_a_services_backups(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "status": 200,
+        "result": [
+            {"id": "bk-1", "status": "done", "startedAt": "2026-06-01T10:00:00Z"},
+            {"id": "bk-2", "status": "in_progress", "startedAt": "2026-06-02T10:00:00Z"},
+        ],
+    }
+    sent = _api(monkeypatch, httpx.Response(200, json=body))
+    found = await clickhouse_cloud.backups("svc/1")
+    assert found == [
+        clickhouse_cloud.Backup("bk-1", "done", datetime(2026, 6, 1, 10, tzinfo=UTC)),
+        clickhouse_cloud.Backup("bk-2", "in_progress", datetime(2026, 6, 2, 10, tzinfo=UTC)),
+    ]
+    [request] = sent
+    assert str(request.url) == (
+        "https://api.example/v1/organizations/org%201/services/svc%2F1/backups"
+    )
+
+
+@pytest.mark.parametrize(
+    "result", [{}, [{"id": "bk-1", "status": "done"}]], ids=("no list", "no start")
+)
+async def test_a_backup_list_the_cloud_api_does_not_describe_is_a_cloud_api_error(
+    monkeypatch: pytest.MonkeyPatch, result: Any
+) -> None:
+    """Fails when an answer that is no list of backups reads as a service with none, which
+    would keep the cutover waiting for one that already completed."""
+    _api(monkeypatch, httpx.Response(200, json={"result": result}))
+    with pytest.raises(clickhouse_cloud.CloudApiError, match="answered no backup"):
+        await clickhouse_cloud.backups("svc-1")
 
 
 @pytest.mark.parametrize(
