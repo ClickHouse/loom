@@ -287,8 +287,8 @@ def _record_child_types(
     return True
 
 
-def _refers_to(value: ast.expr | None, name: str) -> bool:
-    return isinstance(value, ast.Name) and value.id == name
+def _refers_to(value: ast.expr | None, *names: str) -> bool:
+    return isinstance(value, ast.Name) and value.id in names
 
 
 def _passed_job(
@@ -352,7 +352,7 @@ def _dispatch_receiver(
                     if current.owns_job is False:
                         pending.add(_Dispatch(current.scope, name, False, argument))
                 elif isinstance(child, ast.Attribute) and _refers_to(
-                    resolve(child.value), receiver
+                    resolve(child.value), receiver, job_parameter
                 ):
                     for owner in children.get(child.attr, ()):
                         pending.add(_Dispatch(owner, name, False, argument))
@@ -452,14 +452,14 @@ def _entry_nodes(
     if receiver and parameter and receiver != parameter:
         # Replacing a field on a separate child leaves the job's field intact.
         # Keep writes through the field, which may still alias the input.
+        resolve = _alias_resolver(nodes, counts)
         body = [
             node
             for node in body
             if not (
                 isinstance(node, ast.Attribute)
                 and isinstance(node.ctx, (ast.Store, ast.Del))
-                and isinstance(node.value, ast.Name)
-                and node.value.id == receiver
+                and _refers_to(resolve(node.value), receiver)
             )
         ]
     return body, same_job

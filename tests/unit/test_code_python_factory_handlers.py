@@ -2547,6 +2547,7 @@ async def test_a_helper_can_change_the_job_input_before_a_delegated_loop(
     [
         ("self.data = job.data.get('round')", False),
         ("self.data = 7", False),
+        ("side = self; side.data = 7", False),
         ("self.data = 7; job.data.clear()", True),
         ("job.data = {'base': 3}", True),
         ("task = job; task.data.clear()", True),
@@ -2565,11 +2566,20 @@ async def test_only_the_job_supplies_the_input_to_the_delegated_loop(
 
 
 @pytest.mark.parametrize("call", ["prepare(self)", "prepare(job=self)", "prepare(data, self)"])
-async def test_a_helper_can_call_a_job_method_that_changes_the_input(call: str) -> None:
-    state, rows = _job_case("pass")
+@pytest.mark.parametrize(
+    "invoke",
+    ["job.reset()", "job.child.reset(job)", "other = job; other.child.reset(job=other)"],
+)
+async def test_a_helper_can_call_a_job_method_that_changes_the_input(
+    call: str, invoke: str
+) -> None:
+    state, rows = _job_case("self.child = Child()")
     params = "items, job" if "data" in call else "job"
-    rows.append(_unit("api", "prepare", f"def prepare({params}): job.reset()", 30))
+    rows.append(_unit("api", "prepare", f"def prepare({params}): {invoke}", 30))
     rows.append(_unit("api", "Job::reset", "    def reset(self): self.data = {'base': 3}", 32))
+    rows.append(
+        _unit("api", "Child::reset", "    def reset(self, job): job.data = {'base': 3}", 34)
+    )
     await _check_delegated_input(state, rows, call, changed=True)
 
 
