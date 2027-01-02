@@ -149,6 +149,8 @@ class MemoryRow(BaseModel):
     run_id: str = "-"
     source_trace: str = ""
     tags: list[str] = Field(default_factory=list)
+    # Empty keeps the row's user and namespace reach. A non-empty list replaces it.
+    readers: list[str] = Field(default_factory=list)
     entities: list[str] = Field(default_factory=list)
     status: str = "active"
     requires_review: bool = False
@@ -336,6 +338,8 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "seq",
             # The row's label, which a build without the columns hashes as the same state.
             *HEAD_COLUMNS,
+            # Who may read the row. A build without the column hashes the same state.
+            "readers",
         }
     )
     # Preserve hashes made before the timer existed. A live timer is part
@@ -453,6 +457,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "client_op_id",
     # The row's label, carried to every later version (`label_scope.HEAD_COLUMNS`).
     *HEAD_COLUMNS,
+    # Who may read the row. Empty keeps today's reach.
+    "readers",
 )
 
 
@@ -618,6 +624,7 @@ def build_memory_version_row(
             "concepts",
             "input_namespaces",
             "reach_removed",
+            "readers",
         ):
             val = list(val or [])
         elif col == "label_set_id":
@@ -767,6 +774,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "run_id": "-",
     "entities": [],
     "tags": [],
+    "readers": [],
     "files": [],
     "concepts": [],
     "valid_at": None,
@@ -873,6 +881,8 @@ EMBEDDING_PERSISTED_COLS: dict[str, Any] = {
     # read of this row without its head applies.
     "label_set_id": 0,
     "reach_removed": [],
+    # The memory row's reader list, so a search finds a shared row of another user.
+    "readers": [],
 }
 
 
@@ -971,6 +981,7 @@ def search_document_row(
         tombstoned_at=None,
         created_at=naive_utc_now(),
         tags=list(memory_row.get("tags") or []),
+        readers=list(memory_row.get("readers") or []),
         files=memory_row["files"],
         entities=memory_row["entities"],
         source_resource_id=memory_row["source_resource_id"],
@@ -1243,6 +1254,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         ),
         content_sha256=hash_text(row.get("content_sha256")),
         tags=list(row.get("tags") or []),
+        readers=list(row.get("readers") or []),
         entities=list(row.get("entities") or []),
         recall_count=int(row.get("recall_count") or 0),
         last_recalled_at=row.get("last_recalled_at"),
