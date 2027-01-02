@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
+from server.auth import context
 from server.core.errors import CursorInvalidError
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import chunk_links, evidence_transfer
@@ -228,8 +229,9 @@ async def test_a_chunk_cursor_stands_at_a_served_chunk_and_tells_nothing_of_it(
 async def test_a_chunk_cursor_reads_back_only_under_the_filters_it_was_issued_for(
     evidence, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a chunk cursor opens under other filters than its page's, or a cursor
-    any client can write (a chunk's address in the clear) places a page."""
+    """Fails when a chunk cursor opens under other filters than its page's or for another
+    caller, or a cursor any client can write (a chunk's address in the clear) places a
+    page."""
     stored = [_stored_chunk(i) for i in range(4)]
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _Paged(stored))
     first = await evidence_transfer.handle_memory_export_evidence(_input("chunks", limit=1))
@@ -249,3 +251,8 @@ async def test_a_chunk_cursor_reads_back_only_under_the_filters_it_was_issued_fo
             await evidence_transfer.handle_memory_export_evidence(
                 _input("chunks", limit=1, cursor=cursor, **over)
             )
+    monkeypatch.setattr(context, "caller_in", lambda org: "another-caller")
+    with pytest.raises(CursorInvalidError):
+        await evidence_transfer.handle_memory_export_evidence(
+            _input("chunks", limit=1, cursor=first.next_cursor)
+        )
