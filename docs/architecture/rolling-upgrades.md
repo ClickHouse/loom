@@ -40763,7 +40763,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1495. **A tie the entity tie rule breaks none of lists only the records the rule keeps as
+1496. **A tie the entity tie rule breaks none of lists only the records the rule keeps as
       leads** (no migration, no setting, no stored form, no wire field; `tie_break` in
       `server/memory/domain/entity_kinds.py`, `entity_read._break_ties`). Where a kind's
       tie rule picks none of the records one address reaches in one namespace, N lists as
