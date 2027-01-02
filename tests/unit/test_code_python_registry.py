@@ -241,7 +241,17 @@ def test_public_synchronous_method_selector(selector: str) -> None:
     assert state.body_group
 
 
-@pytest.mark.parametrize("result", ["display(expr)", "display(expr, data)", "str(expr)", "expr"])
+@pytest.mark.parametrize(
+    "result",
+    [
+        "display(expr)",
+        "display(expr, data)",
+        "str(expr)",
+        "expr",
+        "str((expr, data))",
+        "expr.format_map(data)",
+    ],
+)
 def test_preserve_the_function_that_processes_the_string_argument(result: str) -> None:
     rows = _rows()
     rows[0].symbol = "filters.runtime::format_message"
@@ -317,6 +327,21 @@ def test_a_second_definition_cannot_supply_part_of_a_registered_call(index: int)
     assert place_python_registry(_state(), rows, _QUERY, [second]) is rows
 
 
+@pytest.mark.parametrize("first", ["'Evaluate an expression.'", "''", "audit(expr)"])
+def test_the_entry_point_and_builder_can_have_a_docstring(first: str) -> None:
+    rows = _rows()
+    rows[0].body = f"def apply(expr, rows):\n    {first}\n    return run(expr, rows)\n"
+    rows[0].end_line = 3
+    rows[5].body = _BUILD.replace("actions = {}", "'Collect handlers.'\n        actions = {}")
+    rows[5].end_line += 1
+    state = _state()
+    placed = place_python_registry(state, rows, _QUERY, [])
+    if first == "audit(expr)":
+        assert placed is rows
+    else:
+        assert [unit.unit_id for unit in placed[:4]] == [rows[i].unit_id for i in (0, 7, 8, 5)]
+
+
 def test_another_package_function_cannot_stand_in_for_the_named_entry_point() -> None:
     rows = _rows()
     rows[2].symbol = "filters.runtime::Viewer::format"
@@ -327,7 +352,8 @@ def test_another_package_function_cannot_stand_in_for_the_named_entry_point() ->
     assert not state.body_group
 
 
-async def test_the_setup_cannot_take_the_budget_of_a_later_operation() -> None:
+@pytest.mark.parametrize("name", ["run", "top"])
+async def test_the_setup_cannot_take_the_budget_of_a_later_operation(name: str) -> None:
     rows = _rows()
     rows[1], rows[7] = rows[7], rows[1]
     rows.insert(
@@ -342,8 +368,19 @@ async def test_the_setup_cannot_take_the_budget_of_a_later_operation() -> None:
             }
         ),
     )
+    if name == "run":
+        rows[5].unit_id = "run"
+        rows[5].symbol = "filters.runtime::run"
+        rows[5].body = (
+            "def run(expr, rows):\n    op = parse(expr)\n"
+            "    if op: return Filters.actions[op.key](Filters(), rows)\n    return []\n"
+        )
+        rows[5].end_line = rows[5].start_line + 3
+    for rank, u in enumerate(rows, 1):
+        u.score = 1 / rank
+        u.vector_rank = rank
     state = _state()
-    query = "I use filters.apply('bottom(rows)', data). What does top return?"
+    query = f"I use filters.apply('bottom(rows)', data). What does {name} return?"
     repo = cast(Any, Mock(spec_set=[]))
     ranked = await _order_window(
         repo,

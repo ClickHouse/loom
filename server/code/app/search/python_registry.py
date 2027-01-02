@@ -25,17 +25,16 @@ def _call(query: str, package: str) -> str:
     if not re.search(entry + r"\b", query) or len(re.findall(r"(?<![\w.])\w+\s*\(", query)) != 1:
         return ""
     calls = re.findall(r"\.\s*\w+\s*\(", query)
+    # Do not spend the budget on a call that appears only in setup.
+    requests = " ".join(s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?"))
     if not calls:
-        # A standalone expression in the setup may be unrelated to the
-        # question. Require the user to ask about the expression itself.
-        requests = [s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?")]
-        match = _INLINE.search(" ".join(requests))
+        match = _INLINE.search(requests)
         return match[1] if match else ""
     if len(calls) != 1:
         return ""
     # The only dotted call must enclose the literal, regardless of the
     # spelling of another method or how deeply its arguments are nested.
-    literal = re.search(entry + r"""\(\s*(['"])([a-z]\w*)\([^()'"]*\)\1\s*[,)]""", query)
+    literal = re.search(entry + r"""\(\s*(['"])([a-z]\w*)\([^()'"]*\)\1\s*[,)]""", requests)
     return literal[2] if literal else ""
 
 
@@ -150,12 +149,16 @@ def _registered(loop: ast.For, receiver: str, prefix: str, tags: set[str], table
             return False
 
 
+def _statements(fn: ast.FunctionDef) -> list[ast.stmt]:
+    return fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+
+
 def _builds_table(unit: CodeUnit, prefix: str, tags: set[str]) -> bool:
     fn = _method(unit)
     if not fn or fn.decorator_list or len(fn.args.args) != 1:
         return False
     receiver = fn.args.args[0].arg
-    match fn.body:
+    match _statements(fn):
         case [
             ast.Assign(targets=[ast.Name(id=table)], value=ast.Dict(keys=[])),
             ast.For() as loop,
@@ -276,12 +279,18 @@ def _entry_calls(pool: list[CodeUnit], package: str, entries: set[str]) -> set[s
     ):
         return None
     # A formatter can consume the literal without ever evaluating it.
-    match fn.body:
+    match _statements(fn):
         case [ast.Return(value=ast.Call() as result)]:
             pass
         case _:
             return None
-    inputs = {n.id for n in ast.walk(result) if isinstance(n, ast.Name)}
+    inputs = {
+        arg.id
+        for node in ast.walk(result)
+        if isinstance(node, ast.Call)
+        for arg in node.args
+        if isinstance(arg, ast.Name)
+    }
     if not all(arg.arg in inputs for arg in fn.args.args[:2]):
         return None
     return {
@@ -332,12 +341,7 @@ def place_python_registry(
         and other.startswith(prefix)
         and other.removeprefix(prefix) in mentioned
     )
-    # A pinned method can still lose its body to an example in the
-    # setup, even on a page larger than the default.
-    if competing and (
-        competing[0] < max(_FIRST_PAGE, selected[0])
-        or not any(f"{name}(" in s and s.endswith("?") for s in re.split(r"(?<=[.?!])\s+", query))
-    ):
+    if competing and competing[0] < max(_FIRST_PAGE, selected[0]):
         return ranked
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))
     if len(entries) != 1:
@@ -347,8 +351,7 @@ def place_python_registry(
         return ranked
     # Do not displace an existing explanation of what the entry point does.
     if any(
-        u.kind == "function" and bare_name(unnumbered(u.symbol)) in calls - entries
-        for u in pool[:_FIRST_PAGE]
+        u.kind == "function" and bare_name(unnumbered(u.symbol)) in calls - entries for u in pool
     ):
         return ranked
     reserved = tuple(
@@ -366,7 +369,7 @@ def place_python_registry(
     method_index, *helpers, builder = selected
     for count in range(len(helpers), -1, -1):
         chosen = tuple(dict.fromkeys((0, *roots, method_index, *helpers[:count], builder)))
-        if not group_subject(query, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in chosen)):
+        if not group_subject(query, pool, tuple(ranked[i].unit_id for i in chosen)):
             continue
         placed = _place(st, ranked, query, hidden, chosen, reserved=(*reserved, *competing))
         if placed is not ranked:
