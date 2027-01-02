@@ -219,6 +219,7 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_names,
     source_passes,
     source_profile,
     source_push_turns,
@@ -867,7 +868,7 @@ async def _first_started(
             continue
         started = await start(found, claim)
         if started is not None:
-            source_context.note(src.source_id)
+            booked_to(src)
             return _claimed(claim, now, started, kind=kind)
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
@@ -1560,7 +1561,7 @@ async def current(
         # The state decides, not the lease row: a release that failed leaves the row
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
-            source_context.note(src.source_id)
+            booked_to(src)
             return turn
         raise _lost()
     try:
@@ -1570,9 +1571,19 @@ async def current(
         raise _lost() from None
     if row is None or row.holder != holder or row.stale:
         raise _lost()
-    # The call's ledger row books to the source whose turn it proved.
-    source_context.note(src.source_id)
+    booked_to(src)
     return turn._replace(claimed_at=row.acquired_at)
+
+
+def booked_to(src: KnowledgeSource) -> None:
+    """The call's ledger row books to `src`, the source whose turn it proved
+    (`source_context.note`). A per-item source's call is marked as well
+    (`source_names.spend_marked`, `request_work.mark_mirrored`): it reads or writes copies
+    that each item's list lets only some readers read, so its row, with its timing, its
+    reads and its answer's size, goes only where a marked request's row goes."""
+    source_context.note(src.source_id)
+    if source_names.spend_marked(src):
+        request_work.mark_mirrored()
 
 
 async def turn_at(

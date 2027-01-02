@@ -22,6 +22,12 @@ from fastapi import HTTPException
 from server.core import org_registry
 from server.core.errors import DocumentLockedError, OverloadedError, PreconditionFailedError
 from server.core.hashing import sha256_value
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    OBSERVED_ACCESS,
+    KnowledgeSource,
+)
 from server.llm import customer
 from server.memory.app import (
     decision_current,
@@ -820,6 +826,62 @@ def _model(complete: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(extract_app, "no_model_error", lambda: None)
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: SimpleNamespace(complete=complete))
     monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", lambda **_k: None)
+
+
+@pytest.mark.parametrize(
+    ("access", "marked"),
+    [(MIRRORED_ACCESS, True), (OBSERVED_ACCESS, True), (NAMESPACE_ACCESS, False), (None, False)],
+    ids=["mirrored", "observed", "namespace", "no_source"],
+)
+async def test_a_call_booked_to_a_per_item_source_writes_a_marked_row(
+    monkeypatch: pytest.MonkeyPatch, access: str | None, marked: bool
+) -> None:
+    """Fails when the call that states a version again from a per-item source's words,
+    mirrored or observed, books an ordinary row, which every reader of the namespace's
+    spend reads with its cost, tokens and timing, or when a call of a source shown to every
+    reader, or of no source, books a marked one. Each row books to the source and the
+    removal, in the decision's namespace, whether the call ends or fails."""
+    from server.core import source_context
+    from server.llm import client as llm_client
+    from server.memory.app import decision_extract as extract_app
+    from server.observability import cost_accumulator
+    from server.workers import cost_event
+
+    booked: list[tuple[bool, dict[str, Any], dict[str, str]]] = []
+
+    async def complete(*_a: Any, **_k: Any) -> Any:
+        cost_accumulator.report_llm("gpt-4.1-mini", 2000, 300)
+        return SimpleNamespace(text="{}")  # unreadable: the try fails as the provider's
+
+    def ordinary(**kw: Any) -> None:
+        booked.append((False, kw, source_context.ledger_args()))
+
+    async def marked_row(**kw: Any) -> None:
+        booked.append((True, kw, source_context.ledger_args()))
+
+    monkeypatch.setattr(extract_app, "no_model_error", lambda: None)
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: SimpleNamespace(complete=complete))
+    monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", ordinary)
+    monkeypatch.setattr(cost_event, "write_marked_cost_event_for", marked_row)
+    source_id = "5f0c1d2e-0000-4000-8000-0000000000a1"
+    source = (
+        None
+        if access is None
+        else KnowledgeSource(ORG, "team-docs", "tickets", "linear", source_id, access=access)
+    )
+    spend = app._Spend()
+    with pytest.raises(app._Stop) as stopped:
+        await app._call(ORG, _row(), {}, [SAID], source, 1e12, spend)
+    assert stopped.value.reason == rd.PROVIDER
+    ((was_marked, kw, args),) = booked
+    assert was_marked is marked
+    assert {k: v for k, v in kw.items() if k != "started"} == {
+        "org": ORG,
+        "namespace": "team",
+        "operation": rd.OPERATION,
+    }
+    assert args == ({"removal_id": "rm-1"} if source is None else {"source_id": source_id, "removal_id": "rm-1"})
+    assert spend.calls == 1
 
 
 async def test_no_call_starts_without_the_time_to_finish_and_a_slow_one_is_the_provider_s(

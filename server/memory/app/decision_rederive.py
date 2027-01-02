@@ -720,7 +720,8 @@ async def _call(
 ) -> dx.Restated:
     """The one model call that states the version again, run as its own task so the cost
     accumulator it binds leaves the pass's as it was: booked to the decision's namespace,
-    to `source` and to the removal on the ledger, its spend kept in `spend`. It starts only
+    to `source` and to the removal on the ledger, in a marked row for a per-item `source`
+    (`source_names.spend_marked`), its spend kept in `spend`. It starts only
     with `call_seconds()` of the pass left and takes at most that long. Answers the
     restated decision with its quotes found in `windows`; `_Stop` otherwise, with
     `provider` (no model, a failed call or one past `call_seconds()`, or an unreadable
@@ -729,8 +730,9 @@ async def _call(
     of the provider)."""
     from server.llm.client import get_llm_client
     from server.llm.json_text import strip_code_fence
+    from server.knowledge.app.source_names import spend_marked
     from server.memory.app.decision_extract import no_model_error
-    from server.workers.cost_event import emit_worker_cost_event_for
+    from server.workers.cost_event import emit_worker_cost_event_for, write_marked_cost_event_for
     from server.workers.status import set_worker_identity
 
     namespace, limit = row.key[0], call_seconds()
@@ -761,9 +763,13 @@ async def _call(
             raise _Stop(PROVIDER) from e
         finally:
             spend.usd, spend.calls = acc.cost_usd, acc.llm_calls
-            emit_worker_cost_event_for(
-                org=org, namespace=namespace, operation=OPERATION, started=started
-            )
+            booked = {"org": org, "namespace": namespace, "operation": OPERATION}
+            # A per-item source's words are read only by the readers each item's list
+            # admits: the call's row is marked, as a mining run of the source is.
+            if source is not None and spend_marked(source):
+                await write_marked_cost_event_for(**booked, started=started)
+            else:
+                emit_worker_cost_event_for(**booked, started=started)
     parsed = dx.parse_restated(strip_code_fence(res.text))
     if parsed is None:
         raise _Stop(PROVIDER)

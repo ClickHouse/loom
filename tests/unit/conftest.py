@@ -125,8 +125,8 @@ def no_blacklisted_values(monkeypatch):
 
 @pytest.fixture
 def no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No decision mining row books to a source, so a cost summary leaves none out
-    (`test_cost_summary_mining_withheld.py`): its probe answers no source, for a fake
+    """No row of work on a source's items books to a source, so a cost summary leaves none
+    out (`test_cost_summary_mining_withheld.py`): its probe answers no source, for a fake
     client that answers every statement alike."""
     from server.insights.store import cost as cost_store
 

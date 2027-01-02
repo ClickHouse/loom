@@ -31,7 +31,7 @@ from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
-from server.knowledge.domain import card_tags, mining
+from server.knowledge.domain import card_tags
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     COST_WINDOW_DAYS,
@@ -1226,19 +1226,12 @@ async def _costs(
     source_ids: Sequence[str],
     ch: _CHClient | None,
     days: int = COST_WINDOW_DAYS,
-    unmined: Sequence[str] = (),
+    per_item: Sequence[str] = (),
 ) -> SourceCosts:
-    wanted = sorted(set(source_ids))
+    wanted = sorted(set(source_ids) - set(per_item))
     if not wanted:
         return {}
     bound: dict[str, Any] = {**params, "days": days, "ids": wanted, "n": len(wanted)}
-    left_out = ""
-    if unmined:
-        left_out = (
-            " AND NOT (operation = {mined_op:String}"
-            " AND args['source_id'] IN {unmined:Array(String)})"
-        )
-        bound |= {"mined_op": mining.LEDGER_OPERATION, "unmined": sorted(set(unmined))}
     rows = await (ch or _default_client()).query_all(
         "SELECT args['source_id'] AS source_id,"
         f" sum({_EMBEDDING_USD_SQL}) AS embedding_usd,"
@@ -1246,7 +1239,7 @@ async def _costs(
         f" FROM {table} PREWHERE {_BOOKED_SQL}"
         f" WHERE org = {{org:String}} AND {scope}"
         " AND ts >= now64(3) - toIntervalDay({days:UInt16})"
-        f" AND args['source_id'] IN {{ids:Array(String)}}{left_out}"
+        " AND args['source_id'] IN {ids:Array(String)}"
         " GROUP BY source_id LIMIT {n:UInt32}",
         params=bound,
     )
@@ -1261,13 +1254,14 @@ async def source_costs(
     source_ids: Sequence[str],
     *,
     days: int = COST_WINDOW_DAYS,
-    unmined: Sequence[str] = (),
+    per_item: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> SourceCosts:
     """{source id: (embedding, extraction) dollars} of `source_ids` over the last `days`,
     from the rows of `namespace`, the sources' own; a source with no spend is absent. A
-    mirrored source's mirror rows are no card's, nor are the decision mining rows of
-    `unmined`, whose runs read copies that only some readers may read. The ledger's sort key
+    mirrored source's mirror rows are no card's, nor is any row of the sources `per_item`,
+    whose work reads copies that only some readers may read: they are absent, and read
+    none. The ledger's sort key
     `(org, namespace, agent, ts)` holds no source, so the read scans up to every row of the
     namespace in the window's monthly partitions, narrow columns first: its cost follows the
     namespace's traffic, not the number of sources asked for."""
@@ -1278,7 +1272,7 @@ async def source_costs(
         source_ids,
         ch,
         days,
-        unmined,
+        per_item,
     )
 
 

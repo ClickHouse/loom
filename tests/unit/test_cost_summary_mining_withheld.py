@@ -36,6 +36,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
 MINING = mining.LEDGER_OPERATION
+ITEM_WORK = source_names.ITEM_WORK_OPERATIONS
 PER_ITEM = "5f0c1d2e-0000-4000-8000-0000000000a1"
 SHARED = "5f0c1d2e-0000-4000-8000-0000000000a2"
 # An id the registry does not hold: a newer source took the name of the one it named.
@@ -484,8 +485,11 @@ def test_complete_totals_leave_the_rows_out_of_their_compute_alone(
         assert "withheld_src" not in params
         assert registry == []
     else:
-        assert where.endswith(cost_store.mining_cut(MINING, []).term)
-        assert (params["mined_op"], params["withheld_src"]) == (MINING, sorted([PER_ITEM, ""]))
+        assert where.endswith(cost_store.source_cut(ITEM_WORK, []).term)
+        assert (params["cut_ops"], params["withheld_src"]) == (
+            list(ITEM_WORK),
+            sorted([PER_ITEM, ""]),
+        )
         assert registry == [[PER_ITEM, SHARED]]
 
 
@@ -494,7 +498,7 @@ def _reads(rows: Any) -> Any:
     its reads leave no row out."""
 
     async def reads(
-        *_a: Any, cut: cost_store.MiningCut | None, **_k: Any
+        *_a: Any, cut: cost_store.SourceCut | None, **_k: Any
     ) -> tuple[list[dict[str, Any]], None, int, float]:
         assert cut is None
         return await rows(), None, 0, 0.0

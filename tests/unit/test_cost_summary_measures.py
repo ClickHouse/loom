@@ -318,8 +318,9 @@ def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
 
     monkeypatch.setattr(cost_store, "summary_rows", summary_read)
     monkeypatch.setattr(usage_measures, "compute_rows", compute_read)
-    # Of an operation that holds no decision mining row: a viewer's summary that may leave
-    # such rows out holds its store parts back whatever it reads (`cost._mining_cut`).
+    # Of an operation that holds no row of work on a source's items: a viewer's summary
+    # that may leave such rows out holds its store parts back whatever it reads
+    # (`cost._source_cut`).
     body = {
         "org": "o",
         "namespace": "n",

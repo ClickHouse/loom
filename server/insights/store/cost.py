@@ -276,14 +276,18 @@ def summary_where(
 
 
 # The most sources `sources_booked` names; past it a summary leaves out every row of the
-# operation (`mining_cut`).
+# operations (`source_cut`).
 BOOKED_SOURCES_MAX: Final = 10_000
 
 
 async def sources_booked(
-    where: str, params: dict[str, Any], *, operation: str, ch: _CHClient | None = None
+    where: str,
+    params: dict[str, Any],
+    *,
+    operations: Sequence[str],
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str]] | None:
-    """(namespace, source id) of each source the window's `operation` rows that `where`
+    """(namespace, source id) of each source the window's rows of `operations` that `where`
     admits book to (`args['source_id']`, '' on a row of no source); None past
     `BOOKED_SOURCES_MAX` of them."""
     rows = await (ch or _default_client()).query_all(
@@ -292,11 +296,11 @@ async def sources_booked(
         FROM {ALL_EVENTS}
         WHERE org = {{org:String}}
           AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-          AND operation = {{booked_op:String}}
+          AND operation IN {{booked_ops:Array(String)}}
           {where}
         LIMIT {BOOKED_SOURCES_MAX + 1}
         """,
-        params={**params, "booked_op": operation},
+        params={**params, "booked_ops": list(operations)},
     )
     if len(rows) > BOOKED_SOURCES_MAX:
         return None
@@ -304,8 +308,8 @@ async def sources_booked(
 
 
 @dataclass(frozen=True)
-class MiningCut:
-    """The rows of one operation, bound as `mined_op`, that a summary leaves out: those
+class SourceCut:
+    """The rows of the operations bound as `cut_ops` that a summary leaves out: those
     `kept`, a term over `args['source_id']`, does not keep. `params` bind both."""
 
     kept: str
@@ -314,23 +318,23 @@ class MiningCut:
     @property
     def term(self) -> str:
         """The term a read of the events adds to its filter."""
-        return f" AND (operation != {{mined_op:String}} OR {self.kept})"
+        return f" AND (operation NOT IN {{cut_ops:Array(String)}} OR {self.kept})"
 
 
-def mining_cut(operation: str, withheld: Sequence[str] | None) -> MiningCut:
-    """The cut that leaves out the `operation` rows booked to one of `withheld`, or every
-    `operation` row for None. The term reads `args`, which only the events hold: the
-    roll-up reads of a summary leave the operation out and read its rows from the events
-    in a leg of their own (`_rollup_summary_sql`). The events take the ledger's retention
-    and the roll-up keeps every day, so a summary that takes the cut counts the operation's
-    rows only while the ledger keeps them, and counts a row the roll-up never folded too.
-    An empty `withheld` binds an empty list in the same statement text, which keeps every
-    row."""
-    params: dict[str, Any] = {"mined_op": operation}
+def source_cut(operations: Sequence[str], withheld: Sequence[str] | None) -> SourceCut:
+    """The cut that leaves out the rows of `operations` booked to one of `withheld`, or
+    every row of `operations` for None. The term reads `args`, which only the events hold:
+    the roll-up reads of a summary leave the operations out and read their rows from the
+    events in a leg of their own (`_rollup_summary_sql`). The events take the ledger's
+    retention and the roll-up keeps every day, so a summary that takes the cut counts the
+    operations' rows only while the ledger keeps them, and counts a row the roll-up never
+    folded too. An empty `withheld` binds an empty list in the same statement text, which
+    keeps every row."""
+    params: dict[str, Any] = {"cut_ops": list(operations)}
     if withheld is None:
-        return MiningCut("false", params)
+        return SourceCut("false", params)
     kept, bound = ch_params.none_of("args['source_id']", list(withheld), "withheld_src")
-    return MiningCut(kept, {**params, **bound})
+    return SourceCut(kept, {**params, **bound})
 
 
 def _unpriced(include_marked: bool) -> str:
@@ -349,7 +353,7 @@ async def summary_rows(
     include_marked: bool,
     unpriced_marked: bool,
     groups: ExternalData | None,
-    cut: MiningCut | None = None,
+    cut: SourceCut | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The summary grouped by `dims`, at most 5000 rows by ops. `scan` reads
@@ -565,7 +569,7 @@ async def _rollup_summary_rows(
     dims: Sequence[str],
     include_marked: bool,
     unpriced_marked: bool,
-    cut: MiningCut | None,
+    cut: SourceCut | None,
     ch: _CHClient,
 ) -> list[dict[str, Any]]:
     """The rollup's rows UNION ALL the events it has not folded, in one
@@ -614,14 +618,14 @@ def _rollup_summary_sql(
     dims: Sequence[str],
     include_marked: bool,
     unpriced_marked: bool,
-    cut: MiningCut | None = None,
+    cut: SourceCut | None = None,
 ) -> str:
     """`_rollup_summary_rows`' statement. With `cut`, the roll-up, its tail and the unpriced
-    leg leave the cut's operation out, and a fourth leg reads that operation's rows of the
+    leg leave the cut's operations out, and a fourth leg reads those operations' rows of the
     window from the events at the roll-up's grain, unpriced count included, less the rows
     the cut leaves out (`_cut_leg`). The rows keep the roll-up's shape, and the statement's
     text does not follow which rows the cut leaves out."""
-    folded = where if cut is None else where + " AND operation != {mined_op:String}"
+    folded = where if cut is None else where + " AND operation NOT IN {cut_ops:Array(String)}"
     dims_sql = ", ".join(dims)
     marked_cost = " + sumMerge(marked_cost_usd_state)" if include_marked else ""
     marked_tokens = " + sumMerge(marked_tokens_state)" if include_marked else ""
@@ -705,11 +709,12 @@ def _unpriced_leg(where: str, *, dims: Sequence[str], unpriced_marked: bool) -> 
     """
 
 
-def _cut_leg(where: str, cut: MiningCut, *, unpriced_marked: bool) -> str:
-    """The roll-up statement's leg of the cut's operation: the window's rows from the
+def _cut_leg(where: str, cut: SourceCut, *, unpriced_marked: bool) -> str:
+    """The roll-up statement's leg of the cut's operations: the window's rows from the
     events, those the cut keeps, at the roll-up's grain, with their unpriced count. Past
-    the scope's `operation` column it reads only the granules that hold the operation's
-    rows, which a worker books under its own agent (`-`), so they sort together."""
+    the scope's `operation` column it reads only the granules that hold the operations'
+    rows, which a worker books under its own agent (`-`) and a source worker under its
+    subject's, so they sort together."""
     return f"""
             UNION ALL
             SELECT org, namespace, agent, toDate(ts) AS day, operation, {TAIL_STATES},
@@ -718,7 +723,7 @@ def _cut_leg(where: str, cut: MiningCut, *, unpriced_marked: bool) -> str:
             FROM {ALL_EVENTS}
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-              AND operation = {{mined_op:String}}
+              AND operation IN {{cut_ops:Array(String)}}
               AND {cut.kept}
               {where}
             GROUP BY {ROLLUP_DIMS}

@@ -2,9 +2,10 @@
 the source's embedding and model-call dollars over the window, summed from the ledger rows
 booked to it. A namespace admin reads the rows of the source's namespace alone; the spend on
 a mirrored source's copies sits in its mirror's private rows, which no card reads, since
-those rows follow items a namespace admin may not be admitted to. For the same reason no
-card counts what mining a per-item source's copies spent, though the decision mining
-worker books it in the source's namespace."""
+those rows follow items a namespace admin may not be admitted to. For the same reason the
+card of a per-item source counts no row of the namespace booked to it, such as what mining
+or a re-derivation of its copies spent, which those workers book in the source's
+namespace."""
 
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ async def cost_views(
             org,
             namespace,
             [s.source_id for s in sources],
-            unmined=[s.source_id for s in sources if not counts_shown(s)],
+            per_item=[s.source_id for s in sources if not counts_shown(s)],
         )
     except Exception as e:  # noqa: BLE001 — the spend line must not fail the catalogue
         degradations.partial(op, "cost_unread", type(e).__name__)

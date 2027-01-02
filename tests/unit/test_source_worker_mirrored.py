@@ -665,3 +665,69 @@ def test_a_cancelled_last_commit_leaves_no_lease_without_its_upkeep(
         assert world.leases
         asyncio.run(work)
         assert len(ran.kept) == 1 and world.leases == {}
+
+
+def _booked(call: Any) -> tuple[Any, bool, dict[str, str]]:
+    """`call()`'s answer inside a request, whether the request is marked, and what its
+    ledger row books to."""
+    from server.core import request_work, source_context
+    from tests.unit.principals import acting_as
+
+    async def run() -> tuple[Any, bool, dict[str, str]]:
+        request_work.begin()
+        with acting_as(ops._worker()):
+            answer = await call()
+        return answer, request_work.mirror_marked(), source_context.ledger_args()
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("mirrored", [True, False], ids=["mirrored", "namespace"])
+def test_each_call_of_a_mirrored_source_s_turn_is_marked(
+    world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any, mirrored: bool
+) -> None:
+    """Fails when a call that proves a turn of a mirrored source, whose copies each list
+    lets only some readers read, is left unmarked, so every reader of the namespace's
+    spend reads its row, with its timing and reads of the mirror; an upload refused before
+    it reaches the mirror included. A namespace source's calls stay unmarked; every call
+    books to the source whose turn it proved."""
+    from server.knowledge.api.models_source_worker import (
+        KnowledgeSourceWorkerClaimInput,
+        KnowledgeSourceWorkerCommitInput,
+        KnowledgeSourceWorkerPutInput,
+        KnowledgeSourceWorkerRenewInput,
+        KnowledgeSourceWorkerStoredInput,
+    )
+
+    src = _mirrored(world) if mirrored else world.assign()
+    turn = {"org": ops.ORG, "namespace": ops.HOME, "name": src.name}
+    claimed, marked, args = _booked(
+        lambda: turns.handle_knowledge_source_worker_claim(
+            KnowledgeSourceWorkerClaimInput(
+                org=ops.ORG, readers=["pages"], profile_digests=[ops.DIGEST]
+            )
+        )
+    )
+    assert claimed.status == "claimed"
+    assert (marked, args) == (mirrored, {"source_id": src.source_id})
+    calls = {
+        "stored": lambda: turns.handle_knowledge_source_worker_stored(
+            KnowledgeSourceWorkerStoredInput(**turn, claim=claimed.claim)
+        ),
+        # With no list, a mirrored source's upload is refused before its mirror is made.
+        "put": lambda: turns.handle_knowledge_source_worker_put(
+            KnowledgeSourceWorkerPutInput(**turn, claim=claimed.claim, **ops._upload())
+        ),
+        "renew": lambda: turns.handle_knowledge_source_worker_renew(
+            KnowledgeSourceWorkerRenewInput(**turn, claim=claimed.claim)
+        ),
+        "commit": lambda: turns.handle_knowledge_source_worker_commit(
+            KnowledgeSourceWorkerCommitInput(**turn, claim=claimed.claim, seq=1)
+        ),
+    }
+    for name, call in calls.items():
+        answer, marked, args = _booked(call)
+        assert (name, marked, args) == (name, mirrored, {"source_id": src.source_id})
+        if name == "put":
+            assert answer.status == ("access_missing" if mirrored else "stored")
+    assert mirror.made == 0

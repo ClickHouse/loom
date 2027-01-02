@@ -4094,7 +4094,8 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
 
 async def _viewer_mined_sources(client: _SettingsRecorder) -> None:
     """A summary by a caller who does not read a mirror's spend: the read of the sources its
-    decision mining rows book to, whose answer decides which of them the caller reads."""
+    rows of work on a source's items book to, whose answer decides which of them the caller
+    reads."""
     from server.insights.api.models_cost import CostSummaryInput
     from server.insights.app import cost as cost_app
     from server.insights.store import cost as cost_store
@@ -4105,7 +4106,7 @@ async def _viewer_mined_sources(client: _SettingsRecorder) -> None:
     where, params = cost_store.summary_where(
         "acme", day, day, scope_where=scope_where, scope_params=scope_params, filters={}
     )
-    await cost_app._mining_cut(inp, where, params, client, include_marked=False)  # type: ignore[arg-type]
+    await cost_app._source_cut(inp, where, params, client, include_marked=False)  # type: ignore[arg-type]
     ((sql, _),) = client.sent
     assert "AS source" in sql
 

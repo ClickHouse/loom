@@ -1249,8 +1249,8 @@ def _same_whatever_team_b_holds(
     is the ledger's read alone; the private statements name the op alone in
     `log_comment` and send no request id in a `query_id`, the ledger's both. A summary
     that reads compute holds its store parts back as well, and so does one that may leave
-    a per-item source's mining rows out (by source or group, which totals by namespace
-    and day do not), whatever it leaves out (`cost._mining_cut`): its `Server-Timing` has
+    a per-item source's rows out (by source or group, which totals by namespace and day
+    do not), whatever it leaves out (`cost._source_cut`): its `Server-Timing` has
     no `ch` part."""
     quiet = asyncio.run(_viewer_summary(monkeypatch, case, others=False, postgres=postgres))
     busy = asyncio.run(_viewer_summary(monkeypatch, case, others=True, postgres=postgres))
