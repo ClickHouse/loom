@@ -1332,6 +1332,10 @@ OUTSIDE_RESERVE = {
     "request's label scopes share (`GateChecks`): one request's own gate",
     ("server/core/scan_slots.py", "self.permits"): "the statements of one request's claim on "
     "its org's scan slots (`Account`): one request's own gate",
+    ("server/knowledge/app/search.py", "self._gate ="): (
+        "one audience count's concurrent statements. Each _cut_nearest call builds its "
+        "own _AtOnce and still takes its slots from the tenant pool"
+    ),
     ("server/knowledge/app/composite_run.py", "_SLOTS[reach]"): "the parts one live.query "
     "request runs at once, kept under the request's reach: one request's own gate",
     ("server/knowledge/app/embed_drain.py", "calls_at_once()"): "one content drain turn's "
