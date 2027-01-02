@@ -1009,11 +1009,11 @@ edge `retired`, and counted in neither, nor in `knowledge.list`'s counts: the ca
 next pass keeps the restore on the edges (R8), and releases them once every document is
 back (R11). One read of the edges of the served rows a `retired` edge at the document
 names tells them apart (`_restored_rows`). A row a restore of another of its documents
-brought back before this restore's read marks no restore: its edge at this document is
-turned live, and it counts as restored. One brought back after the read is found served
-and answers as a row another call brought back (below): it counts in neither, and its edge
-here stays `retired` until the document's next mining or, once every own document is live,
-R11 turns it live.
+brought back marks no restore: its edge at this document is turned live, and it counts as
+restored. Brought back before this restore's read, the row reads served; brought back
+after it, the row is found served (below), and another own edge that is `live`, or that
+carries that restore's stamp while its live write is still to come, tells it from a row a
+person restored (`_another_document_back`: one read of the key's edges, made only then).
 
 Each decision is restored under its review lease, taken without waiting: a busy lease
 defers the decision before anything is written, noted in `decisions_deferred` as a busy
@@ -1054,37 +1054,42 @@ Postgres authority the lock takes no lease across processes, and the commit chec
 lands each write only over the head it read, orders them. A person's clear that lands
 after a document restore's stamp moves the edge's version, so that restore's live write
 misses and the row reads as the person's restore. A document restore whose stamp lands
-after the person's edge read, and whose own `memory.restore` then finds the row served,
-which it read tombstoned with its edge unstamped, clears its stamp and counts the decision
-in none, as a row a person restored (`decision_lineage.clear_served_stamps`); the revive
-clears its own the same way when it finds the row served. That clear is strict, since no
-pass clears the stamp while a document is gone: one that fails is noted
-(`decisions_deferred`, or the pass's failures) and leaves the row answering to its
-documents. A clear that writes short, on an edge rewritten since the stamp, answers as
-done: the person's clear moved it, or a privacy mark (`mark_source`, which keeps
-`kept_by`) rewrote it with the stamp on, which then stays on a row a person restored.
+after the person's edge read finds the row served:
 
-Three paths around the stamp answer otherwise:
+- Its own `memory.restore` runs after the person's row is written and finds it live.
+- Under Postgres, when the person's commit lands first, the document restore's commit is
+  sent back (`HeadChangedError`, with nothing written), and `restore_row` makes its
+  `memory.restore` once more, which finds the row live.
+- Under ClickHouse, a `memory.restore` of a live row whose undelete left its search row
+  deleted brings that search row back under the key's lock, after checking again there
+  (`restore._restore_live`). The person's restore, which holds the lock between its row and
+  its search row, ends first. The `memory.restore` a document's restore makes answers such
+  a row found live even when it does bring the search row back, as after a person's search
+  row that failed: that undelete was another call's.
 
-- A document restore whose stamp lands after the person's edge read can finish over the
-  person's restore without finding the row served. Under Postgres, when the person's
-  commit lands first, the document restore's commit is sent back (`HeadChangedError`, a
-  503 its `restore_row` lets through), and the restore, reading the row served, keeps its
-  stamp (`_clear_unless_back`), as the revive does (`_clear_stamps`). Under ClickHouse,
-  `memory.restore` of a live row repairs an undelete whose search row is still deleted
-  without the key's lock (`restore._restore_live`) and answers it restored: a document
-  restore that reads while the person's restore is between its row and its search row
-  counts the row restored, and its live write lands over its stamp. Either way the row the
-  person restored answers to its documents.
-- The revive reads every row it finds served as a person's restore. When it read an edge
-  carrying the stamp of a document restore whose row then landed, and stamps over it once
-  that restore lets the lease go, its clear leaves the row reading as a person's restore,
-  and that restore's live write misses. Until the next pass releases the edges (R11, every
-  document live as R3 found them), a removal, a privacy one too, keeps the row (R8).
-- A row another document's restore brought back after this restore's read is found served
-  with its edge unstamped, and answers as a row another call brought back: it counts in
-  neither, and its edge here stays `retired` until the document's next mining or, once
-  every own document is live, R11 turns it live.
+Two paths keep such a stamp on the person's served row, which then answers to its
+documents: a `memory.restore` of the document's restore or of the revive that raises while
+the person's row reads served (the key's lock busy past its wait, the lease store down, or
+a second `HeadChangedError`) keeps it (`_clear_unless_back`, `_clear_stamps`), and so does
+a process that stops between the stamp and its restore's found-live rule, since no pass
+clears a stamp on a served row while a document is gone.
+
+Such a restore, which read the row tombstoned with its edge unstamped, clears its stamp and
+counts the decision in none, as a row a person restored
+(`decision_lineage.clear_served_stamps`), unless another own edge marks a document's
+restore (above). The revive clears its own the same way when it finds the row served,
+unless an own edge it read carried a document restore's stamp: that restore brought the row
+back and let the review lease go before its live write, which misses the version the
+revive's stamp moved, so the revive turns the own edges live itself and counts the row
+restored. That clear is strict, since no pass clears the stamp while a document is gone:
+one that fails is noted (`decisions_deferred`, or the pass's failures) and leaves the row
+answering to its documents. A clear that writes short, on an edge rewritten since the
+stamp, reads the row's edges again with sequential consistency and clears each that still
+carries the stamp at its new version: the person's clear moved it, or a privacy mark
+(`mark_source`, which keeps `kept_by`) rewrote it with the stamp on. One that moves again
+fails, noted the same way.
+While build N-1 serves, its restores answer these races as before
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 1468).
 
 A person's restore whose clear landed and whose row write was then refused or failed (a
 blacklist refusal, a failed insert, a cancelled request) leaves the row tombstoned with
@@ -3123,32 +3128,47 @@ what an earlier one left.
   the key whatever another key holds of it, in both storage modes, and under Postgres its
   delete by (namespace, id) takes its head at every key: the narrowing removes every key
   holding the decision's rows together (below), so no move goes on at one of them
-  meanwhile. The purge is confirmed only once none is left;
-  each link another decision holds to the key is dropped, and the key stays `busy` while
-  one still names it or its holders cannot be read, since the decision moved there next
-  would be named by it. Such leftovers are no live decision's: a removal not confirmed
-  leaves them, so does a memory retention window, which deletes a key's rows and versions
-  but no record or edge, and so does an edge a document's new copy repointed after a
-  removal confirmed. A decision's records with no version beside them are no write still
-  running, though a decision's record names no memory id whose lease would hold it: a move
-  writes a decision's records last, after its versions, and every other writer of the
-  mirror writes a decision's row before its record. A copy stopped partway, whose newest
-  row is an earlier
-  incarnation's since the versions copy oldest first, is the copy's, removed, and a repeat
-  of the move goes on over it. A link another decision holds to the copy names the
-  decision at its mirror address again, where it stays. The removal is purged again while
-  it is not confirmed, as the mirror's purge is. A widening also looks for such a copy of
-  a decision that stays in the mirror (one about to retire, one a person deleted, one
-  another source also supports, one whose items all left) and removes it under the
-  decision's review lease, so no copy a move is still writing is taken for one. A decision
-  whose copy is not removed by the end of the widening (its removal unconfirmed, or its
-  lease busy) does not retire yet, since the retire drops the edges by which the next
-  widening finds the copy, and is named `purging`. A key with no row in the mirror whose
-  namespace edges have no head beside them is such a removal, finished there, never a
-  landed move; one whose head there is under another memory id than those edges' is a
-  write made there since, which keeps the key: the decision's edges there alone are
-  written `deleted`, and the move is `gone` (`purging` while one rewritten since its read
-  is left).
+  meanwhile. A change request filed on that copy since the stamp its move stored, under a
+  memory id the decision's key holds where it stays, is carried there first, at that key,
+  as a removal carries one; only those ids are checked, and the requests of the other
+  decisions' ids go with the key. With no stamp stored none is carried, and the key stays
+  `busy` while that store lacks such a request, the request in place. Where the collection
+  key holds a redacted version, or that read fails, nothing is carried back and the key
+  goes with every request on it, as a removal's copy does (`decision_moves._redacted`):
+  the carry raises the stamp's raise for the mirror above every version, so the decision's
+  other keys there carry none either. A failed read's raise is stored too, so a key left
+  `busy` for a later run carries none either. The narrowing reads the stamp once before it
+  clears any key of the decision and passes it to each such purge and to its removal of
+  the decision's own copy at another key (`decision_moves.remove_moved`), which carries
+  with it and leaves it stored. Each checks and carries the requests of every memory id of
+  the decision, whichever its key holds: a carry raises the stamp's raise for the mirror
+  to the stamp it draws before its copy, which then stands for each id a later key's check
+  of the mirror counts from it. It deletes the stamp, as their carries raised it, only
+  once every key is clear, so a key left `busy` finds it at a later run. The purge is
+  confirmed only once none is left; each link another decision holds to the key is
+  dropped, and the key stays `busy` while one still names it or its holders cannot be
+  read, since the decision moved there next would be named by it. Such leftovers are no
+  live decision's: a removal not confirmed leaves them, so does a memory retention window,
+  which deletes a key's rows and versions but no record or edge, and so does an edge a
+  document's new copy repointed after a removal confirmed. A decision's records with no
+  version beside them are no write still running, though a decision's record names no
+  memory id whose lease would hold it: a move writes a decision's records last, after its
+  versions, and every other writer of the mirror writes a decision's row before its
+  record. A copy stopped partway, whose newest row is an earlier incarnation's since the
+  versions copy oldest first, is the copy's, removed, and a repeat of the move goes on
+  over it. A link another decision holds to the copy names the decision at its mirror
+  address again, where it stays. The removal is purged again while it is not confirmed, as
+  the mirror's purge is. A widening also looks for such a copy of a decision that stays in
+  the mirror (one about to retire, one a person deleted, one another source also supports,
+  one whose items all left) and removes it under the decision's review lease, so no copy a
+  move is still writing is taken for one. A decision whose copy is not removed by the end
+  of the widening (its removal unconfirmed, or its lease busy) does not retire yet, since
+  the retire drops the edges by which the next widening finds the copy, and is named
+  `purging`. A key with no row in the mirror whose namespace edges have no head beside
+  them is such a removal, finished there, never a landed move; one whose head there is
+  under another memory id than those edges' is a write made there since, which keeps the
+  key: the decision's edges there alone are written `deleted`, and the move is `gone`
+  (`purging` while one rewritten since its read is left).
 - **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
@@ -3213,15 +3233,18 @@ what an earlier one left.
   of the mirror's is left), the newest version holding it, which a copy's record stating
   that text pairs with, is scrubbed and comes before the live head's run of copies. Any
   other with that head and edges and no record, while the mirror's key still holds a
-  record or, where it holds none, one of its edges names one,
-  is a move stopped before its records whose source went since by another hand (its own
-  purge runs only once the records landed): it is removed at the head's version, and the
-  key is
-  `purging` until that is confirmed. An edge names records only once a placement pins it,
-  so a decision no other document was placed onto, such as one only the document it was
-  mined from states, has edges that name none: its copy stopped before its records, whose
-  source's records a purge took with its rows, reads as one of a decision with none and is
-  kept, by choice, since a copy is deleted only where the stores show what it lacks.
+  record or, where it holds none, one of its edges names one, is a move stopped before its
+  records whose source went since by another hand (its own purge runs only once the
+  records landed): it is removed at the head's version, and the key is `purging` until
+  that is confirmed. Such a removal, and one of edges with no head beside them, checks and
+  carries no change request: once another writer took the mirror's rows no store holds the
+  decision, so a request filed on the copy goes with that last copy, as the decision purge
+  takes the mirror's requests with its rows. An edge names records only once a placement
+  pins it, so a decision no other document was placed onto, such as one only the document
+  it was mined from states, has edges that name none: its copy stopped before its records,
+  whose source's records a purge took with its rows, reads as one of a decision with none
+  and is kept, by choice, since a copy is deleted only where the stores show what it
+  lacks.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
@@ -3433,7 +3456,10 @@ reader still reads, so it is split by version rather than moved whole.
   id, as a removal whose rows went leaves until its edges are written `deleted`. Each is
   removed under the decision's review lease, as a move's copy left behind is
   ([path changes](#path-changes), Copies left behind; `decision_moves.remove_moved`),
-  and no part is copied onto it. The decision is left `busy` while any of it is left,
+  the move's stamp read once before any key is cleared and deleted once all are clear,
+  and no part is copied onto it. With no key to clear the stamp is neither read nor
+  deleted, so a move going on at the copy an earlier move landed keeps it
+  (`decision_moves._move_stamps`). The decision is left `busy` while any of it is left,
   and `refused` while a write made at its key since keeps it, those rows staying, or
   `edited` either way when its split would lose a writer's own edit (below); otherwise
   no row of the mirror keeps the decision's memory id while the collection holds it. A
