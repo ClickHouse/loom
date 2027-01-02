@@ -1,5 +1,10 @@
 ---
 import HomePage from "../../components/HomePage.astro";
+
+const answers = [
+  { href: "/tr/paylasilan-kod-dizini", label: "Paylaşılan kod dizini" },
+  { href: "/tr/kurumsal-ajanlar-icin-context-plane", label: "Kurumsal ajanlar için context plane" },
+];
 ---
 
-<HomePage locale="tr" />
+<HomePage locale="tr" answers={answers} />

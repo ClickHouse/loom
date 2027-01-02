@@ -1385,6 +1385,7 @@ type BulkSetEntry struct {
 	EvidenceClass       *string                       `json:"evidence_class,omitempty"`
 	TTLSeconds          Optional[int64]               `json:"ttl_seconds,omitempty"`
 	Tags                *[]string                     `json:"tags,omitempty"`
+	Readers             Optional[[]string]            `json:"readers,omitempty"`
 	Stage               *string                       `json:"stage,omitempty"`
 	OnlyFor             *string                       `json:"only_for,omitempty"`
 	Entities            *[]string                     `json:"entities,omitempty"`
@@ -20555,6 +20556,12 @@ type MemoryGetOutput struct {
 	EntityTypes             Optional[map[string]string]   `json:"entity_types,omitempty"`
 }
 
+// MemoryGrantInput is the request to memory.grant.
+type MemoryGrantInput = MemoryReadersInput
+
+// MemoryGrantOutput is the response from memory.grant.
+type MemoryGrantOutput = MemoryReadersOutput
+
 // MemoryHealthFootprint is a model used by Loom operations.
 type MemoryHealthFootprint struct {
 	ValueChars      *int64   `json:"value_chars,omitempty"`
@@ -21639,6 +21646,30 @@ type MemoryRead struct {
 	Items     []ServedMemory `json:"items"`
 }
 
+// MemoryReadersInput is a model used by Loom operations.
+type MemoryReadersInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Agent     string           `json:"agent"`
+	UserID    *string          `json:"user_id,omitempty"`
+	SessionID *string          `json:"session_id,omitempty"`
+	RunID     *string          `json:"run_id,omitempty"`
+	MemoryKey Optional[string] `json:"memory_key,omitempty"`
+	Tag       Optional[string] `json:"tag,omitempty"`
+	Principal string           `json:"principal"`
+}
+
+// MemoryReadersOutput is a model used by Loom operations.
+type MemoryReadersOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Updated     *int64             `json:"updated,omitempty"`
+	Readers     *[]string          `json:"readers,omitempty"`
+	MemoryKeys  *[]string          `json:"memory_keys,omitempty"`
+}
+
 // MemoryRecallInput is the request to memory.recall.
 type MemoryRecallInput struct {
 	Audience        Optional[string] `json:"audience,omitempty"`
@@ -22011,6 +22042,12 @@ type MemoryRestoreOutput struct {
 	Redacted    *bool              `json:"redacted,omitempty"`
 	FromStatus  *string            `json:"from_status,omitempty"`
 }
+
+// MemoryRevokeInput is the request to memory.revoke.
+type MemoryRevokeInput = MemoryReadersInput
+
+// MemoryRevokeOutput is the response from memory.revoke.
+type MemoryRevokeOutput = MemoryReadersOutput
 
 // MemorySchemaApproveInput is the request to memory_schema.approve.
 type MemorySchemaApproveInput = MemorySchemaDecisionInput
@@ -22604,6 +22641,7 @@ type MemorySetInput struct {
 	MemoryType          *string                     `json:"memory_type,omitempty"`
 	Value               json.RawMessage             `json:"value"`
 	Tags                *[]string                   `json:"tags,omitempty"`
+	Readers             Optional[[]string]          `json:"readers,omitempty"`
 	Stage               *string                     `json:"stage,omitempty"`
 	OnlyFor             *string                     `json:"only_for,omitempty"`
 	Private             *bool                       `json:"private,omitempty"`

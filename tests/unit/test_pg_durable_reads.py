@@ -45,7 +45,7 @@ _NOT_READS = {
         "refuse_unstorable_keys", "encode_row", "decode_row", "commit", "complete",
         "complete_own", "claim_due", "failed", "release", "drop_version", "drop_purged",
         "sweep_erasure_evidence", "sweep_settled", "hold_for_republish", "hold_heads",
-        "release_held", "hold_tombstones", "follow_clickhouse", "copy_texts",
+        "release_held", "hold_tombstones", "follow_clickhouse", "first_heads", "copy_texts",
     },
     # Writes, each in its own transaction, and the ClickHouse projection; `take` commits
     # the token it returns; `expire` is one autocommit delete.

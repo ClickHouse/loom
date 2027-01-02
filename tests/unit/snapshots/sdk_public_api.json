@@ -2072,6 +2072,10 @@
               "body",
               "options"
             ],
+            "grant": [
+              "body",
+              "options"
+            ],
             "health": [
               "body",
               "options"
@@ -2217,6 +2221,10 @@
               "options"
             ],
             "restore": [
+              "body",
+              "options"
+            ],
+            "revoke": [
               "body",
               "options"
             ],
@@ -4868,7 +4876,8 @@
           "labels",
           "derived_from_run",
           "stage",
-          "only_for"
+          "only_for",
+          "readers"
         ],
         "promote": [
           "memory_key",
@@ -5028,7 +5037,8 @@
           "labels",
           "derived_from_run",
           "stage",
-          "only_for"
+          "only_for",
+          "readers"
         ],
         "set_from_messages": [
           "messages",
