@@ -1482,6 +1482,7 @@ class MemoryClient:
         tags_soft: bool = False,
         tag_boost: float | None = None,
         include_superseded: bool = False,
+        citations: str | None = None,
         timeout_s: float | None = None,
     ) -> MemoryAskOutput:
         """Ask memory a question: retrieval plus a grounded synthesized answer.
@@ -1510,6 +1511,10 @@ class MemoryClient:
         `stated_dates_only=True` leaves out a memory whose writer stated no date.
         The answer then carries `coverage`, each hit the version it served, and
         nothing is credited to a run; `namespace_scope="all_mine"` is refused.
+
+        `citations` is `inline` (the default: each cited key is written `[key]`
+        in the answer) or `none` (the answer has no citation markers, and the
+        keys are only in `memory_keys`).
 
         Returns the server response: `answer`, `source` (synthesized /
         retrieval_only / abstained / record / precedent), `abstain` and
@@ -1549,6 +1554,8 @@ class MemoryClient:
                 payload["tag_boost"] = float(tag_boost)
         if include_superseded:
             payload["include_superseded"] = True
+        if citations:
+            payload["citations"] = citations
         result = await self._agent.transport.post("/v1/memory.ask", payload, timeout_s=timeout_s)
         if not at_a_time:
             credit_answer(result)
