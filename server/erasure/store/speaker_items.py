@@ -96,6 +96,12 @@ PREVIEW_ADDED = "preview_added"
 # it. A confirmation stores the keys in its scope, since only the preview holds the ids
 # in clear, and no saga copies the row.
 PREVIEW_PERSON_KEYS = "preview_person_keys"
+# Under the Postgres authority, beside each namespace's marker: one row (key '') whose `keys`
+# are the HMACs content shards keep of the speaker keys of the upstream ids the preview
+# found there by the person's stored identity, under the org's speaker key, [] when it found
+# none, written while the org has that key. A confirmation stores them in its scope, since
+# only the preview holds the ids in clear, and no saga copies the row.
+PREVIEW_SHARD_KEYS = "preview_shard_keys"
 # not a setting: rows one insert or one page read carries
 WRITE_PAGE = 1000
 # not a setting: value bytes one insert of the record carries (a document's run hashes
@@ -713,6 +719,36 @@ async def read_identified(
     return IdentifiedHashes(frozenset(by_kind["slack_id"]), frozenset(by_kind["uid"]))
 
 
+async def read_shard_keys(
+    org: str,
+    preview_id: str,
+    namespaces: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """Each of `namespaces` whose `PREVIEW_SHARD_KEYS` row the preview record holds -> the
+    HMACs it holds; none of a record too old to confirm (PREVIEW_CONFIRMABLE), and none for
+    a row that holds no list. One statement, a decision read."""
+    if not namespaces:
+        return {}
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT namespace, any(value) AS value FROM {TABLE} WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {nss:Array(String)} AND requested_at > {since:DateTime}"
+            " GROUP BY namespace",
+            {
+                "org": org,
+                "id": preview_id,
+                "kind": PREVIEW_SHARD_KEYS,
+                "nss": sorted(set(namespaces)),
+                "since": naive_utc_now() - PREVIEW_CONFIRMABLE,
+            },
+        )
+    found = {str(r["namespace"]): loads(r["value"]).get("keys") for r in rows}
+    return {ns: [str(k) for k in keys] for ns, keys in found.items() if isinstance(keys, list)}
+
+
 async def preview_markers(
     org: str,
     preview_id: str,
@@ -886,6 +922,7 @@ __all__ = [
     "PREVIEW_PERSON_KEYS",
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
+    "PREVIEW_SHARD_KEYS",
     "RUNS_PAGE",
     "TABLE",
     "WRITE_PAGE",
@@ -921,6 +958,7 @@ __all__ = [
     "quote_key",
     "read_identified",
     "read_preview",
+    "read_shard_keys",
     "recorded_decisions",
     "values",
     "write_preview",

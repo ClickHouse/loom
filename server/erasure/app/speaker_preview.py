@@ -65,7 +65,7 @@ from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
-from server.core import instances, request_work
+from server.core import instances, pg, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
@@ -119,7 +119,7 @@ from server.erasure.store.speaker_items import Item, dumps, key_text
 from server.knowledge.app import identity_stream, legal_holds, person_directory
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
-from server.knowledge.domain.discussion import Participant, normalize_name
+from server.knowledge.domain.discussion import Participant, normalize_name, speaker_key
 from server.knowledge.domain.kinds.base import KindSpec
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, hold_label
 from server.knowledge.domain.sources import KnowledgeSource, json_object
@@ -358,6 +358,29 @@ async def _triage(
 
 def _uid(kind: str, ident: str) -> str:
     return f"{kind}:{ident}"
+
+
+async def _identified_shard_keys(
+    org: str, identified: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], str] | None:
+    """(kind, id) of each upstream id S10 found -> the HMAC content shards keep of its
+    speaker key, a chat member id's as a Slack id and another's as an upstream id; None
+    under ClickHouse alone and for an org with no speaker key, which no shard holds a turn
+    of."""
+    if not pg.enabled():
+        return None
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    keys = {
+        (kind, ident): speaker_key("slack_id", ident)
+        if kind == sm.CHAT_KIND
+        else speaker_key("uid", _uid(kind, ident))
+        for kind, ident in identified
+    }
+    hmacs = await content_speaker.shard_keys(org, set(keys.values()) - {""})
+    if hmacs is None:
+        return None
+    return {found: hmacs[k] for found, k in keys.items() if k}
 
 
 def _identified_item(org: str, ns: str, m: sm.MatchedId) -> Item:
@@ -727,9 +750,22 @@ class _Ctx:
     # The person keys a decision's owner and decision maker are matched by: the emails'
     # and those of the records the upstream ids name (`_upstream_keys`)
     person_keys: frozenset[str] = frozenset()
+    # (kind, id) of each upstream id S10 found -> the HMAC content shards keep of its speaker
+    # key (`_identified_shard_keys`); None under ClickHouse alone or with no speaker key
+    shard_keys: Mapping[tuple[str, str], str] | None = None
 
     def sources_in(self, ns: str) -> _Sources:
         return self.by_namespace.get(ns, _NO_SOURCES)
+
+    def shard_row(self, ns: str, matched: Sequence[sm.MatchedId]) -> list[Item]:
+        """The block's `preview_shard_keys` row: the HMACs of the ids S10 found among
+        `matched`, the ones it records (`_Ids.identified_rows`); none when no HMAC is made."""
+        if self.shard_keys is None:
+            return []
+        found = {
+            self.shard_keys[(m.kind, m.id)] for m in matched if (m.kind, m.id) in self.shard_keys
+        }
+        return [(speaker_items.PREVIEW_SHARD_KEYS, ns, "", dumps({"keys": sorted(found)}))]
 
     def item_kinds(self, ns: str) -> Collection[str]:
         """The kinds whose item ids the namespace's block answers: its sources' kinds, or
@@ -835,6 +871,7 @@ async def speaker_preview(
         elsewhere={ns: h for ns, h in elsewhere.items() if ns in in_search},
         counts_mirrors=caller is None,
         person_keys=email_keys.union(upstream_keys),
+        shard_keys=await _identified_shard_keys(org, ids.identified),
     )
 
     finders: dict[str, speaker_derived.PreviewFinder] = {}  # each block's derived rows
@@ -1176,7 +1213,7 @@ async def _recorded_block(
             raise HoldsUnreadableError(_HOLDS_UNREAD) from e
         except docs.OwedHeadsTooMany:
             return None
-    found = ids.identified_rows(org, ns, matched)
+    found = [*ids.identified_rows(org, ns, matched), *ctx.shard_row(ns, matched)]
     await ctx.record.add([*found, *rows, *_ids_rows(ns, block), ctx.record.marker(ns)])
     return block
 

@@ -37,6 +37,8 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   version stays. A document an active legal hold names is skipped, with a `hold_waits` row
   per hold of the scope `label_reached` that names those versions. Their originals stay, as
   the user step's do: a shard deletes an original only with its namespace's drop.
+- The speaker step (`content_speaker`) ends through the same writers the versions that held
+  the person's words (`end_versions`).
 - The release leg (`finish_waits`) runs a wait once no active hold names its document, by
   the scope its row names: the user step for a user's, and for a namespace's, a list's or a
   label reach's, whose waits the cutover carries from the cell or a label reach step
@@ -54,6 +56,7 @@ import secrets
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any, Final
 from uuid import UUID
 
@@ -200,8 +203,21 @@ async def _submit(entry: Entry, entries: Sequence[cb.Entry]) -> None:
     and the step runs again; MoveHoldsWriters while a move holds the writers."""
     if not entries:
         return
-    try:
+    async with writers_moved(entry):
         refused = await content_writer.submit(entry, entries)
+    if any(refused):
+        raise BackendUnavailableError(
+            "a content writer refused an erasure entry: the erasure runs again",
+            retry_after_s=5,
+        )
+
+
+@asynccontextmanager
+async def writers_moved(entry: Entry) -> AsyncIterator[None]:
+    """MoveHoldsWriters, whose attempt the saga gives back, for a WriterStarting the block
+    raises while a move holds `entry`'s writers."""
+    try:
+        yield
     except WriterStarting as e:
         if not await _moving(entry):
             raise
@@ -211,11 +227,6 @@ async def _submit(entry: Entry, entries: Sequence[cb.Entry]) -> None:
             f"content namespace {quoted_name(entry.namespace)} is being moved: the "
             "erasure runs again once the move hands its writers back"
         ) from e
-    if any(refused):
-        raise BackendUnavailableError(
-            "a content writer refused an erasure entry: the erasure runs again",
-            retry_after_s=5,
-        )
 
 
 async def _submit_batches(entry: Entry, ends: Sequence[cb.Entry]) -> None:
@@ -226,6 +237,33 @@ async def _submit_batches(entry: Entry, ends: Sequence[cb.Entry]) -> None:
         size = int(settings.content_erasure_page_versions)
         await _submit(entry, ends[at : at + size])
         at += size
+
+
+async def end_versions(entry: Entry, ends: Sequence[tuple[str, int]]) -> None:
+    """An `erased` head, through the writer, on each `(source_uri, content_version)` of
+    `ends`: the speaker step's end of the versions that held the person's words
+    (`content_speaker`). Checked against the placement the step read first."""
+    if not ends:
+        return
+    await _check_still_placed(entry)
+    await _submit(
+        entry,
+        [cb.Entry(uri, cb.Op.ERASE, content_version=v, erasure=True) for uri, v in ends],
+    )
+
+
+async def placed(org: str, namespaces: Sequence[str]) -> list[Entry]:
+    """The directory rows of those of `namespaces` of `org` on content shards, which a label
+    reach or speaker step runs on, a namespace being dropped left to its own erasure.
+    NamespaceRestoring while one is being restored: its leases would refuse the step's
+    writes, and the step runs again once the restore ends."""
+    if not namespaces:
+        return []
+    entries = await content_directory.org_entries(org, namespaces)
+    for e in entries:
+        if e.state == "restoring":
+            raise _restoring(f"content namespace {quoted_name(e.namespace)}")
+    return [e for e in entries if e.state != "dropping"]
 
 
 async def _check_still_placed(entry: Entry) -> None:
@@ -512,22 +550,6 @@ async def _end_named(
 
 
 # -- the label reach step ------------------------------------------------------------------
-
-
-async def label_reach_placed(org: str, namespaces: Sequence[str]) -> dict[str, Entry]:
-    """The directory rows of those of `namespaces` of `org` on content shards, by name, a
-    namespace being dropped left to its own erasure. NamespaceRestoring while one is being
-    restored: its leases would refuse the step's writes, and the step runs again once the
-    restore ends."""
-    if not namespaces:
-        return {}
-    placed: dict[str, Entry] = {}
-    for e in await content_directory.org_entries(org, namespaces):
-        if e.state == "restoring":
-            raise _restoring(f"content namespace {quoted_name(e.namespace)}")
-        if e.state != "dropping":
-            placed[e.namespace] = e
-    return placed
 
 
 async def end_label_reached_on_shards(

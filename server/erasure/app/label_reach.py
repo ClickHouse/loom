@@ -270,13 +270,12 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
 async def _placed(org: str, names: Sequence[str]) -> dict[str, Entry]:
     """Under the Postgres authority, the directory rows of those of the reached namespaces
     `names` placed on content shards, whose documents there the step ends too
-    (`content_erasure.label_reach_placed`); none under ClickHouse alone, which has no
-    shard."""
+    (`content_erasure.placed`), by name; none under ClickHouse alone, which has no shard."""
     if not pg.enabled():
         return {}
     from server.knowledge.app import content_erasure  # Postgres only; it imports this module
 
-    return await content_erasure.label_reach_placed(org, names)
+    return {e.namespace: e for e in await content_erasure.placed(org, names)}
 
 
 async def admitted_reach(

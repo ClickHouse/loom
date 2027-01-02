@@ -113,6 +113,7 @@ def test_a_speaker_saga_that_discovers_runs_its_steps_as_a_first_run() -> None:
         class Run:
             detail: dict[str, Any] = {}
             save: Any = None
+            shards_held = 0
 
         return Run()
 

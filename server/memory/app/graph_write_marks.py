@@ -24,6 +24,13 @@ ClickHouse authority `loom.graph_projections`, stamped by the ClickHouse server'
   remembered walks stay. A row that expires, whose validity ends or that passes the
   retention window does so with no write: a remembered walk can serve its pairs until
   the walk's own lifetime ends.
+- a redaction of a memory version. A graph read with `as_of` counts no link of a
+  redacted version (`store.graph_support`), and a redaction rewrites the version in
+  place with its hash kept, so no insert reaches `observe_insert`: the redaction calls
+  `note_write` once the store's rewrite ended (`curation.redact_version`). A rewrite
+  that raised counts too, since a mutation ClickHouse registered still runs after the
+  wait for it ended in an error. It settles nothing, since a redacted version holds no
+  fact again.
 
 A walk takes its stamp from the store's clock in its first read, before it reads the
 graph, so a stamp is compared only with the clock that wrote it. What must count as a

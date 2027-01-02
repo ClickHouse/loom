@@ -15,6 +15,7 @@ from server.knowledge.app import content_documents, content_ingest
 from server.knowledge.app.content_documents import Text
 from server.knowledge.domain import segments
 from server.knowledge.domain.chunking import Chunk
+from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.extract.artifact import Locator
 from server.knowledge.domain.extract.structural import StructuralChunk
@@ -129,7 +130,11 @@ def _recheck(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[Any]]:
     ) -> dict[str, shard_segments.Version]:
         read.append((org, namespace, at))
         uri = ROW["source_uri"]
-        return {uri: shard_segments.Version(stored)} if at[uri] == (7, False) else {}
+        return (
+            {uri: shard_segments.Version(stored, DocumentKey(bytes(32)))}
+            if at[uri] == (7, False)
+            else {}
+        )
 
     async def insert_one(row: dict[str, Any], **kw: Any) -> None:
         sent.append((row, kw))

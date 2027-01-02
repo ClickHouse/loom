@@ -150,6 +150,17 @@ def _replace(unit: CodeUnit, old: str, new: str) -> None:
     unit.end_line = unit.start_line + len(unit.body.splitlines()) - 1
 
 
+def _conditional_exit(worker: CodeUnit, guard: str) -> None:
+    _replace(
+        worker,
+        "return value;",
+        f"""let child = value;
+    if (value.ready) child = value.child;
+    {guard}
+    return menu(child, index, mode);""",
+    )
+
+
 @pytest.mark.parametrize("fallback", ["return value;", "throw RangeError();"])
 async def test_earlier_guards_and_the_final_alternative_stay_visible(fallback: str) -> None:
     rows = _rows(large=True)
@@ -272,10 +283,13 @@ async def test_a_short_validator_stays_whole_when_the_rest_of_the_page_fits() ->
     assert page[0][2].granularity == "window"
 
 
-async def test_unused_annotation_space_can_restore_the_verified_table() -> None:
+@pytest.mark.parametrize("conditional", [False, True])
+async def test_unused_annotation_space_can_restore_the_verified_table(conditional: bool) -> None:
     from server.code.app.search.handler import _charge_annotations
 
     rows = _rows(large=True)
+    if conditional:
+        _conditional_exit(rows[9], "if (!mode.lower) return child;")
     _replace(rows[8], "max: 8", "max: 8" + "".join(f", field{i}: 0" for i in range(60)))
     st = _state()
     ranked = await _order(st, rows, _QUERY)
@@ -296,6 +310,8 @@ async def test_unused_annotation_space_can_restore_the_verified_table() -> None:
     res = st.result
     assert res.units[3].elided
     assert all(u.body for u in res.units[:3])
+    if conditional:
+        assert res.units[1].body.rstrip().endswith("if (value === null) return -1;")
     pending = res.deferred_source
     assert pending and pending.changes == ((res.units[3], ranked[3]),)
     total = res.tokens_returned + pending.extra_tokens + 1
@@ -741,6 +757,83 @@ async def test_an_early_exit_can_be_independent_of_a_preceding_local() -> None:
     page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 710)
     assert page
     assert page[0][1].body.rstrip().endswith("if (!mode.lower) return value;")
+
+
+@pytest.mark.parametrize(
+    ("guard", "cap", "expand"),
+    [
+        ("if (!mode.lower) return child;", 595, True),
+        ("// conversion failed\n    if (!child) throw RangeError();", 595, True),
+        ("if (!mode.lower) return child;", 442, False),
+        ("if (!mode.lower) child = value.map(item => { return item; });", 595, False),
+    ],
+)
+async def test_a_conditional_assignment_can_precede_a_worker_exit(
+    guard: str, cap: int, expand: bool
+) -> None:
+    rows = _rows(large=True)
+    _conditional_exit(rows[9], guard)
+    query = _QUERY.replace("fold: true", "fold: false")
+    st = _state()
+    ranked = await _order(st, rows, query)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    page = st.result.units
+    assert all(u.body and not u.elided for u in page[:4])
+    assert page[3:] == ranked[3:5]
+    assert [u.unit_id for u in page] == [u.unit_id for u in ranked[:5]]
+    assert st.result.tokens_returned == sum(map(estimate_unit_tokens, page)) <= cap
+    assert st.result.pool == ranked
+    worker = page[1]
+    if expand:
+        assert "let child = value;" in worker.body
+        assert "if (value.ready) child = value.child;" in worker.body
+        assert worker.body.rstrip().endswith(guard.splitlines()[-1].strip())
+        assert "conversion failed" not in worker.body
+    else:
+        assert worker.body.rstrip().endswith("if (value === null) return -1;")
+
+
+@pytest.mark.parametrize("cap", [513, 518])
+async def test_a_complete_worker_can_cost_less_than_numbered_lines(cap: int) -> None:
+    rows = _rows(large=True)
+    worker = rows[9] = _rows()[9]
+    worker.start_line = 1203
+    _replace(worker, "    /* middle */\n", "")
+    _conditional_exit(worker, "// skip\n    if (!mode.lower) return child;")
+    guards = "".join(f"if (value === {n}) return {n};\n    " for n in range(4))
+    _replace(worker, "let child", guards + "let child")
+    _replace(worker, "    ", "  ")
+    query = _QUERY.replace("fold: true", "fold: false")
+    st = _state()
+    ranked = await _order(st, rows, query)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.units[1] == ranked[1]
+    assert st.result.tokens_returned == sum(map(estimate_unit_tokens, st.result.units)) <= cap
+    assert st.result.pool == ranked
 
 
 async def test_a_result_buffer_for_recursion_leaves_the_scalar_answer_visible() -> None:

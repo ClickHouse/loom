@@ -548,18 +548,22 @@ def test_only_the_content_writer_imports_the_segments_and_the_shard_reads_their_
     the segment reads (`shard_segments`) are the source documents' shard twin
     (`shard_documents`), the heads' twin of a list refresh's read, which opens a head's
     sealed metadata (`shard_heads`), the knowledge writes' batches, whose restore reads the
-    segments it indexes again (`content_documents`), and an ingest run's shard write, whose
+    segments it indexes again (`content_documents`), an ingest run's shard write, whose
     hidden-text recheck reads the live version's segments to mark them again
-    (`content_ingest`), none of which an op or worker reaches until the content tier's
-    cutover. They, the content writer and the shard reads use `domain.segments`, all under
-    the Postgres authority alone: a knowledge write cuts a new version's segments, the
-    writer seals them and joins their text for its index and embeddings, its batch takes
-    only the `Segment` type, a search's page, get, outline and grep open the segments they
-    read, the embedding drain opens the segments of the versions it embeds, and the cutover
-    copy cuts and seals the segments of the documents it copies from main."""
+    (`content_ingest`), and a speaker erasure's shard step, which reads the text of the
+    heads it rewrites (`content_speaker`), none of which an op or worker reaches until the
+    content tier's cutover, the last only under the Postgres authority. They, the content
+    writer and the shard reads use `domain.segments`, all under the Postgres authority
+    alone: a knowledge write cuts a new version's segments, the writer seals them and joins
+    their text for its index and embeddings, its batch takes only the `Segment` type, a
+    search's page, get, outline and grep open the segments they read, the embedding drain
+    opens the segments of the versions it embeds, the cutover copy cuts and seals the
+    segments of the documents it copies from main, and a speaker erasure joins a head's
+    segments into the text it rewrites."""
     assert _naming(_READS) == {
         "server/knowledge/app/content_documents.py",
         "server/knowledge/app/content_ingest.py",
+        "server/knowledge/app/content_speaker.py",
         "server/knowledge/store/shard_documents.py",
         "server/knowledge/store/shard_heads.py",
     }
@@ -568,6 +572,7 @@ def test_only_the_content_writer_imports_the_segments_and_the_shard_reads_their_
         "server/knowledge/app/content_documents.py",
         "server/knowledge/app/content_ingest.py",
         "server/knowledge/app/content_search.py",
+        "server/knowledge/app/content_speaker.py",
         "server/knowledge/app/content_writer.py",
         "server/knowledge/app/embed_drain.py",
         "server/knowledge/app/shard_reads.py",

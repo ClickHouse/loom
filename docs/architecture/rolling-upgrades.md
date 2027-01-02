@@ -41359,7 +41359,60 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_first_build.py` and `tests/unit/test_code_agent_use_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1510. **The `anonymized_history_scrub` worker redacts every version below the version an
+1510. **An add refuses a branch already indexed naming no namespace, and a namespace taken
+      naming it alone, offering no join** (no migration, no setting, no stored form, no
+      wire field; `repo_admin._indexed_refusal`, `repo_admin._taken_refusal`). N's
+      `code.repo.add` and `code.repo.add_branch` refuse a branch the org indexes with
+      `REPO_EXISTS` and the words `'<repo>' @ '<branch>' is already indexed here`, and a
+      namespace in use with `the namespace '<namespace>' is taken in this org`, then the
+      way to another name where the add has one; an extra branch of the add is skipped
+      with the sentence the add would refuse it with, whether found before its
+      registration or under its claims. N-1's `code.repo.add` ends its refusal of an
+      indexed branch with `; join it instead`, refuses a namespace in use, but for an
+      external entry, as
+      `the namespace <namespace> that <repo> @ <branch> would get is taken in this org`,
+      and skips an extra branch found before its registration as `already indexed here`
+      or `the namespace <namespace> is taken`. N-1's `code.repo.add_branch` refuses an
+      indexed branch as `<repo> @ <branch> is already indexed here`, and with
+      `; join it instead` where it finds it under the branch's claim, and a namespace in
+      use in the add's words with no way to another name. Under the account claim N-1
+      refuses a namespace in use, for either op, as
+      `<repo> @ <branch> is <namespace>, already in use here (join it if it is indexed)`.
+      The code and the status are the same in both builds; during the upgrade the words
+      are those of the build of the replica that serves the add. Nothing is stored, so a
+      rollback needs no step. `tests/unit/test_code_repo_self_service.py`,
+      `tests/unit/test_code_repo_add_claim.py`,
+      `tests/unit/test_code_repo_add_external.py` and
+      `tests/unit/test_code_repo_remote_branches.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1511. **A `user_id` erasure deletes a verbatim chunk stamped with an empty `user_id` under
+      one of the user's `(namespace, key)` pairs, or at the key of a summary built from
+      the user's memories, as it deletes one stamped `-`** (no migration, no wire field,
+      no stored form; the statements of `memory_chunks.tombstone`, `memory.retire`,
+      `memory.refusals`, `memory.refusals.delivered`, `pg_memory.delete` and the census;
+      `predicates.NO_CHUNK_USER`). N matches a chunk stamped with no user as
+      `user_id IN ('-', '')`, N-1 as `user_id = '-'`, each in its own statements over
+      columns of the baseline schema. Each step deletes, and each capture records, what
+      the build that runs it matches. `memory_chunks.tombstone` and `memory.retire` each
+      delete the chunks under the user's keys and at the key of a summary whose current
+      row is built from the user's memories: a saga deletes both spellings there when N
+      runs either step, and those stamped `-` alone when N-1 runs both. A summary rebuilt
+      without the user is named by its history alone, which `memory_versions.delete`
+      removes between the two steps, so `memory_chunks.tombstone` alone matches a chunk at
+      its key: one stamped with an empty `user_id` stays when N-1 ran that step. The
+      census reads the same keys as the steps: while they name a chunk N counts both
+      spellings and N-1 one, and after `memory.retire` both builds count none, so
+      `verify.residue` records the same outcome on either build. After a saga that passed
+      `memory.retire` the user's keys are gone and no later erasure of the user finds a
+      chunk by them. While both builds serve, a `user_id` erasure is certain to delete the
+      chunks stamped with an empty `user_id` when N runs both steps: request it once every
+      replica is on N. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_erasure_user_chunks_sql.py`, `tests/unit/test_memory_refusals.py`
+      and `tests/integration/test_erasure_summary_derived_live_ch.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1512. **The `anonymized_history_scrub` worker redacts every version below the version an
       `anonymize` expiry wrote** (no migration, no setting, no stored form, no wire field;
       `server/memory/workers/anonymized_history.py`,
       `server/memory/app/anonymize_scrub.py`). Under the ClickHouse memory authority N's

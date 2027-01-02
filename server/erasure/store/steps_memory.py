@@ -88,6 +88,7 @@ from server.erasure.store.predicates import (
     EVENT_SUBJECT_USER,
     EVENT_USER_FORMS,
     JOB_PERSON,
+    NO_CHUNK_USER,
     NS_EQ,
     NS_IN,
     ORG_NS,
@@ -2019,14 +2020,13 @@ async def delete_memory_chunks_by_user(
     tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Delete the verbatim chunks of a user: the chunks stamped with the
-    user, and the no-user ('-') chunks whose parent (namespace, key) pairs are
-    the user's, read from loom.memory (tombstoned rows included — the memory
-    step runs first and the chunks must follow it, not escape it). Another
-    user's chunks of a shared key stay (`CHUNK_KEYS_IN`), matched under their names'
-    targets (`under_targets`). The chunks of a summary of the user's memories go too, by
-    the summary's agent, user and key. One delete for each entry of `_user_chunk_scopes`,
-    in its order."""
+    """Delete the verbatim chunks of a user: the chunks stamped with the user, and the
+    no-user chunks (`NO_CHUNK_USER`) whose parent (namespace, key) pairs are the user's,
+    read from loom.memory (tombstoned rows included — the memory step runs first and the
+    chunks must follow it, not escape it). Another user's chunks of a shared key stay
+    (`CHUNK_KEYS_IN`), matched under their names' targets (`under_targets`). The chunks
+    of a summary of the user's memories go too, by the summary's agent, user and key. One
+    delete for each entry of `_user_chunk_scopes`, in its order."""
     ch = ch or _default_client()
     total = 0
     for scope_where, params in await _user_chunk_scopes(org, user_id, ch=ch):
@@ -2054,10 +2054,10 @@ async def _user_chunk_scopes(
         for part in slices_or_one_empty(pairs)
     ]
     identities = (await user_summary_rows(org, user_id, ch=ch)).identities
-    # a legacy '-' chunk of the summary too, as the write path retires it as its own
-    legacy = {(ns, agent, "-", key) for ns, agent, _, key in identities}
+    # a no-user chunk of the summary too, as for the user's own keys
+    no_user = {(ns, agent, user, key) for ns, agent, _, key in identities for user in NO_CHUNK_USER}
     scopes += [
-        (SUMMARY_CHUNKS_IN, {"rows": rows}) for rows in chunks(sorted(set(identities) | legacy))
+        (SUMMARY_CHUNKS_IN, {"rows": rows}) for rows in chunks(sorted(set(identities) | no_user))
     ]
     return scopes
 

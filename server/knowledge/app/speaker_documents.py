@@ -305,31 +305,39 @@ async def loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, Lo
     maps = await discussion_reads.turn_maps(org, ns, [(r.source_uri, r.revision) for r in rows])
     out: dict[str, LoadedDoc] = {}
     for row in rows:
-        metadata = _metadata(row)
-        if not turn_mapped_doc(metadata):
-            continue
-        item_time = item_time_of(metadata)
-        stored = maps.get((row.source_uri, row.revision))
-        turn_map = stored
-        # A page that is no discussion is read only by its stored map of block authors:
-        # its `Name: text` paragraphs are prose, not turns.
-        unmapped = stored is None or (stored.time_precision == "section" and not stored.turns)
-        if unmapped and discussion_kind(metadata):
-            turn_map = _parsed_map(row.content, item_time)
-        if turn_map is None:
-            continue
-        out[row.source_uri] = LoadedDoc(
-            source_uri=row.source_uri,
-            row=row,
-            text=row.content,
-            turn_map=turn_map,
-            tags=tuple(row.tags),
-            source_names=source_names_of(row.tags),
-            source_name=source_name_of(row.tags) or "",
-            item_type=item_type_of(metadata),
-            item_time=item_time,
-        )
+        if (d := loaded_doc(row, maps.get((row.source_uri, row.revision)))) is not None:
+            out[row.source_uri] = d
     return out
+
+
+def loaded_doc(row: DocumentRow, stored: TurnMap | None) -> LoadedDoc | None:
+    """The head `row` with its turn map: `stored`, the map stored at its revision, else for
+    a discussion one read from the text (a Meet export's markers, or `<label>: `
+    paragraphs); None for a document that is no turn-mapped one, or has neither. A content
+    shard's speaker step loads its heads by it too (`content_speaker`)."""
+    metadata = _metadata(row)
+    if not turn_mapped_doc(metadata):
+        return None
+    item_time = item_time_of(metadata)
+    turn_map = stored
+    # A page that is no discussion is read only by its stored map of block authors: its
+    # `Name: text` paragraphs are prose, not turns.
+    unmapped = stored is None or (stored.time_precision == "section" and not stored.turns)
+    if unmapped and discussion_kind(metadata):
+        turn_map = _parsed_map(row.content, item_time)
+    if turn_map is None:
+        return None
+    return LoadedDoc(
+        source_uri=row.source_uri,
+        row=row,
+        text=row.content,
+        turn_map=turn_map,
+        tags=tuple(row.tags),
+        source_names=source_names_of(row.tags),
+        source_name=source_name_of(row.tags) or "",
+        item_type=item_type_of(metadata),
+        item_time=item_time,
+    )
 
 
 async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
@@ -926,12 +934,44 @@ async def rewrite_document(
     actor: str,
 ) -> Rewritten:
     """A new revision of `d` without the person's turns and participants (and with a
-    neutral title when `retitle_at`), stored by `store_rewrite`. A removed author takes
-    `source_author` and their `author:` tag with them (`kinds.author_kept`), and a removed
-    participant a mail thread's mailbox when it is their address
-    (`email_thread.mailbox_kept`). Nothing is
-    stored when the item's new text, title or topic still holds a removed turn's 8-word
-    run; the pages the text still quotes are their hosts' words, not a turn's."""
+    neutral title when `retitle_at`), planned by `planned_rewrite` and stored by
+    `store_rewrite`; nothing is stored for a plan that leaks."""
+    planned = planned_rewrite(d, m, retitle_at, erasure_id=erasure_id)
+    if planned is None:
+        return Rewritten(False, False, d.row.revision, 0, 0, False, leaked=True)
+    return await store_rewrite(
+        org,
+        ns,
+        d,
+        planned.rewrite,
+        cause="erasure",
+        run_id=erasure_id,
+        actor=actor,
+        review_route="internal:erasure",
+        metadata=planned.metadata,
+        tags=planned.tags,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedRewrite:
+    """A head's rewrite without the person, with the metadata and tags it stores."""
+
+    rewrite: speaker_text.Rewrite
+    metadata: dict[str, Any]
+    tags: list[str]
+
+
+def planned_rewrite(
+    d: LoadedDoc, m: DocMatch, retitle_at: datetime | None, *, erasure_id: str
+) -> PlannedRewrite | None:
+    """The rewrite of `d` without the person's turns and participants of `m` (and with a
+    neutral title when `retitle_at`). A removed author takes `source_author` and their
+    `author:` tag with them (`kinds.author_kept`), and a removed participant a mail thread's
+    mailbox when it is their address (`email_thread.mailbox_kept`). None, logged, when the
+    item's new text, title or topic still holds a removed turn's 8-word run; the pages the
+    text still quotes are their hosts' words, not a turn's. A content shard's speaker step
+    plans its heads by it too."""
     r = speaker_text.remove_turns(
         d.text,
         d.turn_map,
@@ -948,22 +988,11 @@ async def rewrite_document(
         log.warning(
             "speaker rewrite refused: %d removed windows survive (erasure %s)", leaks, erasure_id
         )
-        return Rewritten(False, False, d.row.revision, 0, 0, False, leaked=True)
+        return None
     metadata, tags = kinds.author_kept(json_object(d.row.metadata), d.row.tags, r.turn_map)
     people = d.turn_map.participants
     gone = {people[i].email for i in m.participants if 0 <= i < len(people)}
-    return await store_rewrite(
-        org,
-        ns,
-        d,
-        r,
-        cause="erasure",
-        run_id=erasure_id,
-        actor=actor,
-        review_route="internal:erasure",
-        metadata=email_thread.mailbox_kept(metadata, gone),
-        tags=tags,
-    )
+    return PlannedRewrite(r, email_thread.mailbox_kept(metadata, gone), tags)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1148,7 +1177,7 @@ async def purge_older_versions(
         sagas=[pass_id] if cause == "erasure" else [],
     )
     await removal_audit.audit_removed(
-        [_removed_row(org, ns, u, cause, older_versions=True) for u in res.done],
+        [removed_row(org, ns, u, cause, older_versions=True) for u in res.done],
         event_type=removal_audit.PURGED,
         pass_id=pass_id,
         actor=actor,
@@ -1185,7 +1214,7 @@ async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[s
     return await document_purge.residue(org, ns, sorted(below), below_revision=dict(below))
 
 
-def _removed_row(
+def removed_row(
     org: str, ns: str, uri: str, cause: PurgeCause = "erasure", *, older_versions: bool = False
 ) -> removal_audit.RemovedRow:
     return removal_audit.RemovedRow(
@@ -1286,7 +1315,7 @@ async def purge_deleted(
     open_records = [by_uri[u] for u in done if by_uri[u].state == "removed"]
     await document_removals.set_state(org, ns, open_records, "purged", pass_id=erasure_id)
     await removal_audit.audit_removed(
-        [_removed_row(org, ns, u) for u in done],
+        [removed_row(org, ns, u) for u in done],
         event_type=removal_audit.PURGED,
         pass_id=erasure_id,
         actor=actor,
@@ -1521,7 +1550,7 @@ async def purge_revisions(
     erasure's, whose receipt counts the content keys the purge rotates."""
     plan = await document_purge.purge_revisions(org, ns, revisions, sagas=[pass_id])
     await removal_audit.audit_removed(
-        [_removed_row(org, ns, u, older_versions=True) for u in sorted({u for u, _ in plan.pairs})],
+        [removed_row(org, ns, u, older_versions=True) for u in sorted({u for u, _ in plan.pairs})],
         event_type=removal_audit.PURGED,
         pass_id=pass_id,
         actor=actor,
