@@ -143,6 +143,7 @@ def _row(key: str, memory_id: str, **over: Any) -> SimpleNamespace:
         status="active",
         tombstoned_at=None,
         source_trace="",
+        actor="",
         pinned=False,
         verified_by="",
         verified_sha256="",
@@ -289,11 +290,19 @@ class _Pass:
             if moved := sorted(self.moved & set(names)):
                 raise decision_purge.HeadsMoved(moved)
             self.purged_both.append((names, kw["cause"], dict(kw["held_at"])))
+            there = kw.get("held_there") or {}
+            # a head in the shadow at another version than the one held stays, unconfirmed
+            left = {
+                n
+                for n in names
+                if n in self.stuck
+                or (n in self.heads and n in there and int(self.heads[n].version) != there[n])
+            }
             for name in names:
                 self.here.pop(name, None)
-                if name not in self.stuck:
+                if name not in left:
                     self.heads.pop(name, None)
-            return [k for k in keys if k[4] not in self.stuck]
+            return [k for k in keys if k[4] not in left]
 
         async def purge_derived_of(batch: Any, keys: Any, **kw: Any) -> set[str]:
             heads = [k for k in keys if k in batch.heads]
@@ -888,6 +897,29 @@ async def test_rows_living_on_under_two_causes_are_purged_a_cause_at_a_time(
         ),
     ]
     assert sorted(s["memory_id"] for s in world.audited) == [M1, M2, M3]
+
+
+async def test_a_living_on_key_whose_head_in_the_shadow_moved_since_the_read_keeps_that_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row living on under the namespace's name, nothing freezing it; a labelled write
+    stores a new head of the key in the shadow between the turn's read and its purge of
+    both names. Fails when the purge takes that head, a write no one asked to delete: the
+    purge of both names leaves it, the key unconfirmed and unaudited, only when it holds
+    the shadow's head at the version the turn read (`held_there`)."""
+    world = _Pass(monkeypatch, *_residue("decision:k1", M1))
+    world.moved_here("decision:k1", M1)
+    purge = decision_purge.purge_keys
+
+    async def written_there_first(org: str, keys: Any, **kw: Any) -> list[Any]:
+        world.heads["decision:k1"].version = OLD + 5
+        return await purge(org, keys, **kw)
+
+    monkeypatch.setattr(decision_purge, "purge_keys", written_there_first)
+    await world.run()
+    assert world.purged_both == [(["decision:k1"], "retention", {"decision:k1": OLD + 1})]
+    assert "decision:k1" in world.heads and world.heads["decision:k1"].version == OLD + 5
+    assert world.audited == [] and world.failures == []
 
 
 async def test_the_edges_an_erasure_s_keep_marked_are_read_in_key_order_within_bounds() -> None:

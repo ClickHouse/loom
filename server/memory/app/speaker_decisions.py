@@ -64,7 +64,6 @@ from server.memory.domain.lineage import (
     MemoryKey,
     own_edges,
     restore_edge,
-    written_by_a_person,
 )
 from server.memory.domain.provenance import pipeline_actor, strictest_of
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
@@ -576,10 +575,10 @@ def served_nowhere(heads: Heads) -> bool:
 def headed_by_a_person(heads: Heads, since: int, *, here: bool = False) -> bool:
     """Whether the key's head under its other name (the derived shadow), or with `here`
     its head under either name, stands above `since` and a person wrote it
-    (`written_by_a_person`). Read from the memory authority, it holds a person's write
+    (`store.by_a_person`). Read from the memory authority, it holds a person's write
     that ClickHouse's history may not hold yet."""
     return any(
-        h is not None and h.version > since and written_by_a_person(h.actor)
+        h is not None and h.version > since and store.by_a_person(h.actor)
         for h in (heads if here else heads[1:])
     )
 

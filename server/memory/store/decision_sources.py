@@ -1990,6 +1990,18 @@ async def erasure_purges_audited(
     return {str(r["mid"]): int(r["at_ms"]) * 10**6 for r in rows}
 
 
+# A version a person wrote, or a program on a person's token: neither the extractor's nor
+# a worker's (`by_a_person`).
+_BY_PEOPLE: Final = "actor NOT IN {extractor:Array(String)} AND NOT startsWith(actor, 'worker:')"
+
+
+def by_a_person(actor: str) -> bool:
+    """Whether a version written by `actor` is a person's, or a program's on a person's
+    token, such as a restore: neither the extractor's (`EXTRACTOR_ACTORS`) nor a worker's,
+    as `written_by_people` and `histories_here` count it."""
+    return actor not in EXTRACTOR_ACTORS and not actor.startswith("worker:")
+
+
 async def written_by_people(
     org: str,
     namespace: str,
@@ -2001,15 +2013,13 @@ async def written_by_people(
 ) -> set[str]:
     """The keys of `keys` whose history under `namespace`'s derived shadow (with `own_name`,
     under the namespace's name) holds a version of the extractor's row, numbered above
-    `since`, that neither the extractor (`EXTRACTOR_ACTORS`) nor a worker wrote: a
-    person's, or a program's on a person's token, such as a restore, whose record on the
-    key's edges an erasure's purge deleted. What it answers decides what the lineage
-    worker and a person erasure's judgement purge, so it is a decision read. With
-    `own_name`, or with `since` (a person erasure's judgement), it reads at sequential
-    consistency, as the row it judges is read: a version there can be seconds old, which a
-    replica that trails would leave out, and the row would read as no person's. The
-    shadow's versions it reads otherwise are of keys whose newest version there is over an
-    hour old."""
+    `since`, a person wrote (`by_a_person`), whose record on the key's edges an erasure's
+    purge deleted. What it answers decides what the lineage worker and a person erasure's
+    judgement purge, so it is a decision read. With `own_name` or `since` (a person
+    erasure's judgement) it reads at sequential consistency, as the row it judges is read:
+    a version there can be seconds old, which a replica that trails would leave out, and
+    the row would read as no person's. The shadow's versions it reads otherwise are of keys
+    whose newest version there is over an hour old."""
     if not keys:
         return set()
     sequential = sequential_reads() if own_name or since else contextlib.nullcontext()
@@ -2019,7 +2029,7 @@ async def written_by_people(
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{name:String}} AND {EXTRACTOR_ROWS_SQL}
               AND memory_key IN {{keys:Array(String)}} AND version > {{since:UInt64}}
-              AND actor NOT IN {{extractor:Array(String)}} AND NOT startsWith(actor, 'worker:')""",
+              AND {_BY_PEOPLE}""",
             {
                 "org": org,
                 "name": namespace if own_name else shadow_of(namespace),
@@ -2030,6 +2040,46 @@ async def written_by_people(
             "keys",
         )
     return {str(r["memory_key"]) for r in rows}
+
+
+class HereHistory(NamedTuple):
+    """What the history of the extractor's key under a namespace's name holds
+    (`histories_here`): its newest version, and whether a person wrote a version."""
+
+    newest: int
+    people: bool
+
+
+async def histories_here(
+    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
+) -> dict[str, HereHistory]:
+    """Each key of `keys` whose history under the namespace's name holds a version of the
+    extractor's row: its newest version there, and whether a person wrote one
+    (`by_a_person`). At sequential consistency, as the lineage worker reads the row it
+    judges under ClickHouse: a version there can be seconds old, which a replica that trails
+    would leave out. Under the Postgres authority the row is read from Postgres, and a
+    version reaches this history only once its commit is published, which its caller
+    tells by `newest`. What it answers decides what the lineage worker purges, so it is a
+    decision read."""
+    if not keys:
+        return {}
+    with decision_reads(), sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"""SELECT memory_key, max(version) AS newest, max({_BY_PEOPLE}) AS people
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND namespace = {{name:String}} AND {EXTRACTOR_ROWS_SQL}
+              AND memory_key IN {{keys:Array(String)}}
+            GROUP BY memory_key""",
+            {
+                "org": org,
+                "name": namespace,
+                "extractor": sorted(EXTRACTOR_ACTORS),
+                "keys": sorted(set(keys)),
+            },
+            "keys",
+        )
+    return {str(r["memory_key"]): HereHistory(int(r["newest"]), bool(r["people"])) for r in rows}
 
 
 async def erasure_marks(

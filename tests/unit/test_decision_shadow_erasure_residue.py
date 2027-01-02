@@ -38,9 +38,12 @@ from server.erasure.store.speaker_items import key_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_lineage, decision_purge, decision_residue
+from server.memory.app.pg_admission import ProjectionBehindError
+from server.memory.app.search import pg_validation
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
 from server.memory.store import decision_sources
+from server.memory.store.decision_sources import HereHistory
 from server.memory.store.rows import build_first_version_row
 from server.observability import audit
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, ddl_less_vector_codec
@@ -574,8 +577,8 @@ async def test_a_move_s_tombstone_is_judged_where_the_memory_lives_on(
     namespace's name alone. That name holds no row of k1's memory: the purge took it there
     after the move, and the tombstone goes with the history under it. It holds a row with
     the memory id of k2, pinned, which a person wrote a version of there, and of k3, with
-    nothing freezing it and no version there, both written after the purge, which took
-    every version there. k2 stays, a speaker erasure's record too, read as restored, so
+    nothing freezing it, whose one version there the extractor wrote, both written after
+    the purge, which took every version there. k2 stays, a speaker erasure's record too, read as restored, so
     its author is not read, and k3 goes with the key's rows under both names. k2's history
     loses the extractor's text under both names, in place, and in the shadow, where a
     saga's record asked for every version, every text but the row's own too. Fails when
@@ -589,6 +592,7 @@ async def test_a_move_s_tombstone_is_judged_where_the_memory_lives_on(
         *_K2_SHADOW,
         _version("decision:k2", M2, namespace=NS, version=SINCE, actor=PERSON, sha=MINED),
         _version("decision:k3", M3),
+        _version("decision:k3", M3, namespace=NS, version=SINCE, actor=SYNC_WORKER_ACTOR),
         records=records,
     )
     world.head("decision:k1", M1, tombstoned_at=MOVED_AT, source_trace=SUPERSEDED_TRACE)
@@ -628,17 +632,18 @@ def _whole_living_on(
     """k1 of `_SAGA_K1`, whose memory `actor` brought back under the namespace's name after
     the saga (the saga's purge took every version there), as a namespace's restore of a
     snapshot taken before it does, keeping the memory id, then wrote the texts `here`
-    there, one version each from SINCE on; the row holds `sha`, pinned or not, and its
-    authors are read from the history on clickhouse-local."""
+    there, one version each from SINCE on; the row holds `sha`, written by `actor`, pinned
+    or not, and its authors are read from the history on clickhouse-local."""
     rows = [
         _version("decision:k1", M1, namespace=NS, version=SINCE + i, actor=actor, sha=text)
         for i, text in enumerate(here)
     ]
     world = _world(monkeypatch, records=[*_SAGA_K1, *rows])
     monkeypatch.setattr(decision_lineage, "content_authors_of", CONTENT_AUTHORS_OF)
-    world.moved_here(
+    row = world.moved_here(
         "decision:k1", M1, pinned=pinned, content_sha256=sha, value="Decided pin."
-    ).version = SINCE + len(here) - 1
+    )
+    row.version, row.actor = SINCE + len(here) - 1, actor
     return world
 
 
@@ -729,19 +734,26 @@ async def test_a_row_a_person_brought_back_seconds_before_the_turn_stays_on_a_tr
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A saga took k1 whole; a person brought its memory back under the namespace's name
-    seconds before the turn, with the extractor's text, wrote another text there and
-    reverted it. Nothing freezes the row. A replica that trails holds none of those
-    versions yet, so a read of them not at sequential consistency misses them, as the
-    row's own read (`_heads_here`) does not. Fails when the pass reads the person's
-    versions off such a replica: it finds none, reads the row's author from the shadow,
-    the extractor, and takes the row a person brought back."""
-    world = _whole_living_on(monkeypatch, MINED, OTHER, MINED, sha=MINED, pinned=False)
+    seconds before the turn, with the extractor's text, and wrote another text there,
+    which a worker then reverted, writing the row. Nothing freezes the row. A replica that
+    trails holds the worker's version but not yet the person's (a replica fetches parts in
+    no fixed order), so a read of them not at sequential consistency misses them, as the
+    row's own read (`_heads_here`) does not. Fails when the pass reads the history under
+    the namespace's name off such a replica: it finds the row's version and no person's,
+    reads the row's author from the shadow, the extractor, and takes the row a person
+    brought back."""
+    world = _whole_living_on(monkeypatch, MINED, OTHER, sha=MINED, pinned=False)
     local, read = world.local, world.local.query_all
     fresh = [
         st
         for st in local.setup
         if st.startswith("INSERT INTO loom.memory_versions") and f"'{NS}'" in st
     ]
+    local.setup.append(
+        _version("decision:k1", M1, namespace=NS, version=SINCE + 2, actor=WORKER, sha=MINED)
+    )
+    row = world.here["decision:k1"]
+    row.version, row.actor = SINCE + 2, WORKER
 
     async def trailing(sql: str, params: Any = None, **kw: Any) -> Any:
         if ch_mod.sequential_reads_active():
@@ -755,10 +767,163 @@ async def test_a_row_a_person_brought_back_seconds_before_the_turn_stays_on_a_tr
 
     monkeypatch.setattr(local, "query_all", trailing)
     await world.run()
-    assert len(fresh) == 3
+    assert len(fresh) == 2
     assert world.purged == [] and world.purged_both == [] and world.audited == []
     assert world.author_reads == [] and "decision:k1" in world.here
     assert world.failures == []
+
+
+async def test_a_row_mined_again_after_the_page_s_read_is_left_with_its_new_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saga took k1 whole, and its memory lives on under the namespace's name. The
+    extractor mines the decision again there, writing its row before the page's read,
+    within `SETTLE_NS`, and its standing edge after it, which the page did not see. Fails
+    when the turn judges that row, whose author is the extractor's, and purges it with the
+    key's rows under both names under the erasure cause, whose confirm deletes the new
+    edge: no erasure asked for either. The key is read again at the next turn, which finds
+    the edge and leaves the key to the cascade."""
+    world = _whole_living_on(monkeypatch, MINED, sha=MINED, actor=SYNC_WORKER_ACTOR, pinned=False)
+    # the world's read of the rows under the namespace's name
+    rows_here = decision_residue.memory_rows_by_identity_keys  # type: ignore[attr-defined]
+
+    async def mined_again(identities: Any, **kw: Any) -> Any:
+        mined = world.here["decision:k1"].version = time.time_ns() - decision_residue.SETTLE_NS // 2
+        world.local.setup += [
+            _version(
+                "decision:k1", M1, namespace=NS, version=mined, actor=SYNC_WORKER_ACTOR, sha=MINED
+            ),
+            _edge("decision:k1", M1, state="live", uri="docs/b.md"),
+        ]
+        return await rows_here(identities, **kw)
+
+    monkeypatch.setattr(decision_residue, "memory_rows_by_identity_keys", mined_again)
+    await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    monkeypatch.setattr(decision_residue, "memory_rows_by_identity_keys", rows_here)
+    await world.run()
+    assert world.pages == ["", ""] and world.purged_both == [] and world.failures == []
+    edges = await world.local.query_all("SELECT memory_key, state FROM loom.decision_sources")
+    assert [(e["memory_key"], e["state"]) for e in edges] == [("decision:k1", "live")]
+    assert "decision:k1" in world.here
+
+
+class _Deliveries:
+    """The memory rows the Postgres authority committed under the namespace's name that
+    ClickHouse's history does not hold yet (`owed`, statements on clickhouse-local), and
+    the wait at the namespace's delivery barrier (`pg_validation.admit_review_rows`) a
+    turn makes: it publishes them, or refuses while one is `parked`. With `sends` False the
+    wait passes and they stay owed. `waits`: the names each wait was for."""
+
+    def __init__(self, world: _Pass, owed: list[str]) -> None:
+        self.world, self.owed = world, owed
+        self.parked, self.sends = False, True
+        self.waits: list[list[str]] = []
+
+    async def admit_review_rows(self, org: str, namespaces: Sequence[str], **kw: Any) -> bool:
+        assert org == ORG and "scope" not in kw  # every revision: the pass has no caller
+        self.waits.append(list(namespaces))
+        if self.parked:
+            raise ProjectionBehindError("A memory delivery is parked.")
+        if self.sends:
+            self.world.local.setup += self.owed
+            self.owed = []
+        return False
+
+
+def _restored_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, actor: str, *, published: int = 0
+) -> tuple[_Pass, _Deliveries]:
+    """Under the Postgres authority: k1 of `_SAGA_K1`, whose memory a person brought back
+    under the namespace's name after the saga took it whole, a version at SINCE, then a
+    version by `actor` at SINCE + 1, the row in Postgres, nothing freezing it. ClickHouse's
+    history there holds the last `published` of the two versions; the others are owed."""
+    versions = [
+        _version("decision:k1", M1, namespace=NS, version=SINCE, actor=PERSON, sha=MINED),
+        _version("decision:k1", M1, namespace=NS, version=SINCE + 1, actor=actor, sha=MINED),
+    ]
+    cut = len(versions) - published
+    world = _world(monkeypatch, records=[*_SAGA_K1, *versions[cut:]])
+    monkeypatch.setattr(decision_lineage, "content_authors_of", CONTENT_AUTHORS_OF)
+    row = world.moved_here("decision:k1", M1, content_sha256=MINED, value="Decided.")
+    row.version, row.actor = SINCE + 1, actor
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    items = [{"eid": E1, "key": _key("decision:k1")}]
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "erasure_ledger" in sql:
+            return [{"eid": E1, "done": True, "requested_s": _ns(REQUESTED) // 10**9}]
+        return [r for r in items if r["eid"] in args[1] and r["key"] in args[3]]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    deliveries = _Deliveries(world, versions[:cut])
+    monkeypatch.setattr(pg_validation, "admit_review_rows", deliveries.admit_review_rows)
+    return world, deliveries
+
+
+# What the turn keeps of k1 of `_restored_under_postgres`: every version in the shadow
+# redacted, a saga having taken the key whole
+_KEPT_K1 = [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD])]
+
+
+async def test_under_postgres_a_row_a_person_brought_back_before_its_publication_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The restore's row, the person's, is in Postgres, and its delivery to ClickHouse is
+    parked, so the history under the namespace's name holds none of its versions. Fails
+    when the pass reads the row as no person's, reads its author from the shadow, the
+    extractor, and purges it; or when it waits rather than keeps it, its history in the
+    shadow left unredacted: the row's own writer is a person, and no wait is needed."""
+    world, deliveries = _restored_under_postgres(monkeypatch, PERSON)
+    deliveries.parked = True
+    await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert world.redacted == _KEPT_K1 and deliveries.waits == []
+    assert world.author_reads == [] and "decision:k1" in world.here and world.failures == []
+
+
+async def test_under_postgres_a_worker_s_row_over_a_restore_is_judged_once_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker wrote the row over the person's restore, and ClickHouse's history under the
+    namespace's name holds neither version. The turn waits at the namespace's delivery
+    barrier, which publishes both, reads the person's version and keeps the row. Fails when
+    the pass reads the history without that wait: it shows no person, and the row is
+    purged as the extractor's. Where the history still lacks the row's version after the
+    wait, the key waits for the next turn."""
+    world, deliveries = _restored_under_postgres(monkeypatch, WORKER)
+    deliveries.sends = False
+    await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.redacted == []
+    assert deliveries.waits == [[NS]] and world.author_reads == [] and world.failures == []
+    deliveries.sends = True
+    await world.run()
+    assert world.pages == ["", ""] and world.purged_both == [] and world.audited == []
+    assert world.redacted == _KEPT_K1 and deliveries.waits == [[NS], [NS]]
+    assert "decision:k1" in world.here and world.failures == []
+
+
+async def test_under_postgres_a_restore_whose_delivery_is_parked_keeps_the_row_a_worker_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's restore of the row under the namespace's name, whose delivery to
+    ClickHouse is parked, then a worker's version of the row, published: ClickHouse's
+    history there holds the row's version and not the person's. The wait at the
+    namespace's delivery barrier refuses while the delivery is parked, so the key waits
+    and nothing is purged; once the delivery is released, the next turn publishes it,
+    reads the person's version and keeps the row. Fails when the pass judges the history
+    it has: the row's version is there and no person's, so the row reads as the
+    extractor's and is purged."""
+    world, deliveries = _restored_under_postgres(monkeypatch, WORKER, published=1)
+    deliveries.parked = True
+    await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert world.redacted == [] and world.author_reads == [] and world.failures == []
+    deliveries.parked = False
+    await world.run()
+    assert world.pages == ["", ""] and world.purged_both == [] and world.audited == []
+    assert world.redacted == _KEPT_K1 and deliveries.waits == [[NS], [NS]]
+    assert "decision:k1" in world.here and world.failures == []
 
 
 # `decision_purge._redact_versions` as the server runs it, which the turn's world fakes
@@ -1033,10 +1198,12 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
     erasure whose row records no start, k6 one whose start carries an ISO offset, k4 the
     cascade's erasure audit, k5 an audit under another cause, k7 a speaker erasure's wait
     row, k8 another scope's; a person wrote a version of k1 in the shadow and of k2 under
-    the namespace's name. Fails when a read names a key the records do not, or bounds one
-    by anything but the later of its erasure's step start (the request where none is
-    recorded) and its item's record, or a wait row's newest write, or when the read of the
-    versions a person wrote names a key of the other name."""
+    the namespace's name, where a worker wrote one of k1. Fails when a read names a
+    key the records do not, or bounds one by anything but the later of its erasure's step
+    start (the request where none is recorded) and its item's record, or a wait row's
+    newest write, or when the read of the versions a person wrote names a key of the other
+    name, or the read of the histories under the namespace's name answers another newest
+    version or writer."""
     e4 = "00000000-0000-0000-0000-0000000000e4"
     local = LocalCH(
         ddl("memory_versions"),
@@ -1057,6 +1224,7 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
         _version("decision:k2", M2, actor="worker:decision-cascade"),
         _version("decision:k3", M3, actor=SYNC_WORKER_ACTOR),
         _version("decision:k2", M2, namespace=NS, version=SINCE, actor=PERSON),
+        _version("decision:k1", M1, namespace=NS, version=SINCE + 1, actor=WORKER),
     )
     monkeypatch.setattr(ch_mod, "get_client", lambda: local)
     keys = [f"decision:k{i}" for i in (1, 2, 3, 6)]
@@ -1075,10 +1243,11 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
     assert late == {}
     people = await decision_sources.written_by_people(ORG, NS, ["decision:k1", "decision:k2"])
     assert people == {"decision:k1"}
-    here = await decision_sources.written_by_people(
-        ORG, NS, ["decision:k1", "decision:k2"], own_name=True
-    )
-    assert here == {"decision:k2"}
+    here = await decision_sources.histories_here(ORG, NS, [f"decision:k{i}" for i in (1, 2, 3)])
+    assert here == {
+        "decision:k1": HereHistory(SINCE + 1, False),
+        "decision:k2": HereHistory(SINCE, True),
+    }
 
 
 async def test_a_speaker_erasure_past_the_ledger_s_live_days_is_read_by_neither_ledger_read(
