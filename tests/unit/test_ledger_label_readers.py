@@ -425,16 +425,49 @@ def test_a_reader_past_the_labels_it_judges_counts_no_labelled_call_and_says_so(
         assert all("labelled_calls_left_out" in note for note in noted)
 
 
-def test_the_labels_a_reader_serves_bind_within_one_form_field() -> None:
-    """Fails when the labels a statement binds as served (`SERVED_PARAM`), as many as a
-    reader judges, take more than one HTTP form field carries (`ch_params.FIELD_BYTES`,
-    half of ClickHouse's default): a per-item label runs to hundreds of bytes, a decision's
-    key and its item's keyed hash among them, so the values would fill the field at a few
-    hundred and the statement would fail; their hashes take 20 digits at most."""
-    from server.core.ch_params import FIELD_BYTES, rendered_width
+def test_the_labels_a_reader_serves_bind_within_one_form_field(served: set[str]) -> None:
+    """Fails when the labels a reader binds as served (`SERVED_PARAM`), as many as it
+    judges, take more than one HTTP form field carries (`ch_params.FIELD_BYTES`, half of
+    ClickHouse's default): a per-item label runs to hundreds of bytes, a decision's key and
+    its item's keyed hash among them, so the labels themselves would fill the field at a
+    few hundred and the statement would fail."""
+    from server.core.ch_params import fits
+    from server.core.event_source import SERVED_PARAM
 
-    worst = [2**64 - 1] * event_reads.LABELS_MAX
-    assert sum(map(rendered_width, worst)) + 2 <= FIELD_BYTES
+    labels = [
+        json.dumps(
+            {
+                "memory_key": f"decisions/topic-{k:05d}",
+                "row_labels": [
+                    {
+                        "input_namespaces": [],
+                        "items": [{"address_hmac": f"{k:064x}", "mirror": f"mirror-{k % 20}"}],
+                        "label_set_id": 0,
+                        "namespace": "n~derived",
+                        "reach_removed": [],
+                    }
+                ],
+            },
+            sort_keys=True,
+        )
+        for k in range(event_reads.LABELS_MAX)
+    ]
+    # In statements of 200 labels, within clickhouse-local's statement size.
+    calls = [
+        "INSERT INTO loom.agent_events (ts, ingested_at, org, namespace, agent, operation, "
+        f"kind, request_id, {ROW_LABELS}) SELECT {AT}, {AT}, '{ORG}', '{NS}', 'a', "
+        "'memory.get_by_id', 'request', toString(cityHash64(l)), l "
+        f"FROM (SELECT arrayJoin([{', '.join(map(sql_string, labels[i : i + 200]))}]) AS l)"
+        for i in range(0, len(labels), 200)
+    ]
+    served.update(labels)
+    bound = asyncio.run(
+        event_reads.served_labels(
+            ORG, "org = {org:String}", {"org": ORG}, ch=LocalCH(*EVENTS, *calls)
+        )
+    )[SERVED_PARAM]
+    assert len(bound) == event_reads.LABELS_MAX
+    assert fits(bound)
 
 
 class _FoldedCH(LocalCH):

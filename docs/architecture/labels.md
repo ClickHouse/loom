@@ -7788,10 +7788,10 @@ decision's key and its item's entry once the item's list admits the caller; or, 
 scope admits stands in where neither is known: for a call that fails before the item's
 list admits it, or before the read of a row held in the shadow alone, or by the target
 with a removal entry, notes its label (`request_work.note_row_in_shadow`), and for a
-repeat of a stored answer that served a mirrored item or touched a labelled row. No projection of either stream selects the
-column, so only a reader that judges it reads it, and a marked row keeps it. The
-`namespace.restricted_access` and `namespace.platform_access` rows of a read by id of a
-labelled row carry the same labels.
+repeat of a stored answer that served a mirrored item or touched a labelled row. No
+projection of either stream selects the column, so only a reader that judges it reads it,
+and a marked row keeps it. The `namespace.restricted_access` and
+`namespace.platform_access` rows of a read by id of a labelled row carry the same labels.
 
 A reader that serves the ledger's participation columns reads the rows through
 `event_reads.MASKED_EVENTS`, which leaves out each row that carries labels the request is
