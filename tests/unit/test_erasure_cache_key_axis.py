@@ -670,7 +670,7 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     # A row's labels name the user when a string of their JSON is such a spelling. Labels
     # an erasure rewrote hold the entry no reader is served, and are not taken again.
     unread = unread_labels_sql()
-    names_user = (
+    labels_name_user = (
         f"row_labels != '' AND row_labels != {unread} AND arrayExists(f -> "
         f"position(lowerUTF8(row_labels), concat('\"', f, '\"')) > 0, {forms})"
     )
@@ -704,12 +704,12 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         assert f")) OR ({entry}) OR k = '_sha256') AND v != '', '<erased>', v)), args), " in sql
         assert (
             f"WHERE (org = {{org:String}} AND ({by_column} "
-            f"OR mapExists((k, v) -> {entry}, args) OR {names_user} OR {labels_left}))" in sql
+            f"OR mapExists((k, v) -> {entry}, args) OR {labels_name_user} OR {labels_left}))" in sql
         )
         # A row a column selects loses its labels with what it pointed at; a row its labels
-        # select loses them alone.
+        # select loses them and the digest of its arguments.
         assert (
-            f"row_labels = if(row_labels != '' AND ({by_column} OR {names_user} "
+            f"row_labels = if(row_labels != '' AND ({by_column} OR {labels_name_user} "
             f"OR {labels_left}), {unread}, row_labels)" in sql
         )
         assert f"subject = if(subject = {{p:String}} OR {by_subject}, '<erased>', subject)" in sql
