@@ -13,7 +13,6 @@ read the secret and the rows.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Sequence
 from typing import Any, Final
@@ -172,16 +171,11 @@ async def _post(address: str, path: str, body: dict[str, Any]) -> dict[str, Any]
     answers WriterStarting, since nothing was sent and its lease expires for the next write
     to take; one that no longer holds the bucket, NotHeld; one that took the request and did
     not answer, or failed, OutcomeUnknown."""
-    # Encoded here, not by httpx, which refuses a float that is not finite: a turn with no
-    # confidence holds NaN, and the listener's parser reads it back.
-    content = json.dumps(body, separators=(",", ":"))
     try:
         async with own_address_client(
             f"http://{address}", timeout=_timeout(_timeout_s()), trust_env=False
         ) as client:
-            answer = await client.post(
-                path, content=content, headers={**headers(), "content-type": "application/json"}
-            )
+            answer = await client.post(path, json=body, headers=headers())
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol):
         raise WriterStarting(settings.content_writer_lease_ttl_seconds) from None
     except httpx.HTTPError:

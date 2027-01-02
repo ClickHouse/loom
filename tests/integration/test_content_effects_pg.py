@@ -14,7 +14,8 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -26,12 +27,14 @@ from server.core import ch, content_directory, org_quota, pg
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import ErasureRunningError
 from server.knowledge.app import content_cutover, content_documents, content_effects, content_quotas
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.content_cutover import TYPED_FACETS
 from server.knowledge.domain.content_metering import Usage
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.legal_holds import Target
 from server.knowledge.store import (
+    content_restores,
     datasets,
     discussion_turns,
     document_anchors,
@@ -119,13 +122,25 @@ class Orgs(NamedTuple):
     version: int
 
 
+@contextmanager
+def _at_mains(version: int) -> Iterator[None]:
+    """A version the shard's writer writes is main's `version`, as the cutover copies main's
+    versions, so a row naming main's version names the shard's: a row naming a version the
+    shard does not hold is refused."""
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(cb, "version_past", lambda past, now_ns=None: max(version, past + 1))
+        yield
+
+
 async def _orgs(shards: Shards) -> Orgs:
     """`URI` and `OTHER` written in both orgs: main's through its Postgres path, the
-    shard org's through its shard write."""
+    shard org's through its shard write, `URI` at main's version."""
     main, shard = unique_org("fx-main"), unique_org("fx-shard")
     await directory_cases.place(shard, NS, shards.pooled[0])
     version = time.time_ns()
-    await _shard_bulk(shard, await _main_bulk(main, version))
+    rows = await _main_bulk(main, version)
+    with _at_mains(version):
+        await _shard_bulk(shard, rows)
     return Orgs(main, shard, version)
 
 
@@ -616,7 +631,8 @@ async def test_a_dropped_held_value_is_deleted_on_the_shard_as_main_deletes_it(
 async def test_a_purged_held_values_older_versions_leave_the_shard_as_main_deletes_them(
     shards: Shards,
 ) -> None:
-    """A purge's decision stored over a held value, then its older versions deleted."""
+    """A purge's decision stored over a held value, then its older versions deleted; a
+    restore from a backup taken before the purge deletes them again."""
     orgs = await _orgs(shards)
     at = naive_utc_now_ms()
     await _both(orgs, _INSERTS["held"], at)
@@ -638,7 +654,22 @@ async def test_a_purged_held_values_older_versions_leave_the_shard_as_main_delet
     found = await _same(orgs, ("knowledge_held_items",), frozenset({"version"}))
     states = {r["placeholder_ref"]: r["state"] for r in found["knowledge_held_items"]}
     assert states["p2"] == "purged"
-    assert [span for ref, span in await _every_version(orgs.shard) if ref == "p2"] == [""]
+    kept = await _every_version(orgs.shard)
+    assert [span for ref, span in kept if ref == "p2"] == [""]
+
+    entry = await _entry(orgs.shard)
+    c = await content_directory.writer_client(entry.shard_of(content_seal.doc_address(URI)))
+    # The older version a backup taken before the purge holds.
+    await c.execute(
+        "INSERT INTO knowledge_held_items SELECT * REPLACE "
+        "('sealed 2' AS sealed_span, version - 1 AS version) FROM knowledge_held_items FINAL "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND match_hmac = 'm2'",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+        dedup=False,
+    )
+    assert len(await _every_version(orgs.shard)) == len(kept) + 1
+    await content_restores.drop_below_purged(c, entry.org_id, entry.ns_id)
+    assert await _every_version(orgs.shard) == kept
 
 
 async def test_a_decision_below_its_floor_is_carried_to_it_on_the_shard_as_main_carries_it(
@@ -670,11 +701,12 @@ async def test_a_snapshots_copy_leaves_the_rows_the_cutover_copies_of_mains(
     await directory_cases.place(orgs.shard, ARCHIVE, shards.pooled[0])
     # Copied before it holds a table, so main's copy copies none itself.
     await _main_copy(orgs.main, URI)
-    await _shard_copy(await _entry(orgs.shard), await _main_doc(orgs.main))
+    moved = (await _main_doc(orgs.main, ARCHIVE)).version
+    with _at_mains(moved):
+        await _shard_copy(await _entry(orgs.shard), await _main_doc(orgs.main))
     at = naive_utc_now_ms()
     await _both(orgs, _INSERTS["catalog"], at)
     await _both(orgs, _INSERTS["dataset rows"], at)
-    moved = (await _main_doc(orgs.main, ARCHIVE)).version
     for org, copy in (
         (orgs.main, datasets.copy_snapshot),
         (orgs.shard, content_effects.copy_snapshot),
@@ -828,19 +860,22 @@ async def test_a_row_of_an_address_with_no_document_refuses_the_call_before_any_
     assert await content_documents.stored_rows(orgs.shard, NS, "document_parses", [URI]) == []
 
 
-async def test_an_effect_is_written_under_a_hold_a_quota_and_a_users_erasure_as_on_main(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("scope", "value"), [("user_id", "bo"), ("namespace", NS)], ids=["user", "namespace"]
+)
+async def test_an_effect_is_written_under_a_hold_a_quota_and_a_held_erasure_as_on_main(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, scope: str, value: str
 ) -> None:
     """Main's inserts refuse none of them, and a carry adds no document and no byte: a hold
-    of the documents, an org past its documents and bytes limits and a user's erasure
-    waiting on a hold leave the effect written as main writes it."""
+    of the documents, an org past its documents and bytes limits and a user's or the
+    namespace's erasure waiting on the hold leave the effect written as main writes it."""
     orgs = await _orgs(shards)
     monkeypatch.setattr(settings, "content_org_max_bytes", 1)
     monkeypatch.setattr(settings, "content_org_max_written_bytes_per_hour", 1)
     for org in (orgs.main, orgs.shard):
         org_quota.set_limit(org, org_quota.DOCUMENTS, 1)
         await _hold(org, Target("document", URI))
-        await _erasure(org, "user_id", "bo")
+        await _erasure(org, scope, value)
         await ch.get_client().insert(
             "erasure_hold_waits",
             [
@@ -849,8 +884,8 @@ async def test_an_effect_is_written_under_a_hold_a_quota_and_a_users_erasure_as_
                     "namespace": NS,
                     "erasure_id": uuid.uuid4(),
                     "source_uri": URI,
-                    "user_id": "bo",
-                    "scope_type": "user_id",
+                    "user_id": value if scope == "user_id" else "",
+                    "scope_type": scope,
                     "hold_ids": [1],
                     "state": "waiting",
                     "version": time.time_ns(),

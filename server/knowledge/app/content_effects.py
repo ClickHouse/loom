@@ -35,7 +35,8 @@ from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
 # not a setting: the records one batch of a source's retraction carries again at most
 RECORD_PAGE: Final = 1_000
-# not a setting: the rows of a snapshot one batch of its copy carries, as an ingest inserts
+# not a setting: the rows of a snapshot one batch carries at most, as an ingest inserts them
+# a statement (`app.datasets._BATCH`)
 SNAPSHOT_PAGE: Final = 5_000
 
 # The columns main's views copy into a table a shard write writes itself: a link's
@@ -164,8 +165,8 @@ def _by_namespace(
 async def _carry(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> None:
     """Write `tables`, cell rows of per-document tables of any namespaces: each row as the
     cutover hands main's row to its shard (`content_cutover.carried_row`), onto the version
-    `content_cutover.carried_version` picks, one batch per namespace. A row whose version
-    ended or who has none refuses the call before any batch is sent; a refusal of the
+    it names or the one the cutover picks (`Versions.place`), one batch per namespace. A row
+    with no such version refuses the call before any batch is sent; a refusal of the
     writers is raised once every batch answered."""
     plans = []
     refused: dict[str, Exception] = {}
@@ -179,10 +180,10 @@ async def _carry(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> None:
         for table, rows in found.items():
             for row in rows:
                 uri = str(row["source_uri"])
-                version = cc.carried_version(row, versions.placed.get(uri, []))
-                error = versions.refusal(uri, version)
-                if error is not None or version is None:
-                    refused.setdefault(uri, error or HeadMoved(uri))
+                try:
+                    version = versions.place(uri, row)
+                except (HeadMoved, DocumentErased) as e:
+                    refused.setdefault(uri, e)
                     continue
                 placed[uri, version][table].append(
                     cc.carried_row(table, _as_read(table, row), hmacs)
@@ -273,7 +274,12 @@ async def write_turn_maps(items: Sequence[tuple[MapOwner, TurnMap]]) -> None:
 
 
 async def insert_dataset_rows(rows: Sequence[Mapping[str, Any]]) -> None:
-    """`datasets.insert_rows`."""
+    """`datasets.insert_rows`: a page of a snapshot's rows, at most `SNAPSHOT_PAGE`, onto
+    the version they name. A snapshot's rows land after their document's write, a page a
+    batch, and before the catalog rows that name them, never in a commit
+    (`carried_rows`)."""
+    if len(rows) > SNAPSHOT_PAGE:
+        raise ValueError(f"a carry takes at most {SNAPSHOT_PAGE} rows of a snapshot")
     await _carry({"dataset_rows": rows})
 
 
@@ -305,7 +311,11 @@ async def carried_rows(
     """The rows `content_documents.commit` carries with their documents' new text
     (`carried`), by source_uri and table, of cell rows of one namespace by shard table:
     each in the shape `_carry` sends, a held row at `insert_held`'s version. For a writer
-    main runs before its document's row, whose version does not exist yet."""
+    main runs before its document's row, whose version does not exist yet. ValueError for
+    a snapshot's rows, which land after the commit a page at a time
+    (`insert_dataset_rows`), so no batch holds a whole snapshot."""
+    if "dataset_rows" in tables:
+        raise ValueError("a snapshot's rows land after their document's write")
     found = _by_namespace(tables)
     if not found:
         return {}
@@ -392,7 +402,10 @@ async def relabel_held(
 async def carry_decisions(org: str, namespace: str, floors: Mapping[str, int]) -> None:
     """`held_items.carry_decisions`: each live released or purged row below its address's
     floor (`floors`: source_uri -> revision) stored again at the floor, onto the floor's
-    version, with no placeholders, preview or sealed value."""
+    version, with no placeholders, preview or sealed value. It takes that version's writer
+    (`content_documents.WRITER`), as every row of the version names it, so an erasure of
+    the floor's writer reaches it and one of the row's earlier writer finds none of theirs
+    there."""
     uris = sorted(floors)
     stored = await content_documents.stored_rows(org, namespace, "knowledge_held_items", uris)
     decided = [
@@ -409,11 +422,10 @@ async def carry_decisions(org: str, namespace: str, floors: Mapping[str, int]) -
     carried = []
     for s in decided:
         floor = floors[s.source_uri]
-        onto = cc.carried_version({"revision": floor}, versions.placed.get(s.source_uri, []))
-        if (error := versions.refusal(s.source_uri, onto)) is not None or onto is None:
-            raise error or HeadMoved(s.source_uri)
+        onto = versions.place(s.source_uri, {"revision": floor})
         row = {
             **s.row,
+            **versions.writers[s.source_uri, onto],
             "revision": floor,
             "char_starts": [],
             "preview_enc": "",

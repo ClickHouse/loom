@@ -444,28 +444,40 @@ group.
 
 `content_effects` holds the shard writes of the effects that write per-document tables, each
 taking what its store write takes. A row goes as a carry of the namespace's writer
-(`Op.CARRY`), which seals it under its version's document key, onto the version the cutover
-places main's row under (`content_cutover.carried_version`), in the shape the cutover seals
-a cell row in. A call's rows go in one batch per namespace once each row has a version to go
-onto: a row of a document with no version, or whose version was withdrawn, taken back or
-erased, refuses the whole call before any batch is sent. The ledger lists each call site
-that writes rows before its document's write (`BEFORE_THE_DOCUMENT`): the switch moves those
-rows into the document's own write (`commit`'s `carried`, built by
-`content_effects.carried_rows`). A carry adds no document and no byte and a hold keeps no
-carry, so a hold, a quota or a user's erasure refuses an effect no more than main.
+(`Op.CARRY`), which seals it under its version's document key, in the shape the cutover
+seals a cell row in, onto a version of its document (`content_documents.Versions.place`):
+the one it names (`doc_version`), or for a row that names none, the newest at its
+`revision`, else the newest, of the versions that did not end, as the cutover places main's
+row (`content_cutover.carried_version`). A call's rows go in one batch per namespace once
+each row has a version to go onto: a row of a document with no version, a row naming a
+version its shard does not hold, and a row whose version was withdrawn, taken back or erased
+refuse the whole call before any batch is sent, as the writer refuses such a carry.
+
+The ledger (`tests/unit/test_content_shard_writers.py`) lists each call site that writes rows
+before its document's write. The switch moves a document's held rows and a catalog row a
+dataset (`BEFORE_THE_DOCUMENT`) into the document's own write (`commit`'s `carried`, built by
+`content_effects.carried_rows`). A snapshot's rows and the catalog rows naming them
+(`AFTER_THE_DOCUMENT`) land after the write instead, a page of at most
+`content_effects.SNAPSHOT_PAGE` rows a batch, as main inserts them a statement, then the
+catalog rows, so no batch holds a whole snapshot and no read finds a catalog whose rows are
+not all in; `carried_rows` refuses a snapshot's rows. A carry adds no document and no byte
+and a hold keeps no carry, so a hold, a quota or a user's erasure refuses an effect no more
+than main.
 
 A shard holds none of the cell's views, so a shard write writes a link's reverse row and a
 facet's item-keyed copy itself. A write that rewrites stored rows (a turn map's link, a
 relabel of held rows, a carried decision, a snapshot's copy, a source's retraction) reads
 only those rows off the document's shard, opened, a snapshot a page at a time, and carries
-them again: at their own version, or at the floor for a carried decision. A delete (the held
-values a document's new text dropped, a purged value's older versions, a replaced snapshot)
-is main's statement on the document's shard, run by the shard's writer service and not
-waited for where main's is not, under the same governance journal path. A source's link and
-alias tombstones stay on the cell (`item_links.retract_owned`). A delete of rows no read
-serves any more, which the
-[retired-version purge](content-shards.md#the-retired-version-purge) takes on the shard,
-and the catalog's projection onto the cell have reasons in the ledger instead.
+them again: at their own version, or for a carried decision at the floor, under the floor
+version's writer, so an erasure of that writer reaches it through the version's head. A
+delete (the held values a document's new text dropped, a purged value's older versions, a
+replaced snapshot) is main's statement on the document's shard, run by the shard's writer
+service and not waited for where main's is not, under the same governance journal path; a
+shard's restore deletes a purged value's older versions again, since no batch log carries
+that delete ([restore](content-shards.md#restore)). A source's link and alias tombstones
+stay on the cell (`item_links.retract_owned`). A delete of rows no read serves any more,
+which the [retired-version purge](content-shards.md#the-retired-version-purge) takes on the
+shard, and the catalog's projection onto the cell have reasons in the ledger instead.
 
 ## Embedding
 

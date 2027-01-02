@@ -1183,8 +1183,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # A content shard's restore: the rows of the namespaces a restored shard does not
         # restore, and an org's rows a per-org restore copies back, from the table its
         # caller passes (`delete_sql`): tables of the shard's database, none of which
-        # carries a projection.
+        # carries a projection. And the held rows below a purge a backup brought back, a
+        # module constant on `knowledge_held_items`, which carries none either.
         ("server/knowledge/store/content_restores.py", "delete_sql"): 1,
+        ("server/knowledge/store/content_restores.py", ""): 1,
         # The finished waits the compaction pass deletes past the cell's window, a module
         # constant `forget_done` sends, on `hold_waits`, a table of the shard's database,
         # which carries no projection.

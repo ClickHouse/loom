@@ -101,6 +101,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     monkeypatch.setattr(store, "new_run", lambda: 42)
     monkeypatch.setattr(store, "stage_retired", recorder("stage"))
     monkeypatch.setattr(store, "staged", recorder("staged", lambda: {store.RETIRED: s.staged}))
+    monkeypatch.setattr(store, "carry_forward", recorder("carry"))
     monkeypatch.setattr(store, "purge", recorder("purge"))
     monkeypatch.setattr(store, "drop_run", recorder("drop_run"))
     monkeypatch.setattr(store, "write_marks", recorder("write_marks"))
@@ -111,8 +112,9 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
 async def test_a_run_stages_once_deletes_each_table_heads_last_then_advances(
     shard: _Shard,
 ) -> None:
-    """Fails when a held namespace is staged, a table is left out, `heads` goes before the
-    rows a cut run finds through it, or a watermark advances before every delete returned."""
+    """Fails when a held namespace is staged, what a left version needs is not carried
+    before the first delete, a table is left out, `heads` goes before the rows a cut run
+    finds through it, or a watermark advances before every delete returned."""
     since = NOW - timedelta(days=2)
     shard.marks[(7, 11, store.RETIRED_SUPERSEDED)] = store.Mark(
         7, 11, store.RETIRED_SUPERSEDED, since, False, cm.NO_NONCE, since
@@ -121,7 +123,15 @@ async def test_a_run_stages_once_deletes_each_table_heads_last_then_advances(
     await purge.purge_shard(5, result)
     names = [c[0] for c in shard.calls]
     tables = [c[1] for c in shard.calls if c[0] == "purge"]
-    assert names == ["stage", "staged", *["purge"] * len(tables), "drop_run", "write_marks"]
+    assert names == [
+        "stage",
+        "staged",
+        "carry",
+        *["purge"] * len(tables),
+        "drop_run",
+        "write_marks",
+    ]
+    assert ("carry", 42) in shard.calls
     assert tables == list(store.RETIRED_TABLES) and tables[-1] == "heads"
     assert {"segments", "vectors"} <= set(tables)
     [stage] = [c for c in shard.calls if c[0] == "stage"]
@@ -170,7 +180,7 @@ async def test_a_failed_delete_drops_no_run_and_advances_no_watermark(shard: _Sh
     shard.fail_on = "purge"
     with pytest.raises(RuntimeError):
         await purge.purge_shard(5, purge.Result())
-    assert [c[0] for c in shard.calls] == ["stage", "staged"]
+    assert [c[0] for c in shard.calls] == ["stage", "staged", "carry"]
 
 
 def test_the_purge_reads_its_staged_versions_back_and_patches_heads_and_vectors() -> None:
@@ -270,10 +280,11 @@ async def test_a_pass_at_the_settings_deadline_leaves_its_shard_to_the_next_look
     tables = len(store.RETIRED_TABLES)
     failed, sent = await look(pass_seconds - 1)
     assert failed == []
-    assert sent == ["stage", "staged", *["purge"] * tables, "drop_run", "write_marks"]
-    # The clock stands still through the run: the insert, the read of what it staged and
-    # each delete have the whole second left.
+    assert sent == ["stage", "staged", "carry", *["purge"] * tables, "drop_run", "write_marks"]
+    # The clock stands still through the run: the insert, the read of what it staged, the
+    # carry and each delete have the whole second left.
     assert (shard.timeouts["stage"], shard.timeouts["staged"]) == ([1.0], [1.0])
+    assert shard.timeouts["carry"] == [1.0]
     assert shard.timeouts["purge"] == [1.0] * tables
     assert await look(pass_seconds) == ([5], [])
 

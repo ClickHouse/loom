@@ -20,7 +20,7 @@ import hashlib
 import itertools
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
@@ -605,27 +605,42 @@ async def carry_many(
 # The head states that end a version for a carry (`content_batch.check`): an erased one is
 # refused as erased, a withdrawn or taken-back one as one with no head.
 _ENDED: Final = frozenset({"erased", cb.WITHDRAWN, cb.TAKEN_BACK})
+# The identity columns of a version's writer, which a decision carried onto it takes.
+WRITER: Final = ("agent", "user_id", "session_id")
 
 
 @dataclass(frozen=True)
 class Versions:
-    """The stored versions of some of a namespace's documents, for a carry to place rows on
-    (`content_cutover.carried_version`): each document's versions with a head row, each
-    (content_version, revision), and the state of each ended one (`_ENDED`). An ended
-    version stays among them, so a row that names it is refused, never placed on another."""
+    """The stored versions of some of a namespace's documents, for a carry to place rows on:
+    each document's versions with a head row, each (content_version, revision), the state of
+    each ended one (`_ENDED`), and each version's writer (`WRITER`), by (source_uri,
+    content_version)."""
 
     placed: Mapping[str, list[tuple[int, int]]]
     ended: Mapping[tuple[str, int], str]
+    writers: Mapping[tuple[str, int], Mapping[str, Any]] = field(default_factory=dict)
 
-    def refusal(self, uri: str, version: int | None) -> Exception | None:
-        """The error a carry onto `version` of `uri` answers, as the writer words it; None
-        for a version it writes."""
-        if version is None:
-            return HeadMoved(uri)
+    def place(self, uri: str, row: Mapping[str, Any]) -> int:
+        """The version `row` of `uri`'s document goes onto: the one it names
+        (`doc_version`), else the one `content_cutover.carried_version` picks among those no
+        erasure, withdrawal or take-back ended. As the writer refuses the carry: HeadMoved
+        for a named version the shard does not hold, a withdrawn or taken-back one, or a
+        document with none to pick; DocumentErased for an erased one."""
+        named = row.get("doc_version")
+        if named is not None:
+            version = int(named)
+            if all(v != version for v, _ in self.placed.get(uri, [])):
+                raise HeadMoved(uri)
+        else:
+            live = [(v, r) for v, r in self.placed.get(uri, []) if (uri, v) not in self.ended]
+            picked = cc.carried_version(row, live)
+            if picked is None:
+                raise HeadMoved(uri)
+            version = picked
         state = self.ended.get((uri, version))
-        if state is None:
-            return None
-        return DocumentErased() if state == "erased" else HeadMoved(uri)
+        if state is not None:
+            raise DocumentErased() if state == "erased" else HeadMoved(uri)
+        return version
 
 
 async def versions(org: str, namespace: str, uris: Sequence[str]) -> Versions:
@@ -639,6 +654,11 @@ async def versions(org: str, namespace: str, uris: Sequence[str]) -> Versions:
             for uri, hs in heads.items()
             for h in hs
             if h.state in _ENDED
+        },
+        writers={
+            (uri, h.content_version): {c: h.row[c] for c in WRITER}
+            for uri, hs in heads.items()
+            for h in hs
         },
     )
 
@@ -681,7 +701,7 @@ class Readable:
         for r in rows:
             key = self.keys.get((bytes(r["doc_key"]), int(r["content_version"])))
             if key is not None:
-                opened = cb.open_carried(table, r, key, self.entry.org_id, self.entry.ns_id)
+                opened = cb.unseal_carried(table, r, key, self.entry.org_id, self.entry.ns_id)
                 out.append(Stored.of(opened))
         return out
 
@@ -958,6 +978,7 @@ __all__ = [
     "Stored",
     "Text",
     "Versions",
+    "WRITER",
     "carry",
     "carry_many",
     "commit",

@@ -2,7 +2,7 @@
 rows again or deletes them (docs/architecture/content-writers.md#shard-writes). Each statement
 goes through the shard's writer service, under sequential consistency
 (`ch.ContentShardClient`), so it reads every row an acknowledged batch inserted. A read hands
-back a sealed column sealed (`content_batch.open_carried` opens it) and `doc_key` as bytes.
+back a sealed column sealed (`content_batch.unseal_carried` opens it) and `doc_key` as bytes.
 Under the Postgres authority alone: ClickHouse-only and Loom Lite never call this module.
 """
 

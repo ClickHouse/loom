@@ -25,7 +25,10 @@ only once the masking pass and the centre recompute have read it, and one whose 
 an earlier row stays. An access group a record a day old found unreferenced goes with its
 members, under the writer leases, which go back. The retired-version purge takes an
 `imported` document's superseded version past the retirement window, and its deleted one
-past the restore window, from every table, and keeps another class's. The space pass takes a
+past the restore window, from every table, and keeps another class's; before it deletes, a
+person's decision on a held value and the rows of a snapshot a later catalog names go onto
+the newest version it leaves, under that version's writer for the decision, and a deleted
+document's last version leaves with its decisions. The space pass takes a
 partition's masked segments out of its parts, once within its days; a writer replica that
 does not answer holds the rewrite until one interval past the shard's bound; and the
 compaction bound reads each org's stored bytes at the shard's newest metered hour."""
@@ -33,6 +36,7 @@ compaction bound reads each org's stored bytes at the shard's newest metered hou
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import uuid
 from collections.abc import AsyncIterator
@@ -45,6 +49,7 @@ from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, ch_params, content_directory, leases, pg
 from server.core.vectors.prefix import parse_prefix_label
 from server.erasure.app import content_compaction, content_masking, content_retired_purge
+from server.erasure.store import census
 from server.erasure.store import content_passes as store
 from server.knowledge.app import content_erasure, group_deletion, vector_training, writer_client
 from server.knowledge.app import content_writer as cw
@@ -1130,7 +1135,7 @@ async def test_the_retired_purge_takes_an_imported_documents_ended_versions_past
 
 
 def _held(uri: str, key: str, state: str, version: int) -> dict[str, Any]:
-    """A held row of `uri` as a carry takes it."""
+    """A held row of `uri` Ann wrote, as a carry takes it."""
     return {
         "source_uri": uri,
         "match_hmac": key,
@@ -1141,56 +1146,173 @@ def _held(uri: str, key: str, state: str, version: int) -> dict[str, Any]:
         "state": state,
         "preview_enc": f"around {key}",
         "sealed_span": f"sealed {key}",
+        "user_id": "ann",
         "version": version,
     }
 
 
-async def test_the_retired_purge_keeps_a_decision_on_a_held_value_until_it_is_carried(
+def _catalog(uri: str, version: int, dataset: str, snapshot: int) -> dict[str, Any]:
+    """A catalog row of `uri`'s `dataset` naming `snapshot`, as a carry takes it."""
+    return {
+        "source_uri": uri,
+        "dataset_id": dataset,
+        "doc_version": version,
+        "snapshot_id": snapshot,
+        "version": version,
+    }
+
+
+def _snapshot_rows(uri: str, version: int, dataset: str, snapshot: int, n: int) -> list[Any]:
+    return [
+        {
+            "source_uri": uri,
+            "dataset_id": dataset,
+            "snapshot_id": snapshot,
+            "row_id": i,
+            "doc_version": version,
+            "s1": f"cell {i}",
+        }
+        for i in range(n)
+    ]
+
+
+async def _rows_of(
+    c: ch.ContentShardClient, entry: content_directory.Entry, table: str, columns: str
+) -> list[tuple[Any, ...]]:
+    """`columns` of each row of `table` in the namespace, read without FINAL."""
+    rows = await c.query_all(
+        f"SELECT {columns} FROM {table} WHERE org_id = {{o:UInt64}} AND ns_id = {{n:UInt64}} "
+        f"ORDER BY {columns}",
+        {"o": entry.org_id, "n": entry.ns_id},
+    )
+    return [tuple(r.values()) for r in rows]
+
+
+async def test_the_retired_purge_carries_a_decision_and_a_named_snapshot_to_the_newer_version(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A person released two held values at a version that then retires: the release
-    carried onto the newer version before the run leaves its retired copy to the purge,
-    the other stays where it is, so the next sync reads it and holds the value no more.
-    Fails where the purge takes every row of the retired version."""
+    """Ann releases a held value in her version, which a dataset's snapshot is typed from;
+    Bob writes the next, whose catalog names the same snapshot, as a recheck's does. Once
+    Ann's version retires, the release is on Bob's version, at its revision, under its
+    writer and with no sealed value, and the snapshot's rows are there too: the next sync
+    reads the decision and holds the value no more, the dataset still has its rows, and an
+    erasure of Ann finds nothing of hers. A run cut short after its carry carries nothing
+    twice. Fails where the purge takes the decision or the rows with the version, or keeps
+    them on it."""
     monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
     monkeypatch.setattr(settings, "knowledge_retired_version_purge_seconds", 604_800)
     entry = await _namespace("cp-decided")
     shard_id, c = await _shard(entry)
-    assert await cw.submit(
-        entry, [_write(entry, MINE, "first draft", source_class="imported")]
-    ) == [None]
+    first = _write(entry, MINE, "first draft", source_class="imported", user_id="ann")
+    assert await cw.submit(entry, [first]) == [None]
     old = await _stored(c, entry, MINE)
-    rows = (
-        _held(MINE, "uncarried", "released", 10),
-        _held(MINE, "carried", "released", 10),
-        _held(MINE, "held", "held", 10),
+    v1 = old.content_version
+    rows = {
+        "knowledge_held_items": (
+            _held(MINE, "released", "released", 10),
+            _held(MINE, "held", "held", 10),
+            _held(MINE, "held-again", "released", 10),
+        ),
+        "datasets": (_catalog(MINE, v1, "d1", 1), _catalog(MINE, v1, "d0", 0)),
+        "dataset_rows": (
+            *_snapshot_rows(MINE, v1, "d1", 1, 3),
+            *_snapshot_rows(MINE, v1, "d0", 0, 2),
+        ),
+    }
+    assert await cw.submit(entry, [Entry(MINE, Op.CARRY, content_version=v1, rows=rows)]) == [None]
+    again = _write(
+        entry,
+        MINE,
+        "second draft",
+        Read(v1, old.head_version),
+        source_class="imported",
+        user_id="bob",
     )
-    carry = Entry(
-        MINE, Op.CARRY, content_version=old.content_version, rows={"knowledge_held_items": rows}
-    )
-    assert await cw.submit(entry, [carry]) == [None]
-    again = _write(entry, MINE, "second draft", Read(old.content_version, old.head_version))
-    assert await cw.submit(entry, [again]) == [None]
-    new = await _stored(c, entry, MINE)
-    moved = {**_held(MINE, "carried", "released", 11), "preview_enc": "", "sealed_span": ""}
-    carry = Entry(
-        MINE, Op.CARRY, content_version=new.content_version, rows={"knowledge_held_items": (moved,)}
-    )
-    assert await cw.submit(entry, [carry]) == [None]
+    assert await cw.submit(entry, [dataclasses.replace(again, revision=2)]) == [None]
+    v2 = (await _stored(c, entry, MINE)).content_version
+    rows = {
+        "knowledge_held_items": ({**_held(MINE, "held-again", "held", 11), "user_id": "bob"},),
+        "datasets": (_catalog(MINE, v2, "d1", 1),),
+    }
+    assert await cw.submit(entry, [Entry(MINE, Op.CARRY, content_version=v2, rows=rows)]) == [None]
+    await _mask(shard_id)  # as the masking pass does long before the version retires
+    await _daily_step(shard_id, c)
 
     _clock_ahead(monkeypatch, timedelta(days=8))
+    real_purge = store.purge
+
+    async def cut_short(*_a: Any) -> None:
+        raise RuntimeError("the pass stopped")
+
+    monkeypatch.setattr(store, "purge", cut_short)
+    with pytest.raises(RuntimeError):
+        await content_retired_purge.purge_shard(shard_id, content_retired_purge.Result())
+    monkeypatch.setattr(store, "purge", real_purge)
     result = content_retired_purge.Result()
     await content_retired_purge.purge_shard(shard_id, result)
     assert result.staged == 2
-    left = await c.query_all(
-        "SELECT match_hmac, content_version FROM knowledge_held_items "
-        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} ORDER BY match_hmac",
-        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+
+    held = await _rows_of(
+        c,
+        entry,
+        "knowledge_held_items",
+        "match_hmac, content_version, revision, state, user_id, sealed_span, preview_enc = ''",
     )
-    assert [(r["match_hmac"], r["content_version"]) for r in left] == [
-        ("carried", new.content_version),
-        ("uncarried", old.content_version),
+    # The held row's preview is sealed under its version's key; the decision has none.
+    assert held == [
+        ("held-again", v2, 1, "held", "bob", "sealed held-again", False),
+        ("released", v2, 2, "released", "bob", "", True),
     ]
+    assert await _rows_of(c, entry, "datasets", "dataset_id, content_version") == [("d1", v2)]
+    assert await _rows_of(
+        c, entry, "dataset_rows", "dataset_id, snapshot_id, row_id, content_version"
+    ) == [("d1", 1, i, v2) for i in range(3)]
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 0
+    params = {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "ns": "docs",
+        "uid": "ann",
+        "person_addresses": [],
+        "person_asserters": [],
+        "person_keys": [],
+        "spellings": ["ann"],
+    }
+    for row in census.CONTENT_SHARD_SUBSTRATES:
+        if row.user_pred:
+            table = row.table.removeprefix("content.")
+            where = f"({row.ns_pred}) AND ({row.user_pred})"
+            assert not await _count(c, f"{table} WHERE {where}", **params), table
+
+
+async def test_the_retired_purge_of_a_deleted_documents_last_version_keeps_no_decision(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document deleted with a decision on its one version: once the restore window
+    passed, the version leaves with the decision, as main's purge of a whole address keeps
+    none."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    monkeypatch.setattr(settings, "knowledge_retired_version_purge_seconds", 604_800)
+    entry = await _namespace("cp-decided-gone")
+    shard_id, c = await _shard(entry)
+    assert await cw.submit(entry, [_write(entry, MINE, "draft", source_class="imported")]) == [None]
+    doc = await _stored(c, entry, MINE)
+    rows = {"knowledge_held_items": (_held(MINE, "released", "released", 10),)}
+    carry = Entry(MINE, Op.CARRY, content_version=doc.content_version, rows=rows)
+    delete = Entry(
+        MINE,
+        Op.DELETE,
+        over=Read(doc.content_version, doc.head_version),
+        content_version=doc.content_version,
+    )
+    assert await cw.submit(entry, [carry]) == [None]
+    assert await cw.submit(entry, [delete]) == [None]
+
+    _clock_ahead(monkeypatch, timedelta(days=91))
+    result = content_retired_purge.Result()
+    await content_retired_purge.purge_shard(shard_id, result)
+    assert result.staged == 2
+    assert await _rows_of(c, entry, "knowledge_held_items", "match_hmac") == []
 
 
 async def _masked_segments(

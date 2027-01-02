@@ -10,6 +10,7 @@ confidence."""
 from __future__ import annotations
 
 import functools
+import json
 import math
 import re
 import uuid
@@ -106,6 +107,11 @@ def shards(monkeypatch: pytest.MonkeyPatch) -> Shards:
         return Versions(
             placed={u: found.versions.get(u, []) for u in uris},
             ended={k: state for k, state in found.ended.items() if k[0] in uris},
+            writers={
+                (u, v): {"agent": "-", "user_id": f"writer-{v}", "session_id": "-"}
+                for u in uris
+                for v, _ in found.versions.get(u, [])
+            },
         )
 
     async def carry_many(
@@ -199,18 +205,24 @@ async def test_rows_go_onto_the_version_the_cutover_places_them_one_batch_a_name
     shards: Shards,
 ) -> None:
     """Fails on main, which has no `content_effects`: a row goes onto the version its
-    `doc_version` names, else the newest at its revision, as the cutover places it, its
-    sealed columns plain under their `_enc` names, a namespace's rows in one batch."""
+    `doc_version` names, one that names none onto the newest at its revision, else the
+    newest, as the cutover places it, its sealed columns plain under their `_enc` names, a
+    namespace's rows in one batch."""
     shards.versions = {"doc://a": [(5, 1), (9, 2)], "doc://b": [(4, 1), (6, 1)]}
     await content_effects.insert_parses(
-        [_parse("doc://a", 5), _parse("doc://b", 77), _parse("doc://a", 9, namespace="other")]
+        [_parse("doc://a", 5), _parse("doc://b", 4), _parse("doc://a", 9, namespace="other")]
     )
     assert [ns for ns, _ in shards.sent] == ["team", "other"]
     placed = [(uri, version) for uri, version, _ in shards.rows("document_parses")]
-    assert placed == [("doc://a", 5), ("doc://b", 6), ("doc://a", 9)]
+    assert placed == [("doc://a", 5), ("doc://b", 4), ("doc://a", 9)]
     [(_, _, row), *_] = shards.rows("document_parses")
     assert row["sections_enc"] == [SECTION_READ] and "sections" not in row
     assert "org" not in row and "namespace" not in row
+    await content_effects.insert_marks(
+        EVENTS, [_unnamed("doc://a", 1), _unnamed("doc://b", 1), _unnamed("doc://b", 3)]
+    )
+    placed = [(uri, version) for uri, version, _ in shards.rows("document_mark_events")]
+    assert placed == [("doc://a", 5), ("doc://b", 6), ("doc://b", 6)]
 
 
 async def test_a_named_tuple_goes_as_a_cell_read_answers_it(shards: Shards) -> None:
@@ -302,10 +314,38 @@ async def test_a_row_naming_an_ended_version_is_refused_not_placed_on_another(
     shards.ended = {("doc://a", 9): state}
     with pytest.raises(error):
         await content_effects.insert_parses([_parse("doc://a", 9)])
-    # A row at the ended version's revision that names no version is refused too.
-    with pytest.raises(error):
-        await content_effects.insert_marks(EVENTS, [{**_parse("doc://a", 0), "revision": 2}])
     assert shards.sent == []
+
+
+async def test_a_row_naming_no_version_goes_onto_one_that_did_not_end(shards: Shards) -> None:
+    """Fails where an ended version at the row's revision refuses it: version 5 is live at
+    the revision of the withdrawn version 9, as a metadata edit and a recheck keep the
+    revision and a batch that did not land leaves a withdrawn head."""
+    shards.versions = {"doc://a": [(5, 1), (9, 1)]}
+    shards.ended = {("doc://a", 9): "withdrawn"}
+    await content_effects.insert_marks(EVENTS, [_unnamed("doc://a", 1), _unnamed("doc://a", 4)])
+    placed = [(uri, version) for uri, version, _ in shards.rows("document_mark_events")]
+    assert placed == [("doc://a", 5), ("doc://a", 5)]
+
+
+async def test_a_row_naming_a_version_not_written_yet_is_refused_not_placed_on_another(
+    shards: Shards,
+) -> None:
+    """Fails where a parse of version 9, not written yet, goes onto version 5 by its
+    revision or as the newest: a re-ingest's catalog row would replace version 5's own."""
+    shards.versions = {"doc://a": [(5, 1)]}
+    with pytest.raises(HeadMoved):
+        await content_effects.insert_parses([{**_parse("doc://a", 9), "revision": 2}])
+    with pytest.raises(HeadMoved):
+        await content_effects.insert_parses([_parse("doc://a", 9)])
+    assert shards.sent == []
+
+
+def _unnamed(uri: str, revision: int) -> dict[str, Any]:
+    """A row of `uri` at `revision` that names no version."""
+    row = {**_parse(uri, 0), "revision": revision}
+    del row["doc_version"]
+    return row
 
 
 async def test_a_refusal_of_the_writer_is_raised_once_the_batch_answered(shards: Shards) -> None:
@@ -559,7 +599,7 @@ async def test_a_decision_below_its_floor_is_carried_onto_the_floors_version_wit
     carried = {r["match_hmac"]: (v, r) for _, v, r in shards.rows("knowledge_held_items")}
     assert sorted(carried) == ["purged", "released"]
     for version, row in carried.values():
-        assert (version, row["revision"]) == (9, 3)
+        assert (version, row["revision"], row["user_id"]) == (9, 3, "writer-9")
         assert (row["preview_enc"], row["sealed_span"], row["char_starts"]) == ("", "", [])
     assert (carried["released"][1]["version"], carried["purged"][1]["version"]) == (100, 501)
     shards.sent.clear()
@@ -571,7 +611,8 @@ async def test_a_moved_snapshot_is_its_rows_in_the_target_a_page_a_batch(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails where the copy reads every dataset row of the document and carries the
-    snapshot in one batch."""
+    snapshot in one batch. The copy's version in the target is written first, and the rows
+    name it."""
     shards.versions = {"doc://a": [(12, 1)]}
     a = content_seal.doc_address("doc://a")
     snap = {"doc_key": a, "content_version": 5, "source_uri": "doc://a", "dataset_id": "sales"}
@@ -598,7 +639,7 @@ async def test_a_moved_snapshot_is_its_rows_in_the_target_a_page_a_batch(
         "snapshot_id": 3,
     }
     copied = await content_effects.copy_snapshot(
-        catalog, namespace="there", snapshot_id=30, doc_version=40, actor="user:ana"
+        catalog, namespace="there", snapshot_id=30, doc_version=12, actor="user:ana"
     )
     assert copied
     assert asked == [(a, ("sales", 3), (0, 0)), (a, ("sales", 3), (5, 1))]
@@ -607,12 +648,40 @@ async def test_a_moved_snapshot_is_its_rows_in_the_target_a_page_a_batch(
     rows = [r for _, _, r in shards.rows("dataset_rows")]
     assert [r["row_id"] for r in rows] == [0, 1, 2]
     assert {(r["snapshot_id"], r["doc_version"], r["actor"]) for r in rows} == {
-        (30, 40, "user:ana")
+        (30, 12, "user:ana")
     }
     shards.refused = {"doc://a": HeadMoved("doc://a")}
     assert not await content_effects.copy_snapshot(
-        catalog, namespace="there", snapshot_id=30, doc_version=40, actor="user:ana"
+        catalog, namespace="there", snapshot_id=30, doc_version=12, actor="user:ana"
     )
+
+
+async def test_a_snapshots_rows_go_a_page_a_batch_and_never_in_a_commit(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails where one batch takes more of a snapshot than main inserts a statement, or a
+    commit carries a snapshot's rows with its document's text."""
+    shards.versions = {"doc://a": [(5, 1)]}
+    monkeypatch.setattr(content_effects, "SNAPSHOT_PAGE", 2)
+    rows = [
+        {
+            "org": "acme",
+            "namespace": "team",
+            "source_uri": "doc://a",
+            "doc_version": 5,
+            "dataset_id": "sales",
+            "snapshot_id": 3,
+            "row_id": n,
+        }
+        for n in range(3)
+    ]
+    with pytest.raises(ValueError):
+        await content_effects.insert_dataset_rows(rows)
+    with pytest.raises(ValueError):
+        await content_effects.carried_rows({"dataset_rows": rows[:1]})
+    assert shards.sent == []
+    await content_effects.insert_dataset_rows(rows[:2])
+    assert [(uri, v) for uri, v, _ in shards.rows("dataset_rows")] == [("doc://a", 5)] * 2
 
 
 def _record(uri: str, state: str, version: int = 5) -> dict[str, Any]:
@@ -759,13 +828,13 @@ def test_a_sealed_column_opens_at_the_place_it_was_sealed_at() -> None:
     }
     sealed = cb.seal_carried("discussion_turns", row, key, 7, 11)
     assert sealed["topic_enc"] != row["topic_enc"]
-    assert cb.open_carried("discussion_turns", sealed, key, 7, 11) == {
+    assert cb.unseal_carried("discussion_turns", sealed, key, 7, 11) == {
         **row,
         "recording_link_enc": "",
     }
     moved = {**sealed, "revision": 3}
     with pytest.raises(content_seal.SealBroken):
-        cb.open_carried("discussion_turns", moved, key, 7, 11)
+        cb.unseal_carried("discussion_turns", moved, key, 7, 11)
 
 
 async def test_rows_before_their_document_are_built_for_its_commit_a_held_row_at_a_new_version(
@@ -848,6 +917,14 @@ def test_the_batch_log_holds_a_number_and_an_unknown_confidence() -> None:
     back = cb.rows_of(cb.payload(rows))
     assert back["dataset_rows"][0]["n1"] == Decimal("1.500000000")
     assert math.isnan(back["discussion_turns"][0]["turn_confidence"][0])
+    # A forward's JSON holds no NaN: the confidence goes tagged.
+    wire = json.dumps(
+        cb.entry_to_wire(cb.Entry("doc://a", cb.Op.CARRY, content_version=5, rows=rows)),
+        allow_nan=False,
+    )
+    assert math.isnan(
+        cb.entry_from_wire(json.loads(wire)).rows["discussion_turns"][0]["turn_confidence"][0]
+    )
     # Refused as a malformed body, as a bad value of any other tag is.
     with pytest.raises(ValueError):
         cb.rows_of('{"dataset_rows":[{"n1":{"dec":"a number"}}]}')
@@ -856,8 +933,8 @@ def test_the_batch_log_holds_a_number_and_an_unknown_confidence() -> None:
 async def test_a_forwarded_carry_holds_a_number_and_an_unknown_confidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails where a forward encodes its body refusing NaN, as httpx's `json=` does, or
-    holds no Decimal tag: the carry of a chat turn or a dataset row fails."""
+    """Fails where a forward's body holds a float that is not finite, which httpx's `json=`
+    refuses, or holds no Decimal tag: the carry of a chat turn or a dataset row fails."""
     monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
     got: list[cb.Entry] = []
 

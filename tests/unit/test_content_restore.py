@@ -680,6 +680,7 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
         return 2
 
     monkeypatch.setattr(restore.content_holds, "rule_after_restore", hold_rule)
+    monkeypatch.setattr(store, "drop_below_purged", step("below_purged"))
     monkeypatch.setattr(restore.content_masking, "start_over", step("start_over"))
     monkeypatch.setattr(restore.mirrors, "stale_listings", step("listings"))
     monkeypatch.setattr(restore.permission_feeds, "mark_restored", step("feeds"))
@@ -716,6 +717,8 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
     # The feeds take their gap with the listings, before the namespace serves again.
     assert order.index("listings") < order.index("feeds") < order.index("serves")
     assert order.index("epochs") < order.index("hold_rule") < order.index("start_over")
+    # A purge's delete, which no batch log carries, goes again once the replay has run.
+    assert order.index("replay") < order.index("below_purged") < order.index("serves")
     assert order.index("hold_rule") < order.index("queue")
     assert order.index("hold_rule") < order.index("documents")
     assert ruled == [("shard", [0, 1])] and report.rows == 2
@@ -824,6 +827,7 @@ def _at_once(
         monkeypatch.setattr(restore, name, nothing)
     monkeypatch.setattr(restore, "_count_documents", nothing)
     monkeypatch.setattr(restore.content_holds, "rule_after_restore", nothing)
+    monkeypatch.setattr(store, "drop_below_purged", nothing)
     monkeypatch.setattr(restore.content_masking, "start_over", nothing)
     monkeypatch.setattr(restore.mirrors, "stale_listings", nothing)
     monkeypatch.setattr(restore.permission_feeds, "mark_restored", nothing)

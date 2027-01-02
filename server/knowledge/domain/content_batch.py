@@ -386,24 +386,20 @@ def open_carried(
     return out
 
 
-def open_carried(
+def unseal_carried(
     table: str, row: Mapping[str, Any], key: DocumentKey, org_id: int, ns_id: int
 ) -> dict[str, Any]:
-    """`row` of `table` as its shard stores it, each sealed column opened under its
-    version's document key `key` (`seal_carried`'s inverse): the values an entry carries.
-    An empty sealed column, one a row left at its default, stays empty."""
+    """`row` of `table` as its shard stores it, each sealed column opened under its own
+    name, the inverse of `seal_carried`: the values an entry carries, where `open_carried`
+    names them plain for a reader. An empty sealed column, one a row left at its default,
+    stays empty."""
     if table not in PER_DOCUMENT:
         return dict(row)
-    rest = [
-        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
-    ]
-    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
-    out = dict(row)
-    for c, value in row.items():
-        if c.endswith(SEALED_SUFFIX) and value:
-            at = place(table, c, org_id, ns_id, doc_key, version, *rest)
-            out[c] = unseal(str(value), key, at)
-    return out
+    at = _places(table, row, org_id, ns_id)
+    return {
+        c: unseal(str(v), key, at(c)) if c.endswith(SEALED_SUFFIX) and v else v
+        for c, v in row.items()
+    }
 
 
 def head_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -846,7 +842,8 @@ def restore_marker(
 # -- the batch log's payload ----------------------------------------------------------------
 
 
-# The types JSON holds as they are, which `_plain` returns unchanged.
+# The types JSON holds as they are, which `_plain` returns unchanged, but for a float that
+# is not finite (`_finite`).
 _JSON: Final = frozenset({str, int, float, bool, type(None)})
 # The types `_plain` tags, each as a dict of one key.
 _TAGGED: Final = frozenset({bytes, UUID, datetime, date, Decimal})
@@ -857,7 +854,15 @@ _FLAT: Final = _JSON | _TAGGED
 _ENCODE_ROWS: Final = 1000
 
 
+def _finite(value: Any) -> bool:
+    """Whether `value` is anything but a float that is not finite, which JSON holds as no
+    number: a turn with no confidence holds NaN."""
+    return type(value) is not float or math.isfinite(value)
+
+
 def _plain(value: Any) -> Any:
+    if not _finite(value):
+        return {"f": repr(value)}
     if type(value) in _JSON:
         return value
     if isinstance(value, bytes):
@@ -871,7 +876,7 @@ def _plain(value: Any) -> Any:
     if isinstance(value, Decimal):  # a dataset's number slot
         return {"dec": str(value)}
     if isinstance(value, (list, tuple)):
-        if _JSON.issuperset(map(type, value)):
+        if _JSON.issuperset(map(type, value)) and all(map(_finite, value)):
             return list(value)
         return [_plain(v) for v in value]
     if isinstance(value, dict):
@@ -922,6 +927,8 @@ def _value(value: Any) -> Any:
             return date.fromisoformat(value["day"])
         if "dec" in value:
             return _number(value["dec"])
+        if "f" in value:
+            return float(value["f"])
         return {k: _value(v) for k, v in value["d"].items()}
     return value
 

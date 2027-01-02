@@ -61,19 +61,21 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    may have missed a batch of unknown outcome ends its versions again, or waits for the
    legal holds that name their document; each bucket gets an epoch above every head
    replayed; a namespace with a legal hold record gets the hold rule's `erased` heads again,
-   which no batch log carries (`content_holds.rule_after_restore`); its pass watermarks
-   start at the epoch, so the first masking run looks at every head the restore left; its
-   listings are marked stale, and its permission feeds take a gap
-   (`permission_feeds.mark_restored`); its spaces keep their newest complete generation and
-   every vector without a code row gets one; its access bitmaps are rebuilt; its `term_df`
-   is recounted from its postings; its queue rows the drain has nothing to send for are
-   deleted and its counts of chunks without a vector recounted from its chunks; its count of
-   live documents is recounted from its heads; its term statistics are written whole; then
-   it is `active` two generations above the one it was restored at, on the new shard after a
-   whole shard's restore, and its leases go back. The namespaces' steps and the statements
-   of their recounts share one bound (`content_recount.now_concurrency`), no more namespaces
-   are under way than `pg_pool_max_size`, each namespace serves once its own steps end, and
-   one that fails before it serves stays `restoring` while the others go on.
+   which no batch log carries (`content_holds.rule_after_restore`); the versions of a held
+   value's row below its purge, whose delete no batch log carries either, are deleted again
+   (`content_restores.drop_below_purged`); its pass watermarks start at the epoch, so the
+   first masking run looks at every head the restore left; its listings are marked stale,
+   and its permission feeds take a gap (`permission_feeds.mark_restored`); its spaces keep
+   their newest complete generation and every vector without a code row gets one; its access
+   bitmaps are rebuilt; its `term_df` is recounted from its postings; its queue rows the
+   drain has nothing to send for are deleted and its counts of chunks without a vector
+   recounted from its chunks; its count of live documents is recounted from its heads; its
+   term statistics are written whole; then it is `active` two generations above the one it
+   was restored at, on the new shard after a whole shard's restore, and its leases go back.
+   The namespaces' steps and the statements of their recounts share one bound
+   (`content_recount.now_concurrency`), no more namespaces are under way than
+   `pg_pool_max_size`, each namespace serves once its own steps end, and one that fails
+   before it serves stays `restoring` while the others go on.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`), nor one
@@ -933,6 +935,7 @@ async def _bring_back(
         replayed = await _replay(c, entry, buckets, await _since(run, entry, lost))
         await _next_epochs(c, entry, replayed)
         replayed.rows += await content_holds.rule_after_restore(c, entry, buckets)
+        await store.drop_below_purged(c, entry.org_id, entry.ns_id)
         await content_masking.start_over(c, [entry])
         await mirrors.stale_listings(entry.org, [entry.namespace])
         await permission_feeds.mark_restored(entry.org, [entry.namespace], datetime.now(UTC))

@@ -39,7 +39,7 @@ from server.erasure.store.census import (
     CONTENT_MOVED,
     CONTENT_SHARD_SUBSTRATES,
 )
-from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
+from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING, TAKEN_BACK, WITHDRAWN
 from server.knowledge.domain.content_metering import STORED_BYTES, marker
 from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.domain.org_lists import SummedVersion
@@ -1136,26 +1136,90 @@ async def stage_retired(
     )
 
 
-# A person's decision on a held value that is still its key's newest row: the purge keeps
-# it until a carry stores it at a newer version (`content_effects.carry_decisions`), so a
-# sync after the version retired reads the decision and does not hold the value again.
-_UNCARRIED_DECISION = f"""(state != 'held' AND removed = 0
-    AND (org_id, ns_id, doc_key, match_hmac, version) IN (
-        SELECT org_id, ns_id, doc_key, match_hmac, max(version) FROM knowledge_held_items
-        WHERE (org_id, ns_id, doc_key) IN (
-            SELECT org_id, ns_id, doc_key FROM pass_sets
-            WHERE {RUN} AND kind IN {{states:Array(String)}})
-        GROUP BY org_id, ns_id, doc_key, match_hmac))"""
+# The head states that end a version, onto which nothing is carried.
+_ENDED: Final = ("erased", WITHDRAWN, TAKEN_BACK)
+# The versions a run stages, and the documents they are of.
+_OF_RUN = f"FROM pass_sets WHERE {RUN} AND kind = '{RETIRED}'"
+_RETIRED_VERSIONS = f"SELECT org_id, ns_id, doc_key, content_version {_OF_RUN}"
+_RETIRED_DOCS = f"SELECT org_id, ns_id, doc_key {_OF_RUN}"
+# The versions a run leaves of the documents it stages a version of, each with its revision
+# and its writer's identity: those it does not stage that no erasure, withdrawal or
+# take-back ended.
+_LEFT = f"""SELECT org_id, ns_id, doc_key, content_version,
+        argMax(revision, head_version) AS revision, argMax(agent, head_version) AS agent,
+        argMax(user_id, head_version) AS user_id,
+        argMax(session_id, head_version) AS session_id
+    FROM heads
+    WHERE (org_id, ns_id, doc_key) IN ({_RETIRED_DOCS})
+      AND (org_id, ns_id, doc_key, content_version) NOT IN ({_RETIRED_VERSIONS})
+    GROUP BY org_id, ns_id, doc_key, content_version
+    HAVING toString(argMax(state, head_version)) NOT IN {_ENDED}"""
+# A person's decision on a held value (a released or purged row) that is still the value's
+# newest row, on a staged version: stored again on the document's newest version the run
+# leaves, at its revision and under its writer, with no placeholders, preview or sealed
+# value, as main's purge carries a decision to its floor (`held_items.carry_decisions`).
+_CARRY_DECISIONS = f"""/* content:retired_carry_decisions */
+INSERT INTO knowledge_held_items
+SELECT * EXCEPT (floor) REPLACE (
+    floor.1 AS content_version, floor.2 AS revision, floor.3 AS agent, floor.4 AS user_id,
+    floor.5 AS session_id, CAST([], 'Array(UInt32)') AS char_starts, '' AS preview_enc,
+    '' AS sealed_span, greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))
+    AS version, now64(3) AS ins_time)
+FROM (
+    WITH (SELECT (groupArray(k), groupArray(v)) FROM (
+              SELECT (org_id, ns_id, doc_key) AS k,
+                     max((content_version, revision, agent, user_id, session_id)) AS v
+              FROM ({_LEFT}) GROUP BY k)) AS floors
+    SELECT *, floors.2[indexOf(floors.1, (org_id, ns_id, doc_key))] AS floor
+    FROM knowledge_held_items FINAL
+    WHERE (org_id, ns_id, doc_key) IN ({_RETIRED_DOCS})
+      AND (org_id, ns_id, doc_key, content_version) IN ({_RETIRED_VERSIONS})
+      AND state != 'held' AND removed = 0
+      AND has(floors.1, (org_id, ns_id, doc_key)))"""
+# The rows of a snapshot on a staged version that a catalog row of a version the run leaves
+# names: stored again on the newest such version, whose catalog serves them, as main keeps
+# a snapshot's rows at the version they were written at while a later catalog row names
+# them (`datasets.forget_published`). A row that version holds already is not inserted
+# again.
+_CARRY_SNAPSHOTS = f"""/* content:retired_carry_snapshots */
+INSERT INTO dataset_rows
+SELECT * EXCEPT (onto) REPLACE (onto AS content_version, now64(3) AS ins_time)
+FROM (
+    WITH (SELECT (groupArray(k), groupArray(v)) FROM (
+              SELECT (org_id, ns_id, doc_key, dataset_id, snapshot_id) AS k,
+                     max(content_version) AS v
+              FROM datasets FINAL
+              WHERE (org_id, ns_id, doc_key) IN ({_RETIRED_DOCS})
+                AND (org_id, ns_id, doc_key, content_version) IN (
+                    SELECT org_id, ns_id, doc_key, content_version FROM ({_LEFT}))
+              GROUP BY k)) AS named
+    SELECT *,
+           named.2[indexOf(named.1, (org_id, ns_id, doc_key, dataset_id, snapshot_id))] AS onto
+    FROM dataset_rows
+    WHERE (org_id, ns_id, doc_key, content_version) IN ({_RETIRED_VERSIONS})
+      AND has(named.1, (org_id, ns_id, doc_key, dataset_id, snapshot_id))
+      AND (org_id, ns_id, doc_key, onto, dataset_id, snapshot_id, row_id) NOT IN (
+          SELECT org_id, ns_id, doc_key, content_version, dataset_id, snapshot_id, row_id
+          FROM dataset_rows WHERE (org_id, ns_id, doc_key) IN ({_RETIRED_DOCS})))"""
+
+
+async def carry_forward(c: ch.ContentShardClient, run: int) -> None:
+    """Before run `run`'s deletes, what a version the run leaves still needs of a staged
+    one, stored on it: a person's decision on a held value (`_CARRY_DECISIONS`), so a sync
+    after the version retired reads the decision and does not hold the value again, and the
+    rows of a snapshot its catalog names (`_CARRY_SNAPSHOTS`). A document the run leaves no
+    version of keeps neither, as main's purge of a whole address keeps no decision. A run
+    cut short carries again what it did not: a decision it carried is no longer on a staged
+    version, and a snapshot row it carried is not inserted twice."""
+    for sql in (_CARRY_DECISIONS, _CARRY_SNAPSHOTS):
+        await c.execute(sql, {"run": run}, dedup=False)
 
 
 async def purge(c: ch.ContentShardClient, table: str, run: int) -> None:
     """Run `run`'s one delete on `table` (`RETIRED_TABLES`): the rows of its staged
     versions, returned once applied; on a table of `PATCHED` a patch part, which reads apply
-    and the next merge folds in, so no part is rewritten whole. An uncarried decision on a
-    held value stays (`_UNCARRIED_DECISION`)."""
+    and the next merge folds in, so no part is rewritten whole."""
     sql = mask_sql(_table(table, RETIRED_TABLES), (RETIRED,), False, "retired_purge")
-    if table == "knowledge_held_items":
-        sql = f"{sql} AND NOT {_UNCARRIED_DECISION}"
     with governance_journal.not_journalled("content.retired_purge"):
         await c.execute(sql, {"run": run, "states": [RETIRED]}, settings=mask_settings(table))
 

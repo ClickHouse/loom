@@ -346,8 +346,6 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_anchors",
     "loom.document_parses",
     "loom.knowledge_held_items",
-    # A purged held value's older versions on its content shard (`content_effects`).
-    "content.knowledge_held_items",
     "loom.item_links",
     "loom.item_link_ends",
     "loom.link_target_checks",
@@ -417,8 +415,10 @@ _PATHS: dict[str, PathRule] = {
     "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE, "worker"),
     # A namespace admin's purge of a held value: the document's versions below the
     # rewrite that masks it, and the older versions of the value's row, which hold it
-    # sealed; recorded by the document's address hash and the item id.
-    "knowledge.source.held": _removal(_DOCUMENT_PURGE),
+    # sealed, in the cell or on the document's content shard
+    # (`content_effects.drop_superseded`); recorded by the document's address hash and
+    # the item id.
+    "knowledge.source.held": _removal(_DOCUMENT_PURGE | {"content.knowledge_held_items"}),
     # The read receipts of the copies of a rolling source whose credential was revoked,
     # by the copies' addresses or the source's id, in both receipt stores of each
     # namespace that files them; recorded by the source and the addresses' hashes. Run by
@@ -783,8 +783,8 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # A content shard's restore (`server/knowledge/app/content_restore.py`): on the shard
-    # it brings back, the rows of a namespace no directory row places there, and an org's
-    # rows a per-org restore copies back from its backup.
+    # it brings back, the rows of a namespace no directory row places there, an org's rows a
+    # per-org restore copies back from its backup, and the held rows a purge had deleted.
     "content.restore": PathRule(
         "housekeeping",
         _SHARD_CONTENT,
@@ -792,8 +792,9 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes from a restored shard the rows of a namespace an erasure gave a fresh "
             "id, an org deletion dropped or a move took elsewhere, which no directory row "
-            "places there, and an org's current rows before their backed-up copy and the "
-            "batch logs since bring them back; what ended them was recorded"
+            "places there, an org's current rows before their backed-up copy and the batch "
+            "logs since bring them back, and the versions of a held value's row below its "
+            "purge, which the backup brought back; what ended them was recorded"
         ),
     ),
     # A split's source shard (`server/knowledge/app/content_move.py`): the rows of the

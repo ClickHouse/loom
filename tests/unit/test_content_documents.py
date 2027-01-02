@@ -1197,18 +1197,24 @@ async def test_a_carry_of_several_versions_is_one_batch_a_carry_each(
     assert await content_documents.carry_many("acme", "team", {}) == {}
 
 
-async def test_every_version_is_placed_and_an_ended_one_is_refused_as_the_writer_refuses_it(
+async def test_a_row_goes_onto_the_version_it_names_or_a_live_one_and_never_an_ended_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails where an ended version is left out of the placing, so that a row naming it
-    goes onto another version."""
+    """A row that names a version goes onto it, and is refused as the writer refuses a
+    carry when the shard does not hold it or it ended; one that names none goes onto the
+    newest version at its revision, or the newest, that did not end. Fails where a row
+    naming a version not written yet goes onto another one, or where an ended version
+    at the row's revision refuses a row a live version there takes."""
 
     async def entry(_org: str, _namespace: str) -> Directory:
         return DIRECTORY
 
     async def stored(_entry: Directory, uris: list[str]) -> dict[bytes, list[StoredHead]]:
         heads = [
-            _version(version, state)
+            replace(
+                _version(version, state),
+                row={"agent": "-", "user_id": f"u{version}", "session_id": "-"},
+            )
             for state, version in (
                 ("superseded", 3),
                 ("live", 5),
@@ -1222,15 +1228,18 @@ async def test_every_version_is_placed_and_an_ended_one_is_refused_as_the_writer
     monkeypatch.setattr(content_documents, "entry_of", entry)
     monkeypatch.setattr(content_documents, "_stored", stored)
     found = await content_documents.versions("acme", "team", ["doc://a", "doc://none"])
-    assert found.placed == {
-        "doc://a": [(3, 1), (5, 1), (6, 1), (7, 1), (8, 1)],
-        "doc://none": [],
-    }
-    assert [found.refusal("doc://a", v) for v in (3, 5)] == [None, None]
-    for version in (6, 7):
-        assert isinstance(found.refusal("doc://a", version), HeadMoved)
-    assert isinstance(found.refusal("doc://a", 8), DocumentErased)
-    assert isinstance(found.refusal("doc://none", None), HeadMoved)
+    assert [found.place("doc://a", {"doc_version": v}) for v in (3, 5)] == [3, 5]
+    for version in (6, 7, 9):
+        with pytest.raises(HeadMoved):
+            found.place("doc://a", {"doc_version": version})
+    with pytest.raises(DocumentErased):
+        found.place("doc://a", {"doc_version": 8})
+    # Every version is at revision 1, the newest of them erased.
+    assert found.place("doc://a", {"revision": 1}) == 5
+    assert found.place("doc://a", {"revision": 2}) == 5
+    with pytest.raises(HeadMoved):
+        found.place("doc://none", {"revision": 1})
+    assert found.writers["doc://a", 5] == {"agent": "-", "user_id": "u5", "session_id": "-"}
 
 
 async def test_stored_rows_open_under_their_versions_key_and_leave_out_a_keyless_one(

@@ -30,6 +30,8 @@ from typing import Any, Final
 import pytest
 
 from server.core import ch_names, shard_replaced_tables
+from server.knowledge.app import content_effects
+from server.knowledge.app import datasets as app_datasets
 from server.knowledge.store.content_cutover import DROPPED_PG
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -96,10 +98,19 @@ _STORE_NAMES: Final = frozenset(m.rpartition(".")[::2] for m in _STORE_MODULES)
 _STORE_CALLS: Final = tuple(sorted({f"{t.partition(':')[2]}(" for t in STORE_WRITES}))
 
 # The cutover reads what it copies, under `shard_replaced_tables.migrating()`.
-CUTOVER: Final = frozenset({"server/knowledge/store/content_cutover.py"})
+CUTOVER: Final = frozenset(
+    {"server/knowledge/app/content_cutover.py", "server/knowledge/store/content_cutover.py"}
+)
 # The shard modules whose statements name a content shard's own tables bare, as a cell
-# statement may name the cell's: they write no cell table.
-SHARD_STATEMENTS: Final = frozenset({"server/knowledge/store/shard_carried.py"})
+# statement may name the cell's: they name no replaced cell table.
+SHARD_STATEMENTS: Final = frozenset(
+    {
+        "server/erasure/store/content_passes.py",
+        "server/knowledge/store/content_restores.py",
+        "server/knowledge/store/shard_carried.py",
+    }
+)
+REPLACED_CELL_TABLE: Final = re.compile(rf"\bloom\.({_TABLES})\b")
 
 # Why a writer's write of a table has no shard twin.
 DROPPED: Final = "a Postgres document table step 9 drops; content shards hold its rows"
@@ -390,15 +401,34 @@ PENDING: Final[frozenset[str]] = frozenset()
 # each with the store writes it calls: their shard write would find no version and refuse.
 # The switch moves each into its document's own write, `content_documents.commit`'s
 # `carried`, with the rows `content_effects.carried_rows` builds, so nothing is refused.
+# Each carries a few rows a document into that one batch: its held rows, or a catalog row a
+# dataset.
 BEFORE_THE_DOCUMENT: Final = {
-    # An ingest's catalog rows and its snapshots' rows.
-    "server.knowledge.app.datasets:publish": ("insert_catalog",),
-    "server.knowledge.app.datasets:_write": ("insert_rows",),
-    # A metadata edit's catalog rows at its new version.
+    # A metadata edit's or a hidden-text recheck's catalog rows at the version it writes,
+    # naming the snapshot the version before served: the snapshot's rows stay on that
+    # version, found by (dataset_id, snapshot_id) as main finds them, and the
+    # retired-version purge carries them onto the newest version whose catalog names them
+    # before it deletes that one's (`content_passes.carry_forward`).
     "server.knowledge.app.datasets:carry": ("insert_catalog",),
     # A write's held rows: a bulk write's, an ingest's and a move's copy's.
     "server.knowledge.app.screening:HeldWrite.insert": ("insert_held",),
-    # A move's copied catalog rows and snapshots.
+}
+
+# The call sites that write a new snapshot's rows, and the catalog rows naming them, before
+# their document's version is written, each with the store writes it calls. The switch
+# moves each after its document's write, as no commit carries a snapshot's rows
+# (`content_effects.carried_rows` refuses them): the snapshot's rows a page of at most
+# `content_effects.SNAPSHOT_PAGE` rows a batch, as main inserts them a statement and checks
+# the ingest's lease before each, every page onto the version just written, which its head
+# lets every pass and erasure find; then its catalog rows, so no read finds a catalog whose
+# rows are not all in. Until they land, the version serves without that dataset.
+AFTER_THE_DOCUMENT: Final = {
+    # An ingest's catalog rows and its snapshots' rows. A retyped approval's `_write` runs
+    # after its document's write already.
+    "server.knowledge.app.datasets:publish": ("insert_catalog",),
+    "server.knowledge.app.datasets:_write": ("insert_rows",),
+    # A move's copied catalog rows and snapshots, the snapshot read off the source's shard
+    # a page at a time (`content_effects.copy_snapshot`).
     "server.knowledge.app.move:_copy": ("copy_snapshot", "insert_catalog"),
 }
 
@@ -418,6 +448,7 @@ NOT_WRITERS: Final = frozenset(
         "server/core/vectors/index/copy_fill.py",
         "server/core/vectors/index/domain.py",
         "server/erasure/store/census.py",
+        "server/erasure/store/content_passes.py",
         "server/erasure/store/derived_rows.py",
         "server/erasure/store/exports.py",
         "server/erasure/store/health.py",
@@ -446,6 +477,7 @@ NOT_WRITERS: Final = frozenset(
         "server/knowledge/store/archive_imports.py",
         "server/knowledge/store/blobs.py",
         "server/knowledge/store/catalog.py",
+        "server/knowledge/store/content_restores.py",
         "server/knowledge/store/decision_strata.py",
         "server/knowledge/store/document_drafts.py",
         "server/knowledge/store/document_grep.py",
@@ -624,7 +656,7 @@ def test_a_module_found_writing_a_table_lists_it() -> None:
         if name in CUTOVER or not tables:
             continue
         if name in SHARD_STATEMENTS:
-            assert "loom." not in (ROOT / name).read_text(), name
+            assert not REPLACED_CELL_TABLE.search((ROOT / name).read_text()), name
             continue
         assert name in WRITERS, name
         assert tables <= set(_tables(name)), (name, sorted(tables - set(_tables(name))))
@@ -840,8 +872,15 @@ def _call_site(target: str) -> Any:
 
 def test_each_call_site_before_its_document_calls_an_effects_store_write() -> None:
     twinned = {f for ws in WRITERS.values() for w in ws for f in w.twins}
-    for target, writes in BEFORE_THE_DOCUMENT.items():
+    for target, writes in (BEFORE_THE_DOCUMENT | AFTER_THE_DOCUMENT).items():
         src = inspect.getsource(_call_site(target))
         for write in writes:
             assert write in twinned, (target, write)
             assert f".{write}(" in src, (target, write)
+    assert not BEFORE_THE_DOCUMENT.keys() & AFTER_THE_DOCUMENT.keys()
+
+
+def test_a_snapshots_rows_go_a_page_a_batch_as_main_writes_them_a_statement() -> None:
+    """Fails where a shard write takes a page of a snapshot larger than main's statement,
+    or a commit's carried rows take a snapshot."""
+    assert content_effects.SNAPSHOT_PAGE == app_datasets._BATCH
