@@ -1146,8 +1146,9 @@ function OptoutField({
   const askId = useId();
   const field = useRef<HTMLDivElement>(null);
   const [value, setValue] = useState(detail.optout_reaction ?? "");
-  // The reaction the server asked the name for, and the documents it counted.
-  const [asked, setAsked] = useState<{ reaction: string; documents: number } | null>(null);
+  // The reaction the server asked the name for, and the documents it counted: null where
+  // the server withholds the count from the caller.
+  const [asked, setAsked] = useState<{ reaction: string; documents: number | null } | null>(null);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1199,7 +1200,7 @@ function OptoutField({
         setTyped("");
         setAsked({
           reaction: next,
-          documents: typeof e.detail.documents === "number" ? e.detail.documents : 0,
+          documents: typeof e.detail.documents === "number" ? e.detail.documents : null,
         });
       } else if (e instanceof ApiError && e.code === "BAD_CONFIG" && e.detail.reason === "scope_missing") {
         setAsked(null);

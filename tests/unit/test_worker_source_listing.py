@@ -17,6 +17,7 @@ import pytest
 from server.auth import authz
 from server.core import request_work
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
@@ -137,7 +138,9 @@ class _Store:
 
         return DirectoryRow(inactive=False, claimed_at_signup=False)
 
-    async def source_documents(self, org: str, namespace: str, tag: str) -> list[dict[str, Any]]:
+    async def source_documents(
+        self, org: str, namespace: str, tag: str, *, labels: LabelScope
+    ) -> list[dict[str, Any]]:
         return []
 
 

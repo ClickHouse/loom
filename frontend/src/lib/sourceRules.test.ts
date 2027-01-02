@@ -432,6 +432,9 @@ describe("a Slack source's opt-out reaction and rules in words", () => {
     expect(optoutConfirmTitle("no_entry_sign")).toBe("Set :no_entry_sign: as the opt-out reaction?");
     expect(optoutConfirmBody("x", 1)).toContain("This source holds 1 document; Loom cannot count");
     expect(optoutConfirmBody("x", 1234)).toContain("This source holds 1,234 documents;");
+    // A count the server withholds is not named, not even as 0.
+    expect(optoutConfirmBody("x", null)).toContain("(within a day). Loom cannot count");
+    expect(optoutConfirmBody("x", null)).not.toContain("holds");
     expect(noticeChangedLead(["design", "eng"])).toBe("The notice changed. Post the new text in #design and #eng:");
     expect(noticeChangedLead([])).toBe("The notice changed. Post the new text in each channel:");
     expect(optoutRow("no_entry_sign")).toBe("Threads with the :no_entry_sign: reaction");

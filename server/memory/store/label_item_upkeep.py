@@ -8,11 +8,11 @@ authority), and writes a set's row here when its state changes: live when it fin
 of the set gone, `removed` once each item has a list again or the set is no longer live.
 The table is ClickHouse under both authorities: it holds ids alone, and the worker's passes
 write it again from the label sets. The worklist reads a shadow's live rows here, the longest
-gone first, a page at a time or among one person's kept sets by id, and the memory heads that
-carry their sets, from `loom.memory` under FINAL or
-from Postgres, the rows of a set before those of the sets after it, so a listing cut at its
-bound keeps the longest gone. No read applies a label scope and none reads content: the
-rows read for nobody, and the listers name them only to the people who may delete them.
+gone first, or those among one person's kept sets by id, and the memory heads that carry
+their sets, from `loom.memory` under FINAL or from Postgres, the rows of a set before those
+of the sets after it, so a listing cut at its bound keeps the longest gone. No read applies
+a label scope and none reads content: the rows read for nobody, and the listers name them
+only to the people who may delete them.
 """
 
 from __future__ import annotations
@@ -85,12 +85,11 @@ WHERE org = {{org:String}}
 ORDER BY namespace, label_set_id
 LIMIT {{limit:UInt32}}
 """
-# A shadow's gone sets after the cursor (found_at, label_set_id), the longest gone first.
+# A shadow's gone sets, the longest gone first.
 _GONE_IN_SQL: Final = f"""
 SELECT label_set_id, found_at
 FROM {GONE} FINAL
 WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND removed = 0
-  AND (found_at, label_set_id) > ({{at:DateTime64(3)}}, {{after:UInt64}})
 ORDER BY found_at, label_set_id
 LIMIT {{limit:UInt32}}
 """
@@ -102,8 +101,6 @@ WHERE org = {{org:String}} AND namespace = {{shadow:String}}
   AND label_set_id IN {{ids:Array(UInt64)}} AND removed = 0
 LIMIT {{limit:UInt32}}
 """
-# Where `gone_in` starts: before every set found gone.
-GONE_START: Final = (datetime(1970, 1, 1), 0)
 # The live heads of a shadow that carry one of the sets, those of a set before those of the
 # sets after it in `ids`, each set's oldest first: ids, never content.
 _ROWS_SQL: Final = """
@@ -203,19 +200,11 @@ async def write_states(org: str, changes: Sequence[tuple[str, int, bool]]) -> No
     await ch.get_client().insert(GONE, rows, settings=committed_insert_settings())
 
 
-async def gone_in(
-    org: str,
-    shadow: str,
-    limit: int = SETS_LISTED_MAX,
-    *,
-    after: tuple[datetime, int] = GONE_START,
-) -> dict[int, datetime]:
-    """The sets of `shadow` stored as gone after `after` (when it was found, its id), each
-    with when it was found, the longest gone first, at most `limit`: a page, the next one
-    read after its last set."""
-    at, last = after
+async def gone_in(org: str, shadow: str, limit: int = SETS_LISTED_MAX) -> dict[int, datetime]:
+    """The sets of `shadow` stored as gone, each with when it was found, the longest gone
+    first, at most `limit`."""
     rows = await ch.get_client().query_all(
-        _GONE_IN_SQL, {"org": org, "shadow": shadow, "at": at, "after": last, "limit": limit}
+        _GONE_IN_SQL, {"org": org, "shadow": shadow, "limit": limit}
     )
     return {int(r["label_set_id"]): r["found_at"] for r in rows}
 

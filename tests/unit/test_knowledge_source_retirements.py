@@ -363,6 +363,7 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
         # The change a removal for good wrote, by source id; none: a restorable removal.
         removals={},
         decided=[],  # how each retirement of a mirrored entry's documents was decided
+        doc_scopes=[],  # the label scope each read of a source's documents took
     )
 
     def row(item: queue.Retirement) -> dict[str, Any]:
@@ -448,11 +449,12 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def latest(org: str, ns: str, name: str) -> Any:
         return world.current.get((org, ns, name))
 
-    async def docs(org: str, ns: str, tag: str, **_: Any) -> Any:
+    async def docs(org: str, ns: str, tag: str, *, labels: LabelScope) -> Any:
+        world.doc_scopes.append(labels)
         return [{"source_uri": uri} for uri in world.docs.get((org, ns, tag), [])]
 
     async def count(org: str, ns: str, tag: str) -> int:
-        return len(await docs(org, ns, tag))
+        return len(world.docs.get((org, ns, tag), []))
 
     async def retire(src: Any, uri: str, *, decided: Any) -> bool:
         key = (src.org, src.mirror, "source-id:" + src.source_id)
@@ -1290,6 +1292,37 @@ def test_a_widenings_or_removals_entry_runs_no_split(
     assert work.failures == [] and work.pages == [["source-doc:b"]]
 
 
+# The store's read itself, taken before a fixture replaces it.
+_SOURCE_DOCUMENTS = store.source_documents
+
+
+def test_a_restorable_retirement_reads_every_copy_through_the_store_s_own_read(
+    work: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The branch that retires a restorable removal's copies one at a time calls the
+    store's documents read as it is declared, under the plain filter of the entry's home,
+    so every copy retires whatever a reader may see."""
+    item = _item()
+    _put(work, item, "address#id")
+    retired = dataclasses.replace(item.source(), active=False, pending_delete=True)
+    work.current[(item.org, item.namespace, item.name)] = retired
+    statements: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            statements.append((sql, params))
+            return [{"source_uri": "address#id"}]
+
+    monkeypatch.setattr(cleanup.store, "source_documents", _SOURCE_DOCUMENTS)
+    monkeypatch.setattr(store, "_default_client", _CH)
+    asyncio.run(cleanup.run_once())
+    key = (item.org, item.home, "source-id:" + item.source_id)
+    assert work.failures == [] and work.retired == [(key, "address#id")]
+    [(sql, params)] = statements
+    assert "org = {org:String} AND (namespace = {ls_t0:String})" in sql
+    assert params["ls_t0"] == item.home and params["tag"] == "source-id:" + item.source_id
+
+
 def test_a_mirrored_entry_still_retires_as_before(work: Any) -> None:
     # Queued by the previous build: under a mirror, with neither a reason nor a time.
     item = _item()
@@ -1300,6 +1333,7 @@ def test_a_mirrored_entry_still_retires_as_before(work: Any) -> None:
     key = (item.org, item.home, "source-id:" + item.source_id)
     # One document at a time by its source-id tag, no page, and cleared with no wait.
     assert work.retired == [(key, "address#id")] and work.pages == []
+    assert work.doc_scopes == [label_scope.every_row(item.home)]
     assert work.cleared == [item.source_id] and work.failures == []
     assert work.current[(item.org, item.namespace, item.name)].pending_delete is False
 

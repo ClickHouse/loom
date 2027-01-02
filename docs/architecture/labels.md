@@ -11627,9 +11627,11 @@ The worklist lists those rows by id, never by content or item
   10,000 rows, those of the longest gone sets first, and says it is capped past either. A
   set the caller is not listed takes no place: a caller who is no admin reads the sets
   that hold their own kept entry alone (`namespace_labels.kept_sets`), and an admin reads
-  the gone sets a page at a time, each page judged before the next. When an admin's read of
-  the people who left fails, the rows kept for them are left out, the listing says it is
-  capped, and `degraded` names `departed_unread`.
+  the shadow's gone sets once, at most as many as one read of the org's label sets loads
+  (50,000), and judges them 10,000 at a time, the longest gone first, until the listing is
+  full. A shadow with more gone sets than that read takes is listed capped to every admin.
+  When an admin's read of the people who left fails, the rows kept for them are left out,
+  the listing says it is capped, and `degraded` names `departed_unread`.
 - `kept_person_inactive`: to the namespace's admins, one entry per live row of the
   namespace's shadow kept for a person whose account was deactivated or removed (the
   directory's departed people, matched under every verified spelling of the person), gone

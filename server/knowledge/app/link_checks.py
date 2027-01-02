@@ -795,8 +795,8 @@ async def _readable(org: str, namespace: str, *, shared: bool) -> list[str]:
     caller reads, sorted. The holders are read a page at a time in name order, from the
     cache only when `shared` (`_holders`), and each page's reach is judged before the next
     is read, so a holder the caller does not read takes no place among them. Past the bound
-    the rest are dropped, so a target held only there counts unresolved, and a warning says
-    so."""
+    the rest are dropped, so a target held only there counts unresolved (`_read_holders`
+    warns of a namespace with more holders than the bound)."""
     readable: set[str] = set()
     after, first = "", True
     while True:
@@ -809,14 +809,6 @@ async def _readable(org: str, namespace: str, *, shared: bool) -> list[str]:
         if len(held) > store.HOLDER_SCAN_MAX or len(page) <= store.HOLDER_SCAN_MAX:
             break
         after, first = page[-1], False
-    if len(held) > store.HOLDER_SCAN_MAX:
-        log.warning(
-            "unresolved report: %s/%s has more than %d holder namespaces the caller reads; "
-            "targets held only past them count unresolved",
-            org,
-            namespace,
-            store.HOLDER_SCAN_MAX,
-        )
     return sorted({*held[: store.HOLDER_SCAN_MAX], *(readable & {namespace})})
 
 
@@ -842,8 +834,20 @@ async def _kept_holders(org: str, namespace: str, after: str) -> list[str]:
 async def _read_holders(org: str, namespace: str, after: str) -> list[str]:
     """A page of the namespace's holder namespaces, of the check rows the caller's label
     scope admits, those after `after` in name order, `store.HOLDER_SCAN_MAX + 1` at most:
-    one more than the bound, so a page of that many may have a next."""
-    return await store.holder_namespaces(org, namespace, n=store.HOLDER_SCAN_MAX + 1, after=after)
+    one more than the bound, so a page of that many may have a next. A full first page
+    warns that targets held only past the first `store.HOLDER_SCAN_MAX` holders a caller
+    reads count unresolved; read through the cache (`_holders`), that is once a minute."""
+    held = await store.holder_namespaces(org, namespace, n=store.HOLDER_SCAN_MAX + 1, after=after)
+    if not after and len(held) > store.HOLDER_SCAN_MAX:
+        log.warning(
+            "unresolved report: %s/%s has more than %d holder namespaces; targets held "
+            "only past the first %d a caller reads count unresolved",
+            org,
+            namespace,
+            store.HOLDER_SCAN_MAX,
+            store.HOLDER_SCAN_MAX,
+        )
+    return held
 
 
 async def _reports(key: _ReportKey) -> _Reports:

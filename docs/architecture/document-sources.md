@@ -463,8 +463,12 @@ crosses a partition, so an earlier version of a document whose newest row carrie
 removal entry the caller lacks stays readable: where the caller's label scope leaves rows
 of the namespace out, the read also judges each address's newest row, deleted or not,
 under `FINAL` at the addresses it finds, before its bound of 17 rows a link, so such a
-document takes no place in the bound. A document the withhold bound leaves out, the same
-for every reader, can still take a place and set `more`, though the answer does not name it.
+document takes no place in the bound. Where a source of the namespace is withheld, the same
+heads read also leaves out an address whose newest row is live and that the withhold leaves
+out, so a withheld document takes no place either, and a retired one keeps its own. Where
+the withhold state cannot be read, the read applies no withhold term, and a call with a
+live match that state would judge answers 503, as the heads' judgement after the read
+requires.
 
 Each address answers the first state that holds:
 

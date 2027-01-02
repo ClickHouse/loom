@@ -15,9 +15,9 @@ caller is served what a read of the home namespace's own rows serves it (`_serve
 head the label condition hides answers as one Loom holds nothing at, and a live document
 the withhold bound leaves out is found by no stored link, so it answers `withheld` only
 at an address its entry gives; a retired one answers `retired` whatever the bound. The
-stored-link read's bound counts rows the answer then leaves out, a withheld document's
-or an earlier version of a hidden one (`uris_by_link`), so such a row can set `more`
-though none is named. Each distinct address answers once (`_state`): kept out whole by a
+stored-link read judges each address's head by the label condition and the withhold
+before its bound (`uris_by_link`), so a row the answer leaves out takes no place there
+and sets no `more`. Each distinct address answers once (`_state`): kept out whole by a
 person erasure's entry with no live head, else on its source's exclusion list, else its
 head's state, else its source's last listing's unread row, else `not_seen`. A live
 document no reader is served answers `withheld`: a copy of a source assigned to a worker
@@ -44,7 +44,7 @@ exception is a fault of this build and answers 500.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
@@ -371,7 +371,12 @@ async def _decided(
     # the read's bound.
     tag = source_tag(view.narrowed.name) if view.narrowed else ""
     home = await documents_store.uris_by_link(
-        view.org, view.namespace, links, per_link=MATCHES_MAX + 1, tag=tag
+        view.org,
+        view.namespace,
+        links,
+        per_link=MATCHES_MAX + 1,
+        tag=tag,
+        served=await _link_served(view) if links else None,
     )
     found = _Found()
     candidates = [
@@ -511,6 +516,20 @@ async def _heads(view: _View, matches: Iterable[_Match]) -> dict[Pair, HeadFacts
             found = await head_facts(view.org, namespace, uris)
         out.update(((namespace, uri), head) for uri, head in found.items())
     return out
+
+
+async def _link_served(view: _View) -> Callable[[dict[str, Any]], str] | None:
+    """The term by which the home namespace's link read keeps what reads serve now
+    (`copy_freshness.Withheld.sql`), so a withheld source's live copies take no place in a
+    link's bound and set no `more`. None where nothing is withheld in the namespace, and
+    where a withhold state was not read: the heads' judgement after the read refuses such
+    a call for a live match (`_served`)."""
+    # The reads tag their own statements: the call's tag is back for every read after.
+    with query_tag(current_query_tag()):
+        held = await copy_freshness.withheld(view.org, [view.namespace])
+    if not held or held.refuses(view.namespace):
+        return None
+    return held.sql
 
 
 async def _served(

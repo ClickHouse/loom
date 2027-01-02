@@ -559,7 +559,10 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass, found: Expired)
             if not await retire_copies(item, run.budget.exhausted, decided_of(item, registered)):
                 return
         else:
-            docs = await store.source_documents(item.org, *home(src))
+            # Every copy the source wrote retires, whatever a reader may see.
+            docs = await store.source_documents(
+                item.org, *home(src), labels=label_scope.every_row(home(src)[0])
+            )
             _, bound = await source_sync.retire_within(
                 src,
                 [str(doc["source_uri"]) for doc in docs],

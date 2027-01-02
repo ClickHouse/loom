@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import LegalHoldError
+from server.core.label_scope import LabelScope
 from server.knowledge.app import legal_holds, source_retirements, source_sync
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Decided
@@ -73,7 +74,7 @@ def _retire_all_world(
     async def latest(*a: Any, **k: Any) -> None:
         return None
 
-    async def documents(*a: Any, **k: Any) -> list[dict[str, Any]]:
+    async def documents(org: str, ns: str, tag: str, *, labels: LabelScope) -> list[dict[str, Any]]:
         return [{"source_uri": u, "tags": ["source:weekly"]} for u in uris]
 
     async def count(*a: Any, **k: Any) -> int:

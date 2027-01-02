@@ -1753,6 +1753,11 @@ PLAIN_SCOPE: dict[str, str] = {
         "a removed source's retirement reads every live copy the source wrote, which it "
         "retires or defers whatever a reader may see; it serves no row"
     ),
+    "server.knowledge.app.source_retirements:_retire": (
+        "a queued retirement of a source no worker holds reads every live copy the source "
+        "wrote under the namespace, which it retires whatever a reader may see; it serves "
+        "no row"
+    ),
     "server.knowledge.app.link_audits:_draw_starts": (
         "the addresses a source's audit draws start from, the same for every caller so the "
         "draws of one extractor version walk one ring; it serves no row, and a draw checks "

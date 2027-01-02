@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
@@ -397,7 +397,13 @@ _LINK_READ_SECONDS = 10
 
 
 async def uris_by_link(
-    org: str, namespace: str, links: Sequence[str], *, per_link: int, tag: str = ""
+    org: str,
+    namespace: str,
+    links: Sequence[str],
+    *,
+    per_link: int,
+    tag: str = "",
+    served: Callable[[dict[str, Any]], str] | None = None,
 ) -> list[tuple[str, str]]:
     """`(source_uri, link)` of the documents of `namespace` whose stored source link is one
     of `links`, at most `per_link` a link in address order, so a link many documents store
@@ -412,9 +418,12 @@ async def uris_by_link(
     condition leaves rows of the namespace out (`LabelScope.narrows`) it also judges each
     address's newest row, deleted or not, under FINAL at the addresses the read finds
     (`_admitted_heads`), before the bound: a document whose newest row the condition hides
-    takes no row of a link's bound. A document the withhold bound leaves out, the same for
-    every reader, can still take one, which the caller's `more` then counts, though the
-    answer does not name it. The links are bound a part that fits one value at a time
+    takes no row of a link's bound. `served`, given, renders into a statement's parameters
+    the term over `namespace` and `source_uri` that keeps what reads serve now
+    (`copy_freshness.Withheld.sql`): the same heads read then also leaves out an address
+    whose newest row is live and that term leaves out, so a document the withhold bound
+    leaves out takes no row either, and a retired one keeps its place. The links are bound
+    a part that fits one value at a time
     (`ch_params.chunks`), a statement each. Each scans the namespace by its name, so the
     read holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
@@ -435,7 +444,8 @@ async def uris_by_link(
             "AND source_link IN {links:Array(String)} "
             "AND ({tag:String} = '' OR has(tags, {tag:String}))"
         )
-        heads = _admitted_heads(names, linked) if own.narrows else ""
+        kept = served(params) if served else ""
+        heads = _admitted_heads(names, kept, linked) if own.narrows or kept else ""
         rows = await get_client().query_all(
             f"SELECT DISTINCT source_uri, source_link {linked}{heads} "
             "ORDER BY source_link, source_uri LIMIT {per:UInt32} BY source_link LIMIT {n:UInt32}",
@@ -446,14 +456,16 @@ async def uris_by_link(
     return out
 
 
-def _admitted_heads(names: str, linked: str) -> str:
+def _admitted_heads(names: str, kept: str, linked: str) -> str:
     """The term that keeps a row of `linked`, a link read of one namespace under the label
-    condition `names`, only at an address whose newest row, deleted or not, `names` admits:
-    the heads are read under FINAL at the addresses `linked` finds alone, on the table's
-    key."""
+    condition `names`, only at an address whose newest row, deleted or not, `names` admits
+    and, with `kept`, a term that keeps what reads serve, whose newest row is deleted or
+    `kept` keeps: the heads are read under FINAL at the addresses `linked` finds alone, on
+    the table's key."""
+    served = f" AND (superseded_at IS NOT NULL OR ({kept}))" if kept else ""
     return (
         " AND source_uri IN (SELECT source_uri FROM loom.documents FINAL"
-        f" WHERE org = {{org:String}} AND {names}"
+        f" WHERE org = {{org:String}} AND {names}{served}"
         f" AND source_uri IN (SELECT source_uri {linked}))"
     )
 

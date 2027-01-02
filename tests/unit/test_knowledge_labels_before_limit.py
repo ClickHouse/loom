@@ -36,6 +36,7 @@ from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import copy_freshness
 from server.knowledge.app import sources as sources_app
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.store import document_anchors
 from server.knowledge.store import documents as documents_repo
@@ -64,8 +65,15 @@ LEAVES_OUT = LabelScope(targets=(NS,), unheld={NS: (REMOVED,)})
 AT = datetime(2030, 1, 1)
 
 
-def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> None:
+def _scoped(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, noted: list[bool] | None = None
+) -> None:
+    """Every label scope the request takes is `scope`; `noted` logs, for each, whether the
+    load notes what it lets in (`label_scope.noting`)."""
+
     async def scope_of(org: str, targets: Any) -> LabelScope:
+        if noted is not None:
+            noted.append(label_scope.noting())
         return scope
 
     monkeypatch.setattr(label_scope, "scope", scope_of)
@@ -141,7 +149,7 @@ async def test_the_covering_anchors_are_those_of_documents_the_caller_reads(
 ) -> None:
     """A hidden document's symbol anchor sorts before a readable one's file anchor: the
     read's one place goes to the readable document's anchor, and a plain scope reads both,
-    nearest first."""
+    nearest first. The scope is taken without noting what it lets in."""
     local = KeptCH(
         tmp_path,
         ddl("documents"),
@@ -166,8 +174,11 @@ async def test_the_covering_anchors_are_those_of_documents_the_caller_reads(
         return [str(r["source_uri"]) for r in rows]
 
     assert await read(2) == ["doc://hidden.md", "doc://open.md"]
-    _scoped(monkeypatch, LEAVES_OUT)
+    noted: list[bool] = []
+    _scoped(monkeypatch, LEAVES_OUT, noted)
     assert await read(1) == ["doc://open.md"]
+    # The read serves no document and no shadow row: its scope notes nothing on the reply.
+    assert noted == [False]
 
 
 # ---- the documents a stored link names --------------------------------------------------
@@ -175,16 +186,17 @@ async def test_the_covering_anchors_are_those_of_documents_the_caller_reads(
 LINK = "https://tracker.example.com/OPS-1"
 
 
-def _linked(uri: str, version: int, month: int, *, removed: bool) -> str:
+def _linked(uri: str, version: int, month: int, *, removed: bool, retired: bool = False) -> str:
     """A version of the document at `uri` that stores LINK, ingested in `month` of AT's
-    year, so each version stays in a partition of its own."""
+    year, so each version stays in a partition of its own; `retired`, a deleted one."""
     entries = f"['{REMOVED}']" if removed else "[]"
     metadata = json.dumps({"source_link": LINK})  # the column `source_link` is read from
+    superseded = f"'{AT.year}-{month:02}-01 00:00:00'" if retired else "NULL"
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, metadata, "
-        "version, revision, actor, ingested_at, reach_removed) VALUES "
+        "version, revision, actor, ingested_at, reach_removed, superseded_at) VALUES "
         f"('{ORG}', '{NS}', '{uri}', 'text', '{metadata}', {version}, {version}, 'writer', "
-        f"'{AT.year}-{month:02}-01 00:00:00', {entries})"
+        f"'{AT.year}-{month:02}-01 00:00:00', {entries}, {superseded})"
     )
 
 
@@ -211,6 +223,36 @@ async def test_the_documents_a_link_names_are_those_whose_head_the_caller_reads(
     assert await read(2) == ["doc://a.md", "doc://b.md"]
     _scoped(monkeypatch, LEAVES_OUT)
     assert await read(1) == ["doc://b.md"]
+
+
+@needs_ch
+async def test_a_withheld_source_s_live_copies_take_no_place_in_a_link_s_bound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two live copies of a worker source past its bound and a retired one store the link
+    at addresses before a readable document's: under the withhold's term the live copies
+    take no place, the retired one keeps its own, and the readable document is read."""
+    source_id = "00000000-0000-0000-0000-00000000000a"
+    live = [assigned_uri(source_id, n) for n in ("a", "b")]
+    retired = assigned_uri(source_id, "c")
+    local = KeptCH(
+        tmp_path,
+        ddl("documents"),
+        *(_linked(uri, 1, 1, removed=False) for uri in live),
+        _linked(retired, 1, 1, removed=False, retired=True),
+        _linked("zz://open.md", 1, 1, removed=False),
+    )
+    monkeypatch.setattr(source_documents_store, "get_client", lambda: local)
+    held = copy_freshness.Withheld(pairs=frozenset({(NS, source_id)}))
+
+    async def read(served: Any) -> list[str]:
+        found = await source_documents_store.uris_by_link(
+            ORG, NS, [LINK], per_link=2, served=served
+        )
+        return [uri for uri, _ in found]
+
+    assert await read(None) == sorted([*live, retired])[:2]
+    assert await read(held.sql) == sorted([retired, "zz://open.md"])
 
 
 # ---- the worklist's gone label sets ------------------------------------------------------

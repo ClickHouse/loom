@@ -612,19 +612,17 @@ def listed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "asked_rows": [],
         "asked_by_id": [],
         "asked_among": [],
-        "pages": [],
+        "gone_reads": [],
     }
 
     def longest_gone() -> list[tuple[int, datetime]]:
         # The longest gone first, as the statements order them.
         return sorted(state["found"].items(), key=lambda kv: (kv[1], kv[0]))
 
-    async def gone_in(
-        org: str, shadow: str, limit: int, *, after: tuple[datetime, int] = store.GONE_START
-    ) -> dict[int, datetime]:
+    async def gone_in(org: str, shadow: str, limit: int) -> dict[int, datetime]:
         assert shadow == SHADOW
-        state["pages"].append(after)
-        return dict([(i, at) for i, at in longest_gone() if (at, i) > after][:limit])
+        state["gone_reads"].append(limit)
+        return dict(longest_gone()[:limit])
 
     async def gone_among(org: str, shadow: str, ids: Any) -> dict[int, datetime]:
         assert shadow == SHADOW
@@ -765,6 +763,51 @@ async def test_an_admin_whose_directory_read_fails_is_listed_a_floor(
     assert _id(4) not in {e.ref for e in entries}
     # The rows kept for people who left are left out: the answer says it is smaller.
     assert notes == ["namespace.worklist: departed_unread (label_item_gone)"]
+
+
+async def test_an_admin_whose_directory_read_fails_on_a_later_part_is_listed_a_floor(
+    listed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gone sets are judged two at a time, a directory read each part: cy's set and the
+    labelled one first, then ben's. With both reads answered the admin is listed the
+    labelled row and ben's, not capped; with the second read failing ben's row is left
+    out, and the listing says it is capped and why."""
+    monkeypatch.setattr(store, "SETS_LISTED_MAX", 2)
+    listed["found"] = {5: T0, 2: T1, 4: T2}
+    reads: list[str] = []
+    failing = {"from": 99}
+
+    async def departed_people(org: str) -> tuple[dict[str, datetime], bool]:
+        reads.append(org)
+        if len(reads) >= failing["from"]:
+            raise RuntimeError("the directory cannot be read")
+        return dict(listed["departed"]), False
+
+    monkeypatch.setattr(items_gone.decision_owners, "departed_people", departed_people)
+    admin = Caller("admin", "ana")
+    total, capped, entries = await items_gone.gone_waiting("acme", "eng", 10, admin)
+    assert (total, capped, len(reads)) == (2, False, 2)
+    assert [(e.ref, e.state) for e in entries] == [(_id(2), "labelled"), (_id(4), "kept")]
+    reads.clear()
+    failing["from"] = 2
+    with degradations.scoped() as notes:
+        total, capped, entries = await items_gone.gone_waiting("acme", "eng", 10, admin)
+    assert (total, capped, len(reads)) == (1, True, 2)
+    assert [(e.ref, e.state) for e in entries] == [(_id(2), "labelled")]
+    assert notes == ["namespace.worklist: departed_unread (label_item_gone)"]
+
+
+async def test_an_admin_s_read_of_the_gone_sets_is_bounded_alike_for_every_admin(
+    listed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow's gone sets are read once, as many as one read of the label sets loads
+    and one more: past that bound the listing is capped, whatever the admin is listed."""
+    monkeypatch.setattr(items_gone.namespace_labels, "SETS_READ_MAX", 4)
+    total, capped, _ = await items_gone.gone_waiting("acme", "eng", 10, Caller("admin", "ana"))
+    assert listed["gone_reads"] == [5] and capped
+    monkeypatch.setattr(items_gone.namespace_labels, "SETS_READ_MAX", 5)
+    total, capped, _ = await items_gone.gone_waiting("acme", "eng", 10, Caller("admin", "ana"))
+    assert listed["gone_reads"] == [5, 6] and (total, capped) == (4, False)
 
 
 async def test_a_bot_and_a_shadow_with_no_gone_set_are_listed_nothing(

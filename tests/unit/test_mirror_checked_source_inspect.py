@@ -202,7 +202,11 @@ async def test_ordinary_source_inspection_keeps_its_existing_document_lookup(wor
     )
     output = await inspect()
     assert [doc.source_uri for doc in output.documents] == ["https://example.com/ordinary"]
-    app.store.source_documents.assert_awaited_once_with("acme", "team", "source:notes")
+    app.store.source_documents.assert_awaited_once()
+    read = app.store.source_documents.await_args
+    # Under the caller's label scope over the source's namespace, before the read's bound.
+    assert read.args == ("acme", "team", "source:notes")
+    assert read.kwargs["labels"].targets == ("team",)
     source_titles.collect.assert_not_awaited()
     assert world[2] == ["prepare", "states"]
     # A namespace source's counts and each document's precision come from its own reads.

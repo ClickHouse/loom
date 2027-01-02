@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
@@ -105,7 +106,9 @@ class _Sources:
         self.calls.append("directory_row")
         return DirectoryRow(inactive=False, claimed_at_signup=False)
 
-    async def source_documents(self, org: str, namespace: str, tag: str) -> list[dict[str, Any]]:
+    async def source_documents(
+        self, org: str, namespace: str, tag: str, *, labels: LabelScope
+    ) -> list[dict[str, Any]]:
         self.calls.append("source_documents")
         return [{"source_uri": NATIVE_ADDRESS, "title": "Handbook"}]
 

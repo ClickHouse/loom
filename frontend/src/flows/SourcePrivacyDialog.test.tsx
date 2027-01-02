@@ -1324,6 +1324,24 @@ describe("SourcePrivacyDialog: a Slack source", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  // Fails when a refusal that withholds the source's document count shows a count of its
+  // own, such as "holds 0 documents".
+  it("asks for the name with no count where the server withholds it", async () => {
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", {}, "server words"));
+    const { user } = await openSlack();
+    await user.type(field(), "no_entry_sign");
+    await user.click(screen.getByRole("button", { name: "Save reaction" }));
+    expect(
+      await screen.findByRole("heading", { name: "Set :no_entry_sign: as the opt-out reaction?" }),
+    ).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent(
+      "the next time it reads the channel (within a day). Loom cannot count the ones with the reaction before it reads Slack.",
+    );
+    expect(dialog()).not.toHaveTextContent("This source holds");
+    expect(dialog()).not.toHaveTextContent("server words");
+    expect(screen.getByRole("button", { name: "Set reaction" })).toBeDisabled();
+  });
+
   // Fails when clearing asks for the name, or says nothing of what comes back.
   it("clears the reaction without a confirm and says what comes back", async () => {
     vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ name: NAME, notice: WITH_REACTION } as never);

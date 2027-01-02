@@ -2272,10 +2272,15 @@ follows `qualified_name` in the sort key, so it narrows the point ranges; on a p
 it is a filter. An anchor carries no label, so where the caller's label scope leaves rows
 of a namespace in scope out, the read keeps an anchor only at an address holding a live
 document that scope admits there, read under `FINAL` at the anchors' addresses alone, and
-holds the request's store figures back by the scope. Either way the `LIMIT` (2,000,
-ordered by kind and glob rank, `anchors_capped`) is never spent on rows the caller cannot
-read. The hook scope is the
-trunk code namespace, the session namespace and the namespaces and collections the caller
+holds the request's store figures back by the scope, taken without noting what it lets
+in: the read serves no document, and the page read after it notes what it serves. So the
+`LIMIT` (2,000, ordered by kind and glob rank, `anchors_capped`) is never spent on an
+anchor of a namespace outside the caller's reach or of a document its labels hide. An
+anchor the page then drops can still take a place and set `anchors_capped`: one of a copy
+the withhold bound leaves out, whoever calls, and, for a caller whose scope leaves no row
+out, for whom the read checks no document, one of a deleted document, or of one moved into
+the derived shadow, until the tombstone's effects retire it. Neither turns on what the
+caller's labels admit. The hook scope is the trunk code namespace, the session namespace and the namespaces and collections the caller
 took up (`namespace_membership.taken_up_document_namespaces`, at most 500,
 `take_up_capped`); the request's `namespaces` widen the read only, each checked by
 `readable_namespaces`. A failed take-up read leaves the trunk and the session

@@ -246,25 +246,29 @@ async def _kept_for(org: str, shadow: str, me: str) -> _Listed:
 
 
 async def _listed_to_admin(org: str, shadow: str, me: str) -> _Listed:
-    """`_kept_for` of a namespace admin, `me`: the gone sets it is listed (`_admin_shown`),
-    read a page of `store.SETS_LISTED_MAX` at a time, each page judged before the next is
-    read, so a set kept for a person who has not left, which no admin is listed, takes no
-    place. Capped past the bound, and where a page's directory read failed."""
+    """`_kept_for` of a namespace admin, `me`: the gone sets it is listed (`_admin_shown`).
+    The shadow's gone sets are read once, the longest gone first, as many as the shadow's
+    live sets one read loads (`namespace_labels.SETS_READ_MAX`), and judged a part of
+    `store.SETS_LISTED_MAX` at a time until the bound holds listed ones, so a set kept for
+    a person who has not left, which no admin is listed, takes no place. Capped where more
+    listed sets than the bound are found, where the shadow holds more gone sets than the
+    read takes, a bound the same for every admin of the shadow, and where a part's
+    directory read failed."""
+    gone = await store.gone_in(org, shadow, namespace_labels.SETS_READ_MAX + 1)
+    ids = list(gone)
+    capped = len(ids) > namespace_labels.SETS_READ_MAX
+    del ids[namespace_labels.SETS_READ_MAX :]
     found: dict[int, datetime] = {}
     shown: dict[int, tuple[str, str]] = {}
-    capped, after = False, store.GONE_START
-    while page := await store.gone_in(org, shadow, store.SETS_LISTED_MAX, after=after):
-        judged, unread = await _admin_shown(org, shadow, page, me)
+    for start in range(0, len(ids), store.SETS_LISTED_MAX):
+        part = {i: gone[i] for i in ids[start : start + store.SETS_LISTED_MAX]}
+        judged, unread = await _admin_shown(org, shadow, part, me)
         capped = capped or unread
         # In the order the sets were found gone, so the rows read keep the longest gone.
-        for set_id in (i for i in page if i in judged):
+        for set_id in (i for i in part if i in judged):
             if len(shown) == store.SETS_LISTED_MAX:
                 return found, shown, True
-            shown[set_id], found[set_id] = judged[set_id], page[set_id]
-        if len(page) < store.SETS_LISTED_MAX:
-            break
-        last = next(reversed(page))
-        after = (page[last], last)
+            shown[set_id], found[set_id] = judged[set_id], part[set_id]
     return found, shown, capped
 
 

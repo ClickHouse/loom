@@ -40825,17 +40825,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and a count of every copy goes with a refusal only to a caller whose labels hide
       none** (no migration, no setting, no stored column, no wire field;
       `sources.source_documents`, `document_anchors.covering_candidates`,
-      `source_documents.uris_by_link`, `link_checks._readable`,
-      `items_gone.gone_waiting`, `sources._left_shown`, `slack_sources._documents_shown`).
+      `source_documents.uris_by_link`, `source_locate._link_served`,
+      `link_checks._readable`, `items_gone.gone_waiting`, `sources._left_shown`,
+      `slack_sources._documents_shown`, the dashboard's `optoutConfirmBody`).
       On N, `knowledge.source.inspect` lists the 200 newest documents of a source among
       those the caller's label scope admits. Where that scope leaves rows of a namespace
       out, `knowledge.covering` and `memory.for_file` take their 2,000 anchors, and
       `knowledge.source.locate` its 17 rows a link, among the documents whose newest row
       the scope admits, and the covering read holds the request's store figures back by
-      the scope and the org. `knowledge.source.list` with `unresolved` judges the holder
-      namespaces a page at a time until 1,000 the admin reads are found, and
-      `namespace.worklist`'s `label_item_gone` takes its 10,000 gone sets among those the
-      caller is listed. N-1 spends those bounds on rows the caller is not served, so for
+      the scope and the org. Where a source of the namespace is withheld, locate's 17
+      rows also leave out an address whose newest row is live and withheld.
+      `knowledge.source.list` with `unresolved` judges the holder namespaces a page at a
+      time until 1,000 the admin reads are found, and `namespace.worklist`'s
+      `label_item_gone` takes its 10,000 gone sets among those the caller is listed, an
+      admin's read of the shadow's gone sets bounded at 50,000, past which every admin is
+      answered `capped`. N-1 spends those bounds on rows the caller is not served, so for
       the same caller it can list fewer documents, anchors or matches, count a link
       unresolved that N resolves, and answer `capped` where N does not. N's
       `SOURCE_DELETE_PENDING` and `SOURCE_DOCUMENTS_KEPT` refusals name how many documents
@@ -40843,7 +40847,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the `CONFIRM_REQUIRED` refusal of a Slack source's opt-out reaction carries its
       document count and `documents` only to such a caller of a source whose counts list
       and inspect show; any other caller is refused with no number. N-1 names the count to
-      every caller. A call is answered by the build of the replica it reaches, so each
+      every caller. A dashboard of build N-1, served by an N-1 replica, shows a count an N
+      replica withholds as 0 documents until the page is loaded from N; N's dashboard
+      drops the count sentence when the refusal carries none. A call is answered by the build of the replica it reaches, so each
       holds for every call once every replica runs N, and a rollback needs no step.
       `tests/unit/test_knowledge_labels_before_limit.py`,
       `tests/unit/test_unresolved_report.py` and `tests/unit/test_label_item_upkeep.py`

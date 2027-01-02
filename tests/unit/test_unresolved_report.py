@@ -406,14 +406,18 @@ async def test_holders_past_the_scan_bound_are_dropped_with_a_warning(
 async def test_holders_the_caller_does_not_read_take_no_place_in_the_scan_bound(
     checks: _Checks,
 ) -> None:
-    """A whole page of holders the caller does not read sorts before the one it reads: the
-    holders are read a page at a time until the bound holds readable ones or none are left,
-    so the readable holder resolves its links."""
-    hidden = [f"a{n:04}" for n in range(store.HOLDER_SCAN_MAX)]
+    """A whole page of holders the caller does not read sorts before the one it reads,
+    which the next page holds: the holders are read a page at a time until the bound holds
+    readable ones or none are left, each page judged before the next is read, so the
+    readable holder resolves its links."""
+    hidden = [f"a{n:04}" for n in range(store.HOLDER_SCAN_MAX + 1)]
     checks.holders = [*hidden, "zz"]
     checks.reach = dict.fromkeys(hidden, False)
     await _fill([_source("tracker_a")])
     assert checks.holder_reads == [(ORG, ENG, store.HOLDER_SCAN_MAX + 1)] * 2
+    # The first page, with the caller's own namespace, then the second.
+    assert checks.reach_asked[-1] == "zz" and "zz" not in checks.reach_asked[:-1]
+    assert sorted(checks.reach_asked) == sorted([ENG, *hidden, "zz"])
     [report] = checks.reports
     assert report["readable"] == [ENG, "zz"]
 

@@ -184,7 +184,9 @@ class _Store:
     ):
         self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
-    async def source_documents(self, org: str, ns: str, tag: str, **_: Any) -> list[dict[str, Any]]:
+    async def source_documents(
+        self, org: str, ns: str, tag: str, *, labels: LabelScope
+    ) -> list[dict[str, Any]]:
         return [
             {
                 "source_uri": "https://x/1",
@@ -1747,7 +1749,9 @@ def test_inspect_lists_no_document_a_read_leaves_out(
     hidden: set[str] = set()
     held = {"withheld": copy_freshness.Withheld()}
 
-    async def source_documents(org: str, ns: str, tag_: str, **_: Any) -> list[dict[str, Any]]:
+    async def source_documents(
+        org: str, ns: str, tag_: str, *, labels: LabelScope
+    ) -> list[dict[str, Any]]:
         return [{"source_uri": u, "title": t, "tags": [tag_]} for u, t in stored.items()]
 
     async def tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, list[str]]:

@@ -413,12 +413,15 @@ async def covering_candidates(
     of a namespace of `scope` out (`LabelScope.narrows`), an anchor is kept only at an
     address holding a live document the condition admits there (`_admitted_at`), before
     the LIMIT: an anchor of a document the caller is not served takes none of its places.
-    The statement then reads the anchors and documents at the candidates' addresses, a
-    hidden one's too, so the request's store figures are decided by the scope and the org
-    first (`request_work.decided_scope`)."""
+    The scope is taken unnoted (`label_scope.unnoted_scope`): the statement reads no row of
+    a derived shadow and serves no document, whose page read notes what it serves. It reads
+    the anchors and documents at the candidates' addresses, a hidden one's too, so the
+    request's store figures are decided by the scope and the org first
+    (`request_work.withhold_store_parts_under`)."""
     if not scope or not (paths or points):
         return []
-    labels = await request_work.decided_scope(org, sorted(set(scope)))
+    labels = await label_scope.unnoted_scope(org, sorted(set(scope)))
+    await request_work.withhold_store_parts_under(org, labels)
     params: dict[str, Any] = {
         "org": org,
         "cns": cns,

@@ -30,6 +30,7 @@ from server.core import leases
 from server.core.ch import current_query_tag, sequential_reads_active
 from server.core.errors import ErasureUnfinished, OverloadedError, ValidationError
 from server.core.hashing import sha256_text
+from server.core.label_scope import LabelScope
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     catalog_stats,
@@ -313,21 +314,26 @@ class _World:
                 )
         return unlinked[:limit]
 
-    async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
+    async def source_documents(
+        self, org: str, ns: str, tag: str, *, labels: LabelScope
+    ) -> list[dict[str, Any]]:
+        return await self._stored(org, ns, tag)
+
+    async def _stored(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
         return await self.source_revisions(org, ns, tag, searchable_only=False)
 
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
-        return len(await self.source_documents(org, ns, tag))
+        return len(await self._stored(org, ns, tag))
 
     async def container_counts(self, org: str, ns: str, tag: str) -> dict[str, int]:
-        copies = await self.source_documents(org, ns, tag)
+        copies = await self._stored(org, ns, tag)
         return dict(Counter(d["source_container"] for d in copies))
 
     async def addresses_in(
         self, org: str, ns: str, tag: str, containers: Any, *, after: str = "", limit: int
     ) -> list[str]:
         self.address_reads.append(limit)
-        copies = await self.source_documents(org, ns, tag)
+        copies = await self._stored(org, ns, tag)
         found = sorted(
             d["source_uri"]
             for d in copies

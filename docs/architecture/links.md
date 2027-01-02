@@ -3228,9 +3228,9 @@ report of the links its items assert whose target the admin cannot read
 
 **Reach.** A target counts as resolved only when a namespace the admin reads holds it. The
 holder namespaces any check row of the namespace names are read a page of 1,001 at a time
-in name order, and each page, with the admin's own namespace, is judged with the admin's
-viewer grant before the next page is read, until 1,000 holders the admin reads are found or
-none is left; a grant that cannot be verified counts as unread and is noted
+in name order, and each page, the first with the admin's own namespace, is judged with the
+admin's viewer grant before the next page is read, until 1,000 holders the admin reads are
+found or none is left; a grant that cannot be verified counts as unread and is noted
 `identity: unresolved_reach_unverified`. So a holder the admin does not read takes no place
 among the 1,000, and a target held only past them counts as unresolved. A target
 held only outside the admin's reach counts as unresolved, and so does one only a mirror

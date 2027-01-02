@@ -3527,9 +3527,14 @@ export function optoutConfirmTitle(reaction: string): string {
 }
 
 /** The typed-name step's body, with the documents the source holds as the server counted
- *  them: Loom cannot count the threads with the reaction before it reads Slack. */
-export function optoutConfirmBody(reaction: string, documents: number): string {
-  return `Loom removes every stored thread whose first message carries :${reaction}:, and every unthreaded message that carries it, the next time it reads the channel (within a day). This source holds ${documents.toLocaleString("en-US")} ${documents === 1 ? "document" : "documents"}; Loom cannot count the ones with the reaction before it reads Slack.`;
+ *  them, or no count where the server withholds it (null): Loom cannot count the threads
+ *  with the reaction before it reads Slack. */
+export function optoutConfirmBody(reaction: string, documents: number | null): string {
+  const held =
+    documents === null
+      ? "Loom"
+      : `This source holds ${documents.toLocaleString("en-US")} ${documents === 1 ? "document" : "documents"}; Loom`;
+  return `Loom removes every stored thread whose first message carries :${reaction}:, and every unthreaded message that carries it, the next time it reads the channel (within a day). ${held} cannot count the ones with the reaction before it reads Slack.`;
 }
 
 /** The line above a notice a change rewrote: "The notice changed. Post the new text in
