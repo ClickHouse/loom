@@ -653,6 +653,32 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
         assert "reach_removed" not in clause, clause
 
 
+@pytest.mark.parametrize("stated", [False, True], ids=["any-dates", "stated-dates-only"])
+@pytest.mark.parametrize("window_fallback", [None, 30])
+def test_about_a_world_time_a_shadow_readers_pick_reads_each_names_deciding_version(
+    window_fallback: int | None, stated: bool
+) -> None:
+    """About a world time the statement that judges each name apart finds and places each
+    name by the version the rule decides by there, as a read by key does: the newest
+    counted version that is no delete and starts by the world time, above the newest
+    counted delete, of a life the window has not passed where one may apply, which the
+    request may read, which has not ended by the world time and, under stated dates alone,
+    states its start. Fails when the pick finds or places a name by its head at the bound,
+    which may start after the world time."""
+    sql = _as_of(
+        _SHADOWED, served=None, window_fallback=window_fallback, stated_dates_only=stated
+    ).sql
+    assert "n_head_aged" not in sql and "n_head_stated" not in sql
+    assert "AS n_decider," in sql and "AS n_decides," in sql
+    assert "valid_at <= toDateTime({w_s:UInt32}, 'UTC')" in sql
+    assert "ifNull(toUnixTimestamp(valid_to) <= {w_s:UInt32}, 0)" in sql
+    walked = "AND NOT (w_days > 0 AND toUInt64(toUnixTimestamp(created_at))"
+    assert (walked in sql) == (window_fallback is not None)
+    assert "AND n_decides AND (bitTest(n_decider_tests, 0) OR n_decider_differs)" in sql
+    assert ("AND bitTest(n_decider_tests, 2)" in sql) == stated
+    assert "if(n_decides, bitOr(bitShiftLeft(toUInt128(5 + 2 * bitTest(n_decider_tests, 3))" in sql
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(
     ("namespace_days", "org_days", "fallback"),

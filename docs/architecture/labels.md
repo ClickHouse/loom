@@ -3350,9 +3350,14 @@ The other labelled tables follow the same placement:
   authority that holds for the pick alone: a read by key leaves that whole name out, while
   the statement still counts the name's `high` and consolidated versions, its anonymizing
   expiry and its deletes, so a shadow with any of those can leave the key out where a read
-  by key serves the other name's version. The anonymizing expiry is tested against the
-  highest of the names' heads, which no pick moves. A key a delete ended after the bound
-  is kept where a readable head today answers for it too, as the guards count it before
+  by key serves the other name's version. About a world time the picks read, in place of
+  the head at the bound, the name's version that decides then (the newest, of a life the
+  window has not passed, that is no delete, starts by the world time and lies above the
+  newest delete), which the condition must admit and which must not have ended by then,
+  and place a name by that version, as a read by key judges each name there. The
+  anonymizing expiry is tested against the highest of the names' heads, which no pick
+  moves. A key a delete ended after the bound is kept where a readable head today answers
+  for it too, as the guards count it before
   they read the delete. The guards then count it `pending` or `retention_window`, as a
   read by key answers it and as a namespace without the hidden version ranks and counts
   it, so the gap counts, the candidates and the statements are that namespace's whenever

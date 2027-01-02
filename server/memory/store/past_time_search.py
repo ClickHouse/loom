@@ -61,6 +61,7 @@ from server.memory.store.past_time import (
     ScopeQuery,
     _admitted,
     _heads_taken,
+    _holds_by,
     _key_delete,
     _key_filters,
     _key_id,
@@ -70,6 +71,7 @@ from server.memory.store.past_time import (
     _turns,
     _window_due_sql,
 )
+from server.memory.store.reads import SERVED_ROWS
 
 # A whole-second column's time had not come by the record bound: the rule's test of an
 # expiry and of a validity end (`domain.past_time._passed`), on a head column that holds
@@ -527,8 +529,10 @@ def _by_name(
     the retention window has passed, or, where the request asks for stated dates alone,
     states no start: where the window removes the namespace's head it serves the shadow's
     version though the namespace's is newer, and where the shadow's head at the bound is a
-    delete it judges the namespace's. The check and the window are judged at
-    `today.now_s`, at or after the guards' instant, so a head that falls due between the
+    delete it judges the namespace's. About a world time it judges each name by the version
+    that decides then, below any that starts later, so `_found` reads that version; the key
+    still carries the chosen name's head at the bound. The check and the window are judged
+    at `today.now_s`, at or after the guards' instant, so a head that falls due between the
     two counts as removed here and served there. The anonymizing expiry is tested against
     the highest of the heads of the names that count, which that order does not move, as
     the one-name statement tests it against the key's head.
@@ -597,7 +601,6 @@ def _by_name(
     # As in the one-name statement: a consolidation at or before the bound whoever may
     # read it, a later one only where the request may read it.
     consolidated = "has(tags, 'consolidated') AND (version <= {k:UInt64} OR /*label*/)"
-    flag = "bitTest(n_head_flags, {})".format
     # As in a namespace without the versions the request may not read: a name counts where
     # it holds a version the request may read at the bound and, about a world time, the
     # condition admits one of those that may decide then (about the record alone that
@@ -609,8 +612,9 @@ def _by_name(
         else ""
     )
     join, first = _heads_today(today, namespace, params, heads_of, by_name=True)
-    days, found_columns, found = _found(
-        today, namespace, params, head, read_at_bound, stated_dates_only=stated_dates_only
+    orders = (head, lowest, passes, read_at_bound)
+    days, found_columns, found, rank = _found(
+        today, namespace, params, world, orders, stated_dates_only=stated_dates_only
     )
     # The found bit is bit 67, the next above `n_rank`'s flags at bits 64 to 66.
     pick = f"bitOr(bitShiftLeft(toUInt128({found}), 67), n_rank)"
@@ -663,8 +667,7 @@ def _by_name(
                    bitXor(maxIf({head}, {read_at_bound}), maxIf({lowest}, {read_at_bound}))
                        != {_ONE_STATE} AS n_head_differs,
                    argMaxIf({_TURN_FLAGS}, {head}, {read_at_bound}) AS n_head_flags{found_columns},
-                   bitOr(bitShiftLeft(toUInt128({flag(0)} * 4 + {flag(2)} * 2 + {flag(3)}), 64),
-                         toUInt128(n_head_version)) AS n_rank,
+                   {rank} AS n_rank,
                    argMaxIf(tombstoned_at IS NULL, version, {read_at_bound}) AS n_held,
                    {_turns(f"NOT ({_COUNTED}) AND {_READ}", "n_head_version")} AS n_turns,
                    countIf({read_at_bound}) AS n_counted_rows,
@@ -699,43 +702,111 @@ def _by_name(
     )
 
 
+# A name's place in the pick of `_by_name` after the found bit, from its head at the bound:
+# that head's `_TURN_FLAGS` as `_picked` orders an answer (the request may read it and it
+# is no delete, then it is of a served status, then the request may read it), then its
+# version, in one number.
+_HEAD_RANK = (
+    "bitOr(bitShiftLeft(toUInt128(bitTest(n_head_flags, 0) * 4 + bitTest(n_head_flags, 2) * 2"
+    " + bitTest(n_head_flags, 3)), 64),\n                         toUInt128(n_head_version))"
+)
+
+
+def _aged(first_write: str) -> str:
+    """Whether the retention window in force, bound as `w_days` (`_window_removed`), has
+    passed a life first written at `first_write` by `now_s`, as the guards drop each version
+    of such a life before the rule decides (`app.past_time.aged_out`)."""
+    return (
+        f"w_days > 0 AND toUInt64(toUnixTimestamp({first_write})) + w_days * 86400"
+        " <= {now_s:UInt64}"
+    )
+
+
 def _found(
     today: HeadsToday,
     namespace: str,
     params: dict[str, Any],
-    head: str,
-    read_at_bound: str,
+    world: datetime | None,
+    orders: tuple[str, str, str, str],
     *,
     stated_dates_only: bool,
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str]:
     """The test, on a row of a name in `_by_name`, that a read by key finds a version of
-    the name (`app.past_time.judge`), which `_picked` puts before any other answer: the
-    head check serves the name's head today (`_SERVES`); the name's head at the bound
-    passes the set's tests, or goes untested where its rows differ; the retention window
-    has not passed that head's life at `today.now_s`, as the guards drop each version of
-    such a life before the rule decides (`aged_out`); and, with `stated_dates_only`, that
-    head states its start, as the rule withholds one that does not
-    (`no_recorded_assertion`). Also the clause that binds the window's days in the
-    statement that reduces each name, and the columns the test reads there, over the
-    versions the request may read at the bound (`read_at_bound`). Where no window applies
-    (the Postgres authority) no life is tested."""
-    found = f"{_SERVES} AND (n_head_passes OR n_head_differs)"
-    days, columns = "", ""
-    if today.window_fallback is not None:
+    the name (`app.past_time.judge`), which `_picked` puts before any other answer, and the
+    name's place after it (`n_rank`). `orders` are `_by_name`'s head order, that order
+    over the opposite state, the set's tests and the versions the request may read at the
+    bound. Also the clause that binds the window's days in the statement that reduces each
+    name, and the columns the test and the place read there. Where no window applies (the
+    Postgres authority) no life is tested.
+
+    The head check serves the name's head today (`_SERVES`), and the version the rule
+    decides by passes the set's tests, or goes untested where its rows differ, and, with
+    `stated_dates_only`, states its start, as the rule withholds one that does not
+    (`no_recorded_assertion`). About the record alone that version is the name's head at
+    the bound, of the versions the request may read there, whose life the retention
+    window must not have passed at `today.now_s`, and the name is placed by that head
+    (`_HEAD_RANK`).
+
+    About the world time `world` the rule walks the name's versions down from its head
+    and decides by the first that may hold then (`domain.past_time.decide`), so the test
+    reads that version, found as the list's statement finds it (`past_time._decides`):
+    the newest counted version that is no delete and starts by the world time
+    (`past_time._holds_by`), above the newest counted delete, of the versions of a life the
+    window has not passed, hidden ones too, as the guards drop those before the rule
+    walks. The request must be able to read it, as a read by key answers a name whose
+    deciding version is hidden as one that never existed, and it must not have ended by
+    the world time, where the rule answers `ended`. Such a version is placed by it, as
+    `_picked` orders a found answer by the version decided: one the request may read that
+    is no delete, then of a served status, then its version. A name with none keeps the
+    head's place. A head that starts after the world time, or that states its start where
+    the version below it that decides does not, then neither finds the name nor places it,
+    so the pick takes the other name's version where a read by key serves it."""
+    head, lowest, passes, read_at_bound = orders
+    days = ""
+    window = today.window_fallback is not None
+    if window:
         days, _ = _window_removed(today, namespace, params)
-        first_write = f"toUInt64(toUnixTimestamp(argMaxIf(created_at, {head}, {read_at_bound})))"
-        columns += (
-            f",\n                   w_days > 0"
-            f" AND {first_write} + w_days * 86400 <= {{now_s:UInt64}} AS n_head_aged"
-        )
-        found += " AND NOT n_head_aged"
+    if world is None:
+        columns, found = "", f"{_SERVES} AND (n_head_passes OR n_head_differs)"
+        if window:
+            first_write = f"argMaxIf(created_at, {head}, {read_at_bound})"
+            columns += f",\n                   {_aged(first_write)} AS n_head_aged"
+            found += " AND NOT n_head_aged"
+        if stated_dates_only:
+            columns += (
+                f",\n                   argMaxIf(valid_at IS NOT NULL, {head}, {read_at_bound})"
+                " AS n_head_stated"
+            )
+            found += " AND n_head_stated"
+        return days, columns, found, _HEAD_RANK
+    holds, ended = _holds_by(world, params)
+    walked = _COUNTED + (f" AND NOT ({_aged('created_at')})" if window else "")
+    decides = f"{walked} AND tombstoned_at IS NULL AND {holds}"
+    read = f"{decides} AND {_READ}"
+    # The deciding version's tests as bits: it passes the set's tests (0), it ended by the
+    # world time (1), it states its start (2), it is of a served status (3).
+    tests = f"toUInt8(({passes}) + 2 * ({ended}) + 4 * isNotNull(valid_at) + 8 * ({SERVED_ROWS}))"
+    deletes = f"{walked} AND tombstoned_at IS NOT NULL"
+    columns = (
+        f",\n                   maxIf(version, {decides}) AS n_decider,"
+        f"\n                   maxIf(version, {read}) = n_decider"
+        f" AND n_decider > maxIf(version, {deletes}) AS n_decides,"
+        f"\n                   argMaxIf({tests}, {head}, {read}) AS n_decider_tests,"
+        f"\n                   bitXor(maxIf({head}, {read}), maxIf({lowest}, {read}))"
+        f" != {_ONE_STATE} AS n_decider_differs"
+    )
+    found = (
+        f"{_SERVES} AND n_decides AND (bitTest(n_decider_tests, 0) OR n_decider_differs)"
+        " AND NOT bitTest(n_decider_tests, 1)"
+    )
     if stated_dates_only:
-        columns += (
-            f",\n                   argMaxIf(valid_at IS NOT NULL, {head}, {read_at_bound})"
-            " AS n_head_stated"
-        )
-        found += " AND n_head_stated"
-    return days, columns, found
+        found += " AND bitTest(n_decider_tests, 2)"
+    # A version the request may read that is no delete holds flags 0 and 3 (`_HEAD_RANK`).
+    rank = (
+        "if(n_decides, bitOr(bitShiftLeft(toUInt128(5 + 2 * bitTest(n_decider_tests, 3)), 64),"
+        f" toUInt128(n_decider)), {_HEAD_RANK})"
+    )
+    return days, columns, found, rank
 
 
 def vector_leg(

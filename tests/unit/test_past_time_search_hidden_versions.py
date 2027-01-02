@@ -2123,6 +2123,61 @@ async def test_a_name_whose_version_states_no_start_leaves_the_key_to_the_other_
     assert counted == counted_without
 
 
+# The namespace's head of `m` at the time asked, stated to hold from after the world time.
+_STARTS_LATER = _readable(at=_BETWEEN, valid_at=_LATER, text="harbor crane mike, later")
+# The shapes of a key whose namespace head at the time asked starts after the world time,
+# so the namespace's version below it decides there, beside the reader's own version in
+# the shadow that a read by key serves: the namespace's version that decides, with the
+# reader's own, and whether the search asks for stated dates alone. The namespace's
+# version decides and is found, below the reader's own (`older`); it is newer than the
+# reader's own and states no start, which stated dates alone withhold (`unstated`); it is
+# newer and ended by the world time (`ended`).
+_DECIDES_BELOW: dict[str, tuple[_Version, _Version, bool]] = {
+    "older": (_readable(valid_at=_WRITTEN), replace(_STATED, at=_HALF_A_DAY_IN), False),
+    "unstated": (_readable(at=_HALF_A_DAY_IN), _STATED, True),
+    "ended": (_readable(at=_HALF_A_DAY_IN, valid_at=_WRITTEN, valid_to=_BETWEEN), _STATED, False),
+}
+
+
+@pytest.mark.parametrize("shape", _DECIDES_BELOW)
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_name_whose_head_starts_after_the_world_time_is_picked_by_the_version_below(
+    clickhouse: Any, way: str, shape: str
+) -> None:
+    """About a world time, a key whose namespace head at the time asked starts after that
+    time, above a namespace version that decides then, beside the reader's own version in
+    the shadow, is a hit for a reader of the shadow with the reader's own version, as a
+    read of it by key serves it: the read judges the namespace by the version that
+    decides, which is older than the reader's own, is withheld for its unstated start, or
+    ended by the world time. The answer and the statements the request counts, with their
+    parameters, are those of the namespace without a hidden version below both. Fails when
+    the set's pick judges and orders each name by its newest version at the time asked:
+    it then ranks the key by the namespace's head, whose text the guards do not serve,
+    and the key is no hit."""
+    below, mine, stated = _DECIDES_BELOW[shape]
+    history, heads = (below, mine, _STARTS_LATER), (mine, _STARTS_LATER)
+    key = await _read_by_key(
+        clickhouse, history, heads, READER, world_time=True, stated_dates_only=stated
+    )
+    assert key == ("value", [], mine.text)
+    hidden = _hidden_in(way, at=_EARLIER, created=_EARLIER)
+    answer, counted = await _search(
+        clickhouse,
+        (hidden, *history),
+        world_time=True,
+        reader=READER,
+        heads=heads,
+        stated_dates_only=stated,
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, history, world_time=True, reader=READER, heads=heads, stated_dates_only=stated
+    )
+    hit = ("m", f"{mine.text} (#m)")
+    assert _hits(answer_without) == ([hit] if stated else [_SERVED[0], hit, _SERVED[2]])
+    assert answer == answer_without
+    assert counted == counted_without
+
+
 # The readers of a key under one name: one with nothing to leave out, whose set tests no
 # label, and those of `_LAYOUTS`.
 _ONE_NAME_READERS = ("nothing-to-leave-out", *_LAYOUTS)
