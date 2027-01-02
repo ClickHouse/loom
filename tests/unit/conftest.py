@@ -173,6 +173,33 @@ def list_counts_day(monkeypatch: pytest.MonkeyPatch) -> datetime:
     return noon
 
 
+@pytest.fixture
+def fresh_load(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list[str]]:
+    """A first load of the cl100k encoding from `tmp_path` as TIKTOKEN_CACHE_DIR, empty,
+    with no fetch: the fetches tried are listed, each failing as with no network. A case
+    that asserts the refusal of an encoding that does not load takes it, so the text it
+    checks is the real load's."""
+    import tiktoken.load
+    import tiktoken.registry
+
+    from server.embedding import _provider
+
+    fetched: list[str] = []
+
+    def unreachable(blobpath: str) -> bytes:
+        fetched.append(blobpath)
+        raise OSError("Network is unreachable")
+
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tiktoken.load, "read_file", unreachable)
+    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
+    monkeypatch.setattr(_provider, "_loaded", None)
+    monkeypatch.setattr(_provider, "_failed", None)
+    _provider._token_chars.cache_clear()
+    yield fetched
+    _provider._token_chars.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
@@ -1985,8 +2012,8 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
-# the export reader's steps, the reply fit's measures, a local embedder's loads and a
-# budgeted or large one's inferences) outlive every test by design.
+# the export reader's steps, the reply fit's measures, the content writers' builds, a local
+# embedder's loads and a budgeted or large one's inferences) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
@@ -1999,6 +2026,7 @@ _SHARED_THREAD_PREFIXES = (
     "loom-rename-pass",
     "loom-mail",
     "loom-reply-measure",
+    "loom-content-build",
     "loom-embed-inference",
     "loom-embed-load",
 )

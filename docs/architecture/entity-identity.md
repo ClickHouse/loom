@@ -771,9 +771,10 @@ watermark is read with sequential consistency, since the window before may have 
 ago on another replica, and so are both windows:
 
 1. **Mentions.** The entity addresses the namespace's live `mentions` links wrote since the
-   watermark, at most 2,000 a pass. An address that an alias row or a record key of the namespace
-   answers is skipped. Each other address is a name-only mention: its blocking read (`by_name_keys`)
-   serves up to 500 records, one statement per 200 mentions, and the scorer keeps the best
+   watermark, at most 2,000 a pass, of the items every reader of the namespace reads (below). An
+   address that an alias row or a record key of the namespace answers is skipped. Each other address
+   is a name-only mention: its blocking read (`by_name_keys`) serves up to 500 records, one
+   statement per 200 mentions, and the scorer keeps the best
    `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` (default 4) at or above the kind's
    `suggest_min_score`, passing over each record whose pair with the mention a decision or a decided
    or dropped suggestion holds, so such a pair takes none of the mention's places; the pairs so held
@@ -794,8 +795,23 @@ ago on another replica, and so are both windows:
    pairs' rows are read by both ends, the sort key, so no bound cuts a decided pair out of the
    read.
 4. **Evidence.** Each pair carries its name score, the match key names it shares, and the items
-   that mention both ends, counted up to 1,000: a record end is named by its address and the
-   live aliases it owns, one count per 500 pairs.
+   every reader of the namespace reads that mention both ends, counted up to 1,000: a record end
+   is named by its address and the live aliases it owns, one count per 500 pairs.
+
+A suggestion row and its counts are stored once and served to every admin of the namespace, and the
+worklist's `entity_suggestion` count is computed from the stored rows, so the pass reads only the
+links of the items every reader of the namespace reads whatever changes later: those stored under
+the namespace's own name that carry no label set and no removal entry, which each link copies from
+its owner head. The test is of each link's newest version, so a version that took a removal hides
+the older plain ones. A labelled item lives in the derived shadow, which the pass never reads. Every
+reader reads an item that carries a removal entry while the removal is in force, but the removal can
+lapse when a grant or setting changes ([lapsed removals](labels.md#lapsed-removals)), and no pass
+restates a pair then. So such an item feeds no pair even while the removal is in force: no name it
+alone mentions opens a suggestion, and it counts in no pair's co-mentions. The test reads no label
+state, so no unread state can widen it. A count is of the items as they stood when the pass last
+planned the pair: an item deleted, or given a label or a removal entry, after it was counted stays
+counted until the pair is planned again. `entity.suggestions` reads the mentioning items it shows
+under each caller's own label condition.
 
 The scorer is deterministic and runs no model: two names score 1 when their compact forms are
 equal, else the share of words they hold in common, the best over every pair of names, ties
@@ -960,8 +976,13 @@ confirms nothing, serves entity nodes without `live`, and stores a new document 
 address, which this build lists, searches and writes as one an earlier release stored
 ([rule 876](rolling-upgrades.md#the-rules)). One that does not run an entity's live call answers a
 fetch with `fresh` with `fresh_unavailable` and never with `fresh.rows`, so it claims no current
-state. What an older build does with decisions, and what an erasure it runs leaves, while it
-serves beside this one is in [rolling upgrades](rolling-upgrades.md).
+state. A build whose suggestion pass reads every item of the namespace opens a suggestion from a
+name only an item that carries a removal entry mentions and counts such an item in a pair's
+co-mentions; the row stays as written until a decision holds the pair, the cap drops it, a better
+candidate outranks it or a later plan of the pair restates it
+([rule 1471](rolling-upgrades.md#the-rules)). What an older build does with decisions,
+and what an erasure it runs leaves, while it serves beside this one is in
+[rolling upgrades](rolling-upgrades.md).
 
 ## Related
 

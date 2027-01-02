@@ -39744,7 +39744,67 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_purge.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1470. **A Go module the tier moved past without building** (no migration): N's
+1470. **A list of memory at a past time names its keys from the versions a read by key
+      reads, another person's kept version left out** (no migration, no setting, no wire
+      field; `past_time.scope_reduction`, `past_time.heads_behind`). For a caller who
+      reads a set of the derived shadow, N's statement that names a page's keys, and the
+      grouping that finds the keys a page leaves out for a hidden version in the
+      statement that reads a page's heads, leave out the rows of the kept sets the
+      caller does not read before they group (`label_scope.unkept_and`), as a read by
+      key and a search at a past time do. N-1 judged whether the version that decides at
+      the record time is one the caller may read over every version under the name, that
+      kept version too, and under a tag filter that names a people tag whether a key is
+      `high` over them too. So on N-1, where a version the caller may read decides below
+      another person's kept version, the key is left off a page, and counted in a gap
+      only where the head a read by key serves today answers `pending` or
+      `not_retained`; and under such a filter a key whose only `high` version under a
+      name is another person's kept version is left off a page and counted in no gap. N
+      names and judges such a key, or counts it in a gap, as a namespace without that
+      version does. While both builds serve, one list's pages can list and count such a
+      key differently, and a cursor holds a key position both builds read alike. For a
+      shadow whose sets were loaded whole, N's naming statement reads the same rows and
+      bytes and holds about 7% less memory, and the heads statement reads the same rows
+      and bytes and holds about 35% less memory (measured in the change); for a capped
+      shadow under the ClickHouse authority, N's naming statement also reads that
+      shadow's `loom.label_sets` rows. N's naming statement binds the term's parameters,
+      which the heads statement bound already: for a shadow whose sets were loaded
+      whole, or a capped one under the Postgres memory authority, the shadow's name and
+      the kept sets the caller does not read (`uk_shadow`, `uk_sets`, with more
+      parameters past one form field of sets); for a capped shadow under the ClickHouse
+      authority, `uk_shadow`, `uk_org`, `uk_p`, `uk_k`, `uk_i` and the admit rule's
+      parameters, with a subquery of `loom.label_sets FINAL`. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_past_time_search_hidden_versions.py`
+      and `tests/unit/test_past_time_kept_versions.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1471. **The entity suggestion pass reads only the items every reader of the namespace
+      reads** (no migration, no setting, no wire field, no stored form;
+      `item_links.MENTION_FORMS_SINCE`, `item_links.CO_MENTIONS`). N's pass reads the
+      mentions and co-mentions of the namespace's own items that carry no label set and no
+      removal entry, on the newest version of each link, so an item that carries a removal
+      entry opens no suggestion and counts in no pair's co-mentions. N-1's pass reads every
+      item stored under the namespace's name: it opens a suggestion from a name only such
+      an item mentions and counts such an item in a pair's co-mentions. Neither build reads
+      the derived shadow. One leader runs the worker, so while both builds serve, a window
+      is planned by whichever build holds the lease, and both read and move the same
+      watermark. A suggestion N-1 opened from such an item, and a count that took one in,
+      stay as written until a decision holds the pair, the cap drops it, a better candidate
+      outranks it or a pass plans the pair again, when N writes its count without the item
+      as new evidence; so such a suggestion, its count and its place in the worklist's
+      `entity_suggestion` count can be served on either build. Each statement reads the
+      same rows and two label columns more. On clickhouse-local 26.12, over 3.4 million
+      links (6.9 million end rows), 1.6 million in the namespace, a fifth of whose items
+      carry a removal entry, at `max_threads` 8, a first window read 1.6 million rows,
+      86 MB where it read 60 MB (12.3 MB compressed on both), in 50 to 59 ms where it took
+      47 to 74 ms, and a count of 500 pairs read 1.0 million rows, 50 MB where it read
+      36 MB (11.8 MB compressed where 11.0 MB), in 69 to 70 ms where it took 59 to 64 ms,
+      with no more memory. ClickHouse 26.11 and older read the whole `reach_removed`
+      array under `FINAL` to test `empty()`, not its size subcolumn (the `clickhouse-sql`
+      rule), so a server of those releases reads somewhat more bytes. A rollback needs no
+      step. `tests/unit/test_entity_pairs_served_items.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1472. **A Go module the tier moved past without building** (no migration): N's
       `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
       every such file of it when the window changed its own `go.mod` or `go.sum`, a
       `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -39752,7 +39812,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
       run from that base that builds the module ends the mark, also for a file whose change
       was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-      run's target lacks: the mark then becomes the target's revision mark (rule 1471), one
+      run's target lacks: the mark then becomes the target's revision mark (rule 1473), one
       an unbuilt mark may have replaced. N-1 reads
       the mark as in force, as it reads any non-empty one, and empties it when it applies
       the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -39783,7 +39843,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       lacks or the batch's read of the builds' manifests passed 100,000 names before that
       build's. It takes and
       gives up the namespace's
-      file-rows fence (rule 1471) before its first read, then inside the fence reads the rows
+      file-rows fence (rule 1473) before its first read, then inside the fence reads the rows
       stamped since and writes the
       watermark, stamped two seconds before the second it took the fence in again. N-1's
       apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -39822,7 +39882,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       module it would run from a commit, or does not run: unless a run of the pass builds
       the module in full, the pass marks each file of the module with compiler rows
       (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-      a mark that stands there other than a revision mark (rule 1471), which the move can
+      a mark that stands there other than a revision mark (rule 1473), which the move can
       end, ends none of the module's marks after the move, and leaves the module owed in
       full past it. N also keeps each other entry another pass wrote there after its read:
       a module it does not name stays owed from that entry's base past its move unless a
@@ -39928,7 +39988,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 alone, until a window N runs that changes the file or that config, or N's next
       full run. The mixed-version gate does not check this rule.
 
-1471. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+1473. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
       compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
       row, no newer than the tier's watermark, was indexed at a commit the delta's commit
       does not contain, with a blob other than the file's there, by the entry's mirror
@@ -39943,7 +40003,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
       the mark, and so does a later N move that finds the row holding the bytes of the mark's
       commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-      1470), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+      1472), and so does an uploaded Go batch for a file of a module whose `go.mod` or
       `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
       it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
       changed, and a batch past an unbuilt window for a file it marks. N's fast tier
@@ -40002,7 +40062,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ClickHouse's clock, and `tests/unit/test_code_file_rows_fence.py` the rows the fence
       stamps. The mixed-version gate does not check this rule.
 
-1472. **A native pass and a batch of one compiler tier exclude each other** (no
+1474. **A native pass and a batch of one compiler tier exclude each other** (no
       migration): an N native pass, a worker's or a
       `loom code scip-full` run's, holds its tier's compiler rows of the entry from its first
       apply (a Go full run's from before its read of the files with compiler rows, after
@@ -40082,13 +40142,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a native pass that applies between a batch's apply and its move leaves its older rows,
       which read current under the batch's watermark until an apply of the file. Once no N-1
       process applies batches or runs native passes, no pass and batch of one tier overlap.
-      A rollback leaves the marks, as rule 1471 says, the lease keys, which expire, and the
+      A rollback leaves the marks, as rule 1473 says, the lease keys, which expire, and the
       `_applying` rows, which N-1 ignores.
       `tests/integration/test_code_scip_tier_watermark.py` checks the key, and
       `tests/unit/test_scip_entry_lock.py` the lease and the claim. The mixed-version gate
       does not check this rule.
 
-1473. **A late batch, or one built from another base, marks stale what it does not answer
+1475. **A late batch, or one built from another base, marks stale what it does not answer
       for** (no migration): an N batch whose commit the entry's mirror reads an ancestor of
       the commit its tier's watermark holds, or of the later commit an N late batch's move
       kept in the watermark's detail, leaves each file whose compiler rows' newest versions, a
@@ -40153,12 +40213,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       out only `scip_stale:` rows, return them too: `code.index_status`'s state on an N-1
       pod, and the reads of every configured namespace's state (`all_state_many`) behind its
       repository scope, its watches and its memory links.
-      A rollback leaves the marks, as rule 1471 says, and the `scip_dropped:` rows, which
+      A rollback leaves the marks, as rule 1473 says, and the `scip_dropped:` rows, which
       an operator deletes per tier as the marks (`code-index-operations.md`).
       `tests/integration/test_code_scip_tier_watermark.py` checks both. The mixed-version
       gate does not check this rule.
 
-1474. **A compiler batch applies only as its record names it** (no migration): N
+1476. **A compiler batch applies only as its record names it** (no migration): N
       refuses a batch's parts that are a delta of another commit than its record names,
       where N-1 applies them as that record's, and leaves a batch whose order it cannot
       read pending, where N-1 applies it as not late. An N apply under the ClickHouse
@@ -40174,7 +40234,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       apply reads only the parts the record counts, where N-1 reads every part stored
       under the ID, and holds a batch whose parts are no delta of the record's commit for
       two minutes after its newest part before it fails it, named by the tier's
-      `_applying` key (rule 1472) or not, where N-1 fails one it cannot read at once. Its
+      `_applying` key (rule 1474) or not, where N-1 fails one it cannot read at once. Its
       applied or failed record takes one version past the record it read, so a record an
       upload wrote meanwhile stays the newest, where N-1's, at its host's clock, hides it.
       An N part that replaces one stored of an applied or failed batch makes the batch
@@ -40208,7 +40268,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       deletes whose fast-tier row the delta's commit did not compile, by the entry's mirror,
       marked `revision:` and the commit, where N-1 retires them, and the file then reads
       current there with no compiler row.
-      A rollback leaves those marks, as rule 1471 says.
+      A rollback leaves those marks, as rule 1473 says.
       `tests/integration/test_code_scip_tier_watermark.py` checks this rule; the
       mixed-version gate does not.
 
