@@ -82,6 +82,7 @@ COLUMNS = ", ".join(
         # The label columns the fact leg's namespace condition reads (`label_scope`).
         ("label_set_id", "UInt64"),
         ("reach_removed", "Array(String)"),
+        ("readers", "Array(String)"),
     )
 )
 # The table's MATERIALIZED columns, by the table's expressions.

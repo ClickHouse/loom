@@ -107,6 +107,7 @@ from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
+from server.memory.domain.memory_readers import readers_of
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.proposal_review import served_sha256
 from server.memory.domain.record_kinds import carry_state
@@ -772,6 +773,7 @@ def _update_embedding_row(
         # The conflict resolver's owed mark when the check asks it to look.
         conflict_checked_at=conflict_checked_at,
         **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
+        readers=readers_of(memory_row),
         content_sha256=str(memory_row["content_sha256"] or ""),
     )
 

@@ -293,7 +293,7 @@ async def _stub_rows(
                mentioned_at, source_resource_id, status, confidence,
                memory_key_embedding, memory_key_embedding_dim,
                source_class, verified, conflict_checked_at, content_sha256,
-               label_set_id, reach_removed, version
+               label_set_id, reach_removed, readers, version
         FROM loom.memory_embeddings FINAL
         WHERE ({_STUB_KEY}) IN {{keys:{_STUB_KEYS_TYPE}}}
           AND embedding_dim = 0

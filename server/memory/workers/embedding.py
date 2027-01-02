@@ -53,6 +53,7 @@ from server.llm import customer, embedding_route, endpoint_posture, identity
 from server.llm.embedding_route import Route
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.memory_readers import readers_of
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import refusals
@@ -225,6 +226,8 @@ def _carry_signals(r: dict[str, Any]) -> dict[str, Any]:
         "files": list(r.get("files") or []),
         "concepts": list(r.get("concepts") or []),
         **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
+        # The memory's reader list, which the stub mirrors (`sweeps.EMBEDDING_MIRROR`).
+        "readers": readers_of(r),
     }
 
 

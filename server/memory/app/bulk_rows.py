@@ -55,6 +55,7 @@ from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.expire_reasons import carried_reason
+from server.memory.domain.memory_readers import readers_of
 from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
@@ -1619,6 +1620,7 @@ async def _bulk_embed_rows(
                     version=int(state.memory_rows[idx]["version"]),
                     # The label set and removals the memory row carries from the key's head.
                     **label_scope.carried(state.memory_rows[idx], label_scope.DEPENDENT_COLUMNS),
+                    readers=readers_of(state.memory_rows[idx]),
                 )
             )
     return emb_idx_of, value_vectors, entity_embeddings
