@@ -7218,15 +7218,58 @@ statement, the count and the list alike.
   where the session's calls, turns or runs lie in it or a serving there is kept, so a
   session it reached only through receipts of memories hidden from it answers as one that
   does not exist (`no_such_session`).
-- The namespaces the session was served from are found unjudged, at most 513, and each is
-  judged by the reads that serve from it. More than 512 marks the receipt `truncated` only
-  where the caller reads every one of the 513 and each holds a receipt it sees, kept as its
-  servings are kept (`session_memory.served_past_cap`, through
-  `receipt_reads.served_past_cap` as private work, read beside the receipt's halves; a count
-  that fails marks no cut and notes `session: cut_unread`). A namespace it does not read,
-  one where it sees only another person's receipts, or one where the judgment keeps none,
-  marks no cut, and a cut past the 513 found is not judged; a caller that administers every
-  one and whose scope hides no row there needs no count statement.
+- Where the session's rows lie is walked page by page in name order before anything else
+  is read (`session_walk.walk`, through `session_pages`): the namespaces the runs begun in
+  it lie in, then those its calls were made in and those it was served from, each found
+  unjudged, 513 to a page, and each judged by the reads that serve from it. Each walk
+  keeps the namespaces the caller reads that are not another person's own place
+  (`session_reach`), at most 512 of each kind, and the runs are read among the namespaces
+  their walk kept, at most 256 in `(namespace, run_id)` order. A namespace the caller does
+  not read counts toward no bound, on whichever page it lies and however many runs it
+  holds, and a run it does not reach gives no run id for the other reads to match and no
+  earlier start to widen their window. The halves read the namespaces the walks kept.
+  Past a bound, a walk reads on until a further namespace the caller reads shows it a row,
+  which marks the receipt `truncated`: a namespace of runs it administers, or where it
+  holds a request of its own in the session, one that names only a run of the session
+  there included (`session_cost.holds_own_call`); a namespace of calls where it is shown a
+  call, any call of a namespace it administers or a request of its own elsewhere; a
+  namespace served from where a receipt is kept as its servings are kept
+  (`session_memory.serves_any`, through `receipt_reads.serves_any`). Runs past the 256
+  are checked the same way, in one statement over the namespaces they lie in, and once
+  the runs are cut the walks of calls and servings read no page past a full bound.
+  Another person's run where the caller only views, a namespace where it sees only
+  another person's receipts, or one where the judgment keeps none marks no cut however
+  many there are, so a cut always shows the caller a row, and a session it sees nothing
+  of answers `no_such_session`. One exception: a run a later `run.begin` moved out of the
+  session still takes a place among the 257 runs one read lists until ClickHouse merges its
+  old row away, so it can set the cut, and the check over every run
+  (`session_sql.BY_ANY_RUN`, which reads without `FINAL`) can match a request that names
+  it. Every row either reads lies in a namespace the caller reads. How many runs the
+  session has costs the walk no page. The
+  first page of each walk, and the read of the runs, is the request's own read. Each page
+  past it, its grant checks and the checks past a bound run as private work within what
+  is left of the op's latency budget, and a grant check there notes nothing, since
+  whether there is such a page follows namespaces hidden from the caller. A page past the
+  first that fails, runs out of time, or meets a grant check that could not be verified,
+  or a check past a bound that fails, its wait for Postgres included, ends its walk with
+  what it kept and no cut, and notes `session: cut_unread`; where the receipt then shows
+  nothing, it answers that error, not `no_such_session`. Where the caller's token lists
+  the namespaces it can read (a scoped token that is not delegated and claims no `*`: its
+  claims and the org's repositories, and the collections, which a grant opens;
+  `session_walk.listed_reach`, which reads the org's repository registry once a request
+  with the gate), every page is read among those names alone. For any other token the
+  pages cover every namespace of the org. Either way how long a walk takes, and whether
+  it runs out of time and notes `cut_unread`, can follow how many namespaces hold the
+  session's rows where the caller is shown none: those hidden from it, and past a bound
+  those it reads where nothing shows it a row. A listed token's list holds repositories
+  and collections it may hold no grant on, and those still fill pages. That residual is
+  accepted: a list narrower than what the gate admits would drop rows the caller reads.
+  The memory half of `code.agent_sessions` walks the namespaces of the scope's runs the
+  same way (`memory_sessions._repo_reach`), those the caller ran a session in first,
+  within half of what is left of the op's budget so that the reads of its sessions keep
+  the rest. It notes `code_index: memory_sessions_capped` only for a further namespace
+  past 512 where the listing would show a session (one the caller ran a session in, or
+  one it administers), or for a page past the first it could not read.
 - The count of a page of sessions reads every receipt of the page first and counts again,
   as private work, only the namespaces it judges (`receipt_reads.judged_served_counts`):
   whether that second statement runs follows the receipts of the page, those of memories
@@ -7237,13 +7280,20 @@ statement, the count and the list alike.
   their keys, so the request holds its store figures back where the org may hold a labelled
   row (`request_work.withhold_store_parts_in`, or `withhold_store_parts_under` over the
   receipt's scope).
-- Under the Postgres memory authority each judged read waits for ClickHouse to hold what
-  Postgres committed in the judged namespaces and their shadows that the scope admits
-  (`pg_validation.published_reads`). A wait that fails withholds those namespaces: the
-  list keeps none of their receipts, the count counts none, the cut is not marked, and the
-  answer notes `session: servings_unpublished`. Where the withheld servings leave
-  `session.receipt` nothing to show, it answers the wait's error (a retryable 503), as for a
-  half that failed, not `no_such_session`.
+- Under the Postgres memory authority each judged read waits, as private work, for
+  ClickHouse to hold every memory row Postgres committed in the judged namespaces and their
+  shadows, those the scope leaves out too, and refuses while a delivery owing one is parked
+  (`pg_validation.admit_review_rows`, through `session_memory._every_row_published`). A row
+  the caller does not read hides its key only once ClickHouse holds it, so a wait for the
+  revisions the scope admits alone would keep the receipts of a key whose hidden row is
+  still in flight. So whether the wait passes follows revisions the caller does not read,
+  as the judgment itself does. It covers the judged namespaces rather than the keys the
+  caller is served, since no barrier waits on a set of keys and refuses on a parked
+  delivery: a residual accepted with the judgment's. A wait that fails withholds those
+  namespaces: the list keeps none of their receipts, the count counts none, and the
+  answer notes `session: servings_unpublished`; past a bound it ends the walk, as above.
+  Where the withheld servings leave `session.receipt` nothing to show, it answers the
+  wait's error (a retryable 503), as for a half that failed, not `no_such_session`.
 - Removals that could not be read leave out every row that carries an entry, and label sets
   or items that could not be read leave out their rows, so the receipts of those keys are
   withheld. A label state that cannot be loaded fails the read: `session.list` and

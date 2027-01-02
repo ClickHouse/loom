@@ -41023,6 +41023,80 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       replica runs N, and a rollback needs no step. `tests/unit/test_tracker_loom_reads.py`
       checks N's side; the mixed-version gate does not check this rule.
 
+1504. **Where a coding session's rows lie is walked past the namespaces the caller does not
+      read, and the judged reads of what a session was served wait for every memory row
+      Postgres committed** (no migration, no setting, no stored form, no wire field;
+      `session_walk.walk`, `session_pages.runs_walk`, `session_pages.namespaces_walks`,
+      `runs.session_run_namespaces`, `runs.session_runs`, `run_state.repo_namespaces`,
+      `session_cost.ledger_namespaces`, `session_cost.holds_own_call`,
+      `receipt_reads.receipt_namespaces`, `session_memory.serves_any`,
+      `session_memory._every_row_published`, `memory_sessions._repo_reach`). For
+      `session.receipt`, N reads the namespaces the runs begun in a session lie in, then
+      those its calls were made in and those it was served from, 513 to a page by name, and
+      keeps those the caller reads that are not another person's own place, at most 512 of
+      each kind. It reads the runs among the namespaces of runs it kept, 257 in
+      `(namespace, run_id)` order, keeps 256, and takes the run ids every other read
+      matches, and the earliest start that widens their window, from those alone. Past a
+      bound it reads on and marks `coverage.truncated` only for a further namespace of runs
+      the caller administers or holds a request of its own in, one that names any run of
+      the session there included, or a further namespace it reads that holds a call it is
+      shown (any call of one it administers, a request of its own elsewhere) or a receipt
+      it is served; once the runs are cut, the walks of calls and servings read no page
+      past a full bound. The memory half of `code.agent_sessions` reads the namespaces of
+      the scope's runs 513 to a page, the caller's own first, keeps 512 it reads within
+      half of what is left of the op's budget, and notes
+      `code_index: memory_sessions_capped` only for a further one where it would list a
+      session: one the caller ran a session in, or one it administers. For a token that
+      lists the namespaces it can read, N reads the org's repository registry once a
+      request and reads every page among those names, the repositories and the collections;
+      the gate's checks in that request share the read
+      (`directory.repositories_read_once`), one read of the org's whole registry where each
+      check would read one key. Other tokens read no registry for the walks, and their
+      checks keep their key reads. The receipt checks the grants of the namespaces of runs
+      before it reads the runs, in two statements (the runs and the check of which still
+      name the session), and those of the first pages of calls and servings together,
+      checks of its own. Each page past the first runs as private work within the op's
+      budget and sends the page's read, the grant checks of the namespaces it lists, with
+      one read of the directory of namespace owners, and, where it holds a namespace the
+      caller reads past a bound, one check of it: `holds_own_call` for runs and calls, none
+      where the caller administers the namespace; `serves_any` for servings, with, where
+      the labels may hide a row, the check of the label sets of its derived shadows and,
+      under the Postgres memory authority, the wait for publication. More than 256 runs
+      send one such check, as private work, over the namespaces the runs past the bound lie
+      in. A page or check past the first that fails or runs out of time, or a check whose
+      wait fails, marks no cut and notes `session: cut_unread` (the memory half:
+      `memory_sessions_capped`). Where the receipt then shows nothing else, N answers that
+      error (a 504 `BackendTimeoutError` where the walk ran out of time, a 503 where a
+      grant check could not be verified, a 500 for a program's own error, else the failed
+      read's own), where N-1 answers `no_such_session`. N-1 reads at most 257 runs and 513
+      namespaces of each kind in no key order, whoever reads them: it marks the cut for
+      more than 256 runs or 512 namespaces of calls, and notes `memory_sessions_capped` for
+      more than 512 namespaces of the scope's runs, even where the caller reads none of
+      those past its reads; it leaves out a namespace the caller reads that it did not
+      find; it matches the run ids, and reads from the earliest start, of runs in
+      namespaces the caller does not read too; and past 512 namespaces served it marks the
+      cut only where the caller reads each of the 513 it found and is served a receipt in
+      each, with one private count statement. This replaces what rule 1484 says of
+      `session.receipt` past 512 namespaces served: N sends no count statement beside the
+      halves for that cut, and `session_memory.served_past_cap` is gone. So for a session
+      with more runs or namespaces than those bounds, the cut, the note, the window, which
+      runs a read matches and which namespaces' rows are listed can differ by the replica
+      that serves it. Under the Postgres memory authority, where the caller's labels may
+      hide a row of a namespace, `session.list`, `code.agent_sessions` and
+      `session.receipt` on N wait, as private work, for ClickHouse to hold every memory
+      row committed in the namespace and its shadow, whoever reads it, and withhold the
+      namespace while a delivery owing one is parked; N-1 waits for the revisions the
+      caller's label scope admits alone. So while a row the caller does not read is in
+      flight, N-1 counts and lists the receipts of its key, where N leaves them out, and N
+      withholds the namespace and notes `session: servings_unpublished` when that wait
+      fails, a backlog or a parked delivery of revisions the caller does not read
+      included. Neither build stores anything, so a rollback needs no step.
+      `tests/unit/test_session_receipt.py`,
+      `tests/unit/test_session_calls_cut_local_ch.py`,
+      `tests/unit/test_session_served_labels_local_ch.py`,
+      `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
