@@ -5,7 +5,8 @@ the slice that holds its last key (`server/observability/integrity_census.py`). 
 (`integrity-repair`, `erasure-re-verify`, the namespace census) run one statement per
 invariant over every org. This test seeds copies of the tables with multi-version keys,
 tombstones, versions in different partitions, vectors without memories, memories without
-vectors, memories that never get a vector (episodic, profile, `high`), reordered and
+vectors, memories that never get a vector (episodic, profile, `high`), long-value chunks
+of some writers of a key, live and retired, reordered and
 diverging entities, graph-only and chunk-only namespaces, an org with entity edges and no
 memory and an org holding only vectors, then walks the copies to the end and asserts
 every total equals its statement (and is non-zero, so no count passes by reading 0 on
@@ -35,6 +36,7 @@ from tests.integration._resources import vector_copy_settings  # noqa: E402
 TABLES = (
     "memory",
     "memory_embeddings",
+    "memory_chunks",
     "entity_edges",
     "chunks",
     "chunk_supersessions",
@@ -52,6 +54,7 @@ COUNTS = (
     "tombstone_status_drift",
     "active_past_valid_to",
     "high_with_embedding",
+    "high_with_chunk",
 )
 
 
@@ -64,6 +67,7 @@ def _reference_sql() -> str:
     from server.memory.store.integrity import (
         ACTIVE_PAST_VALID_TO_SQL,
         DIM0_WITH_VECTOR_SQL,
+        HIGH_WITH_CHUNK_SQL,
         HIGH_WITH_EMBEDDING_SQL,
         TOMBSTONE_STATUS_DRIFT_SQL,
     )
@@ -102,7 +106,8 @@ def _reference_sql() -> str:
             (SELECT count() FROM ({DIM0_WITH_VECTOR_SQL})) AS dim0_with_vector,
             (SELECT count() FROM ({TOMBSTONE_STATUS_DRIFT_SQL})) AS tombstone_status_drift,
             (SELECT count() FROM ({ACTIVE_PAST_VALID_TO_SQL})) AS active_past_valid_to,
-            (SELECT count() FROM ({HIGH_WITH_EMBEDDING_SQL})) AS high_with_embedding
+            (SELECT count() FROM ({HIGH_WITH_EMBEDDING_SQL})) AS high_with_embedding,
+            (SELECT count() FROM ({HIGH_WITH_CHUNK_SQL})) AS high_with_chunk
     """
 
 
@@ -120,10 +125,22 @@ def _seed(ch: Any, prefix: str, rnd: random.Random) -> None:
     width = settings.embedding_dim  # a coded column takes this length only
     mem: list[list[Any]] = []
     emb: list[list[Any]] = []
+    chunks: list[list[Any]] = []
     for org in ("o1", "o2"):
         for ns in ("ns0", "ns1", "ns2", "ns3"):
             for agent in ("a1", "a2"):
                 for user in ("u1", ""):
+                    # A key's long-value chunks, in the session every writer of the key
+                    # shares, chosen by key index and agent and not drawn: agent a2 holds
+                    # none at an odd key, where a1 does, and key 5 holds a retired one only.
+                    for k in range(6):
+                        if agent == "a2" and k % 2:
+                            continue
+                        chunks.append(
+                            [org, ns, agent, user, f"memory.set:k{k}", 0, f"{agent}{user:_<62}"]
+                            + ["c", [0.0] * width, "m1", width, f"k{k}", now]
+                            + [now if k == 5 else None]
+                        )
                     for sess in ("", "s1"):
                         for k in range(6):
                             key = [org, ns, agent, user, sess, f"k{k}"]
@@ -198,6 +215,15 @@ def _seed(ch: Any, prefix: str, rnd: random.Random) -> None:
         "memory_key_embedding", "tombstoned_at",
         "created_at", "version", "entities",
     ]  # fmt: skip
+    ch.insert(
+        f"loom.{prefix}memory_chunks",
+        chunks,
+        column_names=[
+            "org", "namespace", "agent", "user_id", "session_id", "chunk_index",
+            "content_sha256", "content", "embedding", "embedding_model", "embedding_dim",
+            "parent_memory_key", "created_at", "tombstoned_at",
+        ],
+    )  # fmt: skip
     # Several inserts per table: several parts, versions of one key split across them.
     for rows, table, cols in ((mem, "memory", mem_cols), (emb, "memory_embeddings", emb_cols)):
         rnd.shuffle(rows)

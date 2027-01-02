@@ -101,6 +101,17 @@ def test_merge_and_rejected_drop_the_row_and_zero_its_result() -> None:
     assert [x.memory_id for x in r] == ["", "id1", "", "id3"]
 
 
+def test_a_revert_keeps_its_row_for_the_insert() -> None:
+    m, e, ix, r = _rows(2)
+    verdicts = {
+        0: NS(verdict="reverts", peers=[], refined_peers=[], restore_peer=NS(memory_id="old")),
+    }
+    plan = apply_bulk_verdicts(m, e, ix, r, verdicts, stale_rows=(), landed_rows=_landing(m))
+    assert [x["memory_key"] for x in plan.memory_rows] == ["k0", "k1"]
+    assert r[0].memory_id == "id0" and r[0].version == 100
+    assert [key for key, _v in plan.reverts] == ["k0"]
+
+
 def test_duplicate_stamps_both_rows_and_conflict_records_peers() -> None:
     m, e, ix, r = _rows(3)
     verdicts = {

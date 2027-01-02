@@ -41,6 +41,10 @@ EVENT_TYPE = "memory.auto_supersede"
 SAME_KEY_NEWEST_WINS = "same_key_newest_wins"
 CONFLICT_RESOLVER = "conflict_resolver"
 NEWEST_WINS_CONTRADICTION = "newest_wins_contradiction"
+# A correction of the same subject below the conflict threshold.
+SUBJECT_CORRECTION = "subject_correction"
+# An undo of that subject: the live row retires behind the restored one.
+SUBJECT_REVERT = "subject_revert"
 VALUE_UPDATE = "value_update"
 # Not automatic: a writer's keep in review of a session memory supersedes the rows it was
 # shown the memory replaces (`proposals._retire_replaced`).
