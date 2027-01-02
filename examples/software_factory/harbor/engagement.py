@@ -96,7 +96,8 @@ def injections(trial: Path) -> list[dict] | None:
 
 def engagement(trial: Path, loom_tool_calls: int | None) -> dict:
     """An attempt's Loom engagement: its Loom tool calls with what the hooks added. An
-    attempt with neither is `no_loom_use`; unknown when either count is."""
+    attempt with neither is `no_loom_use`; one Loom tool call is Loom use, and otherwise
+    it is unknown when either count is."""
     found = injections(trial)
     if found is None:
         return {
@@ -106,7 +107,7 @@ def engagement(trial: Path, loom_tool_calls: int | None) -> dict:
             "loom_hook_memory_keys": None,
             "loom_hook_code_paths": None,
             "loom_hook_context": None,
-            "no_loom_use": None,
+            "no_loom_use": False if loom_tool_calls else None,
         }
     counts, chars = Counter(), Counter()
     for item in found:

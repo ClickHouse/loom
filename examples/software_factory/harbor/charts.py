@@ -107,8 +107,10 @@ def chart_data(protocol, entries, views_manifest):
             "url": None,
         }
         if result is not None:
+            # A failed treatment is no result: it is charted as an attempt not graded.
+            treated = result.get("failed_treatment") is not True
             row.update(
-                state="complete" if result.get("harbor_reward_valid") else "error",
+                state="complete" if result.get("harbor_reward_valid") and treated else "error",
                 resolved=(
                     result.get("resolved") is True and result.get("harbor_reward_valid") is True
                 ),
@@ -119,8 +121,7 @@ def chart_data(protocol, entries, views_manifest):
                 generation_cost_source=result.get("generation_cost_source"),
                 solver_token_source=result.get("solver_token_source"),
                 budget_stopped=result.get("budget_stopped"),
-                failed_treatment=result.get("failed_treatment") is True,
-                no_loom_use=result.get("no_loom_use"),
+                failed_treatment=not treated,
                 loom_provider_cost=number(result.get("loom_provider_cost_usd")),
                 agent_seconds=number(result.get("agent_time_s")),
                 **{

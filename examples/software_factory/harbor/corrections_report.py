@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .arms import SERIES_TASKS, STUDY_ARMS
 from .conventions import active, added_lines, exercised, violated
+from .engagement import injected_text
 
 # Design 01's heading for the session-start section that lists what waits on the developer.
 ATTENTION_HEADER = "## Loom: needs attention"
@@ -24,9 +25,6 @@ ALSO_WAITING = "Also waiting:"
 ALSO_WAITING_NOUNS = ("memories to review",)
 # A plugin hook's text that Claude Code adds to the transcript as a user entry.
 HOOK_FEEDBACK = re.compile(r"^[\w:]+ hook feedback:")
-# The hooks whose attachment text reaches the model before or with a prompt.
-INJECTING_HOOKS = ("SessionStart", "UserPromptSubmit")
-HOOK_ATTACHMENTS = ("hook_success", "hook_additional_context")
 LOOM_TOOL_PREFIXES = (
     "mcp__loom__",
     "mcp__plugin_clickhouse-loom_loom__",
@@ -153,19 +151,13 @@ def _text(content) -> str:
 
 
 def hook_texts(rows) -> list[tuple[str, str]]:
-    """(hook event, text) for each attachment a SessionStart or UserPromptSubmit hook
-    added. An attachment that names no event is kept: only those hooks add one."""
+    """(hook event, text) for each piece of context a hook added, by the rule the primary
+    study's engagement report uses (`engagement.injected_text`)."""
     found = []
     for row in rows:
-        attachment = row.get("attachment") if row.get("type") == "attachment" else None
-        if not isinstance(attachment, dict) or attachment.get("type") not in HOOK_ATTACHMENTS:
-            continue
-        event = str(attachment.get("hookEvent") or attachment.get("hookName") or "")
-        if event and not event.startswith(INJECTING_HOOKS):
-            continue
-        text = _text(attachment.get("content"))
+        text = injected_text(row)
         if text:
-            found.append((event, text))
+            found.append((str(row["attachment"].get("hookEvent") or ""), text))
     return found
 
 

@@ -67,11 +67,11 @@ definition was absent or appeared on a later page.
 
 Each attempt report also lists the context the Loom plugin's hooks added: per
 injection its hook event, characters, the memory keys its item lines cite and the
-repository files it names. `COMPARISON.md` has a Loom engagement table per arm:
-Loom tool calls, hook-added characters, attempts with no Loom use and failed
-treatments. It names a Loom arm with no Loom use in any attempt as uninformative
-about Loom, and a Loom attempt that ran without the plugin as a failed treatment,
-not a result.
+repository files it names. `COMPARISON.md` has one Loom engagement table for the
+primary cohort, with a row per arm: Loom tool calls, hook-added characters, attempts
+with no Loom use and failed treatments. It names a Loom arm with no Loom use in any
+attempt as uninformative about Loom, and a Loom attempt whose session shows no
+loaded plugin as a failed treatment, not a result.
 
 `diagnostics/attempt-NN-code-traces.json` preserves the existing code-search trace
 rows named by that attempt's returned trace ids, scoped to its source namespace.

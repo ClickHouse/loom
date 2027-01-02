@@ -321,7 +321,9 @@ function attemptsTable(rows) {
           ? "Ended by budget cap"
           : "Completed"
         : row.state === "error"
-          ? "Error / not graded"
+          ? row.failed_treatment
+            ? "Failed treatment, not graded"
+            : "Error / not graded"
           : "Not run",
       row.state === "complete" ? (row.resolved ? "Pass" : "Fail") : "Not graded",
       row.comparison_included ? "Matched" : "Awaiting matching arms",
@@ -418,7 +420,7 @@ function render() {
       ? `Each coding session had a per-attempt budget cap of ${data.attempt_budget_usd} USD.`
       : "",
     stopped ? `The per-attempt budget cap ended ${stopped} coding session(s).` : "",
-    failed ? `${failed} Loom attempt(s) ran without the Loom plugin: failed treatments, not results.` : "",
+    failed ? `${failed} Loom attempt(s) show no loaded Loom plugin: failed treatments, not results.` : "",
     ...Object.values(data.memory_treatment || {}),
     `${group.task_ids.length} distinct issues; repeats are not additional issues.`,
   ]

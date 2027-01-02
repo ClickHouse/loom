@@ -1,6 +1,6 @@
 """Each attempt reports what the Loom plugin's hooks added to its session, with the memory
-keys and code paths they named; a Loom attempt without the plugin is a failed treatment,
-and two in a row end the live run."""
+keys and code paths they named; a Loom attempt whose session shows no loaded plugin is a
+failed treatment, and two in a row end the live run."""
 
 import asyncio
 import io
@@ -100,7 +100,9 @@ class HookContext(TestCase):
         self.assertIs(found["no_loom_use"], False)
 
     def test_json_context_on_any_event_and_plain_output_at_session_and_prompt_start(self):
-        # The rows Claude Code 2.1.326 records, from a network-less run of a stub plugin.
+        # The row shapes Claude Code 2.1.326 recorded in a network-less run of a stub plugin:
+        # plain output carries the reminder it rendered at SessionStart and UserPromptSubmit,
+        # and none at a tool hook.
         def plain(event, rendered):
             value = {
                 "type": "hook_success",
@@ -110,7 +112,8 @@ class HookContext(TestCase):
             }
             return attachment(value, rendered=rendered)
 
-        reminder = [{"content": "<system-reminder>\nhook success: ctx\n</system-reminder>"}]
+        shown = "<system-reminder>\nSessionStart:startup hook success: ctx\n</system-reminder>"
+        reminder = [{"content": shown}]
         for row, text in (
             (attachment({"type": "hook_additional_context", "content": ["a", "b"]}), "a\nb"),
             (attachment({"type": "hook_additional_context", "content": "a"}), "a"),
@@ -175,6 +178,9 @@ class HookContext(TestCase):
             (empty, 1, False),
             (with_context, 0, False),
             (empty, None, None),
+            # With no transcript, a Loom tool call still shows Loom use.
+            (self.folder / "no-transcript", 2, False),
+            (self.folder / "no-transcript", 0, None),
         ):
             with self.subTest(trial=trial.name, calls=calls):
                 self.assertIs(engagement(trial, calls)["no_loom_use"], expected)
@@ -401,7 +407,7 @@ class EngagementAnalysis(TestCase):
         arm = entries[0]["result"]["arm"]
         self.assertEqual(analyze(order, entries, resamples=100)["arms"][arm]["unknown_loom_use"], 1)
 
-    def test_the_summary_counts_failed_treatments_and_no_loom_use(self):
+    def test_the_summary_counts_a_failed_treatment_and_totals_only_results(self):
         records = [
             {
                 "resolved": False,
@@ -423,5 +429,6 @@ class EngagementAnalysis(TestCase):
         summary = study.arm_summary(records)
         self.assertEqual(
             (summary["failed_treatments"], summary["no_loom_use"], summary["loom_hook_chars"]),
-            (1, 1, 5),
+            (1, 0, 5),
         )
+        self.assertEqual((summary["attempts"], summary["resolved"]), (1, 1))

@@ -296,47 +296,65 @@ class NativeTreatment(TestCase):
             self.assertIs(treated(loaded, loaded=True), False)
 
 
+def audit_fixture(root, slot, *, problem, scopes, certified, task, scope):
+    """What `audit_fairness` reads for one attempt in `slot`: the index snapshots holding
+    `scopes`, a certificate of `certified` scopes, the history with `problem`, the staged
+    guidance and plugin tree, the trial's solver and the task folder. Returns the protocol
+    (with `task` and the attempt's `scope`), the trial and the task folder."""
+    snapshot = [{"table": table, "scopes": scopes} for table in TABLES]
+    for name in ("index-content.json", "live-index-before-00.json", "live-index-after-00.json"):
+        write(root / name, snapshot)
+    certificate = root / "index-certificate.json"
+    write(certificate, {"schema_version": 1, "scopes": certified})
+    manifest = root / "history.json"
+    write(manifest, {"tasks": [{"task_id": "task", "problem": problem}]})
+    instructions = guidance(["src"])
+    workspace = root / "builds/task/agent/workspace"
+    workspace.mkdir(parents=True)
+    stage(workspace, workspace.parent / "loom-guidance", instructions)
+    plugin = workspace.parent / "loom-plugin"
+    plugin.mkdir()
+    (plugin / "plugin.json").write_text("{}\n")
+    trial = root / "trial"
+    (trial / "agent").mkdir(parents=True)
+    write(trial / "agent/trajectory.json", {})
+    solver = {
+        "import_path": FACTORY_AGENT,
+        "model_name": "claude-sonnet-5-5",
+        "kwargs": {"version": "pinned", "max_budget_usd": "0.6"},
+    }
+    write(trial / "result.json", {"config": {"agent": solver}})
+    folder = root / "tasks/slot-00"
+    folder.mkdir(parents=True)
+    protocol = {
+        "controller": "harbor",
+        "harbor_version": "0.27.0",
+        "output_root": str(root),
+        "schedule": [slot],
+        "schedule_sha256": digest([slot]),
+        "model_id": "claude-sonnet-5-5",
+        "index_tier": "per-arm",
+        "solver": {"version": "pinned"},
+        "attempt_budget_usd": "0.6",
+        "project_guidance": instructions,
+        "loom_plugin": {"version": "1.0.0", "tree_sha256": tree_sha256(plugin)},
+        "files": {str(manifest): hashlib.sha256(manifest.read_bytes()).hexdigest()},
+        "historical_manifest": str(manifest),
+        "index_certificate_file": str(certificate),
+        "index_certificate_sha256": hashlib.sha256(certificate.read_bytes()).hexdigest(),
+        "index_content_file": str(root / "index-content.json"),
+        "index_content_sha256": digest(snapshot),
+        "tasks": {"task": task},
+        "harbor_images": {"task": {"agent": {"baseline": "pinned-image", "loom": "loom-image"}}},
+        "attempt_scopes": {"0": scope},
+    }
+    return protocol, trial, folder
+
+
 class PublicPromptBytes(TestCase):
     def test_auditor_keeps_crlf_and_rejects_changed_prompts_and_solver_options(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            task = root / "tasks/slot-00"
-            task.mkdir(parents=True)
-            (task / "task.toml").write_text('[environment]\ndocker_image = "pinned-image"\n')
-            trial = root / "trial"
-            (trial / "agent").mkdir(parents=True)
-            write(trial / "agent/trajectory.json", {})
-            write(
-                trial / "result.json",
-                {
-                    "config": {
-                        "agent": {
-                            "import_path": FACTORY_AGENT,
-                            "model_name": "claude-sonnet-5-5",
-                            "kwargs": {"version": "pinned", "max_budget_usd": "0.6"},
-                        }
-                    }
-                },
-            )
-            problem = "Original issue\r\nKeep the issue unchanged.\r\n"
-            manifest = root / "history.json"
-            write(manifest, {"tasks": [{"task_id": "task", "problem": problem}]})
-            snapshot = [{"table": table, "scopes": []} for table in TABLES]
-            for name in (
-                "index-content.json",
-                "live-index-before-00.json",
-                "live-index-after-00.json",
-            ):
-                write(root / name, snapshot)
-            certificate = root / "index-certificate.json"
-            write(certificate, {"schema_version": 1, "scopes": {}})
-            instructions = guidance(["src"])
-            workspace = root / "builds/task/agent/workspace"
-            workspace.mkdir(parents=True)
-            stage(workspace, workspace.parent / "loom-guidance", instructions)
-            plugin = workspace.parent / "loom-plugin"
-            plugin.mkdir()
-            (plugin / "plugin.json").write_text("{}\n")
             slot = {
                 "order": 0,
                 "task_id": "task",
@@ -346,38 +364,23 @@ class PublicPromptBytes(TestCase):
                 "memory_enabled": False,
                 "repeat": 0,
             }
-            protocol = {
-                "controller": "harbor",
-                "harbor_version": "0.27.0",
-                "output_root": str(root),
-                "schedule": [slot],
-                "schedule_sha256": digest([slot]),
-                "model_id": "claude-sonnet-5-5",
-                "index_tier": "per-arm",
-                "solver": {"version": "pinned"},
-                "attempt_budget_usd": "0.6",
-                "project_guidance": instructions,
-                "loom_plugin": {"version": "1.0.0", "tree_sha256": tree_sha256(plugin)},
-                "files": {str(manifest): hashlib.sha256(manifest.read_bytes()).hexdigest()},
-                "historical_manifest": str(manifest),
-                "index_certificate_file": str(certificate),
-                "index_certificate_sha256": hashlib.sha256(certificate.read_bytes()).hexdigest(),
-                "index_content_file": str(root / "index-content.json"),
-                "index_content_sha256": digest(snapshot),
-                "tasks": {"task": {"base_commit": "a" * 40}},
-                "harbor_images": {
-                    "task": {"agent": {"baseline": "pinned-image", "loom": "loom-image"}}
+            problem = "Original issue\r\nKeep the issue unchanged.\r\n"
+            protocol, trial, task = audit_fixture(
+                root,
+                slot,
+                problem=problem,
+                scopes=[],
+                certified={},
+                task={"base_commit": "a" * 40},
+                scope={
+                    "task_id": "task",
+                    "index_tier": None,
+                    "base_commit": "a" * 40,
+                    "org": "-",
+                    "code_namespace": "-",
                 },
-                "attempt_scopes": {
-                    "0": {
-                        "task_id": "task",
-                        "index_tier": None,
-                        "base_commit": "a" * 40,
-                        "org": "-",
-                        "code_namespace": "-",
-                    }
-                },
-            }
+            )
+            (task / "task.toml").write_text('[environment]\ndocker_image = "pinned-image"\n')
             entries = [
                 {
                     "order": 0,
@@ -466,27 +469,37 @@ class LoomAttemptAudit(TestCase):
             **PRIMARY["loom-scip"].identity(),
         }
         scope = {"org": "org", "namespace": "code"}
-        snapshot = [{"table": table, "scopes": [{**scope, "rows": 1}]} for table in TABLES]
-        for name in ("index-content.json", "live-index-before-00.json", "live-index-after-00.json"):
-            write(root / name, snapshot)
         certified = {
             "source_scope": {"roots": ["src"], "verified": True, "base_commit": "a" * 40},
             "compiler_rows": {"scip": 1},
         }
-        certificate = root / "index-certificate.json"
-        write(
-            certificate,
-            {
-                "schema_version": 1,
-                "scopes": {
-                    "task:scip": {
-                        **scope,
-                        "repo": "pallets/flask",
-                        "git_head": "a" * 40,
-                        "build_commit": "b" * 40,
-                        **certified,
-                    }
-                },
+        problem = "Original issue\n"
+        self.protocol, trial, task = audit_fixture(
+            root,
+            self.slot,
+            problem=problem,
+            scopes=[{**scope, "rows": 1}],
+            certified={
+                "task:scip": {
+                    **scope,
+                    "repo": "pallets/flask",
+                    "git_head": "a" * 40,
+                    "build_commit": "b" * 40,
+                    **certified,
+                }
+            },
+            task={"base_commit": "a" * 40, "repository": "pallets/flask"},
+            scope={
+                "task_id": "task",
+                "index_tier": "scip",
+                "base_commit": "a" * 40,
+                "org": "org",
+                "code_namespace": "code",
+                "memory_namespace": None,
+                "memory_history_sha256": None,
+                "token_file": str(root / "0.token"),
+                "repository_tag": "repo:0123456789",
+                **certified,
             },
         )
         attempts = {
@@ -494,81 +507,19 @@ class LoomAttemptAudit(TestCase):
         }
         qualification = root / "mcp-qualification.json"
         write(qualification, {"attempts": attempts})
-        problem = "Original issue\n"
-        manifest = root / "history.json"
-        write(manifest, {"tasks": [{"task_id": "task", "problem": problem}]})
-        instructions = guidance(["src"])
-        workspace = root / "builds/task/agent/workspace"
-        workspace.mkdir(parents=True)
-        stage(workspace, workspace.parent / "loom-guidance", instructions)
-        plugin = workspace.parent / "loom-plugin"
-        plugin.mkdir()
-        (plugin / "plugin.json").write_text("{}\n")
-        self.protocol = {
-            "controller": "harbor",
-            "harbor_version": "0.27.0",
-            "output_root": str(root),
-            "schedule": [self.slot],
-            "schedule_sha256": digest([self.slot]),
-            "model_id": "claude-sonnet-5-5",
-            "index_tier": "per-arm",
-            "solver": {"version": "pinned"},
-            "attempt_budget_usd": "0.6",
-            "loom_url": "http://loom",
-            "server_commit": "b" * 40,
-            "project_guidance": instructions,
-            "loom_plugin": {"version": "1.0.0", "tree_sha256": tree_sha256(plugin)},
-            "loom_mcp": qualified_catalog(attempts),
-            "mcp_qualification_file": str(qualification),
-            "public_inputs": {
+        self.protocol.update(
+            loom_url="http://loom",
+            server_commit="b" * 40,
+            loom_mcp=qualified_catalog(attempts),
+            mcp_qualification_file=str(qualification),
+            public_inputs={
                 str(qualification): hashlib.sha256(qualification.read_bytes()).hexdigest()
             },
-            "public_reproduction": {"loom_mcp": qualified_catalog(attempts)},
-            "files": {str(manifest): hashlib.sha256(manifest.read_bytes()).hexdigest()},
-            "historical_manifest": str(manifest),
-            "index_certificate_file": str(certificate),
-            "index_certificate_sha256": hashlib.sha256(certificate.read_bytes()).hexdigest(),
-            "index_content_file": str(root / "index-content.json"),
-            "index_content_sha256": digest(snapshot),
-            "tasks": {"task": {"base_commit": "a" * 40, "repository": "pallets/flask"}},
-            "harbor_images": {
-                "task": {"agent": {"baseline": "pinned-image", "loom": "loom-image"}}
-            },
-            "attempt_scopes": {
-                "0": {
-                    "task_id": "task",
-                    "index_tier": "scip",
-                    "base_commit": "a" * 40,
-                    "org": "org",
-                    "code_namespace": "code",
-                    "memory_namespace": None,
-                    "memory_history_sha256": None,
-                    "token_file": str(root / "0.token"),
-                    "repository_tag": "repo:0123456789",
-                    **certified,
-                }
-            },
-        }
-        task = root / "tasks/slot-00"
-        task.mkdir(parents=True)
+            public_reproduction={"loom_mcp": qualified_catalog(attempts)},
+        )
         (task / "instruction.md").write_text(task_instruction(problem))
         self.task_toml = task / "task.toml"
         self.write_task("loom-image", attempt_env(self.protocol, self.slot))
-        trial = root / "trial"
-        (trial / "agent").mkdir(parents=True)
-        write(trial / "agent/trajectory.json", {})
-        write(
-            trial / "result.json",
-            {
-                "config": {
-                    "agent": {
-                        "import_path": FACTORY_AGENT,
-                        "model_name": "claude-sonnet-5-5",
-                        "kwargs": {"version": "pinned", "max_budget_usd": "0.6"},
-                    }
-                }
-            },
-        )
         self.result = {
             "harbor_trial": str(trial),
             "loom_connection_at_start": "connected",

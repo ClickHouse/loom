@@ -381,13 +381,18 @@ class HarborReporting(unittest.TestCase):
         report = generate_reports(self.protocol, self.entries)
         arms = report["primary_arms"]
         self.assertEqual(arms["loom-scip"]["loom_hook_chars"], 360)
-        self.assertEqual(arms["loom-scip-memory"]["no_loom_use"], 9)
-        self.assertEqual(arms["loom-scip-memory"]["failed_treatments"], 1)
+        # The failed treatment is counted, and left out of every total and rate.
+        memory = arms["loom-scip-memory"]
+        self.assertEqual((memory["observed"], memory["pending"]), (8, 0))
+        self.assertEqual((memory["no_loom_use"], memory["failed_treatments"]), (8, 1))
+        self.assertIsNone(memory["success_rate"])
+        self.assertIs(report["complete"], False)
         comparison = (self.root / "reports/COMPARISON.md").read_text()
+        self.assertIn("| Loom + SCIP + historical memory | 8 / 9 |", comparison)
         self.assertIn("## Loom engagement", comparison)
         self.assertIn("| Loom + SCIP | 0 | 360 | 0 | 0 |", comparison)
         self.assertIn(
-            "1 Loom + SCIP + historical memory attempt(s) ran without the Loom plugin: "
+            "1 Loom + SCIP + historical memory attempt(s) show no loaded Loom plugin: "
             "failed treatments, not results.",
             comparison,
         )
@@ -407,8 +412,8 @@ class HarborReporting(unittest.TestCase):
         self.assertIn("a failed treatment, not a result", (pages / "attempt-02.md").read_text())
         charts = read(self.root / "reports/charts.json")
         self.assertIn("loom_hook_chars", [metric["key"] for metric in charts["metrics"]])
-        failed = [row["order"] for row in charts["attempts"] if row["failed_treatment"]]
-        self.assertEqual(failed, [2])
+        failed = [row for row in charts["attempts"] if row["failed_treatment"]]
+        self.assertEqual([(row["order"], row["state"]) for row in failed], [(2, "error")])
 
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)

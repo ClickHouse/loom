@@ -390,7 +390,9 @@ def _model_response_table(usage, trace):
 
 
 def _summary(slots, observed):
-    records = [observed[s["order"]]["result"] for s in slots if s["order"] in observed]
+    ran = [observed[s["order"]]["result"] for s in slots if s["order"] in observed]
+    # A failed treatment is counted, never totalled: it tested no treatment.
+    records = [r for r in ran if r.get("failed_treatment") is not True]
     costs = [r.get("generation_cost_usd") for r in records]
     complete = len(records) == len(slots)
     resolved = sum(r["resolved"] for r in records)
@@ -399,7 +401,7 @@ def _summary(slots, observed):
     return {
         "expected": len(slots),
         "observed": len(records),
-        "pending": len(slots) - len(records),
+        "pending": len(slots) - len(ran),
         "resolved": resolved,
         "success_rate": resolved / len(slots) if complete and slots else None,
         "infrastructure_errors": sum(not r.get("harbor_reward_valid", False) for r in records),
@@ -425,7 +427,7 @@ def _summary(slots, observed):
         "loom_tool_calls": _known_sum(records, "loom_tool_calls"),
         "loom_hook_chars": _known_sum(records, "loom_hook_chars"),
         "no_loom_use": sum(r.get("no_loom_use") is True for r in records),
-        "failed_treatments": sum(r.get("failed_treatment") is True for r in records),
+        "failed_treatments": len(ran) - len(records),
         "memory_rows_written": _known_sum(records, "memory_rows_written"),
         "full_suite_regressions": _known_sum(records, "full_suite_regressions"),
         "judge_fixed": _known_sum(records, "judge_fixed"),
@@ -487,7 +489,7 @@ def _engagement_table(arms):
             continue
         if info["failed_treatments"]:
             notes.append(
-                f"{info['failed_treatments']} {PRIMARY[arm].label} attempt(s) ran without the "
+                f"{info['failed_treatments']} {PRIMARY[arm].label} attempt(s) show no loaded "
                 "Loom plugin: failed treatments, not results."
             )
         if info["observed"] and info["no_loom_use"] == info["observed"]:
@@ -551,7 +553,7 @@ def _generate(
     slots_by_order = {slot["order"]: slot for slot in schedule}
     if len(slots_by_order) != len(schedule):
         raise ValueError("Duplicate schedule slots")
-    observed = {}
+    observed, failed = {}, 0
     for entry in entries:
         order = entry["order"]
         if order not in slots_by_order or order in observed:
@@ -576,6 +578,9 @@ def _generate(
         start, finish = (datetime.fromisoformat(raw[key]) for key in ("started_at", "finished_at"))
         record["native_duration_s"] = (finish - start).total_seconds()
         observed[order] = {"order": order, "result": record}
+        failed += record.get("failed_treatment") is True
+    # Complete means every scheduled attempt is a result; a failed treatment is none.
+    complete = len(observed) == len(schedule) and not failed
     groups = _groups(schedule)
     native = _native_views(protocol, observed, groups, jobs, names, job_name)
     url = base + "/compare?" + urlencode([("job", names[arm]) for arm in groups])
@@ -595,8 +600,8 @@ def _generate(
         "loom_source_verified": loom_source_verified,
         "prompt_cache_isolation": protocol.get("prompt_cache_isolation"),
         "prompt_cache_verified": study_cache_verified(protocol, entries),
-        "complete": len(observed) == len(schedule),
-        "evaluation_complete": len(observed) == len(schedule)
+        "complete": complete,
+        "evaluation_complete": complete
         and (output / "provider-costs.json").exists()
         and (not judge_enabled(protocol) or (output / "judgements/summary.json").exists()),
         "report": str(output / "reports" / "comparison.json"),
@@ -676,7 +681,7 @@ def _generate(
                 )
                 if record.get("failed_treatment") is True:
                     text += (
-                        "This Loom attempt ran without the Loom plugin: a failed treatment, "
+                        "This Loom attempt shows no loaded Loom plugin: a failed treatment, "
                         "not a result.\n\n"
                     )
                 if record.get("budget_stopped") is True:
@@ -768,7 +773,7 @@ def _generate(
         "schema_version": 1,
         "not_new_executions": True,
         "model_requests": 0,
-        "complete": len(observed) == len(schedule),
+        "complete": complete,
         "expected_attempts": len(schedule),
         "observed_attempts": len(observed),
         "fairness_verified": fairness_verified,

@@ -260,7 +260,7 @@ def analyze(schedule: dict, entries: list[dict], *, seed=741, resamples=2000) ->
         observed[order], metrics[order] = result, value
     if len(identity) > 1:
         raise ValueError("Provider or task kind changed within the controlled cohort")
-    # A Loom attempt that ran without the plugin tested no treatment: it is no result.
+    # A Loom attempt that showed no loaded plugin tested no treatment: it is no result.
     failed = sorted(order for order, result in observed.items() if result.get("failed_treatment"))
     for order in failed:
         del observed[order], metrics[order]

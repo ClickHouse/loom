@@ -520,8 +520,8 @@ def result_record(slot: dict, raw: dict, folder: Path, *, task_kind: str, model_
         **observed,
     }
     result["model_selected_loom_requests"] = result.get("loom_tool_calls")
-    # A Loom attempt that ran without the plugin tested no treatment: it is reported as a
-    # failed treatment, never as a result.
+    # A Loom attempt whose session shows no loaded plugin, including one whose session
+    # never started, tested no treatment: it is a failed treatment, never a result.
     result["failed_treatment"] = (
         agent == "claude-code"
         and slot["mode"] != "baseline"
@@ -606,8 +606,10 @@ def enrich_evaluations(protocol, entries, job_name):
             result["judge_fixed"] = judged["judge_fixed"]
 
 
-def arm_summary(records: list[dict]) -> dict:
-    """Total one arm's observed attempts for summary.json."""
+def arm_summary(ran: list[dict]) -> dict:
+    """Total one arm's observed attempts for summary.json; a failed treatment is counted,
+    never totalled."""
+    records = [r for r in ran if r.get("failed_treatment") is not True]
     costs = [r.get("generation_cost_usd") for r in records]
     return {
         "attempts": len(records),
@@ -617,7 +619,7 @@ def arm_summary(records: list[dict]) -> dict:
         "mean_end_to_end_s": fmean(r["end_to_end_s"] for r in records) if records else None,
         "generation_cost_usd": sum(costs) if records and None not in costs else None,
         "model_selected_loom_calls": known_total(records, "model_selected_loom_requests"),
-        "failed_treatments": sum(r.get("failed_treatment") is True for r in records),
+        "failed_treatments": len(ran) - len(records),
         "no_loom_use": sum(r.get("no_loom_use") is True for r in records),
         "loom_hook_chars": known_total(records, "loom_hook_chars"),
         **{
@@ -645,11 +647,11 @@ def arm_summary(records: list[dict]) -> dict:
     }
 
 
-TREATMENT_STOP = "Two Loom attempts in a row ran without the plugin"
+TREATMENT_STOP = "Two Loom attempts in a row showed no loaded Loom plugin"
 
 
 class TreatmentFailed(RuntimeError):
-    """The live run ends once two Loom attempts in a row ran without the plugin: the
+    """The live run ends once two Loom attempts in a row showed no loaded plugin: the
     harness, not the task, is failing."""
 
     def __init__(self, reason: str):
