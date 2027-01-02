@@ -22,9 +22,10 @@ each fact by the expressions of `Fact.reached`), each gathered once in a stateme
 
 A past-time read of relations (`facts.list`, `facts.related`, a `facts.traverse` hop
 with `labeled` or `relations`) leaves out the links of two kinds of version (`redacted`,
-from `loom.memory_versions` by the linked rows' sort keys): a redacted version, and
-every version of a key at or below the key's newest version an expiry anonymized. A
-relation only such versions stated is served at no `as_of`.
+from `loom.memory_versions` by the linked rows' sort keys, of the keys in `marked`): a
+redacted version, and every version of a key at or below the key's newest version an
+expiry anonymized. Where the test applies, a relation only such versions stated is
+served at no `as_of`.
 
 A link with no key names no row and supports nothing: the relink worker keys the links
 written without one (`store.graph_relink.key_links`). All reads are scoped by the
@@ -143,42 +144,42 @@ def _links_sql(fact: Fact) -> str:
           AND content_sha256 != ''"""
 
 
-# The versions of the linked rows whose links a past-time read of relations leaves out,
-# read by the rows' sort keys: a redacted version, which a redaction rewrites in place
-# with its hash kept, and every version of a key at or below the key's newest version an
-# expiry anonymized, which the guards of a read at another time find by the same
-# aggregate (`store.past_time._BOUNDS_SQL`). `memory.history` lists both kinds without
-# their text. That version is the key's under the namespace's own name, the one name
-# these reads open for links, rows and versions: one an expiry anonymized in the key's
-# derived shadow is not read here, where the guards count it under both names for a
-# caller that may read both. A version below an anonymized one carries no mark of its
-# own, so the read takes two steps: the inner finds the linked keys that hold a version
-# with a redaction time or reason, from those two columns alone, and the outer reads, of
-# those keys, the versions with a reason, every one an expiry anonymized among them, and
-# the versions a link names, the only ones whose place in `redacted` changes an answer.
-# What the read gathers then follows the links and the marks, not the versions a key
-# holds. A link names its row's value by hash, so a later version that holds the text of
-# one of these versions again shares its link, which then counts for neither. The
+# The linked keys that hold a version with a redaction time or reason, each with its
+# newest version an expiry anonymized (0 for a key with none), by the aggregate the
+# guards of a read at another time find it by (`store.past_time._BOUNDS_SQL`). A version
+# below an anonymized one carries no mark of its own, so a key's marks are read first,
+# from those two columns and the sort key alone, and folded per key as they are read:
+# what `marked` holds follows the keys, not the versions a key holds. That version is
+# the key's under the namespace's own name, the one name these reads open for links,
+# rows and versions: one an expiry anonymized in the key's derived shadow is not read
+# here, where the guards count it under both names for a caller that may read both. The
 # statement binds `{anonymized:String}`, `expire_reasons.ANONYMIZED_REASON`.
+_MARKED_SQL = f"""
+        SELECT {", ".join(_KEY)}, {ANONYMIZED_THROUGH_SQL} AS anonymized_through
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND ({", ".join(_KEY)}) IN (
+              SELECT {", ".join(_KEY)} FROM links)
+          AND (redacted_at IS NOT NULL OR redaction_reason != '')
+        GROUP BY {", ".join(_KEY)}"""
+
+# The versions of the linked rows whose links a past-time read of relations leaves out,
+# read by the rows' sort keys: of the keys in `marked`, the versions a link names that
+# are redacted, which a redaction rewrites in place with its hash kept, or at or below
+# the key's newest version an expiry anonymized. `memory.history` lists both kinds
+# without their text. A link names its row's value by hash, so a later version that
+# holds the text of one of these versions again shares its link, which then counts for
+# neither.
 _REDACTED_SQL = f"""
         SELECT DISTINCT {", ".join(_LINK_KEY)}
-        FROM (
-            SELECT {", ".join(_LINK_KEY)}, version, redacted_at,
-                   {ANONYMIZED_THROUGH_SQL} OVER (PARTITION BY {", ".join(_KEY)})
-                       AS anonymized_through
-            FROM loom.memory_versions
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND ({", ".join(_KEY)}) IN (
-                  SELECT {", ".join(_KEY)}
-                  FROM loom.memory_versions
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND ({", ".join(_KEY)}) IN (
-                        SELECT {", ".join(_KEY)} FROM links)
-                    AND (redacted_at IS NOT NULL OR redaction_reason != ''))
-              AND (redaction_reason != '' OR ({", ".join(_LINK_KEY)}) IN (
-                  SELECT {", ".join(_LINK_KEY)} FROM links))
-        )
-        WHERE redacted_at IS NOT NULL OR version <= anonymized_through"""
+        FROM loom.memory_versions AS v
+        INNER JOIN marked AS m USING ({", ".join(_KEY)})
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND ({", ".join(_KEY)}) IN (
+              SELECT {", ".join(_KEY)} FROM marked)
+          AND ({", ".join(_LINK_KEY)}) IN (
+              SELECT {", ".join(_LINK_KEY)} FROM links)
+          AND (redacted_at IS NOT NULL OR version <= anonymized_through)"""
 
 
 def _backed_sql(fact: Fact, *, unredacted: bool) -> str:
@@ -251,7 +252,7 @@ def support_sql(
     SELECT `reached`, which returns `columns`, among them the ones `fact.reached`
     reads), the `links` of its facts and the facts `backed`, each read once. `past`,
     for relations: a link of a version in `redacted` backs nothing, and the statement
-    binds `{anonymized:String}` (`_REDACTED_SQL`). `first`: the (name, select, columns)
+    binds `{anonymized:String}` (`_MARKED_SQL`). `first`: the (name, select, columns)
     of what the read gathers once before `reached`, for its SELECT and the statement
     to read."""
     unredacted = past and fact.unredacted
@@ -266,7 +267,14 @@ def support_sql(
         *first,
         ("reached", reached, columns),
         ("links", _links_sql(fact), (*named, *_LINK_KEY)),
-        *([("redacted", _REDACTED_SQL, _LINK_KEY)] if unredacted else []),
+        *(
+            [
+                ("marked", _MARKED_SQL, (*_KEY, "anonymized_through")),
+                ("redacted", _REDACTED_SQL, _LINK_KEY),
+            ]
+            if unredacted
+            else []
+        ),
         ("backed", _backed_sql(fact, unredacted=unredacted), backed),
     )
 

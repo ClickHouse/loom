@@ -44,7 +44,7 @@ TABLES = [
 ENDED = "2024-06-01 00:00:00"
 STAMPED = "2024-05-20 00:00:00"
 # The entities the fixture's relations from alice reach, each under a relation of its own.
-OBJECTS = ("bob", "cara", "dana", "erin", "frank", "gina", "hana", "ivan")
+OBJECTS = ("bob", "cara", "dana", "erin", "frank", "gina", "hana", "ivan", "judy")
 PARAMS: dict[str, Any] = {
     "org": "o",
     "ns": "eng",
@@ -68,6 +68,7 @@ IDS = {
     ("u2", "team"): "00000000-0000-0000-0000-000000000004",
     ("-", "untimed"): "00000000-0000-0000-0000-000000000005",
     ("-", "again"): "00000000-0000-0000-0000-000000000006",
+    ("-", "unsaid"): "00000000-0000-0000-0000-000000000007",
 }
 
 
@@ -122,15 +123,15 @@ def _stated(key: str, value: str, obj: str, *, user: str = "-", ended: bool = Tr
 
 
 def _rows(reason: str) -> list[str]:
-    """Six keys, each version that held text stating one relation from alice, named by
+    """Seven keys, each version that held text stating one relation from alice, named by
     its object. `team` holds `cara` below a version stamped with `reason`, `bob` above it
     and `dana` in its head, whose observation has no recorded end. `plain` holds `erin` in
-    a version no stamp covers. `scrubbed` holds `frank` in a redacted version. Another
-    user's `team` holds `gina` below a version stamped with `reason` that is newer than
-    every version of the first `team`. `untimed` holds `hana` below a version that
-    carries `reason` and no redaction time. `again` holds `ivan` below a version stamped
-    with `reason` and in its head, which holds the same text: one link, one observation
-    with no recorded end."""
+    a version no stamp covers. `scrubbed` holds `frank` in a redacted version, and
+    `unsaid` holds `judy` in one redacted with no reason. Another user's `team` holds
+    `gina` below a version stamped with `reason` that is newer than every version of the
+    first `team`. `untimed` holds `hana` below a version that carries `reason` and no
+    redaction time. `again` holds `ivan` below a version stamped with `reason` and in its
+    head, which holds the same text: one link, one observation with no recorded end."""
     return [
         _version("team", 1, "Alice manages Cara"),
         *_stated("team", "Alice manages Cara", "cara"),
@@ -152,6 +153,15 @@ def _rows(reason: str) -> list[str]:
         ),
         *_stated("scrubbed", "Alice lunches with Frank", "frank"),
         _version("scrubbed", 2, "Nothing to add"),
+        _version(
+            "unsaid",
+            1,
+            REDACTED_VALUE,
+            content_sha256=_sha("Alice carpools with Judy"),
+            redacted_at=STAMPED,
+        ),
+        *_stated("unsaid", "Alice carpools with Judy", "judy"),
+        _version("unsaid", 2, "Nothing to add either"),
         _version("team", 1, "Alice reviews Gina", user="u2"),
         *_stated("team", "Alice reviews Gina", "gina", user="u2"),
         _stamped("team", 9, reason, user="u2"),
@@ -236,14 +246,15 @@ def test_a_past_time_read_counts_no_link_of_a_redacted_version_or_up_to_an_anony
     # its key's newest version an expiry anonymized, under either form of the marker and
     # with or without a redaction time on that version, counts none of a later version
     # or of another key, reads that version across two users' keys of one name, takes a
-    # redaction whose reason does not start with the marker for an expiry, or counts a
-    # link a version below the expiry's shares with one above it.
+    # redaction whose reason does not start with the marker for an expiry, counts a link
+    # a version below the expiry's shares with one above it, or counts the link of a
+    # version redacted with or without a reason.
     sql, column = READS[read]
     path, reason = kept
     rows = run([], sql, PARAMS, path=path)
     reached = {str(r[column]) for r in rows if r.get("ok", True) and not r.get("short")}
-    # `frank` is never served: its version is redacted. `cara`, `gina`, `hana` and `ivan`
-    # are served only where the stamp above them is no expiry's: it then withholds its
-    # own text alone.
+    # `frank` and `judy` are never served: their versions are redacted, one with a reason
+    # and one with none. `cara`, `gina`, `hana` and `ivan` are served only where the
+    # stamp above them is no expiry's: it then withholds its own text alone.
     below_a_stamp = {"cara", "gina", "hana", "ivan"}
     assert reached == {"bob", "dana", "erin"} | (set() if reason in EXPIRED else below_a_stamp)

@@ -78,18 +78,20 @@ def test_the_links_and_their_rows_are_each_read_once(read: str) -> None:
     # Fails when a relation read tests support by the pair links, reads the links or
     # the rows again for a second test, or reads the stored versions when no `as_of`
     # was sent: only a past-time read asks which versions are redacted or at or below
-    # an anonymized one, in two reads of the stored versions that `redacted` gathers once.
+    # an anonymized one, in two reads of the stored versions, each gathered once: the
+    # linked keys that hold a mark (`marked`), then their versions a link names
+    # (`redacted`).
     sql = _supported_reads()[read]
     past = "past" in read
     assert sql.count("FROM loom.entity_triple_rows") == 1
     assert "loom.entity_edge_rows" not in sql and "loom.entity_triple_memories" not in sql
     assert sql.count("FROM loom.memory FINAL") == 1
     assert sql.count("FROM loom.memory_versions") == 2 * int(past)
-    names = ("reached", "links", "backed", *(("redacted",) if past else ()))
+    names = ("reached", "links", "backed", *(("marked", "redacted") if past else ()))
     for name in names:
         assert sql.count(f") AS {name}_rows,") == 1
         assert sql.count(f"arrayJoin({name}_rows)") == 1
-    assert ("redacted_rows" in sql) == past
+    assert ("redacted_rows" in sql) == ("marked_rows" in sql) == past
 
 
 def test_the_links_are_those_of_the_relations_the_read_reached() -> None:
@@ -131,24 +133,29 @@ def test_a_past_time_read_counts_no_link_of_a_redacted_version_or_up_to_an_anony
     # Fails when a past-time read serves a relation on the link of a version whose
     # text was redacted, or of one at or below its key's newest version an expiry
     # anonymized; reads that version by another aggregate than the guards of a read at
-    # another time, or over the keys of more than one identity; reads the versions of
-    # rows no link names, or every column of a key that holds no version with a
-    # redaction time or reason; gathers, of a key that holds one, a version with no
-    # reason that no link names; or reads the stored versions in the test of pairs.
+    # another time, or over the keys of more than one identity; reads the marks of rows
+    # no link names, or holds more of a key's marks than that one version; reads the
+    # link columns of a key that holds no version with a redaction time or reason;
+    # gathers a version no link names; or reads the stored versions in the test of
+    # pairs.
     sql = _flat(
         support_sql(f"SELECT {TRIPLE} FROM t", TRIPLE.split(", "), fact=RELATIONS, past=True)
     )
     link = f"{KEY}, memory_id, content_sha256"
     assert _BOUNDS_SQL.count(ANONYMIZED_THROUGH_SQL) == 1
     assert (
-        f"SELECT DISTINCT {link} FROM ( SELECT {link}, version, redacted_at,"
-        f" {ANONYMIZED_THROUGH_SQL} OVER (PARTITION BY {KEY}) AS anonymized_through"
+        f"SELECT {KEY}, {ANONYMIZED_THROUGH_SQL} AS anonymized_through"
         f" FROM loom.memory_versions WHERE {SCOPE}"
-        f" AND ({KEY}) IN ( SELECT {KEY} FROM loom.memory_versions WHERE {SCOPE}"
         f" AND ({KEY}) IN ( SELECT {KEY} FROM links)"
-        " AND (redacted_at IS NOT NULL OR redaction_reason != ''))"
-        f" AND (redaction_reason != '' OR ({link}) IN ( SELECT {link} FROM links)) )"
-        " WHERE redacted_at IS NOT NULL OR version <= anonymized_through"
+        " AND (redacted_at IS NOT NULL OR redaction_reason != '')"
+        f" GROUP BY {KEY} ) ) AS marked_rows,"
+    ) in sql
+    assert (
+        f"SELECT DISTINCT {link} FROM loom.memory_versions AS v"
+        f" INNER JOIN marked AS m USING ({KEY}) WHERE {SCOPE}"
+        f" AND ({KEY}) IN ( SELECT {KEY} FROM marked)"
+        f" AND ({link}) IN ( SELECT {link} FROM links)"
+        " AND (redacted_at IS NOT NULL OR version <= anonymized_through) ) ) AS redacted_rows,"
     ) in sql
     of_link = ", ".join(f"l.{column}" for column in link.split(", "))
     assert (
