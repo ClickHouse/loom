@@ -100,6 +100,15 @@ async def test_one_keyed_read_without_final_for_every_pr() -> None:
     assert len(ch.calls) == 2
 
 
+@pytest.mark.asyncio
+async def test_review_comments_on_prs_keeps_up_to_fifty_paths() -> None:
+    ch = _CH()
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    paths = [f"src/f{i:02d}.cpp" for i in range(55)]
+    await repo.review_comments_on_prs(ORG, NS, [1], [*paths, paths[0]])
+    assert ch.calls[0][1]["paths"] == paths[:50]
+
+
 def test_fold_is_bounded_newest_first_humans_only_and_counts_the_file() -> None:
     rows = [_row(10, i, f"rev{i}", 175, on_file=6) for i in range(5)]
     rows.append(_row(10, 99, "clickhouse-gh[bot]", 176, on_file=6))  # a bot the flag missed
