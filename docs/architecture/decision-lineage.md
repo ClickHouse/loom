@@ -1343,9 +1343,10 @@ records only the retirements a hold keeps back. `knowledge.source.inspect`
 answers a namespace admin the source's records of the last 30 days that removed, purged
 or deferred a document, counted by mechanism and cause, and its newest listing decision:
 its pass, the listing's size and digest, the profile digest and the documents it
-retired. For a mirrored source, whose records name copies the caller may not read, it
-answers nobody, and for any other source only an admin whose labels hide no document of
-the namespace ([labels](labels.md#counts-over-every-document)).
+retired. For a source whose copies live in a mirror, whose records name copies the
+caller may not read, it answers nobody, and for any other source only an admin whose
+labels hide no document of the namespace
+([labels](labels.md#counts-over-every-document)).
 
 `document_removals.privacy_remove` writes the records first, then a tombstone for each
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route

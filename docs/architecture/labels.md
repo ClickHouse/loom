@@ -7433,11 +7433,13 @@ caller counts every row. Where the caller's label scope cannot be read,
   bound to the org and namespace (`label_hmacs`, `served_counts.label_hmac`): an entry
   names a namespace, which would let a reader confirm a guess. A request with no caller,
   whose scope reads no removal, names them as a principal that holds none reads them
-  (`namespace_labels.principal_scope`), so its row names what a caller's row names. The
-  list is null for removals that could not be read and past 1,000 entries
-  (`LABELS_RECORDED_MAX`). The hashes are computed when the op builds its audit row
-  (`served_counts.labels`), so a source read, which asks `counts_whole` too, computes
-  none.
+  (`namespace_labels.principal_scope`), so its row names what a caller's row names. Only
+  these three ops read that scope (`counts_whole`'s `records_entries`): a source read,
+  which asks `counts_whole` too, reads nothing more for a request with no caller. The list
+  is null where the label state could not be read, where its removals went unread or past
+  `label_removals_max`, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are
+  computed when the op builds its audit row (`served_counts.labels`), so a source read
+  computes none.
 - Every reader of the namespace's audit lists the row, so `audit.list` and
   `erasure.export` cut its counts for each reader when the row is read
   (`served_counts.audit_counts_shown`, `served_counts.audit_subject`). A reader is served
@@ -7470,20 +7472,20 @@ caller counts every row. Where the caller's label scope cannot be read,
   label state. Each also names, as a source op's row does, the keyed hash of each removal
   entry of the namespace whose rule had lapsed when it was written (`label_hmacs`,
   `served_counts.lapsed_labels`), read as a principal that holds none, whoever writes it,
-  and null where the label state could not be read or past 1,000 entries. Every reader of
-  the namespace lists the row, so `audit.list` and `erasure.export` serve its count and
-  hashes only to a reader served the counts over the namespace's documents
-  (`served_counts.audit_counts_shown`: its label scope keeps every row of the namespace
-  and of its shadow now) that holds every entry the row names
-  (`served_counts.listed_served`, judged as `served_counts.served` judges a source op's
-  row); a null list, which names an unknown set of entries, goes to no reader with a
-  caller. Any other reader reads `documents` null with neither list nor `label_hmacs`
-  (`removals.uncounted_delete`), `audit.list` with `row_hash` `''`. A row with no
-  `label_hmacs`, which an earlier build wrote, is judged by the reader's label state now
-  alone. `namespace.snapshot`'s audit tail leaves the count and hashes out for every
-  caller. A page asks the counts decision only for the namespaces of the delete rows that
-  list their addresses, so a person's delete marks no answer unverified when the label
-  state cannot be read.
+  and null where the label state could not be read, where its removals went unread or past
+  `label_removals_max`, and past 1,000 entries. Every reader of the namespace lists the
+  row, so `audit.list` and `erasure.export` serve its count and hashes only to a reader
+  served the counts over the namespace's documents (`served_counts.audit_counts_shown`:
+  its label scope keeps every row of the namespace and of its shadow now) that holds every
+  entry the row names (`served_counts.listed_served`, judged as `served_counts.served`
+  judges a source op's row); a null list, which names an unknown set of entries, goes to
+  no reader with a caller. Any other reader reads `documents` null with neither list nor
+  `label_hmacs` (`removals.uncounted_delete`), `audit.list` with `row_hash` `''`. A row
+  with no `label_hmacs`, which an earlier build wrote, is judged by the reader's label
+  state now alone. `namespace.snapshot`'s audit tail leaves the count and hashes out for
+  every caller. A page asks the counts decision only for the namespaces of the delete rows
+  that list their addresses, so a person's delete marks no answer unverified when the
+  label state cannot be read.
 - The document check matches such a row by its hashes and answers the keyed hash of the
   address it was given, so it judges the listed rows in the same statement as the reads
   serve them (`audit_repo.list_page`): for a reader not served the counts of the checked

@@ -426,11 +426,12 @@ whose label scope hides no row of the namespace or of its shadow and that holds 
 entry the row names, and to a request with no caller. Any other reader reads each count as
 null beside `counts_withheld: true`, without `label_hmacs`. An op a request with no caller
 sends names the entries a caller's op names. A row whose `label_hmacs` is null (written
-where the removals could not be read or past 1,000 lapsed entries, or by an earlier build
-for a request with no caller) names an unknown set of entries and serves its counts to no
-reader with a caller. A row with no `label_hmacs`, which an earlier build wrote, names no
-entry to judge: such a reader is served its counts only in an org that may hold no
-labelled row ([labels](../../architecture/labels.md#counts-over-every-document)). A
+where the label state could not be read, where its removals went unread or past
+`label_removals_max`, or past 1,000 lapsed entries, or by an earlier build for a request
+with no caller) names an unknown set of entries and serves its counts to no reader with a
+caller. A row with no `label_hmacs`, which an earlier build wrote, names no entry to
+judge: such a reader is served its counts only in an org that may hold no labelled row
+([labels](../../architecture/labels.md#counts-over-every-document)). A
 `namespace.snapshot`'s audit tail leaves these counts out for every caller.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned

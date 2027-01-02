@@ -141,10 +141,10 @@ def _as(
         return
     monkeypatch.setattr(auth_context, "current_auth", auth_context.current_auth_var.get)
 
-    async def as_caller(org: str, namespace: str, *, op: str) -> bool:
+    async def as_caller(org: str, namespace: str, *, op: str, **asks: bool) -> bool:
         token = auth_context.current_auth_var.set(None if reader is None else CALLER)  # type: ignore[arg-type]
         try:
-            return await _COUNTS_WHOLE(org, namespace, op=op)
+            return await _COUNTS_WHOLE(org, namespace, op=op, **asks)
         finally:
             auth_context.current_auth_var.reset(token)
 
@@ -477,6 +477,38 @@ def test_a_row_a_request_with_no_caller_wrote_names_no_entry_where_the_label_sta
     assert stored["label_hmacs"] is None
     _as(monkeypatch, "whole", labelled=False)
     _withheld(event, _read(monkeypatch, event, stored)[0])
+
+
+@pytest.mark.parametrize("records", [False, True], ids=["read", "writer"])
+def test_only_an_op_whose_row_names_the_entries_reads_them_for_a_request_with_no_caller(
+    monkeypatch: pytest.MonkeyPatch, records: bool
+) -> None:
+    """A read that asks `served_counts.counts_whole` with no caller (a source list, the
+    catalogue, the turn counts, a pause's answer) writes no row. Fails when it reads the
+    namespace's lapsed entries anyway, a decision read more for each such request, or
+    keeps a list a row could name, or when an op whose row names them
+    (`records_entries`) does not read them once."""
+    reads: list[str] = []
+
+    async def scope(org: str, target: str, principals: Any) -> LabelScope:
+        reads.append(target)
+        return LabelScope(targets=(target,), unheld={target: (ENTRY,)})
+
+    monkeypatch.setattr(namespace_labels, "principal_scope", scope)
+    _as(monkeypatch, None)
+    asks: dict[str, bool] = {"records_entries": True} if records else {}
+
+    async def decided() -> tuple[bool, list[str] | None]:
+        whole = await served_counts.counts_whole(ORG, REMOVE_NS, op=REMOVE, **asks)
+        return whole, served_counts.labels()
+
+    with request_work.bind(request_work.RequestWork()):
+        whole, named = asyncio.run(decided())
+    assert whole is True
+    if records:
+        assert (reads, named) == ([REMOVE_NS], [served_counts.label_hmac(ORG, REMOVE_NS, ENTRY)])
+    else:
+        assert (reads, named) == ([], None)
 
 
 @pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
