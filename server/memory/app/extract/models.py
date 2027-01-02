@@ -9,7 +9,7 @@ from typing import Any
 
 from server.llm.client import LLMResult
 
-EXTRACTION_PROMPT_VERSION = "extraction-v1"
+EXTRACTION_PROMPT_VERSION = "extraction-v2"
 
 # Per-fact cap on `derived` operands. Shared with the derived_facts writer
 # (memory/app/triple_projections.py) so the extractor never emits more

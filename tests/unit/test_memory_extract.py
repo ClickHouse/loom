@@ -573,7 +573,7 @@ async def test_judge_disabled_keeps_all_facts(
 
 
 def test_prompt_version_is_pinned() -> None:
-    assert EXTRACTION_PROMPT_VERSION == "extraction-v1"
+    assert EXTRACTION_PROMPT_VERSION == "extraction-v2"
 
 
 def test_prompt_has_assistant_recommendation_example() -> None:
