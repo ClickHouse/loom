@@ -1,5 +1,6 @@
 """A fan-out Loom expanded skips the branches the caller cannot
-read and says so; a list the caller named still fails closed.
+read and names those `code.repos` lists to it; a list the caller named
+still fails closed.
 
 A release branch in the registry that the caller has not joined must not turn
 every `code.backport_gap {code-clickhouse, pr_number}` answer into
@@ -32,18 +33,39 @@ async def test_readable_subset_splits_and_discloses(monkeypatch: pytest.MonkeyPa
     assert skipped == [{"namespace": "code-clickhouse-26-9", "reason": "not_readable"}]
 
 
+def _configured(monkeypatch: pytest.MonkeyPatch, listed: set[str]) -> None:
+    """A trunk and its release branches 26.6 to 26.9; of those the caller cannot read,
+    `code.repos` lists `listed` to it."""
+    from types import SimpleNamespace
+
+    import server.code.app.repos as code_repos
+    import server.code.domain.index.repos as repos
+
+    cfgs = [
+        SimpleNamespace(org="clickhouse", namespace=ns, git_branch=b, repo="ClickHouse/ClickHouse")
+        for ns, b in [
+            ("code-clickhouse", "master"),
+            *((f"code-clickhouse-26-{i}", f"26.{i}") for i in range(6, 10)),
+        ]
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: cfgs)
+
+    async def shown(auth: object, org: str, namespaces: list[str]) -> frozenset[str]:
+        return frozenset(ns for ns in namespaces if ns in listed)
+
+    monkeypatch.setattr(code_repos, "listed", shown)
+
+
 @pytest.mark.asyncio
 async def test_an_implicit_expansion_skips_the_unreadable_branch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """26.9 is listed to the caller request-only and named; 26.6 is hidden from it and
+    neither named nor counted."""
     _patch_readable(monkeypatch, {"code-clickhouse-26-8", "code-clickhouse-26-7"})
-    branches = [
-        ("code-clickhouse-26-9", "26.9"),
-        ("code-clickhouse-26-8", "26.8"),
-        ("code-clickhouse-26-7", "26.7"),
-    ]
-    kept, skipped = await code_backport._implicit_branches_readable(
-        "clickhouse", branches, explicit=False
+    _configured(monkeypatch, {"code-clickhouse-26-9"})
+    kept, skipped = await code_backport.branches_in_reach(
+        "clickhouse", "code-clickhouse", [], op="code.backport_gap"
     )
     assert [b for b, _ in kept] == ["code-clickhouse-26-8", "code-clickhouse-26-7"]
     assert skipped == [{"namespace": "code-clickhouse-26-9", "reason": "not_readable"}]
@@ -58,14 +80,13 @@ async def test_named_branches_fail_closed_before_any_stage_reads_them(
     from server.core.errors import AuthInsufficientError
 
     _patch_readable(monkeypatch, {"code-clickhouse-26-8"})
+    _configured(monkeypatch, set())
     with pytest.raises(AuthInsufficientError):
-        await code_backport._implicit_branches_readable(
-            "clickhouse",
-            [("code-clickhouse-26-8", "26.8"), ("code-clickhouse-26-9", "26.9")],
-            explicit=True,
+        await code_backport.branches_in_reach(
+            "clickhouse", "code-clickhouse", ["26.8", "26.9"], op="code.backport_gap"
         )
-    kept, skipped = await code_backport._implicit_branches_readable(
-        "clickhouse", [("code-clickhouse-26-8", "26.8")], explicit=True
+    kept, skipped = await code_backport.branches_in_reach(
+        "clickhouse", "code-clickhouse", ["26.8"], op="code.backport_gap"
     )
     assert kept == [("code-clickhouse-26-8", "26.8")] and skipped == []
 

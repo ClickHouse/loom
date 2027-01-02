@@ -226,17 +226,19 @@ class CodeBackportGapsRepo:
             )
         return out
 
-    async def namespace_stats(self, org: str, code_ns: str) -> GapStats:
-        """How many fixes and rows the table holds for a trunk namespace and
-        when it was last written — the report's `pass` block."""
+    async def namespace_stats(self, org: str, code_ns: str, *, branches: list[str]) -> GapStats:
+        """How many fixes and rows the table holds for a trunk namespace on the
+        `branches` (branch namespaces) and when they were last written — the
+        report's `pass` block, which holds nothing of a branch it does not cover."""
         row = await self._ch.query_one(
             f"""
             SELECT uniqExact(pr_number) AS fixes, count() AS branch_rows,
                    max(computed_at) AS last_computed, min(computed_at) AS first_computed
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
+              AND branch_namespace IN {{branches:Array(String)}}
             """,
-            {"org": org, "ns": code_ns},
+            {"org": org, "ns": code_ns, "branches": list(branches)},
         )
         row = row or {}
         last, first = row.get("last_computed"), row.get("first_computed")

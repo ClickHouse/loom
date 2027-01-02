@@ -40763,6 +40763,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **A backport read keeps the newest release branches its caller reads, and the first
+      build names no branch the caller cannot read** (no migration, no setting, no stored
+      column, no wire field; `backport.branches_in_reach`,
+      `CodeBackportGapsRepo.namespace_stats`, `first_build._readable_holders`,
+      `agent_use._activity`). With no `branches` named, N's `code.backport_gap` and
+      `code.backport_gaps` ask reach of the configured release branches before they keep
+      eight, and name in `skipped_branches` only a skipped branch `code.repos` lists to the
+      caller; N-1 keeps the eight newest configured branches before it asks reach, so it
+      covers fewer when one of them is unreadable, and names every unreadable one. N's
+      `code.backport_gaps` reads `computed` and `stale` from the rows of the branches it
+      covers, where N-1 reads them from every row of the trunk. N's `code.first_build`
+      leaves out of `containing_namespaces`, `nearest_namespace` and `containing_branches`
+      a branch only namespaces the caller cannot read index, and does not count it toward
+      a merged commit; N-1 counts and names it. N's `code.agent_use` and
+      `code.agent_sessions` read the activity of a scope within its readable namespaces, a
+      statement per 1,000 of them, where N-1 reads every repository's of the org for the
+      readable scope or a scope past 1,000 namespaces, so only N-1 can answer
+      `SCOPE_TOO_LARGE` for activity the caller cannot read. The same call can be answered
+      differently by N-1 and N. A call is answered by the build of the replica it reaches,
+      so each holds for every call once every replica runs N, and a rollback needs no
+      step. `tests/unit/test_code_backport_gap.py`, `tests/unit/test_code_backport_gaps.py`,
+      `tests/unit/test_code_first_build.py` and `tests/unit/test_code_agent_use_scope.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -77,7 +77,7 @@ async def _gaps(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, since=since, wanted_only=c["wanted"], limit=500, branches=["code-clickhouse-26-6"]
     )
     await repo.fix_stamps(ORG, NS)
-    await repo.namespace_stats(ORG, NS)
+    await repo.namespace_stats(ORG, NS, branches=["code-clickhouse-26-6"])
     code = CodeRepo(ch)  # type: ignore[arg-type]
     await code.labelled_fixes_in_window(ORG, NS, since=since)
 

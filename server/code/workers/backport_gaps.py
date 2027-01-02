@@ -428,7 +428,7 @@ async def refresh_namespace(
     held while the branch's head bound holds: `_BranchLedgers`), then the composed read per
     fix — paced, capped, budgeted — written in batches with one computed_at / version per
     pass."""
-    from server.code.app.backport import resolve_branches
+    from server.code.app.backport import MAX_BRANCHES, resolve_branches
 
     started = time.monotonic() if started is None else started
     days = int(settings.code_backport_gaps_days)
@@ -451,7 +451,10 @@ async def refresh_namespace(
     # a trunk reached past the budget computes no fix, so it reads no branch
     numbers = todo[:cap] if (time.monotonic() - started) <= budget else []
     ledgers = _BranchLedgers(code_repo, cfg.org, result)
-    await ledgers.read([b for b, _ in resolve_branches(cfg.org, cfg.namespace, [])], numbers)
+    # the branches each fix's read covers: with no caller reach keeps every one, so the
+    # newest MAX_BRANCHES (`branches_in_reach`)
+    branches = resolve_branches(cfg.org, cfg.namespace, [])[:MAX_BRANCHES]
+    await ledgers.read([b for b, _ in branches], numbers)
     stamp, version = now, int(time.time_ns())
     batch: list[GapRow] = []
     for i, pr in enumerate(todo):

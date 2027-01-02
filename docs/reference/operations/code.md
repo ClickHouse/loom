@@ -145,7 +145,7 @@ Which release branches still carry the bug this fix removed, and the exact PR to
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped (never silently): [{namespace, reason}]. |
+| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read and `code.repos` lists to it, skipped: [{namespace, reason}]; a hidden one is not named. |
 | `verdict` | `str` | gap \| pending \| covered \| not_affected \| unknown — the worst branch's word |
 | `causes` | `list[str]` | tracker_unbound \| tracker_unavailable \| fix_not_found \| no_fix \| no_branches \| per-branch unknown reasons (deadline, no_index, no_branch_version, …) |
 | `fix` | `dict[str, Any]` | {pr_number, title, url, base_branch, minor_version, merged_at, merge_sha, changelog_category, src_components, files, hunk_contexts, ledger} plus, under `exact`, `patch: {files, hunks, added, removed, symbols}` |
@@ -189,7 +189,7 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped (never silently): [{namespace, reason}]. |
+| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read and `code.repos` lists to it, skipped: [{namespace, reason}]; a hidden one is not named. |
 | `branch` | `str` | the branch asked for ('' = every configured release branch) |
 | `branch_namespace` | `str` | The namespace of the branch asked for; "" when every branch was read. |
 | `branches` | `list[str]` | the release-branch namespaces the rows cover, newest first |
@@ -199,8 +199,8 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 | `fixes` | `int` | How many distinct fixes the returned rows cover. |
 | `wanted_only` | `bool` | Echo of the request's `wanted_only`. |
 | `since` | `str` | The merge-time lower bound applied (ISO-8601 UTC): now minus `days`. |
-| `computed` | `dict[str, Any]` | the table's state for this trunk: {fixes, rows, first_computed, last_computed} |
-| `stale` | `bool` | no pass has written this trunk yet, or the last pass is older than two intervals |
+| `computed` | `dict[str, Any]` | the table's state for this trunk on `branches`: {fixes, rows, first_computed, last_computed} |
+| `stale` | `bool` | no pass has written `branches` yet, or the last pass is older than two intervals |
 | `ms` | `int` | Wall time of the read, in milliseconds. |
 
 ## `code.bisect_candidates`
@@ -1212,9 +1212,9 @@ Which CI build first carried this commit?
 | `candidates_checked` | `int` | How many run bases were checked on the mirror for descent from the commit. |
 | `candidates_total` | `int` | How many candidate run bases the window held. |
 | `own_builds` | `list[dict[str, Any]]` | the PR's own head builds, oldest first (≤ 8) |
-| `containing_branches` | `list[str]` | mirror branches whose head contains the sha, and the namespaces on them |
-| `containing_namespaces` | `list[str]` | The repository's namespaces whose branch contains the commit. |
-| `nearest_namespace` | `str` | the lowest release-branch namespace containing it, else the own branch's |
+| `containing_branches` | `list[str]` | mirror branches whose head contains the sha; a branch only namespaces the caller cannot read index is left out |
+| `containing_namespaces` | `list[str]` | The repository's namespaces the caller reads whose branch contains the commit. |
+| `nearest_namespace` | `str` | the lowest release-branch namespace among them, else the own branch's |
 | `note` | `str` | What the tracker's build view can show; "" when the tracker was not read. |
 | `tracker_namespace` | `str` | The tracker namespace bound to this code namespace; "" when none is bound. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed. |

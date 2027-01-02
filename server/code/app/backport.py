@@ -4,7 +4,8 @@ the exact PR to cherry-pick there.
 Addressed at the CODE namespace of the trunk (`code-clickhouse`); the
 branches are the release-branch namespaces configured for the same
 repository (`LOOM_CODE_REPOS_JSON`, `git_branch` a release such as `26.4`),
-newest first, or the caller's `branches` (namespaces or versions). Three
+the newest MAX_BRANCHES the caller reads, or the caller's `branches`
+(namespaces or versions). Three
 legs per branch, gathered under one deadline:
 
 1. the fix — the PR row from the tracker (`minor_version`, files, the
@@ -121,11 +122,12 @@ async def _settle(tasks: Any, wall_ms: int) -> set[asyncio.Future[Any]]:
 
 def resolve_branches(org: str, code_ns: str, wanted: list[str]) -> list[tuple[str, str]]:
     """The caller's `branches` — a namespace (`code-clickhouse-26-4`) or a
-    release (`26.4`) each — against the configuration; an entry the
-    configuration does not know keeps its name and, when it parses as a
+    release (`26.4`) each — against the configuration, at most MAX_BRANCHES; an
+    entry the configuration does not know keeps its name and, when it parses as a
     release, that version. Empty → every configured release branch, newest
-    first: the other namespaces of the repository `code_ns` indexes whose
-    branch is a release, never the trunk. Operator configuration, not a guess
+    first and uncapped: the other namespaces of the repository `code_ns` indexes
+    whose branch is a release, never the trunk, which `branches_in_reach` cuts to
+    the newest MAX_BRANCHES the caller reads. Operator configuration, not a guess
     from names."""
     from server.code.domain.index.repos import repo_for_namespace, repo_members
 
@@ -137,7 +139,7 @@ def resolve_branches(org: str, code_ns: str, wanted: list[str]) -> list[tuple[st
             configured.append((r.namespace, f"{v[0]}.{v[1]}"))
     configured.sort(key=lambda x: bp.version_key(x[1]) or (0, 0), reverse=True)
     if not wanted:
-        return configured[:MAX_BRANCHES]
+        return configured
     by_ns = dict(configured)
     by_version = {v: ns for ns, v in configured}
     out: list[tuple[str, str]] = []
@@ -739,8 +741,8 @@ async def run_backport_gap(req: BackportGapRequest) -> Any:  # noqa: PLR0915 —
     repo = CodeRepo()
     history = bool(req.history)
     exact = bool(req.exact) or history
-    branches, skipped_branches = await _implicit_branches_readable(
-        org, resolve_branches(org, ns, list(req.branches)), explicit=bool(req.branches)
+    branches, skipped_branches = await branches_in_reach(
+        org, ns, list(req.branches), op="code.backport_gap"
     )
     branch_ns = [b for b, _ in branches]
     # The caller always names a PR or an issue, whose record the tracker holds.
@@ -923,20 +925,34 @@ async def run_backport_gap(req: BackportGapRequest) -> Any:  # noqa: PLR0915 —
     )
 
 
-async def _implicit_branches_readable(
-    org: str, branches: list[tuple[str, str]], *, explicit: bool
+async def branches_in_reach(
+    org: str, code_ns: str, wanted: list[str], *, op: str
 ) -> tuple[list[tuple[str, str]], list[dict[str, str]]]:
-    """When the caller names no branches, Loom expands to every configured release branch;
-    the ones this principal cannot read (a branch just added to the registry, not yet
-    registered or joined) are skipped and disclosed instead of refusing the whole call.
-    Named branches fail closed, here, before any stage reads them."""
-    if not branches:
-        return branches, []
+    """(the release branches a read of `code_ns` covers, the configured ones it skipped).
+    Named branches fail closed, here, before any stage reads them. With none named, Loom
+    expands to the configured release branches, newest first, and asks the caller's reach
+    before the cap, a page at a time, until MAX_BRANCHES it reads are kept: a branch it
+    cannot read takes no place. Of those it skipped ahead of the last one kept, the ones
+    `code.repos` lists to the caller are named (a branch just added to the registry and
+    not yet joined); a hidden one is neither named nor counted."""
+    from server.auth.context import current_auth
     from server.code.app import search_fanout as fanout
+    from server.code.app.repos import listed
 
-    if explicit:
-        await fanout.authorize(org, [b for b, _ in branches], op="code.backport_gap")
+    branches = resolve_branches(org, code_ns, wanted)
+    if wanted:
+        if branches:
+            await fanout.authorize(org, [b for b, _ in branches], op=op)
         return branches, []
-    readable, skipped = await fanout.readable_subset(org, [b for b, _ in branches])
-    keep = set(readable)
-    return [b for b in branches if b[0] in keep], skipped
+    kept: list[tuple[str, str]] = []
+    refused: list[str] = []
+    at = 0
+    while len(kept) < MAX_BRANCHES and at < len(branches):
+        page = branches[at : at + MAX_BRANCHES - len(kept)]
+        at += len(page)
+        readable, skipped = await fanout.readable_subset(org, [b for b, _ in page])
+        keep = set(readable)
+        kept += [b for b in page if b[0] in keep]
+        refused += [skip["namespace"] for skip in skipped]
+    shown = await listed(current_auth(), org, refused)
+    return kept, [{"namespace": ns, "reason": "not_readable"} for ns in refused if ns in shown]

@@ -662,7 +662,7 @@ class _Report:
         self.calls.append("rows_for_namespace")
         return [dict(self.row)]
 
-    async def namespace_stats(self, org: str, ns: str) -> gr.GapStats:
+    async def namespace_stats(self, org: str, ns: str, **kw: Any) -> gr.GapStats:
         self.calls.append("namespace_stats")
         at = self.row["computed_at"]
         return gr.GapStats(fixes=1, rows=1, last_computed=at, first_computed=at)
@@ -681,8 +681,8 @@ class _Entry:
 @dataclasses.dataclass
 class _ReportWorld:
     """`code.backport_gaps` over a trunk and its release branch 26.6, each readable: the
-    report it reads, the branch namespaces each call authorized, and whether the
-    authorization refuses."""
+    report it reads, the branch namespaces each call authorized (a named branch) or asked
+    the reach of (the expansion), and whether the authorization refuses."""
 
     report: _Report
     authorized: list[list[str]] = dataclasses.field(default_factory=list)
@@ -703,6 +703,7 @@ def _report_world(mp: pytest.MonkeyPatch, org: str, code_ns: str) -> _ReportWorl
     async def readable_subset(
         org: str, namespaces: list[str]
     ) -> tuple[list[str], list[dict[str, str]]]:
+        world.authorized.append(list(namespaces))
         return list(namespaces), []
 
     entries = [_Entry(org, code_ns, "master"), _Entry(org, f"{code_ns}-26-6", "26.6")]

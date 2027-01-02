@@ -1635,8 +1635,11 @@ testing agent must reproduce the issue and test the ranked candidates.
 
 `code.backport_gap` names a merged fix (`pr_number`) or the issue it closes
 (`issue_number`, resolved through the tracker's `fixes` edges or a recovered link) and
-answers per release-branch namespace of the same repository, newest first, or the
-`branches` you name (namespaces or versions such as `26.4`). Three legs meet: the backport
+answers per release-branch namespace of the same repository, or per branch you name in
+`branches` (namespaces or versions such as `26.4`, each authorized first, failing
+closed). With none named, it answers for the eight newest release branches you can read:
+a configured branch you cannot read takes no place among them, and `skipped_branches`
+names it only when `code.repos` lists it to you. Three legs meet: the backport
 record (the tracker's `is_backport_pr`, `upstream_pr_number` and `base_branch`, beside the
 branch ledger's merged backports), the fix's first release (a branch cut at or after it
 carries the fix), and whether the functions the fix's hunks touch exist on each branch.
@@ -1664,8 +1667,11 @@ maintainers labelled for backport, per release branch, gaps first. The
 `code_backport_gaps` worker writes it nightly into `loom.code_backport_gaps` by running
 `code.backport_gap(exact, history)` per fix (`LOOM_CODE_BACKPORT_GAPS_ENABLED`, default
 on, effective only with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table.
-`wanted_only: false` includes unlabelled fixes. Every branch namespace is authorized
-before it is read, failing closed. The worker skips a trunk bound to a
+`wanted_only: false` includes unlabelled fixes. A `branch` you name is authorized before
+it is read, failing closed; with none named, the report covers the branches
+`code.backport_gap` would. `computed` (the pass's counts and stamps) and `stale` come from
+the rows of the branches covered, so a caller who can read no release branch gets zero
+counts, empty stamps and `stale: true`. The worker skips a trunk bound to a
 [tracker on Loom's store](../tracker/loom-store.md), which reads only for a signed-in
 caller, and the op reads no row of such a trunk: it answers none, with `stale: true`.
 
@@ -1769,6 +1775,10 @@ read of the commit that ran past its limit, `git_mirror: ancestry_unread` for a 
 the commit against an indexed head, or of a base against the commit, that did, and
 `git_mirror: containing_branches_unread` for a failed read of the branches that contain
 the commit.
+
+`containing_namespaces` and `nearest_namespace` name only namespaces you can read.
+`containing_branches` leaves out a branch that only namespaces you cannot read index, and
+such a branch does not make the commit merged.
 
 ## PR and tracker planes
 

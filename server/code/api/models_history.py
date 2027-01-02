@@ -355,8 +355,8 @@ class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInp
 
 
 class CodeBackportGapOutput(AudienceEcho):
-    # Configured release branches this caller cannot read,
-    # skipped (never silently): [{namespace, reason}]. Empty when branches were named.
+    # Configured release branches this caller cannot read and `code.repos` lists to it,
+    # skipped: [{namespace, reason}]; a hidden one is not named. Empty when branches were named.
     skipped_branches: list[dict[str, str]] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
@@ -439,8 +439,8 @@ class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceIn
 
 
 class CodeBackportGapsOutput(AudienceEcho):
-    # Configured release branches this caller cannot read,
-    # skipped (never silently): [{namespace, reason}]. Empty when branches were named.
+    # Configured release branches this caller cannot read and `code.repos` lists to it,
+    # skipped: [{namespace, reason}]; a hidden one is not named. Empty when branches were named.
     skipped_branches: list[dict[str, str]] = Field(default_factory=list)
     # the branch asked for ('' = every configured release branch)
     branch: str = ""
@@ -464,9 +464,10 @@ class CodeBackportGapsOutput(AudienceEcho):
     wanted_only: bool = True
     # The merge-time lower bound applied (ISO-8601 UTC): now minus `days`.
     since: str = ""
-    # the table's state for this trunk: {fixes, rows, first_computed, last_computed}
+    # the table's state for this trunk on `branches`: {fixes, rows, first_computed,
+    # last_computed}
     computed: dict[str, Any] = Field(default_factory=dict)
-    # no pass has written this trunk yet, or the last pass is older than two intervals
+    # no pass has written `branches` yet, or the last pass is older than two intervals
     stale: bool = False
     # Wall time of the read, in milliseconds.
     ms: int = 0
@@ -1008,11 +1009,12 @@ class CodeFirstBuildOutput(AudienceEcho):
     candidates_total: int = 0
     # the PR's own head builds, oldest first (≤ 8)
     own_builds: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
-    # mirror branches whose head contains the sha, and the namespaces on them
+    # mirror branches whose head contains the sha; a branch only namespaces the caller
+    # cannot read index is left out
     containing_branches: Annotated[list[str], CONTENT] = Field(default_factory=list)
-    # The repository's namespaces whose branch contains the commit.
+    # The repository's namespaces the caller reads whose branch contains the commit.
     containing_namespaces: list[str] = Field(default_factory=list)
-    # the lowest release-branch namespace containing it, else the own branch's
+    # the lowest release-branch namespace among them, else the own branch's
     nearest_namespace: str = ""
     # What the tracker's build view can show; "" when the tracker was not read.
     note: str = ""

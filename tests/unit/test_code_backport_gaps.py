@@ -1774,9 +1774,14 @@ class _ReadRepo:
         self.branches = branches
         return [r for r in self.rows if branches is None or r["branch_namespace"] in branches]
 
-    async def namespace_stats(self, org, ns):
+    async def namespace_stats(self, org, ns, *, branches=None):
+        rows = [r for r in self.rows if branches is None or r["branch_namespace"] in branches]
+        last = self.last if rows else None
         return gr.GapStats(
-            fixes=3, rows=len(self.rows), last_computed=self.last, first_computed=self.last
+            fixes=len({r["pr_number"] for r in rows}),
+            rows=len(rows),
+            last_computed=last,
+            first_computed=last,
         )
 
 
@@ -1846,11 +1851,12 @@ async def test_report_for_one_branch_ranks_gaps_then_wanted_then_newest(read_wir
     )
     assert out.counts == {"gap": 2, "pending": 0, "unknown": 1, "not_affected": 0, "covered": 1}
     assert out.counts_by_branch == {"26.6": {"gap": 2, "unknown": 1, "covered": 1}}
+    # the pass's counts cover the branch asked for
     assert (
         out.fixes == 4
         and out.stale is False
-        and out.computed["rows"] == 6
-        and out.computed["fixes"] == 3
+        and out.computed["rows"] == 4
+        and out.computed["fixes"] == 4
     )
     assert (
         out.rows[0]["computed_at"].startswith("2026-09-16T09:00")
@@ -1868,7 +1874,8 @@ async def test_report_for_every_branch_serves_configured_branches_only_and_says_
     )
     assert out.branch == "" and out.branches == [f"code-clickhouse-26-{i}" for i in range(8, 0, -1)]
     assert read_wired["repo"].calls == [("namespace", False, 3)]
-    assert len(read_wired["authz"][0][1]) == 8
+    # an expansion Loom made keeps the branches the caller reads and refuses none
+    assert read_wired["authz"] == []
     # the branch set narrows the read itself, before its LIMIT: rows of an unconfigured
     # or unreadable branch never use up the page
     assert read_wired["repo"].branches == [f"code-clickhouse-26-{i}" for i in range(8, 0, -1)]
@@ -1889,8 +1896,77 @@ async def test_report_for_every_branch_serves_configured_branches_only_and_says_
 async def test_report_fails_closed_on_a_refused_branch(read_wired) -> None:
     read_wired["refuse"] = True
     with pytest.raises(AuthInsufficientError):
-        await hg.handle_code_backport_gaps(CodeBackportGapsInput(org=ORG, namespace=NS))
+        await hg.handle_code_backport_gaps(
+            CodeBackportGapsInput(org=ORG, namespace=NS, branch="26.1")
+        )
     assert read_wired["repo"].calls == []
+
+
+def _reach(monkeypatch: pytest.MonkeyPatch, readable: set[str], listed: set[str]) -> None:
+    """The caller reads `readable`, and `code.repos` lists `listed` to it besides."""
+    import server.auth.authz as authz
+    import server.code.app.repos as code_repos
+
+    async def row_reach(org: str, ns: str, role: object) -> bool:
+        return ns in readable
+
+    async def listed_to(auth: object, org: str, namespaces: Any) -> frozenset[str]:
+        return frozenset(ns for ns in namespaces if ns in readable | listed)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(code_repos, "listed", listed_to)
+
+
+@pytest.mark.asyncio
+async def test_report_keeps_the_newest_readable_branches_and_counts_only_their_rows(
+    read_wired, monkeypatch
+) -> None:
+    """Release branches 26.1 to 26.12: 26.11 and 26.12 are hidden from the caller, and
+    `code.repos` lists 26.10 to it request-only. The report covers the eight newest
+    branches it reads, names only 26.10 as skipped, and the pass's counts and stamps
+    hold no row of a branch it does not cover."""
+    import server.code.domain.index.repos as repos
+
+    names = {i: f"code-clickhouse-26-{i}" for i in range(1, 13)}
+    cfgs = [_Cfg(NS, "master"), *(_Cfg(ns, f"26.{i}") for i, ns in names.items())]
+    monkeypatch.setattr(repos, "configured_repos", lambda: cfgs)
+    _reach(monkeypatch, {NS, *(names[i] for i in range(1, 10))}, {names[10]})
+    read_wired["repo"].rows += [_row(99, "26.12", "gap"), _row(98, "26.1", "gap")]
+    out = await hg.handle_code_backport_gaps(
+        CodeBackportGapsInput(org=ORG, namespace=NS, wanted_only=False)
+    )
+    assert out.branches == [names[i] for i in range(9, 1, -1)]
+    assert out.skipped_branches == [{"namespace": names[10], "reason": "not_readable"}]
+    assert read_wired["repo"].branches == out.branches
+    assert {r["pr_number"] for r in out.rows} == {9, 10, 11, 12}
+    assert out.computed["rows"] == 5 and out.computed["fixes"] == 4
+
+
+@pytest.mark.asyncio
+async def test_report_for_a_caller_that_reads_no_branch_has_no_count(
+    read_wired, monkeypatch
+) -> None:
+    """Every release branch is hidden from the caller: no row, no count and no stamp, as
+    for a trunk no pass has written."""
+    _reach(monkeypatch, {NS}, set())
+    out = await hg.handle_code_backport_gaps(CodeBackportGapsInput(org=ORG, namespace=NS))
+    assert (out.branches, out.skipped_branches, out.rows) == ([], [], [])
+    assert out.computed == {"fixes": 0, "rows": 0, "first_computed": "", "last_computed": ""}
+    assert out.stale is True
+
+
+@pytest.mark.asyncio
+async def test_the_pass_stats_read_binds_the_branches() -> None:
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH().on("FROM loom.code_backport_gaps", [{"fixes": 2, "branch_rows": 3}])
+    stats = await gr.CodeBackportGapsRepo(ch).namespace_stats(  # type: ignore[arg-type]
+        ORG, NS, branches=["code-clickhouse-26-6"]
+    )
+    assert (stats.fixes, stats.rows) == (2, 3)
+    (read,) = ch.statements("FROM loom.code_backport_gaps")
+    assert "branch_namespace IN {branches:Array(String)}" in read.sql
+    assert read.params == {"org": ORG, "ns": NS, "branches": ["code-clickhouse-26-6"]}
 
 
 def test_op_is_registered_for_viewers_with_defaults_that_need_no_argument() -> None:
