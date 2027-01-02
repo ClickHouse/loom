@@ -1,9 +1,12 @@
 """A position named in a question, as the bounds memory.search already takes.
 
-`between A and B` is exclusive of the two bounds. `A to B` and `A through B`
-include them. `after` and `before` are the one adjacent position. A number
-that does not fit a signed 64-bit integer is no position, and the question
-is searched as written.
+`between A and B`, `A to B`, `A through B` and `A up to B` include both ends.
+`until`, `up to`, `up until`, `prior to` and `by the end of` step N keep every
+position through N. `the first N steps` keeps every position through N, or one
+below N when stored positions start at 0. `before` step N at the start of a
+sentence, or with a comma after it, keeps every position below N. `after` and
+`the step before` are the one adjacent position. A number that does not fit a
+signed 64-bit integer is no position, and the question is searched as written.
 """
 
 from __future__ import annotations
@@ -21,7 +24,15 @@ _BETWEEN = re.compile(
     re.IGNORECASE,
 )
 _RANGE = re.compile(
-    rf"\b(?:from\s+)?{_WORD}\s+(\d+)\s+(?:to|through)\s+(?:{_WORD}\s+)?(\d+)\b",
+    rf"\b(?:from\s+)?{_WORD}\s+(\d+)\s+(?:up\s+to|to|through)\s+(?:{_WORD}\s+)?(\d+)\b",
+    re.IGNORECASE,
+)
+_THROUGH = re.compile(
+    rf"\b(?:by\s+the\s+end\s+of|up\s+until|up\s+to|until|prior\s+to)\s+{_WORD}\s+(\d+)\b",
+    re.IGNORECASE,
+)
+_FIRST = re.compile(
+    rf"\bfirst\s+(\d+)\s+{_WORD}\b",
     re.IGNORECASE,
 )
 _AFTER = re.compile(
@@ -40,20 +51,26 @@ _STEP_BEFORE = re.compile(
     rf"\b{_WORD}\s+(?:right\s+)?(?:before|preceding)\s+(\d+)\b",
     re.IGNORECASE,
 )
+_BEFORE_STEP = re.compile(
+    rf"\bbefore\s+{_WORD}\s+(\d+)\b",
+    re.IGNORECASE,
+)
 _EXACT = re.compile(
     rf"\b(?:at|on|during\s+)?{_WORD}\s+(\d+)\b",
     re.IGNORECASE,
 )
+_RIGHT_BEFORE = re.compile(r"\bright\s+$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class SeqFilter:
     """The position bounds a question names. An empty range (`seq_from` above
-    `seq_to`) matches nothing."""
+    `seq_to`) matches nothing. `leading_count` is set for "the first N steps"."""
 
     seq: int | None = None
     seq_from: int | None = None
     seq_to: int | None = None
+    leading_count: int | None = None
 
     def asked(self) -> bool:
         return self.seq is not None or self.seq_from is not None or self.seq_to is not None
@@ -88,24 +105,66 @@ def _pair(match: re.Match[str]) -> tuple[int, int] | None:
     return (left, right) if left <= right else (right, left)
 
 
-def seq_filter_for(question: str) -> SeqFilter | None:
-    """The first position the question names, or None when it names none."""
+def _closed(match: re.Match[str]) -> SeqFilter | None:
+    bounds = _pair(match)
+    if bounds is None:
+        return None
+    lo, hi = bounds
+    return SeqFilter(seq_from=lo, seq_to=hi)
+
+
+def _upper(match: re.Match[str]) -> SeqFilter | None:
+    value = _num(match.group(1))
+    if value is None:
+        return None
+    return SeqFilter(seq_to=value)
+
+
+def _span_before(question: str) -> str | None:
+    """The N in "before step N" when the phrase names the run so far.
+
+    "the step before N" and "right before step N" name one position, so they
+    are left for the adjacent-step pattern.
+    """
+    for match in _BEFORE_STEP.finditer(question):
+        if _RIGHT_BEFORE.search(question[: match.start()]):
+            continue
+        prefix = question[: match.start()].rstrip()
+        at_sentence = prefix == "" or prefix[-1] in ".!?"
+        if at_sentence or question[match.end() :].lstrip().startswith(","):
+            return match.group(1)
+    return None
+
+
+def seq_filter_for(question: str, *, starts_at_zero: bool = False) -> SeqFilter | None:
+    """The first position the question names, or None when it names none.
+
+    `starts_at_zero` applies to "the first N steps": the last position is one
+    below N when the stored positions start at 0.
+    """
     if not question:
         return None
     between = _BETWEEN.search(question)
     if between:
-        bounds = _pair(between)
-        if bounds is None:
-            return None
-        lo, hi = bounds
-        return SeqFilter(seq_from=lo + 1, seq_to=hi - 1)
+        return _closed(between)
     spanned = _RANGE.search(question)
     if spanned:
-        bounds = _pair(spanned)
-        if bounds is None:
+        return _closed(spanned)
+    through = _THROUGH.search(question)
+    if through:
+        return _upper(through)
+    first = _FIRST.search(question)
+    if first:
+        value = _num(first.group(1))
+        if value is None:
             return None
-        lo, hi = bounds
-        return SeqFilter(seq_from=lo, seq_to=hi)
+        return SeqFilter(seq_to=value - 1 if starts_at_zero else value, leading_count=value)
+    opened = _span_before(question)
+    if opened is not None:
+        value = _num(opened)
+        if value is None:
+            return None
+        return SeqFilter(seq_to=value - 1)
     after = _AFTER.search(question) or _STEP_AFTER.search(question)
     if after:
         value = _num(after.group(1))

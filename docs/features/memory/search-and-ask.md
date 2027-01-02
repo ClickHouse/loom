@@ -1001,10 +1001,14 @@ a summary, while it is still stored. Its `result_count` counts those alone
 
 `memory.ask` retrieves as `memory.search` does (default `top_k` 15) and writes an answer.
 A question that names a position (`step 18`, `turn 7`, `steps 40 to 44`,
-`between step 40 and step 44`, `after step 10`, `before step 10`) is retrieved with
-that position when the namespace stores any. `between` leaves out the two bounds;
-`to` and `through` include them; `after` and `before` are the one adjacent position.
-A namespace that stores no position is searched as the question is written.
+`between step 40 and step 44`, `until step 71`, `the first 5 steps`, `after step 10`,
+`the step before 10`) is retrieved with that position when the namespace stores any.
+`between`, `to`, `through` and `up to` include both ends. `until`, `up to`, `prior to`
+and `by the end of` step N, and `the first N steps`, keep every position through N.
+`the first N steps` stops one below N when a stored position is 0. `before` step N at the
+start of a sentence, or with a comma after it, keeps every position below N. `after`
+and `the step before` are the one adjacent position. A namespace that stores no position
+is searched as the question is written.
 It cites keys in `memory_keys` and sessions in `cited_sessions`. Its `results` are its
 search's hits, with no `explanation` or `score_components`: `memory.search` with
 `explain: true` returns them.

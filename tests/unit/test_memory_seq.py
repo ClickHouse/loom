@@ -117,11 +117,25 @@ def test_window_without_a_position_is_refused() -> None:
         ("step 180", 180, None, None),
         ("What action followed step 10?", 11, None, None),
         ("the step after 10", 11, None, None),
-        ("before step 10", 9, None, None),
-        ("What happened between step 40 and step 44?", None, 41, 43),
-        ("between steps 40 and 44", None, 41, 43),
+        ("the step before 10", 9, None, None),
+        ("right before step 10", 9, None, None),
+        ("What happened before step 10?", 9, None, None),
+        ("before step 10", None, None, 9),
+        ("Before step 80, what was done to safe 1?", None, None, 79),
+        ("List what changed before step 80, including setup", None, None, 79),
+        ("Until step 71, what actions has the agent taken?", None, None, 71),
+        ("up to step 71", None, None, 71),
+        ("up until step 71", None, None, 71),
+        ("prior to step 71", None, None, 71),
+        ("by the end of step 71", None, None, 71),
+        ("in the first 71 steps", None, None, 71),
+        ("the first 5 steps", None, None, 5),
+        ("What happened between step 40 and step 44?", None, 40, 44),
+        ("between steps 40 and 44", None, 40, 44),
+        ("What happened between step 71 and step 76?", None, 71, 76),
         ("steps 40 to 44", None, 40, 44),
         ("from step 40 through step 44", None, 40, 44),
+        ("from step 3 up to step 7", None, 3, 7),
         ("how did the drawer change", None, None, None),
     ],
 )
@@ -138,8 +152,34 @@ def test_a_question_names_one_position(
     assert parsed.seq_to == seq_to
 
 
+@pytest.mark.parametrize(
+    ("question", "seq", "seq_to"),
+    [
+        ("in the first 71 steps", None, 70),
+        ("the first 5 turns", None, 4),
+        ("the first 1 step", None, 0),
+        ("until step 71", None, 71),
+        ("prior to step 71", None, 71),
+        ("by the end of step 71", None, 71),
+        ("up to step 71", None, 71),
+        ("the step before 10", 9, None),
+        ("right before step 10", 9, None),
+    ],
+)
+def test_a_zero_origin_moves_only_the_first_n_steps(
+    question: str, seq: int | None, seq_to: int | None
+) -> None:
+    parsed = seq_filter_for(question, starts_at_zero=True)
+    assert parsed is not None
+    assert parsed.seq == seq
+    assert parsed.seq_from is None
+    assert parsed.seq_to == seq_to
+
+
 def test_a_number_past_int64_is_not_a_position() -> None:
     assert seq_filter_for("at step 999999999999999999999") is None
+    assert seq_filter_for("until step 999999999999999999999") is None
+    assert seq_filter_for("in the first 999999999999999999999 steps") is None
 
 
 @pytest.mark.asyncio
@@ -156,8 +196,11 @@ async def test_ask_applies_the_position_only_when_the_namespace_stores_one(
     between = await with_seq_filter(search, "What happened between step 40 and step 44?")
     followed = await with_seq_filter(search, "What action followed step 10?")
     assert at.seq == 18
-    assert (between.seq_from, between.seq_to) == (41, 43)
+    assert (between.seq_from, between.seq_to) == (40, 44)
     assert followed.seq == 11
+    until = await with_seq_filter(search, "Until step 71, what actions has the agent taken?")
+    assert until.seq is None
+    assert until.seq_to == 71
 
     async def unnumbered(org: str, namespace: str, *, ch: object = None) -> bool:
         return False
@@ -172,3 +215,47 @@ async def test_ask_applies_the_position_only_when_the_namespace_stores_one(
     monkeypatch.setattr("server.memory.app.ask.seq_filter.any_numbered", down)
     fallen = await with_seq_filter(search, "at step 18")
     assert fallen.seq is None
+
+
+@pytest.mark.asyncio
+async def test_first_steps_follow_the_stored_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    search = MemorySearchInput(org="o", namespace="n", query="q")
+
+    async def numbered(org: str, namespace: str, *, ch: object = None) -> bool:
+        return True
+
+    monkeypatch.setattr("server.memory.app.ask.seq_filter.any_numbered", numbered)
+
+    async def at_zero(org: str, namespace: str, *, ch: object = None) -> bool:
+        return True
+
+    monkeypatch.setattr("server.memory.app.ask.seq_filter.starts_at_zero", at_zero)
+    zeroed = await with_seq_filter(search, "in the first 71 steps")
+    assert zeroed.seq is None
+    assert zeroed.seq_to == 70
+
+    async def from_one(org: str, namespace: str, *, ch: object = None) -> bool:
+        return False
+
+    monkeypatch.setattr("server.memory.app.ask.seq_filter.starts_at_zero", from_one)
+    counted = await with_seq_filter(search, "in the first 71 steps")
+    assert counted.seq_to == 71
+
+    probed = 0
+
+    async def unused(org: str, namespace: str, *, ch: object = None) -> bool:
+        nonlocal probed
+        probed += 1
+        return True
+
+    monkeypatch.setattr("server.memory.app.ask.seq_filter.starts_at_zero", unused)
+    until = await with_seq_filter(search, "up to step 12")
+    assert until.seq_to == 12
+    assert probed == 0
+
+    async def unread(org: str, namespace: str, *, ch: object = None) -> bool:
+        raise RuntimeError("origin unread")
+
+    monkeypatch.setattr("server.memory.app.ask.seq_filter.starts_at_zero", unread)
+    dropped = await with_seq_filter(search, "in the first 5 steps")
+    assert dropped.seq_to is None
