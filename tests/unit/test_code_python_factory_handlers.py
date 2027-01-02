@@ -1937,3 +1937,118 @@ async def test_a_local_class_must_keep_the_base_callback(args: str) -> None:
     order = await place_factory_handlers(state, rows, _CALLBACK, [base])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is (args == "data, meter")
+
+
+@pytest.mark.parametrize("argument", ["", ", 'bundle'", ", key='bundle'"])
+async def test_an_entry_parameter_can_select_a_different_handler(argument: str) -> None:
+    state, rows = _case(callback=True)
+    rows[
+        0
+    ].body = (
+        "    def apply_rules(self, data, key='bundle'): return self.handlers[key](self, data)\n"
+    )
+    rows[6].body = rows[6].body.replace("ops.bundle", "ops.pack")
+    rows[9] = _unit("ops", "pack", "def pack(job, data): return 0", 6)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}").replace(
+        "apply_rules([])", f"apply_rules([]{argument})"
+    )
+    order = await _order(state, rows, query)
+    assert order[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize(
+    ("call", "handler", "callback"),
+    [
+        ("self.handlers['round'](self, data)", True, True),
+        ("self.handlers['round'](self.child, data)", True, False),
+        ("self._handlers['round'](self, data)", False, False),
+        ("self.handlers['bundle'](self, data)", False, False),
+    ],
+)
+async def test_a_delegate_can_choose_a_different_table_key_or_receiver(
+    local: bool, call: str, handler: bool, callback: bool
+) -> None:
+    state, rows = _case(callback=True)
+    if local:
+        rows[3] = _unit(
+            "plans",
+            "build",
+            "def build(rules):\n"
+            "    class Runner(Job):\n"
+            "        handlers = dict(rules)\n"
+            "        def __init__(self, data, meter): self.meter = meter\n"
+            "        def apply_rules(self, data): return self.run(data)\n"
+            f"        def run(self, data): return {call}\n"
+            "    return Runner",
+            3,
+        )
+        rows[6].body = rows[6].body.replace("handlers=", "rules=")
+    else:
+        rows[0].body = "    def apply_rules(self, data): return self.run(data)\n"
+        rows.append(_unit("api", "Job::run", f"    def run(self, data): return {call}", 14))
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert ("round_off" in state.body_group) is handler
+    assert ("Meter::add_fee" in state.body_group) is callback
+    if not handler:
+        assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize("owner", ["local", "base", "late base"])
+async def test_an_initializer_parameter_can_shadow_the_class_table(owner: str) -> None:
+    state, rows = _case(callback=True)
+    local = owner == "local"
+    init = (
+        "def __init__(self, data, meter, rules={'round': fixed_round}): "
+        "self.rules = rules; self.meter = meter"
+    )
+    initializer = f"        {init}\n" if local else ""
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    class Runner(Job):\n"
+        "        rules = dict(handlers)\n"
+        f"{initializer}"
+        "    return Runner",
+        5,
+    )
+    if owner == "late base":
+        rows.extend(
+            _unit("ops", f"other{i}", f"def other{i}(): return 0  # " + "x" * 5900, 20 + i)
+            for i in range(4)
+        )
+        rows.append(_unit("api", "Job::__init__", f"    {init}  # " + "x" * 1000, 6))
+    elif not local:
+        rows[2] = _unit("api", "Job::__init__", f"    {init}", 6)
+    rows[0].body = "    def apply_rules(self, data): return self.rules['round'](self, data)\n"
+    rows[4] = _unit(
+        "plans" if local else "api", "fixed_round", "def fixed_round(job, n): return 0", 3
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("body", "accepted"),
+    [
+        ("", False),
+        (" return self._handlers['round'](self, data)", False),
+        (" return self.apply_rules(data) if data else self.handlers['round'](self, data)", True),
+    ],
+)
+async def test_a_delegate_can_call_another_visible_method_or_the_entry(
+    body: str, accepted: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = "    def apply_rules(self, data): run = self.run; return run(data)\n"
+    rows.append(_unit("api", "Job::run", "    def run(self, data): return self.finish(data)", 14))
+    finish = _unit("api", "Job::finish", f"    def finish(self, data):{body}", 17)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await place_factory_handlers(state, rows, query, [finish])
+    assert (order is not rows) is accepted
+    assert ("Meter::add_fee" in state.body_group) is accepted

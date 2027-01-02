@@ -270,8 +270,13 @@ def _factory_source(
 @dataclass(frozen=True, slots=True)
 class _Factory:
     nodes: list[ast.AST]
-    field: str
+    parameter: str
+    class_field: str
     forwarded: set[str]
+
+    @property
+    def field(self) -> str:
+        return self.class_field or self.parameter
 
 
 def _passed(fn: ast.FunctionDef, call: ast.Call, *, bound: bool = False) -> set[str]:
@@ -615,13 +620,13 @@ def _factory_nodes(units: list[CodeUnit], factory: ast.FunctionDef, table: str) 
                 return None
         for method in methods:
             bases = _base_initializers(units, owner) if owner and method is constructor else None
-            source, supplied = _method_sources(method, bases=bases)
+            source, supplied = _method_sources(method, bases=bases, class_field=field)
             nodes.extend(source)
             if field and _mutated(source, field):
                 return None
             if method is constructor:
                 forwarded = supplied
-        return _Factory(nodes, field or table, forwarded)
+        return _Factory(nodes, table, field, forwarded)
     return None
 
 
@@ -713,6 +718,7 @@ def _method_sources(
     method: ast.FunctionDef | ast.AsyncFunctionDef,
     *,
     bases: list[CodeUnit] | None = None,
+    class_field: str = "",
 ) -> tuple[list[ast.AST], set[str]]:
     """An unchanged constructor argument or a field copied from the receiver keeps its value."""
     nodes = list(ast.walk(method))
@@ -749,7 +755,7 @@ def _method_sources(
                 supplied = _passed(method, call, bound=True)
                 if bases is not None:
                     if base := _initializer(bases):
-                        inherited, stored = _method_sources(base, bases=[])
+                        inherited, stored = _method_sources(base, bases=[], class_field=class_field)
                         bound = _bound_fields(base, call.args, call.keywords)
                         supplied = {k for k in supplied & stored if bound.get(k) == k}
                     else:
@@ -762,6 +768,8 @@ def _method_sources(
                 if (
                     method.name == "__init__"
                     and obj == receiver
+                    # An instance field shadows the registered class table.
+                    and field != class_field
                     and field in params
                     and isinstance(value, ast.Name)
                     and value.id == field
@@ -1153,7 +1161,12 @@ def _imported(
 
 
 def _dispatch_receiver(
-    nodes: list[ast.AST], receiver: str, field: str, keys: set[str], choices: set[ast.BoolOp]
+    nodes: list[ast.AST],
+    receiver: str,
+    field: str,
+    keys: set[str],
+    choices: set[ast.BoolOp],
+    pending: set[str],
 ) -> bool | None:
     """An indexed call must use the registered map. Only the original job owns the callback."""
     counts = binding_counts(nodes)
@@ -1187,6 +1200,9 @@ def _dispatch_receiver(
         match resolve(call.func):
             case None | ast.BoolOp() | ast.IfExp():
                 return None
+            case ast.Attribute(value=obj, attr=name) if original(obj):
+                pending.add(name)
+                continue
             case ast.Subscript(value=mapping, slice=key):
                 pass
             case ast.Call(func=lookup, args=[key, *_]) if isinstance(
@@ -1202,7 +1218,7 @@ def _dispatch_receiver(
         ):
             return None
         index = resolve(key)
-        if index is None or isinstance(index, ast.Constant) and index.value not in keys:
+        if not isinstance(index, ast.Constant) or index.value not in keys:
             return None
         if not call.args or not original(call.args[0]):
             same_job = False
@@ -1210,9 +1226,9 @@ def _dispatch_receiver(
 
 
 def _entry_nodes(
-    fn: ast.FunctionDef, table: str, keys: set[str]
+    fn: ast.FunctionDef, table: str, keys: set[str], pending: set[str]
 ) -> tuple[list[ast.AST], bool] | None:
-    """Only the entry method must take its dispatch table from the example's receiver."""
+    """Check indexed calls in the entry method and its visible delegates."""
     nodes = list(ast.walk(fn))
     params = fn.args.posonlyargs + fn.args.args
     counts = binding_counts(nodes)
@@ -1239,7 +1255,7 @@ def _entry_nodes(
                 ctx=ast.Load(),
             ) if name == field == table and name in optional and owner == receiver:
                 choices.add(choice)
-    same_job = _dispatch_receiver(nodes, receiver, table, keys, choices)
+    same_job = _dispatch_receiver(nodes, receiver, table, keys, choices, pending)
     if same_job is None:
         return None
     return [node for node in nodes if node not in choices], same_job
@@ -1261,22 +1277,14 @@ def _callback_sources(
     remaining = 4 * MAX_BODY_CHARS
     sources = []
     # The ranked entry can be a protocol whose implementation lives inside the factory.
-    methods = [
-        n
-        for n in factory.nodes
-        if isinstance(n, ast.FunctionDef) and n.name == bare_name(entry.symbol)
-    ]
+    methods: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef | None]] = {}
+    for n in factory.nodes:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            methods.setdefault(n.name, []).append(n)
     if first:
-        methods.append(first)
+        methods.setdefault(first.name, []).append(first)
     elif not _source_intact(entry, hidden, factory.field):
         return None, False
-    for method in methods:
-        if not (checked := _entry_nodes(method, factory.field, keys)):
-            return None, False
-        body, same_job = checked
-        complete = complete and same_job
-        if method is first:
-            sources.extend(body)
     groups: dict[tuple[str, str], list[CodeUnit]] = {}
     for unit in units:
         if (
@@ -1288,22 +1296,44 @@ def _callback_sources(
         groups.setdefault((unit.path, unit.symbol), []).append(unit)
     # A missing piece rules out the callback. Other bodies can still show a table write.
     for part, *rest in groups.values():
+        prefix, _, name = unnumbered(part.symbol).rpartition("::")
         size = len(part.body) + sum(len(u.body) for u in rest)
-        if size > remaining:
-            complete = False
-            continue
-        remaining -= size
-        if (
-            not (source := adjacent_source(part, rest))
-            or not (fn := python_function(source))
-            or fn.name != bare_name(unnumbered(part.symbol))
-        ):
+        fn = None
+        if size <= remaining:
+            remaining -= size
+            if source := adjacent_source(part, rest):
+                fn = python_function(source)
+                if fn and fn.name != name:
+                    fn = None
+        if prefix == owner:
+            if factory.class_field and name == "__init__" and not fn:
+                return None, False
+            methods.setdefault(name, []).append(fn)
+        if not fn:
             complete = False
             continue
         if fn.name == "__init__":
-            sources.extend(_method_sources(fn, bases=_base_initializers(units, part))[0])
+            sources.extend(
+                _method_sources(
+                    fn, bases=_base_initializers(units, part), class_field=factory.class_field
+                )[0]
+            )
         else:
             sources.extend(ast.walk(fn))
+    # A delegate may call the entry again. Check each visible method at most once.
+    pending = {bare_name(entry.symbol)}
+    while pending:
+        for method in methods.pop(pending.pop(), []):
+            if (
+                not isinstance(method, ast.FunctionDef)
+                or method.decorator_list
+                or not (checked := _entry_nodes(method, factory.field, keys, pending))
+            ):
+                return None, False
+            body, same_job = checked
+            complete = complete and same_job
+            if method is first:
+                sources.extend(body)
     return sources, complete
 
 
