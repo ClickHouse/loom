@@ -67,6 +67,7 @@ import numpy as np
 import pytest
 
 from bench import content_scale as cli
+from bench import content_scale_cloud as cloud
 from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
@@ -1834,12 +1835,19 @@ async def test_the_org_and_each_service_id_reach_the_cloud_api_as_one_path_segme
 def test_a_service_serves_an_endpoint_at_its_hosts_first_label_on_any_port() -> None:
     endpoints = [{"protocol": "https", "host": "abc1.us-east-1.aws.cloud", "port": 8443}]
 
-    assert hosted.serves(endpoints, "abc1.us-east-1.aws.cloud:8443")
-    assert hosted.serves(endpoints, "ABC1.us-east-1.aws.cloud")
+    assert cloud.serves(endpoints, "abc1.us-east-1.aws.cloud:8443")
+    assert cloud.serves(endpoints, "ABC1.us-east-1.aws.cloud")
     # A private link host shares the service's label and not its port.
-    assert hosted.serves(endpoints, "abc1.vpce.us-east-1.aws.cloud:9440")
-    assert not hosted.serves(endpoints, "abc12.us-east-1.aws.cloud:8443")
-    assert not hosted.serves([], "abc1.us-east-1.aws.cloud:8443")
+    assert cloud.serves(endpoints, "abc1.vpce.us-east-1.aws.cloud:9440")
+    assert not cloud.serves(endpoints, "abc12.us-east-1.aws.cloud:8443")
+    assert not cloud.serves([], "abc1.us-east-1.aws.cloud:8443")
+
+
+def test_an_id_is_one_cloud_api_path_segment_dots_included() -> None:
+    assert cloud.segment("abc-1") == "abc-1"
+    assert cloud.segment("abc/backups") == "abc%2Fbackups"
+    assert cloud.segment("..") == "%2E%2E"
+    assert cloud.segment("a.b?c#d") == "a%2Eb%3Fc%23d"
 
 
 @pytest.mark.usefixtures("cloud_key")
@@ -2281,12 +2289,13 @@ async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
 
     monkeypatch.setattr(hosted, "_on_stack", resumed)
     # What the results of a run killed three hours ago hold: its start and what it ran on,
-    # and neither its spend nor kept services, which it logs on its way out.
+    # at another --hourly-usd than this run's, and neither its spend nor kept services,
+    # which it logs on its way out.
     earlier = {
         "rung": "H1",
         "loaded": {"documents": 10},
         "started_at": time.time() - 3 * 3600,
-        "running": RUNNING,
+        "running": {**RUNNING, "hourly_usd": 7.0},
     }
 
     results = await hosted.rung(
@@ -2298,8 +2307,10 @@ async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
 
     [gone] = seen["spend"]
     assert gone["what"] == "services of a run killed before its spend, until the run resumed"
+    # At the rate the killed run recorded, as `drop` and `guard` price its hours.
     assert gone["hours"] == pytest.approx(3.0, abs=0.01)
-    assert gone["dollars"] == pytest.approx(27.0, abs=0.1)
+    assert gone["dollars"] == pytest.approx(21.0, abs=0.1)
+    # The resumed run records what it runs on in place of the killed run's record.
     assert seen["started_at"] > earlier["started_at"]
     assert seen["running"] == RUNNING
     assert results["spend"][0] == gone and len(results["spend"]) == 2

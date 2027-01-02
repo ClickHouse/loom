@@ -2919,8 +2919,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   them, so a resumed leg ends those still live; once its masking pass started, `run` refuses
   to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
-  hours that run kept its services, at their prices, or, when it was killed before it
-  logged its spend, the hours since it started, at `--hourly-usd`.
+  hours that run kept its services, at their prices, or, when it was killed before it logged
+  its spend, the hours since it started, at the `--hourly-usd` it recorded.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -3065,8 +3065,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   the embedder and the hours past the kill, as a resumed run counts them) and keep the
   services from then, at their prices, then drop or meter them as kept ones. A run holds a
   lock on its results (`<out>.run`) while it lives, which the kernel lets go of however it
-  dies: `drop` and `guard` refuse, with exit 2, while a run holds it, and so does a second
-  `run` on the same `--out`.
+  dies. `drop` and `guard` refuse, with exit 2, while a run holds it, and so does a second
+  `run` on the same `--out`. `drop`, and each reading of a guard, hold the lock too, over
+  the drop, so no run resumes on services being deleted. A guard's reading skips while a
+  resumed run holds the lock, as that run meters itself, and takes the services of a run
+  killed since.
 - The spend cap. Every minute the run reads its spend against `--spend-cap-usd`: the
   results' spend entries, a resumed run's among them, and its hours at `--hourly-usd`. On
   reaching the cap it stops its work, saves its results, drops its services even with

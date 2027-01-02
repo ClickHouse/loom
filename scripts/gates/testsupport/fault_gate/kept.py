@@ -23,11 +23,11 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NoReturn
-from urllib.parse import quote
 
 import clickhouse_connect
 import httpx
 
+from bench import content_scale_cloud as cloud
 from scripts.gates.testsupport.fault_gate import cold_reads
 from scripts.gates.testsupport.fault_gate.deployment import (
     CH_PASSWORD,
@@ -53,16 +53,15 @@ def writer_service(
     writer: str,
     transport: httpx.BaseTransport | None = None,
 ) -> str:
-    """The id of the service of `services` that serves `writer`, matched as the run matched
-    it (`serves`): a private link host is not among the endpoints the Cloud API lists."""
-    from bench.content_scale_hosted import serves
-
-    base = f"{settings.content_cloud_api_url.rstrip('/')}/v1/organizations/{quote(org, safe='')}"
+    """The id of the service of `services` that serves `writer`, matched as the run matches
+    it (`content_scale_cloud.serves`): a private link host is not among the endpoints the
+    Cloud API lists."""
+    base = f"{settings.content_cloud_api_url.rstrip('/')}/v1/organizations/{cloud.segment(org)}"
     with httpx.Client(base_url=base, auth=key, timeout=60, transport=transport) as http:
         for service in services:
-            r = http.get(f"/services/{quote(service, safe='')}")
+            r = http.get(f"/services/{cloud.segment(service)}")
             r.raise_for_status()
-            if serves(r.json()["result"].get("endpoints") or [], writer):
+            if cloud.serves(r.json()["result"].get("endpoints") or [], writer):
                 return service
     raise GateError(f"no kept service serves the writer {writer}")
 

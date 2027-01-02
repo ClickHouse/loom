@@ -58,18 +58,18 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   points; the cost section prices each component at M's cost
                                   rates. Its load runs and resumes as H1's
     drop   --results F [--service ID...]
-                                  the services a run kept, for the rung's suites
-                                  (`--keep-services`) or left standing by a drop, or ran
-                                  on when it was killed before it logged its spend, or
-                                  each ID alone, stopped and deleted, and the hours they
-                                  were kept added to F's spend at their prices; refused
+                                  the services a run kept, or each ID alone, stopped and
+                                  deleted, and the hours they were kept added to F's spend
+                                  at their prices. A run keeps them for the rung's suites
+                                  (`--keep-services`), when its drop leaves them standing,
+                                  or when it is killed before it logs its spend. Refused
                                   while a run writes F
     guard  --results F [--spend-file S...]
-                                  the kept services' hours, a killed run's as drop takes
-                                  them, read every minute with F's spend and each S's, the
-                                  answers' model dollars among them, and every kept
-                                  service dropped at the cap the run recorded
-                                  (`--spend-cap-usd`); refused while a run writes F
+                                  the kept services' hours read every minute with F's spend
+                                  and each S's, the answers' model dollars among them, and
+                                  every kept service dropped at the cap the run recorded
+                                  (`--spend-cap-usd`). Refused while a run writes F; a
+                                  reading skips while a resumed run writes it
     suite  permissions|migration|leakage --results F --hours H [--spend-file S...] --out O
                                   a suite of rung H1 on the services its run kept
                                   (`content_scale_suites`): the permission feed's drain,
@@ -140,7 +140,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import asdict
 from operator import itemgetter
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 import numpy as np
 
@@ -811,34 +811,39 @@ def run(args: argparse.Namespace) -> int:
         return 2
     if args.rung == "L":
         return _rung_l(args)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with run_lock(out) as held:
+        if not held:
+            print(f"refused: another run, or a drop, writes {args.out}", file=sys.stderr)
+            return 2
+        return _hosted(args, out)
+
+
+def _hosted(args: argparse.Namespace, out: Path) -> int:
+    """The hosted rung `args` names, its results saved to `out` and its points beside it."""
     from bench import content_scale_hosted
 
-    out, points = Path(args.out), points_path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    lock = run_lock(out)
-    if lock is None:
-        print(f"refused: another run, or a drop, writes {args.out}", file=sys.stderr)
-        return 2
-    with lock:
-        earlier: dict[str, Any] = {}
-        found: list[tuple[fits.Point, dict[str, Any]]] = []
-        if args.resume:
-            # What the run it resumes measured, which this one keeps: its refusal read the file.
-            earlier = json.loads(out.read_text())
-            found = load_points(points) if points.exists() else []
-        try:
-            asyncio.run(
-                content_scale_hosted.rung(
-                    args,
-                    saver(out),
-                    lambda measured: save_points(points, measured),
-                    earlier=earlier,
-                    points=found,
-                )
+    points = points_path(args.out)
+    earlier: dict[str, Any] = {}
+    found: list[tuple[fits.Point, dict[str, Any]]] = []
+    if args.resume:
+        # What the run it resumes measured, which this one keeps: its refusal read the file.
+        earlier = json.loads(out.read_text())
+        found = load_points(points) if points.exists() else []
+    try:
+        asyncio.run(
+            content_scale_hosted.rung(
+                args,
+                saver(out),
+                lambda measured: save_points(points, measured),
+                earlier=earlier,
+                points=found,
             )
-        except content_scale_hosted.CapReached as e:
-            print(f"stopped at the spend cap: {e}; wrote {args.out} and {points}", file=sys.stderr)
-            return 1
+        )
+    except content_scale_hosted.CapReached as e:
+        print(f"stopped at the spend cap: {e}; wrote {args.out} and {points}", file=sys.stderr)
+        return 1
     print(f"wrote {args.out} and {points}")
     return 0
 
@@ -888,52 +893,57 @@ def locked(path: Path) -> Iterator[None]:
         yield
 
 
-def run_lock(path: Path) -> IO[str] | None:
-    """The lock a hosted run holds on its results at `path` while it lives, held until the
-    file returned is closed, or None, without waiting, while another process holds it. The
-    kernel lets go of it when the run dies, however it dies."""
-    f = path.with_name(path.name + ".run").open("w")
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        f.close()
-        return None
-    return f
+@contextlib.contextmanager
+def run_lock(path: Path) -> Iterator[bool]:
+    """Takes the lock a hosted run holds on its results at `path` while it lives, without
+    waiting, and yields whether it got it. The kernel releases it when the holder dies,
+    however it dies."""
+    with path.with_name(path.name + ".run").open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except BlockingIOError:
+            held = False
+        yield held
+
+
+# Why `drop` and `guard` leave the results of a run that holds its lock.
+RUN_LIVE = "the run is still running: it drops or keeps its services as it ends"
 
 
 @contextlib.contextmanager
-def _after_the_run(out: Path) -> Iterator[tuple[dict[str, Any], str | None]]:
-    """The results at `out`, read for `drop` or `guard` under `locked` with the run's lock
-    held until the block ends, the services of a run killed before it logged its spend
-    adopted and saved (`adopted`); or why neither may act on them: a run still writes
-    them."""
+def ended_run_results(out: Path) -> Iterator[dict[str, Any] | None]:
+    """The results at `out`, held against another `drop`, `guard` or run until the block
+    ends; None while a run holds its lock (`run_lock`). A killed run's services are kept
+    from now, and the results saved so (`adopt`)."""
     from bench import content_scale_hosted
 
-    lock = run_lock(out)
-    if lock is None:
-        yield {}, "the run is still running: it drops or keeps its services as it ends"
-        return
-    with lock:
+    with locked(out), run_lock(out) as held:
+        if not held:
+            yield None
+            return
         results = json.loads(out.read_text())
         if "running" in results:
-            content_scale_hosted.adopted(results)
+            content_scale_hosted.adopt(results)
             saver(out)(results)
-        yield results, None
+        yield results
 
 
 def drop(args: argparse.Namespace) -> int:
-    """The services a run kept, for its rung's suites or left standing by a drop, those of a
-    run killed before it logged its spend, or those `--service` names, stopped and deleted,
-    and the hours they were kept added to its results' spend."""
+    """The services a run kept, or those `--service` names, stopped and deleted, and the
+    hours they were kept added to its results' spend. A run keeps them for its rung's
+    suites, when its drop leaves them standing, or when it is killed before it logs its
+    spend (`ended_run_results`)."""
     from bench import content_scale_hosted
 
     out = Path(args.results)
-    with locked(out), _after_the_run(out) as (results, why):
-        why = why or content_scale_hosted.drop_refusal(results, args.service or ())
-        if why is not None:
+    services = args.service or ()
+    with ended_run_results(out) as results:
+        why = RUN_LIVE if results is None else content_scale_hosted.drop_refusal(results, services)
+        if results is None or why is not None:
             print(f"refused: {why}", file=sys.stderr)
             return 2
-        left = asyncio.run(content_scale_hosted.drop_kept(results, args.service or ()))
+        left = asyncio.run(content_scale_hosted.drop_kept(results, services))
         saver(out)(results)
     if left:
         print(f"services NOT dropped, kept for the next drop: {', '.join(left)}", file=sys.stderr)
@@ -942,50 +952,56 @@ def drop(args: argparse.Namespace) -> int:
 
 
 def guard(args: argparse.Namespace) -> int:
-    """The services a run kept, or those of a run killed before it logged its spend,
-    metered every minute against the cap it recorded, with the spend of each `--spend-file`,
-    and all dropped once the meter reaches it, the dollars it reached saved first
-    (`reached`, which the answers stop on); one a drop leaves standing is dropped again at
-    the next reading. Exit 0 once a `drop` took every one before the cap, 1 once they are
-    gone past it."""
+    """The services a run kept, metered every minute against the cap it recorded, with the
+    spend of each `--spend-file`, and all dropped once the meter reaches it, the dollars it
+    reached saved first (`reached`, which the answers stop on); one a drop leaves standing
+    is dropped again at the next reading. Each reading holds the results and the run's lock
+    (`ended_run_results`), so it takes a killed run's services, and skips while a resumed
+    run writes them, as that run meters itself. Exit 0 once a `drop` took every one before
+    the cap, 1 once they are gone past it."""
     from bench import content_scale_hosted as hosted
 
     out = Path(args.results)
     spend = args.spend_file or ()
-    with locked(out), _after_the_run(out) as (results, why):
-        why = why or hosted.drop_refusal(results)
-    if why is None and "usd" not in (results.get("spend_cap") or {}):
-        why = "the run recorded no spend cap: drop its services with `drop`"
+    with ended_run_results(out) as results:
+        why = RUN_LIVE if results is None else hosted.drop_refusal(results)
+        if results is not None and why is None and "usd" not in (results.get("spend_cap") or {}):
+            why = "the run recorded no spend cap: drop its services with `drop`"
     if why is not None:
         print(f"refused: {why}", file=sys.stderr)
         return 2
     hosted.name_unwritten(spend)
     while True:
-        with locked(out):
-            results = json.loads(out.read_text())
-            cap = results["spend_cap"]
-            if "kept" not in results:
-                print("no service is kept", file=sys.stderr)
-                return 1 if "reached" in cap else 0
-            dollars = hosted.metered(results, hosted.spend_files(spend), time.time())
-            if dollars >= cap["usd"]:
-                cap.setdefault("reached", round(dollars, 2))
-                # Saved before the drop, whose waits on Cloud leave the services kept: the
-                # answers read `reached` and stop on it.
-                saver(out)(results)
-                print(
-                    f"stopped at the spend cap: {hosted.cap_reached(dollars, cap['usd'])}",
-                    file=sys.stderr,
-                )
-                left = asyncio.run(hosted.drop_kept(results))
-                saver(out)(results)
-                if not left:
-                    return 1
-                print(
-                    f"services NOT dropped, tried again in a minute: {', '.join(left)}",
-                    file=sys.stderr,
-                )
+        with ended_run_results(out) as results:
+            ended = None if results is None else _guard_reading(out, results, spend)
+        if ended is not None:
+            return ended
         time.sleep(hosted.METER_S)
+
+
+def _guard_reading(out: Path, results: dict[str, Any], spend: Sequence[str]) -> int | None:
+    """One reading of `guard` on the results at `out`: its exit code once no service is kept
+    or the drop at the cap took them all, else None."""
+    from bench import content_scale_hosted as hosted
+
+    cap = results["spend_cap"]
+    if "kept" not in results:
+        print("no service is kept", file=sys.stderr)
+        return 1 if "reached" in cap else 0
+    dollars = hosted.metered(results, hosted.spend_files(spend), time.time())
+    if dollars < cap["usd"]:
+        return None
+    cap.setdefault("reached", round(dollars, 2))
+    # Saved before the drop, whose waits on Cloud leave the services kept: the answers read
+    # `reached` and stop on it.
+    saver(out)(results)
+    print(f"stopped at the spend cap: {hosted.cap_reached(dollars, cap['usd'])}", file=sys.stderr)
+    left = asyncio.run(hosted.drop_kept(results))
+    saver(out)(results)
+    if left:
+        print(f"services NOT dropped, tried again in a minute: {', '.join(left)}", file=sys.stderr)
+        return None
+    return 1
 
 
 def suite(args: argparse.Namespace) -> int:
