@@ -248,6 +248,8 @@ async def test_unrelated_or_ambiguous_calls_keep_the_candidate_pool(
         "Other<Frame> decoder = source; ",
         "I have a Parser<?> decoder. ",
         "I have a decoder of type lib.Parser. ",
+        "I'm using a Parser called decoder. Here's my example. ",
+        "I'm using backup.read(data). That's my first call. ",
         "I use a decoder of type lib.Parser<Thing>. ",
         "Parser backup, decoder; ",
         "lib.Parser<String> backup, first, decoder; ",
@@ -334,12 +336,18 @@ async def test_only_a_request_for_another_call_needs_the_field_reader(
     repo.file_rows_for_paths.assert_not_awaited()
 
 
+@pytest.mark.parametrize("prefix", ["I use", "I'm using"])
 async def test_an_operation_on_the_named_receiver_can_start_another_chain(
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> None:
     repo, st, rows = _case(monkeypatch)
-    query = "I use a RecordDecoder called decoder. " + _QUERY.replace(
-        'What does decoder.read("  ") return?', 'Does decoder.read("  ").isEmpty() throw?'
+    query = (
+        prefix
+        + " a RecordDecoder called decoder. "
+        + _QUERY.replace(
+            'What does decoder.read("  ") return?', 'Does decoder.read("  ").isEmpty() throw?'
+        )
     )
     order = await _order(repo, st, rows, query, 5)
     assert [u.unit_id for u in order[:3]] == ["1", "replaceWith", "apply"]

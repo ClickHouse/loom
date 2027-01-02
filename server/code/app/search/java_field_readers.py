@@ -70,6 +70,8 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
     page = ranked[:_FIRST_PAGE]
+    # Contractions on either side of a declaration must not turn it into a literal.
+    query = re.sub(r"(?<=\w)'(?=\w)", "’", query)
     text = _LITERAL.sub(_quote, query)
     objects = _CALLS.findall(text)
     owner = page[0].path.rsplit("/", 1)[-1].removesuffix(".java")
