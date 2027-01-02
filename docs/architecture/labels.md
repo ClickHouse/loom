@@ -4477,6 +4477,42 @@ agent asks again. A reader is shown a change, its count and its history, in
 `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice, only
 when their label scope admits every ask's label as it admits a row of that label in the
 memory's namespace; any other reader is answered as for a change that nobody asked for.
+So is the limit on open changes a new ask meets: it counts those the caller is shown. The
+open changes are read 5,000 a read, the last asked first, and while one comes back full
+the next reads those below its last. A read judges each ask's label by the condition every
+label-scoped read applies (`label_scope.namespaces_sql`), over the ask's label columns
+under the name a row of its label is stored under, so a change with an ask the caller is
+not served takes no place in it; each change it reads is judged again
+(`label_scope.admits`), and one the read let in and the scope does not admit is left out.
+What a read reads still grows with the changes it groups, those the caller is not shown
+among them, and so does the number of its statements: it cuts the namespace's change rows
+by (memory id, fingerprint) into ranges of about 200,000 rows
+(`store.change_requests.OPEN_READ_SLICE`), so a change's rows fall in one range and a
+memory's changes in several, groups each in a statement of its own with no FINAL, each
+row at its newest version by `argMax` of the version, and reads whole only the changes it
+keeps, 50,000 of their rows a statement, each row's key at its newest version read first
+(`store.change_requests._open_sql`). The answer leaves out the store figures of all of
+them. A change stores at most 1,000 asks of a read scope, up to 1,000 more with each move
+of the decision between two stores, and one a principal past them
+(`change_requests.MAX_ASKS`), so a statement holds a bounded share of rows: at most 69 MiB
+over 50,000 to 1,000,000 change rows, of changes asked once or 1,000 times, in 300 to 900
+parts, where a FINAL statement of the whole namespace, which holds a block of each part
+it merges, held 85 MiB over 25 parts and up to 847 MiB over 310, and one statement reading
+1,000 changes of 1,000 asks whole 419 MiB. So the 256 MiB ceiling past which a statement
+is refused (`open_changes_past_ceiling`) catches a fault, or one change of more than
+about a million rows, which the bound on asks keeps a change from reaching. The
+list, the limit and a decision judge every ask's label, one under another copy of the
+memory than the caller's read scope keeps too, and count, date and show a change by its
+asks in that scope, so a change asked only of another copy answers as one nobody asked
+for. An
+ask whose label the agent's own label scope does not admit, as after a grant removed since
+its run read, is refused 422 `label_too_wide` with cause `unheld`, `limit` 0 and no
+namespace: its own list would not show it. That check judges the ask's label as a write
+judges a row it cites (`namespace_labels.citing`), by a scope built apart from the
+request's, which was built before the ask's set was stored: a set this replica's copy of
+the shadow's sets lacks, one another replica stored, is read by its id. Where that read,
+a grant the set names or its items could not be read, or its items are past one check's
+bound, the ask is refused 503 `label_state_unavailable`, which names no lost grant.
 `memory.apply_everywhere`, its undo included, writes the row's tags less or
 plus its scope and adds no text of its own: as `memory.lock` does, it keeps the row's
 label where the row is stored and reads no run. The decision miner's tag writes (a

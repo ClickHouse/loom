@@ -618,9 +618,41 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   `NOT_PROTECTED`: the agent changes it itself. A text the [blacklist](#refusal-the-blacklist)
   refuses is refused here too. So is one that was deleted or erased for the memory's user
   (422, `reason: "forgotten"`), and one that reads as a secret or that would replace the
-  text of a `high` memory (422, `reason: "high_sensitivity"`). A namespace holds 200 open
-  changes, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`; requests sent at the
-  same moment can pass the limit together.
+  text of a `high` memory (422, `reason: "high_sensitivity"`). A new change answers 429
+  `CHANGE_REQUEST_LIMIT` while 200 open changes wait of those `memory.change_requests`
+  shows the caller. A change it is not shown is not counted, so the refusal says nothing
+  of it. Requests sent at the same moment can pass the limit together.
+- **The limit is per view.** A caller is shown the changes of the memories its label sets,
+  user and session read, so the limit holds 200 open changes for each such view, not for
+  the namespace. Views grow with label sets, users and sessions, as any write does: a
+  namespace whose readers read different label sets, or whose tokens are kept to one user
+  or one session, holds up to 200 for each, and a writer kept to one session holds up to
+  200 for each session it writes in. An agent's own ask counts toward its own limit only
+  while every ask of that change is one it is shown.
+- **What a read of the queue costs.** The list, the worklist and the limit read the open
+  changes of the caller's slice of the queue, the last asked first, 5,000 a read: a caller
+  kept to a user or a session groups only the changes asked of its memories, with every
+  decision on them, and a caller of the whole namespace groups the namespace's. A read
+  leaves out each change with an ask the caller's labels do not admit. The heads of the
+  memories of the changes read are read 400 changes at a time, and while a read comes back
+  full the next reads the 5,000 below its last: the limit stops once it has counted 200
+  shown changes, and the list and the worklist once more than 1,000 memories have a card,
+  then read the older changes of the memories they hold. A caller shown fewer than 200
+  changes reads its whole slice on each request. A read groups the namespace's change rows
+  whoever calls, so the changes the caller is not shown add to what it reads and to
+  nothing it answers, and the answer leaves out its store figures. It cuts those rows by
+  memory and change into ranges of about 200,000 rows, so one memory's changes can fall in
+  several, groups each in a statement of its own, then reads whole the 5,000 changes it
+  keeps, 50,000 of their rows a statement, so the number of its statements grows with the
+  namespace's rows too. A change stores a bounded number of asks (below), so no statement
+  holds more than its share: from 50,000 to 1,000,000 change rows, of changes asked once
+  or 1,000 times, over 300 to 900 parts of the table, the largest held 69 MiB, where one
+  statement grouping the whole namespace held up to 847 MiB. Past 256 MiB a statement is
+  refused, 503 `open_changes_past_ceiling`, `retryable` false and of the `configuration`
+  category, which only a fault reaches, or one change of more than about a million rows,
+  which the bound on asks keeps a change from reaching. A change of a memory the caller
+  may not read is left out once its head is read, so one whose memory was labelled after
+  its asks were filed still takes a place in a read.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422
@@ -628,10 +660,24 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   and for a decision or another record whose label only a row stored apart could carry,
   422 `label_too_wide`, cause `record`; 503 `derivation_pending`. A label that names a
   namespace, a removal or an item waits for every replica to read it (503 `OVERLOADED`,
-  `reason: "rollout_incomplete"`).
+  `reason: "rollout_incomplete"`). A label the agent's own labels no longer read, as after
+  a grant removed since its run read, is refused, 422 `label_too_wide` with cause
+  `unheld`: its own list would not show the request, and its limit would not count it. 503
+  `label_state_unavailable` answers, with nothing filed, where the label's set, a grant it
+  names or its items could not be read: resend it after `retry_after_s`. Where its items
+  are past one check's bound, the same answer carries no `retry_after_s` and `retryable`
+  false, since the same request is refused again: ask from a run that read fewer labelled
+  items.
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
-  are one change with `asked` (sessions) and `agents`. A session that asks twice counts
-  once.
+  are one change with `asked` (sessions) and `agents`. A session or run that asks twice
+  counts once, and so do the asks of one caller (its token's subject) that name neither. A
+  change stores up to 1,000 asks in the caller's read scope, and up to 1,000 more with
+  each move of the decision between a collection and its per-item mirror, which joins the
+  asks filed in both; past them, a new session's or run's ask is stored as that caller's
+  ask that names neither, in its place: the change waits from it, and `asked` counts it
+  once. A session or run that asked already keeps its own ask, in the store it asked in:
+  one that asks in both stores while the decision moves can be stored as its own ask in
+  one and as its caller's in the other, and counts twice once the move joins them.
 - **A rejected change stays rejected.** The next refusal of the same change carries
   `rejected_on` and no `next`, and `memory.suggest_change` answers `recorded: false`.
 - **A change that already happened leaves the list**: the memory holds the text, lost its
@@ -641,10 +687,12 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
 first: the text now, each change asked for with its reason, and who changed the memory
 since the agent read it (`changed_by`, `changed_at`). A memory the caller may not read is
 neither listed nor counted, and neither is a change an agent asked after reading what the
-caller may not read: a change is shown only to a reader every ask's label admits. The text
-of a memory whose sensitivity is `high` is withheld
+caller may not read: a change is shown only to a reader every ask's label admits. The list
+holds the 1,000 cards asked about last, and `truncated` says more wait; `total` counts the
+cards it holds. The text of a memory whose sensitivity is `high` is withheld
 (`current.withheld`), with the text and the reason of each request on it; read the memory
-with `memory.get_by_id`. The worklist counts the same memories as `change_request`. The
+with `memory.get_by_id`. The worklist counts the same memories as `change_request`,
+`capped` past 1,000. The
 dashboard lists them on the Review queue's **Suggestions** tab, under **Changes agents ask
 for**, where a person accepts or rejects each
 ([the Review queue](../dashboard.md#the-review-queue)).
@@ -682,6 +730,18 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   409 `MEMORY_MOVED` with the memory as it is now, and nothing is written. A pin on another
   memory of the key or a lock refuses an accept as it refuses that person's own edit, and
   the request stays open.
+- The list, the limit and a decision judge every ask of a change. A person kept to one
+  user or session is shown, counted and decides the changes asked of its memories, each by
+  its asks there and with the text of the last of them, and only when it is served every
+  ask of the change, one under another copy of the memory included, as a restore can keep
+  a memory's id under another user. A change it is not served, or one asked only of
+  another copy, answers `decided: false` with no `state`, and nothing is written; a
+  request for one asked only of another copy counts none of that copy's askers. It is
+  told a decision filed under its memories' identity, or dated at or after its first ask
+  of the change, and no other. A rejected change stays rejected for every copy: a request
+  for a change rejected under another copy alone is recorded and never listed, the next
+  refusal of it carries `next` and no `rejected_on`, and a decision on it answers
+  `decided: false` with no `state`.
 - A change that does not wait answers `decided: false` with its `state`, whichever version
   the call names, and nothing is written. The op keeps no stored answer, so a decision
   sent again with its `Idempotency-Key` is decided again and answers the state the first
