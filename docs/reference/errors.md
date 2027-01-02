@@ -1853,7 +1853,7 @@ Raised in `server/memory/app/extract/handler.py`.
 
 #### `SCOPE_TOO_LARGE`
 
-HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview, a cost summary by group or an admin audit summary would read past its bound. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `SCOPE_UNKNOWN`
 

@@ -5866,6 +5866,16 @@ retirements (30 days):
 last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profile -, 3 retired
 ```
 
+An inspect answer that withheld its counts over every document of the namespace from
+its caller (`counts_withheld: true`), whichever blocks those were for the caller's role,
+prints one line after the fields, with the cause: `your labels may hide a document of
+this namespace`, or `your labels could not be read` where `degraded` notes
+`knowledge.source.inspect: label_scope_unread`. The mining line gives the same cause:
+
+```text
+counts over every document of the namespace: not shown (your labels may hide a document of this namespace)
+```
+
 ### Pausing a source
 
 A namespace admin pauses a source's sync with `knowledge.source.update` and `paused:

@@ -256,9 +256,9 @@ async def test_more_restricted_namespaces_than_one_parameter_carries_are_all_lef
     out = await _users(_caller("boss", "*"))
     assert _memberships(out) == _OUTSIDE_VAULT
     assert (out.total, out.total_pending_elevations) == (4, 0)
-    # the subjects, their count, their memberships, their last activity, their contacts,
-    # their aliases
-    assert client.statements == 6
+    # the subjects, their count, their memberships, their last activity (its label lists
+    # and its last events), their contacts, their aliases
+    assert client.statements == 7
 
 
 @needs_clickhouse
@@ -359,7 +359,7 @@ def test_a_call_repeated_with_one_idempotency_key_runs_the_handler_again(
         served.auth = caller
         handler_client.sent.clear()
         assert _listed(_sent(served, "one-key")) == memberships
-        assert len(handler_client.sent) == 6  # the handler's statements, sent for this call
+        assert len(handler_client.sent) == 7  # the handler's statements, sent for this call
     assert noted == []
 
     served.auth = names_vault
@@ -399,6 +399,81 @@ def test_an_unread_classification_lists_no_user(monkeypatch: pytest.MonkeyPatch)
     assert out.model_dump() == {**_NO_MEMBERS, "platform_admins_configured": ["root@example.com"]}
     assert the_servers is True
     assert degraded == ["identity: restricted_unread"]
+
+
+# ann's newest audit row, and dan's one row, are in `vault`.
+_ACTIVITY = (
+    "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, request_id)"
+    " VALUES ('2026-09-01 00:00:00', 'memory.set', 'o', 'ann', 'ann', '{}', 'r1'),"
+    " ('2026-09-05 00:00:00', 'memory.set', 'o', 'vault', 'ann', '{}', 'r2'),"
+    " ('2026-09-04 00:00:00', 'memory.set', 'o', 'vault', 'human:dan', '{}', 'r3')"
+)
+
+
+def _days(found: dict[str, Any] | None) -> dict[str, str] | None:
+    """Each subject's last activity as its day, of those the rows name."""
+    if found is None:
+        return None
+    return {s: str(at)[:10] for s, at in found.items() if s in ("ann", "dan") and at}
+
+
+@needs_clickhouse
+async def test_a_restricted_namespaces_audit_rows_move_no_last_activity_it_hides(
+    handler_client: _Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row of `vault`, which the gate refuses the `*` caller, moves an
+    account's last activity, in the listing or in the evidence pack's read of every actor.
+    ann's token that names `vault`, which the gate admits, reads it."""
+    client = LocalCH(*_ROWS, _ACTIVITY)
+    monkeypatch.setattr(admin_users, "get_client", lambda: client)
+    boss, ann = _caller("boss", "*"), _caller("ann", "ann", "vault")
+    for caller, days in (
+        (boss, {"ann": "2026-09-01"}),
+        (ann, {"ann": "2026-09-05", "dan": "2026-09-04"}),
+    ):
+        listed = await _users(caller)
+        assert _days({u.subject: u.last_active for u in listed.users}) == days
+        context.set_current_auth(caller)
+        try:
+            assert _days(await admin_users.last_active_by_subject("o")) == days
+        finally:
+            context.set_current_auth(None)
+
+
+async def test_the_packs_last_activity_is_withheld_where_the_hidden_namespaces_are_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the evidence pack's read of every actor answers a last activity while the
+    namespaces a listing leaves out cannot be told: the restricted set or the label state
+    unread. No statement is sent."""
+    from server.auth import namespace_labels
+    from server.auth.namespace_labels import LabelStateUnavailable
+
+    class _Down:
+        def restricted_code_namespaces(self, org: str) -> set[str]:
+            raise ClassificationUnavailable(org)
+
+    class _NoStatement:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            raise AssertionError(f"a statement was sent: {sql}")
+
+    async def _unread(auth: Any, org: str) -> list[str]:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(admin_users, "get_client", lambda: _NoStatement())
+    context.set_current_auth(_caller("boss", "*"))
+    try:
+        with monkeypatch.context() as down:
+            down.setattr(context, "directory", lambda: _Down())
+            request_work.begin()
+            assert await admin_users.last_active_by_subject("o") is None
+        monkeypatch.setattr(
+            context, "restricted_namespaces_hidden_from", AsyncMock(return_value=[])
+        )
+        monkeypatch.setattr(namespace_labels, "hidden_names", _unread)
+        assert await admin_users.last_active_by_subject("o") is None
+    finally:
+        context.set_current_auth(None)
 
 
 @needs_clickhouse
