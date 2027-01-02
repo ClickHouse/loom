@@ -6,10 +6,10 @@ read), and their acceptance or rejection (`memory.suggestion_decide`).
 A suggestion names its ends by row id, at the revisions it was made from
 (`memory_sha256`, `target_sha256`). It is shown only while the caller can read both ends
 at those revisions, each served, or held for review where the caller sees the held row;
-any other is counted in `hidden` and never named. An end's held state is its current
-status. The list and its count leave out a suggestion whose stored `held` column is set
-unless the caller sees every held row, so any other caller lists a kept row's
-suggestions once that column is cleared.
+any other is neither named nor counted, and no cursor stands at it or says it follows.
+An end's held state is its current status. The list and its count leave out a suggestion
+whose stored `held` column is set unless the caller sees every held row, so any other
+caller lists a kept row's suggestions once that column is cleared.
 
 A suggestion with a `high` end is listed with neither that end's excerpt nor the
 suggestion's reason or quote, which copy or paraphrase its text.
@@ -49,7 +49,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched, chain, groupby
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import uuid4
 
 from server.core import request_work, tenant_slots
@@ -58,7 +58,12 @@ from server.core.ch import get_client, own_write_reads
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
-from server.core.errors import AuthInsufficientError, IdentityIncompleteError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    IdentityIncompleteError,
+    ScopeTooLargeError,
+    ValidationError,
+)
 from server.core.hashing import hash_text
 from server.core.instances import every_live_replica_at
 from server.core.naming import SENTINEL
@@ -120,7 +125,7 @@ from server.memory.domain.workstream import WORK_TAG_PREFIX, workstream_of
 from server.memory.store import link_suggestions as store
 from server.memory.store import operator_edges, reads, refusals
 from server.memory.store.link_suggestions import Job
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import EndHead, Identity, MemoryRow
 from server.observability import degradations, metrics
 from server.observability.genai import llm_stage
 from server.settings import settings
@@ -130,9 +135,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# A cursor's position is sealed: the last suggestion a page examined may be one the caller
-# cannot read, and its fingerprint hashes that suggestion's keys.
+# A cursor's position is sealed: it names the last suggestion a page serves by its
+# fingerprint, which hashes the namespace and org beside the keys the caller was served.
 _POSITION = "suggestions.cursor"
+
+# Where a suggestion stands in the review list, newest first: its `suggested_at` and
+# fingerprint, as `store.pending_page` reads past them.
+type _Position = tuple[datetime, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +151,35 @@ class _Shown:
     row: Mapping[str, Any]
     memory: MemoryRow
     target: MemoryRow | None
+
+
+class _End(Protocol):
+    """An end as a suggestion is judged by: a full row (`MemoryRow`), or one read without
+    its text (`EndHead`)."""
+
+    @property
+    def memory_id(self) -> str: ...
+    @property
+    def status(self) -> str: ...
+    @property
+    def actor(self) -> str: ...
+    @property
+    def content_sha256(self) -> str: ...
+    @property
+    def superseded_by(self) -> str: ...
+
+
+async def end_heads_in_scope(
+    org: str, namespace: str, ids: Iterable[str], scope: ReadFilters
+) -> dict[str, EndHead]:
+    """`heads_in_scope` read without the rows' text (`reads.own_end_heads`), for judging
+    suggestions the answer may not serve: nothing is noted for the request's audit rows."""
+    heads = await reads.own_end_heads(org, namespace, sorted(set(ids)))
+    return {
+        mid: head
+        for mid, head in heads.items()
+        if row_in_read_scope(scope, head.user_id, head.session_id)
+    }
 
 
 async def heads_in_scope(
@@ -166,7 +204,7 @@ def _me() -> str | None:
     return session_owner() if settings.auth_actually_required() else None
 
 
-def _seen(row: MemoryRow | None, held_seen: str | None) -> MemoryRow | None:
+def _seen[E: _End](row: E | None, held_seen: str | None) -> E | None:
     """`row`, unless it is held for a review the caller does not see
     (`capture_review.visible_to`: None sees every held row)."""
     if row is None or (
@@ -176,7 +214,7 @@ def _seen(row: MemoryRow | None, held_seen: str | None) -> MemoryRow | None:
     return row
 
 
-def _bound(row: MemoryRow, sha: str) -> bool:
+def _bound(row: _End, sha: str) -> bool:
     """Whether an end still holds the revision its suggestion was made from, served or
     held for review."""
     return row.content_sha256 == sha and (
@@ -184,7 +222,7 @@ def _bound(row: MemoryRow, sha: str) -> bool:
     )
 
 
-def _target_bound(r: Mapping[str, Any], memory: MemoryRow, target: MemoryRow) -> bool:
+def _target_bound(r: Mapping[str, Any], memory: _End, target: _End) -> bool:
     """Whether a link's target still binds its suggestion: as `_bound`, or, for
     `supersedes`, the older decision already superseded behind this suggestion's new
     decision at the bound revision. An accept that failed after the retirement leaves it
@@ -200,30 +238,32 @@ def _end_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]:
     return [mid for r in rows for mid in (r["memory_id"], r["target_memory_id"]) if mid]
 
 
+def _shows(r: Mapping[str, Any], ends: Mapping[str, _End], held_seen: str | None) -> bool:
+    """Whether the suggestion `r` may be shown with `ends` as read: each of its ends read,
+    at the revision the suggestion was made from, and served, or held for review where
+    the caller sees the held row."""
+    memory = _seen(ends.get(r["memory_id"]), held_seen)
+    if memory is None or not _bound(memory, r["memory_sha256"]):
+        return False
+    if r["type"] == "kind":
+        return True
+    target = _seen(ends.get(r["target_memory_id"]), held_seen)
+    return target is not None and _target_bound(r, memory, target)
+
+
 def _visible(
-    rows: Sequence[Mapping[str, Any]],
-    ends: Mapping[str, MemoryRow],
-    held_seen: str | None,
-    limit: int | None = None,
-) -> tuple[list[_Shown], int]:
-    """The rows whose ends may be shown, in order, up to `limit`, and how many rows were
-    examined to find them: each end read, at the revision the suggestion was made from,
-    and served, or held for review where the caller sees the held row."""
-    shown: list[_Shown] = []
-    examined = 0
-    for r in rows:
-        if limit is not None and len(shown) == limit:
-            break
-        examined += 1
-        memory = _seen(ends.get(r["memory_id"]), held_seen)
-        target = _seen(ends.get(r["target_memory_id"]), held_seen) if r["type"] == "link" else None
-        if (
-            memory is not None
-            and _bound(memory, r["memory_sha256"])
-            and (r["type"] == "kind" or (target is not None and _target_bound(r, memory, target)))
-        ):
-            shown.append(_Shown(r, memory, target))
-    return shown, examined
+    rows: Sequence[Mapping[str, Any]], ends: Mapping[str, MemoryRow], held_seen: str | None
+) -> list[_Shown]:
+    """The rows that may be shown (`_shows`), in order, each with its ends as read."""
+    return [
+        _Shown(
+            r,
+            ends[r["memory_id"]],
+            ends.get(r["target_memory_id"]) if r["type"] == "link" else None,
+        )
+        for r in rows
+        if _shows(r, ends, held_seen)
+    ]
 
 
 def _direction(r: Mapping[str, Any]) -> domain.Direction | None:
@@ -327,15 +367,19 @@ def _cursor_scope(org: str, namespace: str, scope: ReadFilters) -> tuple[str, ..
     )
 
 
+def _position(row: Mapping[str, Any]) -> _Position:
+    return to_naive_utc(row["suggested_at"]), hash_text(row["fingerprint"])
+
+
 def _cursor(bound: tuple[str, ...], row: Mapping[str, Any]) -> str:
     """The cursor that reads on after `row`: its `suggested_at` and fingerprint, sealed."""
-    at = as_aware_utc(row["suggested_at"]).isoformat()
+    at, fingerprint = _position(row)
     return encode_bound_key(
-        bound, seal_handle(_POSITION, json.dumps([at, hash_text(row["fingerprint"])]))
+        bound, seal_handle(_POSITION, json.dumps([as_aware_utc(at).isoformat(), fingerprint]))
     )
 
 
-def _after(cursor: str, bound: tuple[str, ...]) -> tuple[datetime, str] | None:
+def _after(cursor: str, bound: tuple[str, ...]) -> _Position | None:
     """The position (`suggested_at`, fingerprint) a cursor of this list names. The cursor
     MAC and the seal are both keyed by the root secret, so a position that opens is one
     `_cursor` wrote."""
@@ -374,32 +418,98 @@ async def _readable_keys(
     return sorted({r.memory_key for r in await reads.get_many_by_keys(anyone, keys, scope=scope)})
 
 
-async def _scan(
+@dataclass
+class _Walked:
+    """The review list as one walk judged it: how many suggestions the caller may be
+    shown, the first of them after the cursor, up to the page's limit, as the walk read
+    them (`store.WALKED_COLS`), and whether another follows those."""
+
+    total: int = 0
+    page: list[Mapping[str, Any]] = field(default_factory=list)
+    more: bool = False
+
+
+async def _walk(
     org: str,
     namespace: str,
     filters: Mapping[str, Any],
     scope: ReadFilters,
-    after: tuple[datetime, str] | None = None,
-) -> tuple[int, list[dict[str, Any]], dict[str, MemoryRow]]:
-    """The whole count of the pending suggestions `filters` keep, at most `LIST_SCAN` of
-    them newest first after the cursor position `after`, and their ends as read in
-    `scope`, by id."""
-    rows = await store.pending_page(org, namespace, **filters, after=after, scan=domain.LIST_SCAN)
-    total, ends = await asyncio.gather(
-        store.pending_count(org, namespace, **filters),
-        heads_in_scope(org, namespace, _end_ids(rows), scope),
-    )
-    return total, rows, ends
+    held_seen: str | None,
+    *,
+    after: _Position | None = None,
+    limit: int = 0,
+) -> _Walked:
+    """Every pending suggestion `filters` keep, newest first, each judged as the list
+    shows it (`_shows`) with its ends read in `scope` without their text
+    (`end_heads_in_scope`): their count, the first `limit` after the cursor position
+    `after`, and whether another follows. Judged whole, so neither the count nor the
+    cursor depends on a suggestion the caller may not be shown. Each read takes
+    `LIST_READ` stored suggestions and reads the ends no read before it read, in one
+    statement; past `SCAN_MAX` without the list's end the call refuses, as a count or a
+    cursor standing on part of the list would tell of the rest."""
+    walked = _Walked()
+    # Each end read so far, by id; None for one the caller may not be shown.
+    ends: dict[str, EndHead | None] = {}
+    at: _Position | None = None
+    scanned = 0
+    while True:
+        rows = await store.pending_page(org, namespace, **filters, after=at, scan=domain.LIST_READ)
+        unread = sorted({mid for mid in _end_ids(rows) if mid not in ends})
+        if unread:
+            found = await end_heads_in_scope(org, namespace, unread, scope)
+            ends |= {mid: found.get(mid) for mid in unread}
+        judged = {mid: head for mid, head in ends.items() if head is not None}
+        for r in rows:
+            if not _shows(r, judged, held_seen):
+                continue
+            walked.total += 1
+            if after is not None and _position(r) >= after:
+                continue
+            if len(walked.page) < limit:
+                walked.page.append(r)
+            else:
+                walked.more = True
+        if len(rows) < domain.LIST_READ:
+            return walked
+        scanned += len(rows)
+        if scanned >= domain.SCAN_MAX:
+            raise ScopeTooLargeError(
+                f"More than {domain.SCAN_MAX:,} pending suggestions match, too many to judge "
+                "for one answer. Narrow it with since, workstream, memory_keys or mine.",
+                field="since",
+                ceiling=domain.SCAN_MAX,
+            )
+        at = _position(rows[-1])
+
+
+async def _served(
+    org: str,
+    namespace: str,
+    page: Sequence[Mapping[str, Any]],
+    scope: ReadFilters,
+    held_seen: str | None,
+) -> list[_Shown]:
+    """The suggestions of a walked page as the answer serves them: each stored suggestion
+    read whole (`store.by_fingerprints`) and its ends read whole in `scope`, judged again,
+    in the walk's order. One that was decided or whose end changed since the walk is left
+    out."""
+    if not page:
+        return []
+    fps = [hash_text(r["fingerprint"]) for r in page]
+    stored = await store.by_fingerprints(org, namespace, fps)
+    rows = [stored[fp] for fp in fps if fp in stored and stored[fp]["state"] == "pending"]
+    ends = await heads_in_scope(org, namespace, _end_ids(rows), scope) if rows else {}
+    return _visible(rows, ends, held_seen)
 
 
 async def list_page(
     org: str, namespace: str, input: MemorySuggestionsInput
 ) -> MemorySuggestionsOutput:
-    """One page of the pending suggestions the filters match, newest first, with their
-    whole count; or the count alone. The page scans at most `LIST_SCAN` stored
-    suggestions, and its cursor reads on after the last one it examined, so a caller who
-    cannot read most ends still moves through the list. Every answer says why the pass
-    makes no new suggestions, if it makes none (`paused_reason`)."""
+    """One page of the pending suggestions the filters match that the caller may be shown,
+    newest first, with their count; or the count alone. The cursor reads on after the last
+    suggestion the page serves, and is set only when another the caller may be shown
+    follows. Every answer says why the pass makes no new suggestions, if it makes none
+    (`paused_reason`)."""
     now = naive_utc_now()
     scope = request_scope()
     me = _me()
@@ -418,25 +528,24 @@ async def list_page(
         "workstream": input.workstream,
         # A held row's suggestions are read only for who sees every held row.
         "include_held": held_seen is None,
+        # A token narrowed to a user reads only the suggestions whose ends are that
+        # user's rows, so the read's bound counts no other.
+        "reader": scope.user_id if scope.narrowed else None,
     }
-    if input.count_only:
-        total, paused = await asyncio.gather(
-            store.pending_count(org, namespace, **filters), paused_reason(org, namespace)
-        )
-        return MemorySuggestionsOutput(total=total, paused_reason=paused)
     bound = _cursor_scope(org, namespace, scope)
-    after = _after(input.cursor, bound)
-    (total, rows, ends), paused = await asyncio.gather(
-        _scan(org, namespace, filters, scope, after), paused_reason(org, namespace)
+    after = None if input.count_only else _after(input.cursor, bound)
+    limit = 0 if input.count_only else input.limit
+    walked, paused = await asyncio.gather(
+        _walk(org, namespace, filters, scope, held_seen, after=after, limit=limit),
+        paused_reason(org, namespace),
     )
-    shown, examined = _visible(rows, ends, held_seen, input.limit)
-    more = examined < len(rows) or len(rows) == domain.LIST_SCAN
-    last = rows[examined - 1] if more else None
+    if input.count_only:
+        return MemorySuggestionsOutput(total=walked.total, paused_reason=paused)
+    shown = await _served(org, namespace, walked.page, scope, held_seen)
     return MemorySuggestionsOutput(
         suggestions=await _listed(org, namespace, shown, me, now),
-        total=total,
-        next_cursor="" if last is None else _cursor(bound, last),
-        hidden=examined - len(shown),
+        total=walked.total,
+        next_cursor=_cursor(bound, walked.page[-1]) if walked.more else "",
         paused_reason=paused,
     )
 
@@ -454,7 +563,7 @@ async def pending_for_keys(org: str, namespace: str, keys: Sequence[str]) -> lis
         return []
     held_seen = await capture_review.visible_to(org, namespace)
     ends = await heads_in_scope(org, namespace, _end_ids(rows), request_scope())
-    shown = _visible(rows, ends, held_seen)[0]
+    shown = _visible(rows, ends, held_seen)
     found = await _listed(org, namespace, shown, _me(), now)
     for s in shown:
         for end in (s.memory, s.target):
@@ -476,18 +585,17 @@ def _label(r: Mapping[str, Any]) -> str:
 async def waiting_for_worklist(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
-    """The `link_suggestion` kind of `namespace.worklist`: the pending suggestions as
-    `memory.suggestions` counts them, and the first `limit` the caller may be shown among
-    the newest `LIST_SCAN`, in its order. An entry names the suggestion's id, the key it is
-    listed under and a label, from the stored suggestion alone: it holds no text of either
-    row, nor the reason or the quote. The worklist refuses a token narrowed below the
-    namespace, so the page reads the whole namespace."""
+    """The `link_suggestion` kind of `namespace.worklist`: the pending suggestions the
+    caller may be shown, counted as `memory.suggestions` counts them, and the first
+    `limit` of them in its order. An entry names the suggestion's id, the key it is listed
+    under and a label, from the stored suggestion alone: it holds no text of either row,
+    nor the reason or the quote. The worklist refuses a token narrowed below the
+    namespace, so the walk reads the whole namespace."""
     held_seen = await capture_review.visible_to(org, namespace)
     # As `memory.suggestions` reads with no filter.
     filters: dict[str, Any] = {"now": naive_utc_now(), "include_held": held_seen is None}
-    if limit == 0:
-        return await store.pending_count(org, namespace, **filters), False, []
-    total, rows, ends = await _scan(org, namespace, filters, request_scope())
+    scope = request_scope()
+    walked = await _walk(org, namespace, filters, scope, held_seen, limit=limit)
     entries = [
         Entry(
             kind=LINK_SUGGESTION,
@@ -501,9 +609,9 @@ async def waiting_for_worklist(
             label=_label(s.row),
             waiting_since=s.row["suggested_at"],
         )
-        for s in _visible(rows, ends, held_seen, limit)[0]
+        for s in await _served(org, namespace, walked.page, scope, held_seen)
     ]
-    return total, False, entries
+    return walked.total, False, entries
 
 
 def _counted(versions: Iterable[Mapping[str, Any]]) -> None:

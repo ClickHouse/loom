@@ -23,7 +23,6 @@ import {
   CODE_WORDS,
   EMPTY,
   HEADING,
-  hiddenLine,
   INTRO,
   LOADING,
   MINE,
@@ -108,7 +107,6 @@ const link = (id: string, key: string, over: Partial<Suggestion> = {}): Suggesti
 const page = (suggestions: Suggestion[], over: Partial<SuggestionsPage> = {}): SuggestionsPage => ({
   suggestions,
   next_cursor: "",
-  hidden: 0,
   paused_reason: "",
   ...over,
 });
@@ -492,7 +490,7 @@ describe("the Suggestions tab", () => {
   it("moves focus to Load more when a decision leaves no row but more to read", async () => {
     vi.mocked(listSuggestions)
       .mockResolvedValueOnce(page([kind("k1", "decisions/db")]))
-      .mockResolvedValue(page([], { hidden: 500, next_cursor: "c-2" }));
+      .mockResolvedValue(page([], { next_cursor: "c-2" }));
     vi.mocked(decideSuggestions).mockResolvedValue([decided("k1")]);
     seed("writer");
     render(<SuggestionsPanel />);
@@ -615,29 +613,13 @@ describe("the Suggestions tab", () => {
     expect(await screen.findByText(EMPTY)).toBeVisible();
   });
 
-  // Fails if the suggestions not shown are not counted, the line blames the reader's access
-  // alone for those whose memory changed, or "more" is said with nothing listed.
-  it("counts the suggestions that name a memory the caller cannot read or that changed", async () => {
-    vi.mocked(listSuggestions).mockResolvedValue(page([], { hidden: 2 }));
-    seed("viewer");
-    const first = render(<SuggestionsPanel />);
-    expect(await screen.findByText("2 suggestions name memories you cannot read or that changed since.")).toBeVisible();
-    first.unmount();
-    vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")], { hidden: 1 }));
-    render(<SuggestionsPanel />);
-    expect(await screen.findByText(hiddenLine(1, true))).toHaveTextContent(
-      "1 more suggestion names a memory you cannot read or that changed since.",
-    );
-  });
-
-  // Fails if a page that showed none of what it read says nothing waits while the list goes
-  // on, or offers no Load more.
+  // Fails if a page that lists nothing says nothing waits while its cursor says the list
+  // goes on, or offers no Load more.
   it("says nothing waits only when the list has ended", async () => {
-    vi.mocked(listSuggestions).mockResolvedValue(page([], { hidden: 500, next_cursor: "c-2" }));
+    vi.mocked(listSuggestions).mockResolvedValue(page([], { next_cursor: "c-2" }));
     seed("viewer");
     render(<SuggestionsPanel />);
     expect(await screen.findByRole("button", { name: "Load more" })).toBeVisible();
-    expect(screen.getByText(hiddenLine(500, false))).toBeVisible();
     // Either text: the panel shows the first until it hears the change requests' list is empty.
     expect(screen.queryByText(NONE)).toBeNull();
     expect(screen.queryByText(EMPTY)).toBeNull();

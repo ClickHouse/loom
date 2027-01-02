@@ -22839,7 +22839,6 @@ type MemorySuggestionsOutput struct {
 	Suggestions  *[]Suggestion      `json:"suggestions,omitempty"`
 	Total        *int64             `json:"total,omitempty"`
 	NextCursor   *string            `json:"next_cursor,omitempty"`
-	Hidden       *int64             `json:"hidden,omitempty"`
 	PausedReason Optional[string]   `json:"paused_reason,omitempty"`
 }
 

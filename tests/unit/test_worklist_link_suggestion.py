@@ -2,11 +2,13 @@
 suggestion list for every reader of the namespace, and settled by a writer. Its entries
 name the suggestion's id, the key it is listed under and a label in the relation's
 words; they hold no text of either row, nor the model's reason or quote, and a
-suggestion the caller may not be shown is counted, never named."""
+suggestion the caller may not be shown is neither named nor counted."""
 
 from __future__ import annotations
 
 from datetime import timedelta
+
+import pytest
 
 from server.memory.app import link_suggestions
 from server.memory.app import worklist as worklist_app
@@ -56,14 +58,15 @@ async def test_lister_entries_hold_no_text(world: World) -> None:  # noqa: F811
     world.rows = [
         stored(run, hyp, 0, relation="supports", reason="SECRET reason", quote="SECRET quote"),
         stored(run, None, 1, suggested_kind="experiment", suggested_status="done"),
-        # Its target was deleted: counted, never named.
+        # Its target was deleted: neither counted nor named.
         stored(run, gone, 2),
     ]
     total, capped, entries = await link_suggestions.waiting_for_worklist(ORG, NS, 10, VIEWER)
-    # The page, its count and its ends: the hypothesis end lacks its kind, yet nothing an
-    # entry does not carry is read, such as the kind suggestions `memory.suggestions` names.
-    assert [name for name, _ in world.reads] == ["page", "count", "heads"]
-    assert (total, capped) == (3, False)
+    # The suggestions and their ends without their text, then those listed whole with their
+    # ends: the hypothesis end lacks its kind, yet nothing an entry does not carry is read,
+    # such as the kind suggestions `memory.suggestions` names.
+    assert [name for name, _ in world.reads] == ["page", "ends", "rows", "heads"]
+    assert (total, capped) == (2, False)
     assert entries == [
         Entry(
             kind=LINK_SUGGESTION,
@@ -81,11 +84,11 @@ async def test_lister_entries_hold_no_text(world: World) -> None:  # noqa: F811
         )
     ]
     assert "SECRET" not in repr(entries) and "hyp:gone" not in repr(entries)
-    # At most `limit` entries, and a count alone reads no page.
+    # At most `limit` entries, and a count alone reads what the walk reads alone.
     assert len((await link_suggestions.waiting_for_worklist(ORG, NS, 1, VIEWER))[2]) == 1
     world.reads.clear()
-    assert await link_suggestions.waiting_for_worklist(ORG, NS, 0, VIEWER) == (3, False, [])
-    assert [name for name, _ in world.reads] == ["count"]
+    assert await link_suggestions.waiting_for_worklist(ORG, NS, 0, VIEWER) == (2, False, [])
+    assert [name for name, _ in world.reads] == ["page", "ends"]
 
 
 async def test_label_words(world: World) -> None:  # noqa: F811
@@ -117,3 +120,23 @@ async def test_label_words(world: World) -> None:  # noqa: F811
         for word in words.values()
         for label in (f"{word} dec:cache", f"dec:cache {word} this")
     ] + ["experiment (planned)", "requirement"]
+
+
+async def test_the_kind_counts_and_lists_only_the_suggestions_the_caller_may_be_shown(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the kind's count holds a suggestion the caller may not be shown (here its
+    target was deleted, or is read by nobody the caller is), or its entries stop at the
+    newest suggestions read, so a caller whose newest suggestions name rows it cannot read
+    is counted what it is never listed."""
+    monkeypatch.setattr(domain, "LIST_READ", 2)
+    run = head("m-1", "bench/run")
+    gone = [head(f"g-{n}", f"gone/{n}") for n in range(3)]
+    live = [head(f"l-{n}", f"live/{n}") for n in range(2)]
+    world.add(run, *live)
+    world.rows = [stored(run, end, n) for n, end in enumerate([*gone, *live])]
+    total, capped, entries = await link_suggestions.waiting_for_worklist(ORG, NS, 10, VIEWER)
+    assert (total, capped) == (2, False)
+    assert [e.label for e in entries] == ["rests on live/0", "rests on live/1"]
+    assert await link_suggestions.waiting_for_worklist(ORG, NS, 0, VIEWER) == (2, False, [])

@@ -21654,9 +21654,6 @@ fn default_memory_suggestions_output_total() -> Integer {
 fn default_memory_suggestions_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_memory_suggestions_output_hidden() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
 fn default_memory_suggestions_output_paused_reason() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }

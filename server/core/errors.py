@@ -817,7 +817,8 @@ class KeyTakenError(LoomServerError):
 
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
-    preview, a cost summary by group or an admin audit summary would read past its bound. A
+    preview, a cost summary by group, an admin audit summary or a review list of
+    suggestions would read past its bound. A
     memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows`
     vector rows (`field` `read_scope`, with `ceiling`, and with `vector_rows` only for a
     caller whose labels were read and hide no row of the namespace): narrow it with
@@ -838,7 +839,10 @@ class ScopeTooLargeError(ValidationError):
     `sources` and `kinds` do not narrow. A `/v1/admin/audit.summary` whose window's audit
     rows carry more than 50,000 pairs of an org and a label list or namespace (`field`
     `since_seconds`, with `ceiling`): a shorter window, or name an org or a namespace where
-    the call named none."""
+    the call named none. A `memory.suggestions` list or count whose filters match more
+    pending suggestions than one answer judges (`field` `since`, with `ceiling`), and the
+    worklist's `link_suggestion` kind then, which is not listed: narrow it with since,
+    workstream, memory_keys or mine."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

@@ -98,7 +98,7 @@ vi.mock("../../api/suggestionCount", async (importOriginal) => ({
 // The Suggestions tab's lists, which no other tab reads: none listed.
 vi.mock("../../api/suggestions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestions")>()),
-  listSuggestions: vi.fn(async () => ({ suggestions: [], next_cursor: "", hidden: 0, paused_reason: "" })),
+  listSuggestions: vi.fn(async () => ({ suggestions: [], next_cursor: "", paused_reason: "" })),
   decideSuggestions: vi.fn(),
 }));
 vi.mock("../../api/changeRequests", async (importOriginal) => ({

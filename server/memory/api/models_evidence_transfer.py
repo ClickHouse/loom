@@ -77,7 +77,9 @@ class MemoryExportEvidenceInput(ReplyResume, PerItemInput, AudienceInput):
     session_id: str = ""  # optional: one session only; "" or "-" = every session
     # Rows per page (1–2000); `has_more` says whether another page follows.
     limit: int = Field(default=500, ge=1, le=2000)
-    cursor: str = ""  # opaque keyset cursor from a previous page
+    # The `next_cursor` of the page before, sent with the same `kind`, `session_id` and
+    # `include_high`; "" (the default) reads the first page.
+    cursor: str = ""
     # Include high chunks and history-held digests. A digest still needs complete,
     # current, eligible source proof; this flag never overrides that requirement.
     include_high: bool = False
@@ -104,13 +106,14 @@ class MemoryExportEvidenceOutput(AudienceEcho):
     # those that name a row you do not read, or a session (`summary:<session>`, a key no live
     # row holds) whose latest digest is not proved from rows you read.
     edges: list[EvidenceEdge] = Field(default_factory=list)
-    # True when more items you read exist past this page; a page reads on past the items it
-    # leaves out, so when another follows it holds `limit` items, those in `held_high`
-    # included.
+    # True when more items this export serves exist past this page; a page reads on past
+    # the items it leaves out, those it holds back as 'high' included, so when another
+    # follows it holds `limit` items.
     has_more: bool = False
     # Pass as `cursor` for the next page; empty on the last page and always for digests.
     next_cursor: str = ""
-    # Chunks or digests of this page left out as 'high' (see `include_high`).
+    # Chunks or digests this page read past and left out as 'high' (see `include_high`). A
+    # chunk held back only by a link to a row you do not read is left out uncounted.
     held_high: int = 0
     # True when `edges` holds the caller's own rows alone, as `own` asked. An answer
     # without it lists every author's links.

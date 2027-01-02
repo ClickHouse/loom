@@ -3290,19 +3290,10 @@ A row under Changes agents ask for is a memory an agent asks to change: it shows
 memory's key and agent, "Waiting for a person" and the newest change asked for. A row under
 Kinds and links Loom suggested is a suggestion: it shows the key of the memory it is listed
 under, "Waiting for review" and what is suggested, a kind with its status or a link in the
-relation's words. Both open the Review queue's Suggestions tab. The count of Kinds and
-links Loom suggested holds the pending suggestions (one on a session memory held for
-review only for a caller who sees every held row), and the rows only those whose memories
-the caller reads as they were when suggested. One list read examines the newest 500
-pending suggestions. So the card can count more of that kind than it lists. Where it does,
-having read the kind whole or listed it with **List all** short of its 100 rows under a
-count of at most 500, a line under the rows says "The count includes suggestions that name
-memories you cannot read or that changed since." The words are the tab's for what it does
-not show. Where **List all** lists none of a larger count, the line is "The newest 500
-suggestions name memories you cannot read or that changed since. The Review queue's
-Suggestions tab reads the older ones." with **Open the suggestions in the Review queue**,
-which opens that tab. Where the card's first read lists none of the kind, the line for its
-count stands at once and there is no **List all**: it would examine the same suggestions.
+relation's words. Both open the Review queue's Suggestions tab. The count and the rows of
+Kinds and links Loom suggested hold the pending suggestions whose memories the caller reads
+as they were when suggested (one on a session memory held for review only for a caller who
+sees every held row), so a count above the rows is cut as any other kind's.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
@@ -3355,14 +3346,9 @@ focus when that answer came hands it to the card's heading.
 A kind that holds more than the card read shows its first five rows over a line such as
 "Showing 5 of 37" with **List all**, which reads that kind again, up to the 100 rows the
 operation serves. A kind that holds more than those reads "Showing the first 100 of 240.
-Settle these to list the rest." and has no button. Under Kinds and links Loom suggested
-the sentence ends "to list the rest, except suggestions that name memories you cannot
-read or that changed since.", and where **List all** lists fewer than 100 of a count of
-at most 500, the line on what the count includes stands in its place; where it lists
-none of a larger one, the line on the newest suggestions does. A first read that lists
-none of that kind shows the line for its count alone, with no "Showing 0 of 37" and no
-**List all**. When the read fails, the rows on hand stay over "Showing 10 of 37. The
-rest could not be read." with **Retry**. An administrator's row under Draft suite cases
+Settle these to list the rest." and has no button. When the read fails, the rows on hand
+stay over "Showing 10 of 37. The rest could not be read." with **Retry**. An
+administrator's row under Draft suite cases
 is a regression suite whose draft cases wait: it names the suite, says how many of its
 draft cases wait and "Waiting for review", and opens
 [that suite's page](#regression-suites). For an answer that is missing a part, the card
@@ -4135,9 +4121,9 @@ The To decide tabs, in order:
   listed, and otherwise the item says "Accept the kind too". A decision is bound to the
   text read, and an item it did not apply is listed with why ("Changed since you loaded
   it; reload"). **From my sessions** lists the suggestions from the caller's own sessions.
-  Lines say when suggestions are paused and why, and how many suggestions name a memory
-  the caller cannot read or one that changed since the suggestion was made. **Load more**
-  reads the older suggestions, also where a page shows none of those it read. While a
+  A line says when suggestions are paused and why. A suggestion naming a memory the caller
+  cannot read, or one that changed since the suggestion was made, is neither listed nor
+  counted. **Load more** reads the older suggestions. While a
   replica still runs a build without these suggestions, their count reads 0 and this half
   says so.
 - **Skills**: the skill drafts that wait for review.

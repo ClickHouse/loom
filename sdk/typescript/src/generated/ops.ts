@@ -25484,7 +25484,6 @@ export interface MemorySuggestionsOutput {
   suggestions?: Suggestion[];
   total?: number;
   next_cursor?: string;
-  hidden?: number;
   paused_reason?: string | null;
 }
 

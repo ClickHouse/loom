@@ -62,6 +62,26 @@ class IdHead(NamedTuple):
     content_sha256: str = ""
 
 
+class EndHead(NamedTuple):
+    """The newest row of one key that carries a memory id, as a suggestion's end is
+    judged by (`reads.own_end_heads`): its version, state, writer, hash, the decision it
+    is superseded by and its identity, with the label columns a read tests it by
+    (`label_scope.admits`), and none of its text."""
+
+    namespace: str
+    memory_id: str
+    version: int
+    status: str
+    actor: str
+    content_sha256: str
+    superseded_by: str
+    user_id: str
+    session_id: str
+    reach_removed: tuple[str, ...] = ()
+    label_set_id: int = 0
+    input_namespaces: tuple[str, ...] = ()
+
+
 def row_field(row: Any, name: str) -> Any:
     """A column of a MemoryRow, or of anything indexed by column name (a dict, a driver
     record)."""

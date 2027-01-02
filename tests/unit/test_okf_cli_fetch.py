@@ -4,6 +4,8 @@ ends; the typed edges are paged through memory.export_evidence kind=edges."""
 
 from __future__ import annotations
 
+import base64
+import json
 from typing import Any
 
 import pytest
@@ -647,9 +649,7 @@ def test_an_export_whose_read_fails_prints_the_notes_of_the_reads_before_it(
 
 
 async def test_export_stops_before_adding_a_page_reset_by_an_older_build() -> None:
-    from server.memory.app import evidence_transfer
-
-    token = evidence_transfer._encode_cursor("s", 0, "one", "a" * 64, 0)
+    token = "page-two"
 
     class Alternating:
         calls = 0
@@ -667,7 +667,7 @@ async def test_export_stops_before_adding_a_page_reset_by_an_older_build() -> No
             return {
                 "chunks": [{"session_id": "s", "chunk_index": 0, "content": "first"}],
                 "has_more": True,
-                "next_cursor": evidence_transfer._encode_cursor("s", 0),
+                "next_cursor": "page-one",
                 "degraded": ["memory.export_evidence: cursor_reset (ValueError)"],
             }
 
@@ -686,7 +686,11 @@ def test_new_server_refuses_an_older_chunk_cursor_instead_of_repeating_page_one(
     """A cursor of an older build's shape, of two fields or of four, without the flag
     that tells a chunk stored in the shadow from its copy in the target."""
     from server.core.errors import CursorInvalidError
+    from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
     from server.memory.app import evidence_transfer
 
+    written = base64.urlsafe_b64encode(json.dumps(list(parts)).encode()).decode().rstrip("=")
     with pytest.raises(CursorInvalidError, match="restart"):
-        evidence_transfer._decode_cursor(evidence_transfer._encode_cursor(*parts))
+        evidence_transfer._chunk_after(
+            MemoryExportEvidenceInput(org="o", namespace="ns", cursor=written)
+        )

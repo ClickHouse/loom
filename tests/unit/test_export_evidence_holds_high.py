@@ -5,11 +5,16 @@ namespace's grants."""
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 from typing import Any
 
 import pytest
 
 import server.memory.store as memory_repo
+from server.auth import context
+from server.core.errors import CursorInvalidError
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import chunk_links, evidence_transfer
 from server.observability import audit
@@ -162,3 +167,93 @@ async def test_include_high_releases_held_digests_and_audits_each(evidence) -> N
             {"kind": "digests", "session_id": "s2", "memory_keys": ["vault"]},
         ]
     ]
+
+
+def _stored_chunk(index: int) -> dict[str, Any]:
+    content = f"plain words {index}"
+    return {
+        "namespace": "n",
+        "session_id": "s",
+        "import_user_id": "",
+        "chunk_index": index,
+        "content": content,
+        "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
+        "embedding_dim": 2,
+    }
+
+
+class _Paged:
+    """The chunks of session `s` in index order, read past a cursor's index."""
+
+    def __init__(self, stored: list[dict[str, Any]]) -> None:
+        self.stored = stored
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "AS sha" in sql:
+            return []
+        after = params.get("c_idx", -1)
+        return [c for c in self.stored if c["chunk_index"] > after][: params["lim"]]
+
+
+def _opened(cursor: str) -> str:
+    """A cursor read as a client reads an unsealed one."""
+    return base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode("utf-8", "replace")
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_cursor_stands_at_a_served_chunk_and_tells_nothing_of_it(
+    evidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page's cursor stands at a chunk held back as high, or holds a chunk's
+    address readable: without `include_high` a client reads the held chunk's hash and
+    place, which only an audited release may serve. Chunk 1 is linked to a key with a high
+    version; each page holds one chunk served, and counts the chunk it read past."""
+    stored = [_stored_chunk(i) for i in range(4)]
+    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _Paged(stored))
+    pages, cursor = [], ""
+    for _ in range(len(stored) + 1):
+        out = await evidence_transfer.handle_memory_export_evidence(
+            _input("chunks", limit=1, cursor=cursor)
+        )
+        pages.append(([c.chunk_index for c in out.chunks], out.held_high, out.has_more))
+        opened = _opened(out.next_cursor)
+        assert not any(c["content_sha256"] in opened for c in stored)
+        assert '"s"' not in opened
+        cursor = out.next_cursor
+        if not cursor:
+            break
+    assert pages == [([0], 0, True), ([2], 1, True), ([3], 0, False)]
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_cursor_reads_back_only_under_the_filters_it_was_issued_for(
+    evidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a chunk cursor opens under other filters than its page's or for another
+    caller, or a cursor any client can write (a chunk's address in the clear) places a
+    page."""
+    stored = [_stored_chunk(i) for i in range(4)]
+    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _Paged(stored))
+    first = await evidence_transfer.handle_memory_export_evidence(_input("chunks", limit=1))
+    assert first.next_cursor
+    same = await evidence_transfer.handle_memory_export_evidence(
+        _input("chunks", limit=2, cursor=first.next_cursor)
+    )
+    assert [c.chunk_index for c in same.chunks] == [2, 3]
+    written = json.dumps(["s", 0, "", stored[0]["content_sha256"], 0]).encode()
+    plain = base64.urlsafe_b64encode(written).decode().rstrip("=")
+    for cursor, over in (
+        (first.next_cursor, {"include_high": True}),
+        (first.next_cursor, {"session_id": "s"}),
+        (first.next_cursor, {"include_per_item": False}),
+        (plain, {}),
+    ):
+        with pytest.raises(CursorInvalidError):
+            await evidence_transfer.handle_memory_export_evidence(
+                _input("chunks", limit=1, cursor=cursor, **over)
+            )
+    monkeypatch.setattr(context, "caller_in", lambda org: "another-caller")
+    with pytest.raises(CursorInvalidError):
+        await evidence_transfer.handle_memory_export_evidence(
+            _input("chunks", limit=1, cursor=first.next_cursor)
+        )

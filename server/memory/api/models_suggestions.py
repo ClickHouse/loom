@@ -3,10 +3,10 @@ requirement, hypothesis, experiment or decision, or that it links to another row
 apart from the edges until a writer accepts or rejects it.
 
 `memory.suggestions` lists the pending ones in the caller's read scope, newest first. A
-suggestion is listed only while the caller can read both its ends at the text it was made
-from; any other is counted in `hidden`, never named. `memory.suggestion_decide` accepts
-them, writing the kind or the edge as the caller, or rejects them, so the pair is not
-suggested again.
+suggestion is listed and counted only while the caller can read both its ends at the text
+it was made from; any other is neither named nor counted. `memory.suggestion_decide`
+accepts them, writing the kind or the edge as the caller, or rejects them, so the pair is
+not suggested again.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ class MemorySuggestionsInput(ReplyResume, PerItemInput, AudienceInput):
     """Pending link and kind suggestions in the caller's read scope, newest first.
 
     Those naming a row the caller cannot read, or one that changed or was deleted since the
-    suggestion was made, are counted in `hidden`, never listed."""
+    suggestion was made, are neither listed nor counted."""
 
     org: str
     namespace: str
@@ -133,15 +133,12 @@ class Suggestion(BaseModel):
 class MemorySuggestionsOutput(AudienceEcho):
     # The page, newest first.
     suggestions: list[Suggestion] = Field(default_factory=list)
-    # The pending suggestions the filters match, whether or not the caller can read their
-    # rows, so `since` or `workstream` tells a token narrowed to one user whether other
-    # users' captures made such suggestions.
+    # The pending suggestions the filters match that the caller may be shown, as the list
+    # would show them.
     total: int = 0
-    # Send it as `cursor` to read the next page; "" when the list ended.
+    # Send it as `cursor` to read the next page; "" when no suggestion the caller may be
+    # shown follows.
     next_cursor: str = ""
-    # The suggestions this page read past that name a row the caller cannot read, or one
-    # that changed or was deleted since the suggestion was made; they are never named.
-    hidden: int = 0
     # Why no new suggestions are being made: `off` (switched off, or no model call can be
     # made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or
     # an uncapped namespace's allowance is spent); None when they are.

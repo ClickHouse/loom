@@ -12091,8 +12091,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # read and two for the heads), one insert with its fence and policy reads (six) and the
     # audit row: fifteen statements at a 40 ms statement p99.
     "memory.suggest_change": 600,
-    # One FINAL read of at most 500 pending suggestions, their count beside the two reads
-    # of their ends by id, then the kind suggestions an evidence link needs.
+    # A walk of every pending suggestion the filters keep, 5,000 a read without their text,
+    # each read followed by one statement for its ends' heads; then the page's suggestions
+    # and ends read whole (three statements) and the kind suggestions its links need. At
+    # 4,200 pending (14 days at 300 a day) with every end a distinct row, a page measured
+    # five statements and 0.2 s of ClickHouse time, a count two and 0.1 s. Each further
+    # 5,000 pending adds two statements: at 49,000 a page measured 23 and 2.3 s, past this
+    # budget. Past 50,000 the call refuses.
     "memory.suggestions": 300,
     # For up to 50 ids: the suggestions and their ends by id, the live edges, one kind write,
     # two edge inserts and one status recompute (about 10 sequential statements), then the

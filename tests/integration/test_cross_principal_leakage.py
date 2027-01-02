@@ -6544,10 +6544,10 @@ def _suggested_across_users(
 
 
 def test_suggestions_hide_another_users_row(control_plane_url, mint_test_token) -> None:
-    """`memory.suggestions` as B, whose token reads user u-2's rows alone, lists B's kind
-    suggestion and counts the link to A's row of user u-1 in `hidden`: neither A's key, its
-    text nor the link's id or fingerprint is in the answer. Positive control: a token that
-    reads the whole namespace lists both."""
+    """`memory.suggestions` as B, whose token reads user u-2's rows alone, lists and counts
+    B's kind suggestion alone: neither the link to A's row of user u-1 nor A's key, its text
+    or the link's id or fingerprint is in the answer, nor is the link counted. Positive
+    control: a token that reads the whole namespace lists and counts both."""
     org, ns, tokens, rows, stored = _suggested_across_users(control_plane_url, mint_test_token)
     (theirs,) = [r for r in rows.values() if r.user_id == "u-1"]
 
@@ -6559,20 +6559,20 @@ def test_suggestions_hide_another_users_row(control_plane_url, mint_test_token) 
     assert narrowed.status_code == 200, narrowed.text[:300]
     answer = narrowed.json()
     assert [s["id"] for s in answer["suggestions"]] == [stored[1]["id"]]
-    assert (answer["total"], answer["hidden"]) == (2, 1)
+    assert (answer["total"], answer["next_cursor"]) == (1, "") and "hidden" not in answer
     for leaked in (theirs.memory_key, theirs.value, stored[0]["id"], stored[0]["fingerprint"]):
         assert leaked not in narrowed.text
 
     whole = listed(tokens["whole"])
     assert whole.status_code == 200, whole.text[:300]
     assert [s["id"] for s in whole.json()["suggestions"]] == [s["id"] for s in stored]
-    assert whole.json()["hidden"] == 0
+    assert whole.json()["total"] == 2
 
 
 def test_key_filter_on_an_unreadable_key_counts_nothing(control_plane_url, mint_test_token) -> None:
     """`memory.suggestions` filtered to A's key of user u-1, as B whose token reads user u-2
-    alone, answers as for a key that holds no row: `total` 0 and `hidden` 0, with and
-    without `count_only`, so the count does not tell B the key is suggested on. Positive
+    alone, answers as for a key that holds no row: `total` 0, with and without
+    `count_only`, so the count does not tell B the key is suggested on. Positive
     control: the token that reads the whole namespace counts the link."""
     org, ns, tokens, rows, _ = _suggested_across_users(control_plane_url, mint_test_token)
     (theirs,) = [r for r in rows.values() if r.user_id == "u-1"]
@@ -6583,7 +6583,7 @@ def test_key_filter_on_an_unreadable_key_counts_nothing(control_plane_url, mint_
         assert r.status_code == 200, r.text[:300]
         return r.json()
 
-    empty = {"suggestions": [], "total": 0, "next_cursor": "", "hidden": 0}
+    empty = {"suggestions": [], "total": 0, "next_cursor": ""}
     for count_only in (False, True):
         unreadable = listed(tokens["u-2"], theirs.memory_key, count_only)
         unwritten = listed(tokens["u-2"], "never-written", count_only)

@@ -573,16 +573,12 @@ def _open_row(n: int) -> OpenRow:
 
 @pytest.fixture(autouse=True)
 def no_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The namespace's pending link and kind suggestions, as the suggestion store counts
-    and pages them: none."""
-
-    async def count(org: str, namespace: str, **_: Any) -> int:
-        return 0
+    """The namespace's pending link and kind suggestions, as the suggestion store pages
+    them: none."""
 
     async def page(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
         return []
 
-    monkeypatch.setattr(suggestions_store, "pending_count", count)
     monkeypatch.setattr(suggestions_store, "pending_page", page)
 
 
@@ -6668,13 +6664,65 @@ def test_the_suggestion_kind_says_why_no_suggestion_is_made(
     # A count of other kinds alone does not read it, nor does a kind that could not be read.
     _run(kinds=["proposal"], count_only=True)
 
-    async def fails(org: str, namespace: str, **_: Any) -> int:
+    async def fails(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
         raise BackendUnavailableError("the store is away")
 
-    monkeypatch.setattr(suggestions_store, "pending_count", fails)
+    monkeypatch.setattr(suggestions_store, "pending_page", fails)
     unread = _run(kinds=[LINK_SUGGESTION], count_only=True)
     assert (unread.kinds, [n.kind for n in unread.not_listed]) == ([], [LINK_SUGGESTION])
     assert len(asked) == 3
+
+
+def test_a_suggestion_list_past_its_scan_bound_is_not_listed_with_its_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `link_suggestion` kind of a namespace whose pending suggestions run
+    past the list's scan bound is counted from part of the list, or is not listed with a
+    code other than the 422 `memory.suggestions` answers, or without the note that the
+    answer is smaller than the whole."""
+    from server.memory.domain import link_suggestions as suggestions_domain
+    from server.memory.store import reads as memory_reads
+
+    monkeypatch.setattr(suggestions_domain, "LIST_READ", 2)
+    monkeypatch.setattr(suggestions_domain, "SCAN_MAX", 4)
+
+    async def full(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+        n = 0 if kw["after"] is None else int(kw["after"][1].rsplit("-", 1)[1]) + 1
+        return [
+            {
+                "fingerprint": f"fp-{i:03d}".encode(),
+                "suggested_at": AT - timedelta(minutes=i),
+                "type": "kind",
+                "relation": "",
+                "memory_id": f"m-{i}",
+                "memory_sha256": "sha",
+                "target_memory_id": "",
+                "target_sha256": "",
+            }
+            for i in range(n, n + 2)
+        ]
+
+    async def none_read(org: str, namespace: str, ids: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(suggestions_store, "pending_page", full)
+    monkeypatch.setattr(memory_reads, "own_end_heads", none_read)
+    _as(monkeypatch, "viewer")
+    _ch([]).install(monkeypatch)
+    for count_only in (True, False):
+        with degradations.scoped():
+            out = _run(kinds=[LINK_SUGGESTION], count_only=count_only)
+            noted = degradations.current()
+        assert [k.kind for k in out.kinds if k.kind == LINK_SUGGESTION] == []
+        assert [n.model_dump() for n in out.not_listed if n.kind == LINK_SUGGESTION] == [
+            {
+                "kind": LINK_SUGGESTION,
+                "cause": "unavailable",
+                "listing_role": "viewer",
+                "code": "SCOPE_TOO_LARGE",
+            }
+        ]
+        assert noted == [f"namespace.worklist: kind_unavailable ({LINK_SUGGESTION})"]
 
 
 STORE = names_replaced.RowRef("n", "bot", "-", "-", "decisions/store")

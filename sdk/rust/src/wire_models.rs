@@ -129564,8 +129564,6 @@ pub struct MemorySuggestionsOutput {
     pub total: Integer,
     #[serde(default = "default_memory_suggestions_output_next_cursor")]
     pub next_cursor: String,
-    #[serde(default = "default_memory_suggestions_output_hidden")]
-    pub hidden: Integer,
     #[serde(default = "default_memory_suggestions_output_paused_reason")]
     pub paused_reason: Option<String>,
 }

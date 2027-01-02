@@ -20,7 +20,7 @@ import { REASON_WORDS } from "../../lib/kinds";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { reviewDecided, useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
-import { LOOM_SUGGESTED, NOT_SHOWN } from "../../lib/worklistWords";
+import { LOOM_SUGGESTED } from "../../lib/worklistWords";
 import { ChangeRequests } from "./ChangeRequests";
 
 export const LOADING = "Loading suggestions";
@@ -71,11 +71,6 @@ const CODE_UNKNOWN = "Reload and try again";
 
 export const rejectTitle = (k: number) => `Reject ${k} suggestion${k === 1 ? "" : "s"}?`;
 export const rejectBody = (k: number) => `Loom will not suggest ${k === 1 ? "it" : "them"} again in this namespace.`;
-
-/** The suggestions read past that name a memory the caller cannot read, or one that changed
- *  or left since the suggestion was made; "more" only after a listed one. */
-export const hiddenLine = (n: number, more: boolean) =>
-  `${n}${more ? " more" : ""} ${n === 1 ? "suggestion names a memory" : "suggestions name memories"} ${NOT_SHOWN}.`;
 
 /** What a decision did: how many suggestions it decided, then the words of those it left. */
 export function resultLine(decision: "accept" | "reject", done: number, notApplied: readonly string[]): string {
@@ -167,7 +162,6 @@ const LIST_MAX = 100;
 interface Loaded {
   items: Suggestion[];
   next: string;
-  hidden: number;
   paused: string | null;
   /** The calls that read them. */
   calls: number;
@@ -176,7 +170,6 @@ interface Loaded {
 const loadedOf = (page: SuggestionsPage, before?: Loaded): Loaded => ({
   items: [...(before?.items ?? []), ...(page.suggestions ?? [])],
   next: page.next_cursor ?? "",
-  hidden: (before?.hidden ?? 0) + (page.hidden ?? 0),
   paused: page.paused_reason ?? null,
   calls: (before?.calls ?? 0) + 1,
 });
@@ -483,9 +476,6 @@ function LoomSuggestions({ empty, linkReason }: { empty: string; linkReason: str
       ) : (
         <>
           {loaded.paused && <p className="m-0 text-sm">{PAUSED[loaded.paused] ?? PAUSED_ANY}</p>}
-          {loaded.hidden > 0 && (
-            <p className="m-0 text-sm text-text-muted">{hiddenLine(loaded.hidden, loaded.items.length > 0)}</p>
-          )}
           {failure && <p className="m-0 text-sm text-danger">{failure}</p>}
           {notApplied.length > 0 && (
             <ul className="m-0 list-none space-y-1 p-0 text-sm text-danger">
@@ -496,7 +486,6 @@ function LoomSuggestions({ empty, linkReason }: { empty: string; linkReason: str
               ))}
             </ul>
           )}
-          {/* A page may show none of the suggestions it read and still have more after it. */}
           {groups.length === 0 && !loaded.next && (
             <p tabIndex={-1} data-focus-target="empty" className="m-0 text-sm text-text-muted">
               {empty}

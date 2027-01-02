@@ -1257,7 +1257,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `kind` | `str` | `'chunks'` | `edges` pages the namespace's live operator_edges. |
 | `session_id` | `str` | `''` | optional: one session only; "" or "-" = every session |
 | `limit` | `int` | `500` | Rows per page (1–2000); `has_more` says whether another page follows. |
-| `cursor` | `str` | `''` | opaque keyset cursor from a previous page |
+| `cursor` | `str` | `''` | The `next_cursor` of the page before, sent with the same `kind`, `session_id` and `include_high`; "" (the default) reads the first page. |
 | `include_high` | `bool` | `False` | Include high chunks and history-held digests. |
 | `own` | `bool` | `False` | With `kind: edges`: True lists only the links the caller holds a live row of (one its token's subject authored), each with that row's fields, and leaves out a link only other authors hold. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -1268,9 +1268,9 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links to the rows you read; a chunk of a row you do not read is left out. |
 | `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id; a digest of a row you do not read is left out. |
 | `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
-| `has_more` | `bool` | True when more items you read exist past this page; a page reads on past the items it leaves out, so when another follows it holds `limit` items, those in `held_high` included. |
+| `has_more` | `bool` | True when more items this export serves exist past this page; a page reads on past the items it leaves out, those it holds back as 'high' included, so when another follows it holds `limit` items. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
-| `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |
+| `held_high` | `int` | Chunks or digests this page read past and left out as 'high' (see `include_high`). |
 | `own` | `bool` | True when `edges` holds the caller's own rows alone, as `own` asked. |
 | `applied` | `list[Applied]` | The `include_per_item` entry of a page whose label scopes left out rows carrying per-item entries: `left_out` counts the documents of those rows the caller's per-item check admits. |
 
@@ -3616,9 +3616,8 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `suggestions` | `list[Suggestion]` | The page, newest first. |
-| `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
-| `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
-| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one that changed or was deleted since the suggestion was made; they are never named. |
+| `total` | `int` | The pending suggestions the filters match that the caller may be shown, as the list would show them. |
+| `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when no suggestion the caller may be shown follows. |
 | `paused_reason` | `str \| None` | Why no new suggestions are being made: `off` (switched off, or no model call can be made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or an uncapped namespace's allowance is spent); None when they are. |
 
 ## `memory.sweep_expired`

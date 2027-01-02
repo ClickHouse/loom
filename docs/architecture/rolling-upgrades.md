@@ -41097,6 +41097,45 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1505. **`memory.suggestions` counts and pages only the suggestions its caller may be
+      shown, and `memory.export_evidence` seals its chunk cursor** (no migration, no
+      setting, no stored form; wire change: `memory.suggestions` no longer sends
+      `hidden`). N reads every pending suggestion the filters keep, 5,000 a read, without
+      their text, and for a token narrowed to one user only those whose ends are that
+      user's rows; it judges each by its ends as the list shows it, read without their
+      values in one statement a read, reads whole only the page's suggestions and their
+      ends, and answers 422 `SCOPE_TOO_LARGE` to a call that reads 50,000 without
+      reaching the end of the list (`link_suggestions._walk`); the worklist's
+      `link_suggestion` kind is then not listed, with that code. The bound still counts
+      the suggestions whose ends the caller's labels hide and, for a token narrowed to one
+      session, those on the user's other sessions. Its `total`, with `count_only` too, and
+      the count of the worklist's `link_suggestion` kind hold only the suggestions the
+      caller may be shown; its `next_cursor` stands at the last suggestion the page lists
+      and is set only when another the caller may be shown follows; the worklist lists the
+      first `limit` of them. N-1 counts every pending suggestion the filters match, reads
+      the newest 500 after the cursor for a page, sends in `hidden` those of them it read
+      past, sets a cursor at the last one it read when more may follow, lists the
+      worklist's entries from those 500, and refuses no list for its size. Both builds
+      seal the suggestions cursor with one purpose and one form, so each reads on from
+      the other's. N pages an export's chunks past those it holds back as high, so a page
+      that has a next one holds `limit` chunks and `held_high` counts the held chunks
+      before its last served one; a chunk held back only by a key the caller reads no row
+      of is left out and not counted, with `include_high` too. Its chunk cursor is sealed
+      under a purpose of its own and bound to the caller, the org, the namespace,
+      `session_id`, `include_high`, `audience` and `include_per_item`
+      (`evidence_transfer._chunk_cursor`). N-1 takes `limit` chunks the caller may read,
+      then leaves the held ones out of the page, counts in `held_high`, or with
+      `include_high` serves and audits, a chunk held back only by such a key, and writes
+      its cursor as the plain address of the last chunk it took. Each build answers the
+      other's chunk cursor 422 `CURSOR_INVALID`, so a client paging one export across
+      both builds starts it again; the edges cursor is unchanged. During the upgrade an
+      answer is that of the replica that serves it. Neither build stores anything new, so
+      a rollback needs no step. `tests/unit/test_suggestions_list.py`,
+      `tests/unit/test_worklist_link_suggestion.py`,
+      `tests/unit/test_export_evidence_follows_rows.py` and
+      `tests/unit/test_export_evidence_holds_high.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -21,7 +21,7 @@ from server.memory.domain.link_suggestions import (
     JOB_KEEP,
     JOB_WINDOW,
     JOBS_TABLE,
-    LIST_SCAN,
+    LIST_READ,
     MAX_OWNERS,
     MAX_PER_REPLY,
     PROMPT_VERSION,
@@ -117,8 +117,21 @@ REJECTION_COLS: Final = (
     "decided_at",
     "version",
 )
+# What the review list's walk reads of each pending suggestion (`pending_page`): its
+# place in the list and the ends it binds, and none of its text.
+WALKED_COLS: Final = (
+    "fingerprint",
+    "suggested_at",
+    "type",
+    "relation",
+    "memory_id",
+    "memory_sha256",
+    "target_memory_id",
+    "target_sha256",
+)
 _JOB_SELECT: Final = ", ".join(JOB_COLS)
 _SELECT: Final = ", ".join(COLS)
+_WALKED: Final = ", ".join(WALKED_COLS)
 # not a setting: a key read answers at most this many suggestions per key asked, in all.
 _PER_KEY: Final = 20
 # not a setting: the most suggestions one key read answers.
@@ -490,8 +503,12 @@ def _pending_where(
     keys: Sequence[str] = (),
     workstream: str = "",
     include_held: bool = True,
+    reader: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """The live pending suggestions of a namespace, each filter only when given."""
+    """The live pending suggestions of a namespace, each filter only when given. `reader`,
+    the user a token's read scope is narrowed to, keeps the suggestions whose ends are that
+    user's rows: the row's `user_id` is its own end's, and a link's `target_user_id` its
+    target's (`pending_row`)."""
     where = [
         "org = {org:String} AND namespace = {ns:String}",
         "state = 'pending' AND expires_at > {now:DateTime64(3)}",
@@ -511,6 +528,11 @@ def _pending_where(
         params["ws"] = workstream
     if not include_held:
         where.append("held = 0")
+    if reader is not None:
+        where.append(
+            "user_id = {reader:String} AND (type = 'kind' OR target_user_id = {reader:String})"
+        )
+        params["reader"] = reader
     return " AND ".join(where), params
 
 
@@ -524,12 +546,14 @@ async def pending_page(
     keys: Sequence[str] = (),
     workstream: str = "",
     include_held: bool = True,
+    reader: str | None = None,
     after: tuple[datetime, str] | None = None,
-    scan: int = LIST_SCAN,
+    scan: int = LIST_READ,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `scan` live pending suggestions, newest first, after the cursor `after`
-    (`suggested_at`, fingerprint) of the page before."""
+    """Up to `scan` live pending suggestions, newest first, after the position `after`
+    (`suggested_at`, fingerprint) of the last one the read before took, each with what its
+    ends are judged by alone (`WALKED_COLS`): `by_fingerprints` reads the ones served."""
     where, params = _pending_where(
         now=now,
         owner=owner,
@@ -537,47 +561,20 @@ async def pending_page(
         keys=keys,
         workstream=workstream,
         include_held=include_held,
+        reader=reader,
     )
     if after is not None:
         where += " AND (suggested_at, fingerprint) < ({c_at:DateTime64(3)}, {c_fp:FixedString(64)})"
         params |= {"c_at": after[0], "c_fp": after[1]}
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT {_SELECT} FROM loom.memory_suggestions FINAL
+        SELECT {_WALKED} FROM loom.memory_suggestions FINAL
         WHERE {where}
         ORDER BY suggested_at DESC, fingerprint DESC
         LIMIT {{scan:UInt32}}
         """,
         params={"org": org, "ns": namespace, "scan": scan, **params},
     )
-
-
-async def pending_count(
-    org: str,
-    namespace: str,
-    *,
-    now: datetime,
-    owner: str | None = None,
-    since: datetime | None = None,
-    keys: Sequence[str] = (),
-    workstream: str = "",
-    include_held: bool = True,
-    ch: _CHClient | None = None,
-) -> int:
-    """How many live pending suggestions `pending_page`'s filters keep."""
-    where, params = _pending_where(
-        now=now,
-        owner=owner,
-        since=since,
-        keys=keys,
-        workstream=workstream,
-        include_held=include_held,
-    )
-    row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n FROM loom.memory_suggestions FINAL WHERE {where} LIMIT 1",
-        params={"org": org, "ns": namespace, **params},
-    )
-    return int(row["n"]) if row else 0
 
 
 async def pending_for_keys(
