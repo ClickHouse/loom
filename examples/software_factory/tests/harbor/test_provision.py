@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -98,11 +99,12 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(writes, ["_backfill", "_compile", "_backfill", "_compile"])
         self.assertEqual(provision._rpc.call_args.args[1]["compiler_snapshots"], {head: snapshot})
 
-    def seed_history(self, kind, notes, reads, *, measurement=False):
+    def seed_history(self, kind, notes, reads=None, *, measurement=False):
         """Run `_prepare_group` for one group with two history slots, and the hook
-        measurement's with `measurement`, until its read-back number `reads` refuses.
-        Returns each write's operation, namespace, credential and `labels`, and the roles
-        each token was minted with."""
+        measurement's with `measurement`, until its read-back number `reads` refuses, or
+        to its end without `reads`. Returns each write's operation, namespace, credential
+        and `labels`, and the roles each token was minted with; leaves the group and the
+        attempt bindings in `self.group` and `self.bindings`."""
         head = "b" * 40
         provision = Mock()
         provision.output = self.root
@@ -120,15 +122,22 @@ class ProvisioningContracts(unittest.TestCase):
         provision._mint_setup.return_value = installer
         provision._source.return_value = (head, {"src/a.py": "source"})
         rows = {note["key"]: {"content_sha256": "sha"} for note in notes}
-        provision._gets.side_effect = [(rows, {"checked_head": head})] * (reads - 1) + [
-            RuntimeError("Reached the read-back")
-        ]
+        if reads is None:
+            provision._gets.return_value = (rows, {"checked_head": head})
+        else:
+            provision._gets.side_effect = [(rows, {"checked_head": head})] * (reads - 1) + [
+                RuntimeError("Reached the read-back")
+            ]
         answers = {
             "anchor_fingerprints": {"anchors": {}},
-            "audit": {"source_scope": {}},
+            "audit": {"source_scope": {"verified": True}, "compiler_rows": {}, "provenance": {}},
         }
         provision._rpc.side_effect = lambda operation, body=None: answers.get(operation)
-        provision._status.return_value = {"response": {"git_head": head}, "request_id": "r"}
+        status = dict.fromkeys(("org", "namespace", "repo", "build_commit"), "x")
+        provision._status.return_value = {
+            "response": {**status, "git_head": head},
+            "request_id": "r",
+        }
         writes = []
 
         def api(operation, body, credential, *, phase):
@@ -144,29 +153,57 @@ class ProvisioningContracts(unittest.TestCase):
             "index_tier": "treesitter",
             "producer": "tree-sitter",
             "producer_count_fields": {},
+            "watermark_key": "watermark",
             "memory_slots": [
-                {"order": 2, "arm": "loom-treesitter-memory"},
-                {"order": 7, "arm": "loom-treesitter-memory"},
+                {
+                    "order": order,
+                    "arm": "loom-treesitter-memory",
+                    "task_id": "task",
+                    "index_tier": "treesitter",
+                    "memory_enabled": True,
+                    "repeat": repeat,
+                }
+                for repeat, order in enumerate((2, 7))
             ],
         }
+        schedule = group["memory_slots"]
+        bindings = {
+            str(slot["order"]): {
+                "repository_tag": "repo:task",
+                "memory_namespace": "memory-" + str(slot["order"]),
+                "memory_history_sha256": "h",
+                "compiler_rows": None,
+                "source_scope": None,
+            }
+            for slot in schedule
+        }
         if measurement:
-            group["measurement_slot"] = {"order": "measure-0", "arm": "loom-treesitter-memory"}
-            group["measurement_binding"] = {"repository_tag": "repo:task"}
-        with self.assertRaisesRegex(RuntimeError, "Reached the read-back"):
+            group["measurement_slot"] = {**schedule[0], "order": "measure-0"}
+            group["measurement_binding"] = {
+                **bindings["2"],
+                "memory_namespace": "memory-measure-0",
+            }
+        refusal = (
+            nullcontext()
+            if reads is None
+            else self.assertRaisesRegex(RuntimeError, "Reached the read-back")
+        )
+        with refusal:
             Provisioner._prepare_group(
                 provision,
                 "task:treesitter",
                 group,
                 {"task": {"source_roots": ["src"]}},
                 {"task": {"data": {"kind": kind, "history_events": notes}}},
-                [],
-                {"2": {"repository_tag": "repo:task"}, "7": {"repository_tag": "repo:task"}},
+                schedule,
+                bindings,
                 {},
-                {},
+                {"task": {"fixture_sha256": "f"}},
                 {"task": "source.git"},
                 {},
-                {},
+                {"task": {}},
             )
+        self.group, self.bindings = group, bindings
         return writes, minted
 
     def test_history_notes_declare_outside_content_through_one_token_per_slot(self):
@@ -188,6 +225,19 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(writes[-1], ("memory.set", "memory-measure-0", "seed-code-measure-0", []))
         self.assertEqual(minted["seed-code-measure-0"], {"memory-measure-0": "writer"})
         self.assertEqual(minted["setup-code"]["memory-measure-0"], "admin")
+
+    def test_the_measurement_binding_holds_the_index_scope_of_the_groups_attempts(self):
+        # The measurement namespace is certified as one more attempt's, whose final
+        # history source scope must equal its binding's.
+        note = {"revision": "B", "operation": "set", "key": "a", "value": "v", "files": []}
+        _, minted = self.seed_history("historical-snapshot", [note], measurement=True)
+        measured = self.group["measurement_binding"]
+        for key in ("source_scope", "compiler_rows"):
+            self.assertEqual(measured[key], self.bindings["2"][key])
+        self.assertEqual(measured["source_scope"], {"verified": True})
+        # The measurement mints a token of its own later; setup mints no attempt token.
+        self.assertIn("attempt-2", minted)
+        self.assertNotIn("attempt-measure-0", minted)
 
     def test_history_updates_go_through_the_slot_token(self):
         notes = [
