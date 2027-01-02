@@ -470,6 +470,43 @@ def test_a_named_reader_keeps_its_options_ahead_of_a_separate_writer(use: str) -
         assert _first_script_hit([table, reader, writer], query).body == table.body
 
 
+@pytest.mark.parametrize("case", ["split", "gap", "ordinal", "ambiguous", "arrow", "callback"])
+def test_a_named_reader_must_call_one_identifiable_option_check(case: str) -> None:
+    table, guard, reader = _script_chunks(
+        "const options = {\n    limit: 1, fast: false\n};\n"
+        "function validate(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+        "export const read = (opts) => validate(opts);\n"
+    )
+    assert table.kind == "class_skeleton"
+    table.score, guard.score, reader.score = 0.030, 0.026, 0.019
+    other = []
+    if case in ("split", "gap"):
+        reader.body = "export function read(opts) {\n    prepare(opts);\n"
+        reader.end_line = reader.start_line + 1
+        start = reader.end_line + (2 if case == "gap" else 1)
+        other.append(
+            reader.model_copy(
+                update={
+                    "start_line": start,
+                    "end_line": start + 1,
+                    "body": "// … continued from export function read(opts) {\n"
+                    "    return validate(opts);\n}\n",
+                }
+            )
+        )
+    if case == "callback":
+        reader.body = "export function read(opts) { return () => validate(opts); }\n"
+    if case in ("ordinal", "ambiguous"):
+        if case == "ambiguous":
+            other.append(guard.model_copy(update={"score": 0.004}))
+        guard.symbol += "#2"
+    hit = _first_script_hit(
+        [table, guard, reader, *other], "What does read({limit: 3, fast: true}) return?"
+    )
+    expected = table if case in ("gap", "ambiguous", "callback") else guard
+    assert hit.body == expected.body
+
+
 def test_a_named_reader_can_check_options_directly_or_through_its_export() -> None:
     source = (
         "const options = {\n    limit: 1, fast: false\n};\n"

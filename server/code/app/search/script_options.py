@@ -7,6 +7,7 @@ from collections import Counter
 from typing import Any, NamedTuple
 
 from server.code.app.search.priors import is_generated_file
+from server.code.app.search.ranked_python import adjacent_source
 from server.code.app.search.script_evidence import (
     _CALL,
     _LOOKUP,
@@ -41,6 +42,10 @@ _MEMBER_WRITE = re.compile(
     r"|(?:\+\+|--|\bdelete\b)\s*[\w$]+\.([a-z]\w*)"
 )
 _DIRECT_CALL = re.compile(r"(?:^|[;{}(=,:]|\b(?:return|await)\b)\s*([a-zA-Z_$][\w$]*)(?=\s*\()")
+_ARROW_BODY = re.compile(
+    r"^(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?"
+    r"(?:[\w$]+|\([^()]*\))\s*=>\s*([a-zA-Z_$][\w$]*)\s*\("
+)
 _CONDITION = re.compile(r"\bif\s*\(((?:[^();{}\n]|\([^();{}\n]*\))*)\)")
 _OPTIONS_TABLE = re.compile(
     r"\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*"
@@ -87,11 +92,30 @@ def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
     )
 
 
+def _direct_calls(pieces: list[CodeUnit]) -> set[str]:
+    if not pieces or len({u.symbol for u in pieces}) != 1:
+        return set()
+    first, *rest = sorted(pieces, key=lambda u: u.start_line)
+    if first.body.startswith(continuation_prefixes()):
+        return set()
+    if rest:
+        source = adjacent_source(first, rest)
+        if not source or len(source) > _MAX_BODY:
+            return set()
+        first = first.model_copy(update={"body": source, "end_line": rest[-1].end_line})
+    code = _code(first)
+    calls = set(_DIRECT_CALL.findall(code))
+    # A returned callback does not run with its enclosing function.
+    if arrow := _ARROW_BODY.match(code):
+        calls.add(arrow[1])
+    return calls
+
+
 def _checks_named_call(
     scored: list[tuple[CodeUnit, float]], unit: CodeUnit, requested: set[str]
 ) -> bool:
     """A sibling can use the same options for a different operation."""
-    scope, _, check = unit.symbol.rpartition("::")
+    scope, _, check = unnumbered(unit.symbol).rpartition("::")
     named, exports = [], []
     for other, _ in scored:
         if other.path != unit.path or other.kind != "function" or other is unit:
@@ -99,18 +123,19 @@ def _checks_named_call(
         owner, _, name = unnumbered(other.symbol).rpartition("::")
         if owner != scope:
             continue
+        if name == check and other.symbol != unit.symbol:
+            # The spelling of a call does not distinguish two declarations.
+            return False
         if name in requested:
             named.append(other)
         elif name == "default":
             exports.append(other)
     if not named:
         return True
-    if len(named) == 1 and check in _DIRECT_CALL.findall(_code(named[0])):
+    if check in _direct_calls(named):
         return True
     # A default export can check the options before calling a private worker.
-    if len(exports) != 1:
-        return False
-    calls = set(_DIRECT_CALL.findall(_code(exports[0])))
+    calls = _direct_calls(exports)
     return check in calls and all(bare_name(unnumbered(u.symbol)) in calls for u in named)
 
 
