@@ -13998,6 +13998,11 @@ fn audit_list() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.list:document_sha256_of"
     );
+    assert_eq!(
+        encoded["documents_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.list:documents_withheld"
+    );
 }
 #[test]
 fn audit_reads() {
@@ -14083,6 +14088,11 @@ fn audit_mirror_purges() {
         encoded["document_sha256_of"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.mirror_purges:document_sha256_of"
+    );
+    assert_eq!(
+        encoded["documents_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:documents_withheld"
     );
 }
 #[test]

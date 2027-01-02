@@ -1264,6 +1264,8 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
         "mechanism": "source_removed",
         "profile_digest": DIGEST,
         "address_hmacs": [address_hmac(ORG, HOME, uri) for uri in page],
+        # The namespace lists no lapsed removal entry.
+        "label_hmacs": [],
     }
 
 

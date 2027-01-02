@@ -68,6 +68,7 @@ from server.knowledge.app import (
     mirrors,
     org_identity,
     private_sync,
+    served_counts,
     source_narrowing,
     source_sync,
     writes,
@@ -94,6 +95,7 @@ from server.knowledge.domain.removals import (
     privacy_removal,
     record_doc_id,
 )
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.source_controls import Change, decode_change, new_pass_id
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from server.knowledge.domain.sources import (
@@ -1133,20 +1135,21 @@ async def retire_listed(
 ) -> bool:
     """Retire the copies at `uris`, each a live copy of the source `item` names where its
     copies live (`item.home`), ASSIGNED_PAGE at most: one commit and one audit row, which
-    names the source, the count, `item.reason`, how it was decided, the pass and the
-    keyed hash (`address_hmac`) of each address retired, never an address or an unkeyed
-    hash of one, none for a mirror, whose counts are withheld; and a restorable record
-    each, of the reason's cause (`RECORDED`) and naming `decided`, in one insert before
-    the delete and one after it, `removed`, or `cancelled` for the page when the delete
-    does not commit (a hold placed since refuses it, or it fails). The caller holds the
-    source's turn lease, or retires what the source's exclusion list names, where the
-    next claim, or a turn's check before it writes, refuses a copy an upload in flight
-    writes back. A copy under legal hold is kept, with a deferral through `records` when
-    given, and unread holds keep every copy: the queue retries until nothing holds a
-    copy, and the release leg runs a reported copy's deferral. True once every copy is
-    settled, retired or kept under a hold this call read; False when the holds cannot be
-    read or a hold refuses the delete, which keeps copies with no deferral: a caller
-    whose copies have no queue entry refuses its own call then, so that it is sent again
+    names the source, the count, `item.reason`, how it was decided, the pass, the keyed hash
+    (`address_hmac`) of each address retired, never an address or an unkeyed hash of one,
+    and the lapsed removal entries of the namespace (`served_counts.lapsed_labels`), which a
+    reader must hold to be served the count and hashes; none for a mirror, whose counts are
+    withheld; and a restorable record each, of the reason's cause (`RECORDED`) and naming
+    `decided`, in one insert before the delete and one after it, `removed`, or `cancelled`
+    for the page when the delete does not commit (a hold placed since refuses it, or it
+    fails). The caller holds the source's turn lease, or retires what the source's exclusion
+    list names, where the next claim, or a turn's check before it writes, refuses a copy an
+    upload in flight writes back. A copy under legal hold is kept, with a deferral through
+    `records` when given, and unread holds keep every copy: the queue retries until nothing
+    holds a copy, and the release leg runs a reported copy's deferral. True once every copy
+    is settled, retired or kept under a hold this call read; False when the holds cannot be
+    read or a hold refuses the delete, which keeps copies with no deferral: a caller whose
+    copies have no queue entry refuses its own call then, so that it is sent again
     (`source_worker_turns.retire_uris`)."""
     try:
         held = await legal_holds.held_documents(item.org, item.home, uris)
@@ -1197,6 +1200,7 @@ async def retire_listed(
                     "pass_id": pass_id,
                     **decided.subject(),
                     "address_hmacs": [address_hmac(item.org, item.namespace, uri) for uri in uris],
+                    LABELS_FIELD: await served_counts.lapsed_labels(item.org, item.namespace),
                 },
             )
     except (LegalHoldError, HoldsUnreadableError) as e:  # a hold placed since the read
