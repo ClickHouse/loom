@@ -67,23 +67,27 @@ async def server_version() -> int:
 async def handle_inbox_register(input: InboxRegisterInput) -> InboxRegisterOutput:
     """Admin side: ``namespace`` is the owner namespace. Re-registering an
     existing inbox writes a new version (a settings edit); ``if_match_version``
-    guards a racing edit. A new name starting with ``questions-`` registers only
-    as the namespace's own question inbox."""
+    guards a racing edit. A name starting with ``questions-`` that the namespace
+    does not hold registers only as the namespace's own question inbox.
+
+    Inbox names are unique in the org, so a name another namespace holds is a
+    conflict that names the owner only to a caller who may read it."""
 
     existing = await repo.fetch_inbox_row(input.org, input.inbox)
-    if existing is not None and existing["owner_namespace"] != input.namespace:
-        owner = existing["owner_namespace"]
-        # The owner is named only to a caller who may read it.
-        readable = await _in_scope(input.org, owner, write=False, hides_answer=False)
-        where = f"namespace {owner!r}" if readable else "another namespace"
-        raise _conflict("INBOX_OWNED_ELSEWHERE", f"inbox {input.inbox!r} is owned by {where}")
-    if existing is None and reserved_for_questions(input.inbox, input.namespace):
+    held_here = existing is not None and existing["owner_namespace"] == input.namespace
+    # Before the owner check, so a registered and a free question inbox name answer alike.
+    if not held_here and reserved_for_questions(input.inbox, input.namespace):
         raise _invalid(
             f"inbox {input.inbox!r}: a name starting with {QUESTION_INBOX_PREFIX!r} is a "
             "namespace's question inbox; this namespace's is "
             f"{default_inbox(input.namespace)!r}",
             field="inbox",
         )
+    if existing is not None and not held_here:
+        owner = existing["owner_namespace"]
+        readable = await _in_scope(input.org, owner, write=False, hides_answer=False)
+        where = f"namespace {owner!r}" if readable else "another namespace"
+        raise _conflict("INBOX_OWNED_ELSEWHERE", f"inbox {input.inbox!r} is owned by {where}")
     if (
         existing is not None
         and input.if_match_version is not None
