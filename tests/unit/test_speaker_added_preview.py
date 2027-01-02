@@ -341,8 +341,10 @@ async def test_a_row_whose_namespace_the_caller_no_longer_reads_is_not_listed(
     monkeypatch.setattr(sys.modules[__name__], "UNREAD", {"hr", NS})
     out = await speaker_preview.speaker_preview(_input(), caller=None)
     assert out.added_rows == [] and read == []
-    # The record still holds both rows: the hash covers what was recorded.
-    assert out.added_rows_total == 2
+    # The record still holds both rows, which the hash covers, and the count, of the
+    # rows the caller is shown, leaves out.
+    assert out.added_rows_total == 0
+    assert [k[2] for k in world.item_store if k[1] == speaker_items.PREVIEW_ADDED] == [NS, NS]
 
 
 async def test_a_preview_is_refused_where_a_class_is_hidden_in_a_namespace_its_added_rows_name(
@@ -598,6 +600,75 @@ async def test_a_call_that_adds_rows_checks_the_page_it_lists_before_it_records_
     assert (NS, "drive://eng/hidden") in added()
 
 
+async def test_a_call_that_adds_rows_judges_a_shown_document_past_many_hidden_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document of `b`, where a field class is hidden from the request, follows more
+    recorded rows of a namespace the caller does not read than one read of the record
+    takes. Fails when a call that adds rows is not refused for the class, or records a
+    row, changes the added rows' part of the hash or reads a head first: the check it
+    makes before it records reads on past the hidden rows to the document, as its listing
+    would."""
+    two = "doc://made-up/two"
+    monkeypatch.setitem(TEXTS, ("b", two), f"owner: {EMAIL}")
+    parties_world(
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    )
+    read: list[tuple[str, tuple[str, ...]]] = []
+    heads = docs.derived_heads
+    unread: set[str] = set()
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        read.append((ns, tuple(uris)))
+        return await heads(org, ns, uris)
+
+    async def reads(org: str, ns: str, role: Role = Role.VIEWER) -> bool:
+        return ns not in unread and (ns == NS or role == Role.VIEWER)
+
+    async def administers(org: str, ns: str, role: Role = Role.VIEWER, **_: Any) -> bool:
+        return ns == NS
+
+    async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
+
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    monkeypatch.setattr(authz, "row_reach", reads)
+    monkeypatch.setattr(authz, "row_in_scope", administers)
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    no_grants = grant_cache.grant_map
+
+    async def preview(*pages: AddedRowsPage) -> Any:
+        with acting_as(alone):
+            return await speaker_preview.speaker_preview(
+                _input(added_rows=list(pages)), caller=alone
+            )
+
+    monkeypatch.setattr(grant_cache, "grant_map", listing_the_class)
+    await preview(AddedRowsPage(namespace="b", documents=[two]))
+    # Rows of `a`, recorded by a caller who reads it, sort before the document of `b`.
+    value = json.dumps({"kind": "document", "label": "erased_whole", "line_sha256": []})
+    hidden = ar.ADDED_LISTED + 100
+    for n in range(hidden):
+        world.item_store[(PREVIEW_ID, speaker_items.PREVIEW_ADDED, "a", f"doc://a/{n:04}")] = value
+    unread.add("a")
+    stored = dict(world.item_store)
+    part = await speaker_added.added_part(ORG, PREVIEW_ID)
+
+    monkeypatch.setattr(grant_cache, "grant_map", no_grants)
+    read.clear()
+    world.item_reads.clear()
+    with pytest.raises(AuthInsufficientError) as refused:
+        await preview(PAGES[0])
+    assert refused.value.extra == {"reason": "field_class_not_granted"}
+    assert "namespace 'b'" in refused.value.message
+    assert world.item_store == stored and read == []
+    assert await speaker_added.added_part(ORG, PREVIEW_ID) == part
+    # The check read on past the first read of the record, all rows of `a`.
+    reads_of_the_record = [n for kind, _ns, n in world.item_reads if kind == "preview_added"]
+    assert reads_of_the_record[:2] == [ar.ADDED_LISTED + 1, 4 * (ar.ADDED_LISTED + 1)]
+    assert hidden > ar.ADDED_LISTED + 1
+
+
 async def test_a_namespace_whose_grant_could_not_be_read_is_left_out_and_said(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -612,7 +683,7 @@ async def test_a_namespace_whose_grant_could_not_be_read_is_left_out_and_said(
     with degradations.scoped():
         out = await speaker_preview.speaker_preview(_input(), caller=None)
         notes = degradations.current()
-    assert out.added_rows == [] and out.added_rows_total == 2
+    assert out.added_rows == [] and out.added_rows_total == 0
     assert unverified and any("added_rows_unchecked" in n for n in notes)
 
 
@@ -829,9 +900,9 @@ async def test_a_row_carrying_a_removal_the_caller_does_not_hold_is_answered_mis
     """A document or memory of the namespace whose removal the caller does not hold is
     left out of every read the caller makes, as knowledge.get and memory.get_by_id leave
     it out: it answers as a missing one, so the call tells nothing of it, and once
-    recorded by a caller who held the removal it is left out of this one's list, its
-    address never named, while the hash still covers it. Deleted since, it is judged by
-    the removals the record kept, never listed as gone."""
+    recorded by a caller who held the removal it is left out of this one's list and
+    count, its address never named, while the hash still covers it. Deleted since, it is
+    judged by the removals the record kept, never listed as gone."""
 
     async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={NS: (ENTRY,)})
@@ -853,7 +924,7 @@ async def test_a_row_carrying_a_removal_the_caller_does_not_hold_is_answered_mis
     ]
     monkeypatch.setattr(label_scope, "_loader", unheld)
     out = await speaker_preview.speaker_preview(_input(), caller=None)
-    assert (out.added_rows, out.added_rows_total) == ([], 2)
+    assert (out.added_rows, out.added_rows_total) == ([], 0)
     assert REMOVED not in out.model_dump_json() and REMOVED_MEMORY not in out.model_dump_json()
     # The record keeps the removals each head carried, which a receipt's reader must hold.
     recorded = {
@@ -865,7 +936,7 @@ async def test_a_row_carrying_a_removal_the_caller_does_not_hold_is_answered_mis
     # Deleted since: no live head is read, and the recorded removals still leave it out.
     monkeypatch.setattr(sys.modules[__name__], "GONE", {REMOVED, REMOVED_MEMORY})
     out = await speaker_preview.speaker_preview(_input(), caller=None)
-    assert (out.added_rows, out.added_rows_total) == ([], 2)
+    assert (out.added_rows, out.added_rows_total) == ([], 0)
     # A caller who holds the removal is shown each one gone.
     monkeypatch.setattr(label_scope, "_loader", None)
     out = await speaker_preview.speaker_preview(_input(), caller=None)
@@ -945,25 +1016,33 @@ async def test_a_call_lists_one_page_and_its_cursor_names_no_row(
     # In record order: MEMORY (listed), REMOVED (a removal this caller does not hold),
     # hr's (a namespace it does not read), ops's (listed, gone since).
     pages: list[list[tuple[str, str]]] = []
+    totals: list[int] = []
     cursors: list[str] = []
     world.item_reads.clear()
     out = await speaker_preview.speaker_preview(_input(), caller=None)
     while True:
         pages.append([(r.namespace, r.key) for r in out.added_rows])
+        totals.append(out.added_rows_total)
         if out.added_next is None:
             break
         cursors.append(out.added_next.arguments["added_cursor"])
         out = await speaker_preview.speaker_preview(_input(added_cursor=cursors[-1]), caller=None)
     assert pages == [[(NS, MEMORY)], [gone]]
-    # Each call reads on past the hidden rows; the first also reads the record to hash it.
+    # Each call reads on past the hidden rows, each read on four times the rows of the
+    # one before; the first also reads the record to hash it, a later one counts it.
     page_reads = [limit for kind, _ns, limit in world.item_reads if kind == "preview_added"]
     read = ar.ADDED_LISTED + 1
-    assert page_reads == [read, read, speaker_added.BATCH, read, read]
+    assert page_reads == [read, 4 * read, speaker_added.BATCH, read, 4 * read]
+    assert [kind for kind, _ns, _n in world.item_reads if kind.endswith(":counts")] == [
+        "preview_added:counts"
+    ]
     for cursor in cursors:
         opened = base64.urlsafe_b64decode(cursor)
         for named in (REMOVED, "drive://hr", MEMORY):
             assert named not in cursor and named.encode() not in opened
-    assert out.added_rows_total == 4
+    # The count takes the rows the caller is shown, on the call that hashes the record and
+    # on the one that only lists, and none of the two it is not shown.
+    assert totals == [2, 2]
 
 
 async def test_a_cursor_opens_only_for_its_preview_and_purpose(world: World) -> None:

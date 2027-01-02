@@ -98,7 +98,7 @@ async def _overlap_shown(mp: pytest.MonkeyPatch) -> None:
     got = await overlap.shown(
         cast(Any, SimpleNamespace(org=ORG)), {overlap.OVERLAPS_KEY: {"s2": 3}}
     )
-    assert got is not None and [(o.namespace, o.name) for o in got] == [("", "")]
+    assert got == []
 
 
 async def _composite_cards(mp: pytest.MonkeyPatch) -> None:

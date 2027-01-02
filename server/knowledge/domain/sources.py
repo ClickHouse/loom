@@ -2233,17 +2233,6 @@ def recheck_after(options: Mapping[str, Any]) -> int:
 TENANT_KEY = "tenant_key"
 DUPLICATE_REASON = "duplicate_reason"
 DUPLICATE_REASON_CHARS = 200  # not a setting: a stored reason is a sentence, not a document
-# How a registration of a source's upstream in a namespace the caller does not read is
-# named, in the warning of an add and in inspect's overlaps.
-HIDDEN_REGISTRATION = "another registration (an org admin can see where)"
-
-
-def hidden_words(n: int) -> str:
-    """How `n` registrations in namespaces the caller does not read are named."""
-    if n == 1:
-        return HIDDEN_REGISTRATION
-    return f"{n} other registrations (an org admin can see where)"
-
 
 # The keys of a source's stored options that hold its collection-wide acknowledgement
 # (`KnowledgeSource.collection_wide_ack`), its upstream rights declaration
@@ -2946,7 +2935,6 @@ __all__ = [
     "GITHUB_BOARDS_MIGRATION",
     "GITHUB_SOURCE_MIGRATION",
     "GROUP_EVIDENCE",
-    "HIDDEN_REGISTRATION",
     "IDENTITY_KIND",
     "IDENTITY_KIND_PATTERN",
     "IDENTITY_STREAM",
@@ -3078,7 +3066,6 @@ __all__ = [
     "group_of",
     "has_home",
     "has_private_containers",
-    "hidden_words",
     "home",
     "id_list_config",
     "identity_options",

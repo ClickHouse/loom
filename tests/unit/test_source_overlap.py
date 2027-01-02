@@ -357,10 +357,7 @@ async def test_inspect_names_only_active_registrations_the_caller_reads(
     detail = {overlap.OVERLAPS_KEY: {"sid-teams": 3, "sid-ledger": 9, "sid-gone": 4, "x": "y"}}
     shown = await overlap.shown(WIKI, detail)
     assert shown is not None
-    assert [(o.namespace, o.name, o.items) for o in shown] == [
-        ("", "", 9),
-        ("support", "teams", 3),
-    ]
+    assert [(o.namespace, o.name, o.items) for o in shown] == [("support", "teams", 3)]
     assert await overlap.shown(WIKI, {}) is None
 
 

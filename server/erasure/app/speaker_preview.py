@@ -1087,14 +1087,15 @@ async def _added_fields(
     """The answer's added rows from `added_cursor`, the call that lists the next page,
     and the hash over the record with them; a leave-out carried from an erasure is kept
     only for a row this preview recorded again that the caller is shown, every one
-    recorded so far. A call that only lists a later page answers no hash (''), only the
-    count, so a client that follows every page reads the whole record once: the call that
-    added the last pages answered the hash over every row."""
+    recorded so far. The count is of the added rows the caller is shown. A call that only
+    lists a later page answers no hash (''), only the count, from one grouped count
+    (`speaker_added.shown_count`), so a client that follows every page reads the whole
+    record once: the call that added the last pages answered the hash over every row."""
     org = input.org
     page = await speaker_added.listing(org, preview_id, record, input.added_cursor)
     if input.added_cursor and not (input.added_rows or input.carried_cursor):
         sha256 = ""
-        total = await speaker_items.count(org, preview_id, speaker_items.PREVIEW_ADDED)
+        total = await speaker_added.shown_count(org, preview_id)
     else:
         part, total = await speaker_added.added_part(org, preview_id)
         parts = {**record.parts, added_rows.ADDED_PART: part} if part else dict(record.parts)

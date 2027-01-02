@@ -4934,7 +4934,8 @@ Connected accounts show as Covered when it is above 0.
 #### Duplicate registrations
 
 Adding a shared page store or tracker source of a workspace another active shared source
-already reads stores the source and answers a warning, a dry run's too:
+in a namespace you read already reads stores the source and answers a warning, a dry
+run's too:
 
 ```json
 {
@@ -4942,20 +4943,20 @@ already reads stores the source and answers a warning, a dry run's too:
     {
       "code": "already_registered",
       "message": "this upstream is already registered as eng/handbook; adding it stores it all the same, and duplicate_reason records why both are kept",
-      "registrations": [{ "namespace": "eng", "name": "handbook" }],
-      "hidden": 0
+      "registrations": [{ "namespace": "eng", "name": "handbook" }]
     }
   ]
 }
 ```
 
-A registration in a namespace the caller does not read is counted in `hidden` and named
-"another registration (an org admin can see where)". `duplicate_reason` records why both
-are kept, at most 200 characters, and inspect shows it; a namespace admin sets it alone in
+A registration in a namespace the caller does not read is neither named nor counted, and
+the add answers no warning when every other registration lies in such namespaces.
+`duplicate_reason` records why both are kept, at most 200 characters, and inspect shows it; a namespace admin sets it alone in
 an update, and `''` clears it. An upstream that does not name the credential's workspace
 checks no other registration: the add stores the source and `degraded` names
 `tenant_unread`. Inspect's `overlaps` counts the items the source and each other
-registration of its workspace both hold, as its last pass counted them. A count of copies
+registration of its workspace in a namespace the caller reads both hold, as its last pass
+counted them, and lists no registration elsewhere. A count of copies
 read per item, such as those of a chat source that reads private channels for their
 members, goes to no caller, as a mirrored source's other counts do. A chat
 source's add does not warn, since sources of one chat workspace each read the channels
@@ -7414,9 +7415,10 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   `access_rule` answers the limit `groups_not_expanded` for a source that names groups,
   and the notice says the groups' members read a copy only once Loom holds their
   membership.
-- **One account, one source.** A second recording source on a store account another
-  active one reads, whatever app its credential belongs to, is added with the
-  `already_registered` warning, and `duplicate_reason` records why both are kept
+- **One account, one source.** A second recording source on a store account, whatever
+  app its credential belongs to, is added with the `already_registered` warning when
+  another active one in a namespace you read reads the account, and `duplicate_reason`
+  records why both are kept
   ([items a shared source already gives you](#items-a-shared-source-already-gives-you)).
 - **The listing.** A copy's emails are its meeting's attendees, read when the copy is
   written, and its groups are the source's: every turn that opens the meeting store on

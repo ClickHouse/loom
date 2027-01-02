@@ -40967,30 +40967,49 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side; the mixed-version gate does not check this rule.
 
 1501. **A held-values list notes when it stops at its pages, a person erasure preview's
-      added rows page past the rows its caller is not shown, and a duplicates page lists a
-      registration only through others its caller reads** (no migration, no setting, no
-      stored form; a wire field removed: `hidden` of a `knowledge.source.list_org` row of
-      `rows: "duplicates"`; `held_items._list`, `speaker_added._listed_page`,
-      `source_health._duplicates_page`). A `knowledge.source.held` list that reads its
-      five pages before a page fills answers the same items and cursor on both builds, and
-      N alone adds `knowledge.source.held: list_capped` to `degraded`. An
-      `erasure.speaker_preview` answer lists on N the next 500 added rows the caller is
-      shown, read on past the rest, with `added_next` only when a shown row follows; N-1
-      lists those of the next 500 recorded rows, so it can answer a short or empty page
-      with `added_next`. Both seal a (namespace, key) position under the same purpose, so
-      a cursor either build issued reads on at the other after the row it names, and a
-      chain of pages across the builds lists no row twice. On N a duplicates row's tenant
-      has two or more registrations in the active namespaces the caller's org-wide scope
-      reads, and the row names the others and answers no `hidden`; N-1 also lists a
-      registration whose only other registration of its tenant lies outside them and
-      counts those in `hidden`. Both bind the cursor to a (namespace, name) position, so a
-      chain of pages across the builds lists no row twice. N's dashboard shows no count of
-      registrations outside the caller's namespaces, and N-1's dashboard reads N's rows,
-      which carry no `hidden`, with no such count. Nothing is stored, so a rollback needs
-      no step, and no operator step is needed. `tests/unit/test_held_items_op.py`,
-      `tests/unit/test_held_items_mirror.py`, `tests/unit/test_speaker_added_preview.py`
-      and `tests/unit/test_source_health.py` check N's side; the mixed-version gate does
-      not check this rule.
+      added rows page and count past the rows its caller is not shown, a duplicates page,
+      an add's warning and inspect's overlaps name a registration only in namespaces the
+      caller reads, and a reindex page is cut after its heads are judged** (no migration,
+      no setting, no stored form; wire fields removed: `hidden` of a
+      `knowledge.source.list_org` row of `rows: "duplicates"` and `hidden` of a
+      `knowledge.source.add` warning; `held_items._list`, `speaker_added._listed_page`,
+      `speaker_added.shown_count`, `source_health._duplicates_page`,
+      `source_covering.warning_for`, `overlap.shown`, `sweeps._escaped_page`). A
+      `knowledge.source.held` list that reads its five pages before a page fills answers
+      the same items and cursor on both builds, and N alone adds
+      `knowledge.source.held: list_capped` to `degraded`. An `erasure.speaker_preview`
+      answer lists on N the next 500 added rows the caller is shown, read on past the
+      rest, with `added_next` only when a shown row follows, and counts in
+      `added_rows_total` only the rows the caller is shown; N-1 lists those of the next
+      500 recorded rows, so it can answer a short or empty page with `added_next`, and
+      counts every recorded row. Both seal a (namespace, key) position under the same
+      purpose, so a cursor either build issued reads on at the other after the row it
+      names, and a chain of pages across the builds lists no row twice; the hash covers
+      every recorded row on both. On N a duplicates row's tenant has two or more
+      registrations in the active namespaces the caller's org-wide scope reads, and the
+      row names the others and answers no `hidden`; N-1 also lists a registration whose
+      other registrations of its tenant all lie outside them and counts those in
+      `hidden`. Both bind the cursor to a (namespace, name) position, so a chain of pages
+      across the builds lists no row twice. N's `already_registered` warning names the
+      other registrations in namespaces the caller reads, answers no `hidden` and is not
+      sent when every other registration lies outside them; N-1 counts those in `hidden`,
+      words them in its message and warns when they are the only ones. N's
+      `knowledge.source.inspect` lists an overlap only against a registration in a
+      namespace the caller reads; N-1 also answers one against a registration elsewhere
+      with `namespace` and `name` `''`, which N's dashboard and CLI neither list nor
+      count. N's dashboard shows no count of registrations outside the caller's
+      namespaces, and N-1's dashboard reads N's answers, which carry no `hidden` and no
+      unnamed overlap, with no such count. A `memory.reindex` call in the walk's second
+      part cuts its page on N after it judged the heads of its excerpts, reading on within
+      the window, so its cursor follows a key the caller is served; N-1 cuts it at the
+      excerpts, so its page can be short, or end at a hidden key, before the window ends.
+      Both seal the same position at `DOCUMENT_WALK` and read the same window, so a cursor
+      either build issued reads on at the other. Nothing is stored, so a rollback needs no
+      step, and no operator step is needed. `tests/unit/test_held_items_op.py`,
+      `tests/unit/test_held_items_mirror.py`, `tests/unit/test_speaker_added_preview.py`,
+      `tests/unit/test_source_health.py`, `tests/unit/test_source_covering.py`,
+      `tests/unit/test_source_overlap.py` and `tests/unit/test_memory_reindex_paging.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

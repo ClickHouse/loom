@@ -30750,7 +30750,6 @@ class KnowledgeSourceWarning(TypedDict, total=False):
     code: Required[Literal["already_registered"]]
     message: Required[str]
     registrations: NotRequired[list["KnowledgeSourceRegistration"]]
-    hidden: NotRequired[int]
 
 
 class KnowledgeSourceRegistration(TypedDict, total=False):

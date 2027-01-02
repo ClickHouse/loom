@@ -112,6 +112,10 @@ WAIT: Final = "speaker_added"  # the wait row of a held added document its relea
 WAIT_BELOW: Final = "speaker_added_below"
 PAGE: Final = 20  # not a setting: documents one read loads, as the saga's pages
 BATCH: Final = 500  # not a setting: recorded added rows one read of the record takes
+# not a setting: the most recorded rows one read on of a listing takes, past rows the
+# caller is not shown: each read of the record reads its rows after the position, so
+# fewer, larger reads read less of it in all
+READ_ON_MAX: Final = 8_000
 # The outcomes of a row the step erased, counted by kind on the receipt.
 _ERASED: Final = frozenset({"erased", "already_removed"})
 # The labels whose recorded lines a confirmation reads again: the others are left, or
@@ -269,11 +273,28 @@ async def _named(org: str, rows: Sequence[Row]) -> set[tuple[str, str]]:
     if not rows:
         return set()
     label = await label_scope.scope(org, {ns for ns, _key, _v in rows})
-    return {
-        (ns, key)
-        for ns, key, v in rows
-        if label_scope.admits({"namespace": ns, "reach_removed": v.get("reach_removed")}, label)
-    }
+    return {(ns, key) for ns, key, v in rows if _admits(label, ns, v.get("reach_removed"))}
+
+
+def _admits(label: label_scope.LabelScope, ns: str, removed: Any) -> bool:
+    """Whether `label` admits a recorded row of `ns` by the removals it recorded."""
+    return label_scope.admits({"namespace": ns, "reach_removed": removed}, label)
+
+
+async def shown_count(org: str, preview_id: str) -> int:
+    """How many of the rows a preview record holds as added the caller is shown
+    (`_shown`), from one read of how many rows hold each namespace and recorded removals
+    (`speaker_items.counts_by_entries`): no row is read, so a call that only lists a page
+    counts the rows it may list across every page at the cost of one count."""
+    groups = await speaker_items.counts_by_entries(
+        org, preview_id, speaker_items.PREVIEW_ADDED, "reach_removed"
+    )
+    readable = await _reads(org, (ns for ns, _entries, _n in groups))
+    kept = [(ns, entries, n) for ns, entries, n in groups if readable[ns]]
+    if not kept:
+        return 0
+    label = await label_scope.scope(org, {ns for ns, _entries, _n in kept})
+    return sum(n for ns, entries, n in kept if _admits(label, ns, list(entries)))
 
 
 async def _shown(org: str, rows: Sequence[Row], *, refuse_unread: bool = False) -> list[Row]:
@@ -617,13 +638,17 @@ def _hashed(ns: str, key: str, v: Mapping[str, Any]) -> list[Any]:
 
 
 async def added_part(org: str, preview_id: str) -> tuple[str | None, int]:
-    """(the added rows' part of `preview_sha256`, how many rows the record holds as
-    added), from one read of the record; the part is None when it holds none, so a
-    preview with no added row hashes as an earlier build's."""
+    """(the added rows' part of `preview_sha256`, how many of the rows the record holds
+    as added the caller is shown), from one read of the record. The part covers every
+    recorded row and is None when it holds none, so a preview with no added row hashes as
+    an earlier build's; the count takes only the rows `_shown` admits, as `shown_count`
+    counts them."""
     entries: list[list[Any]] = []
+    shown = 0
     async for rows in _added_pages(org, preview_id):
         entries += [_hashed(ns, k, v) for ns, k, v in rows]
-    return (sha256_value(entries) if entries else None), len(entries)
+        shown += len(await _shown(org, rows))
+    return (sha256_value(entries) if entries else None), shown
 
 
 _NOT_CARRIED: Final = (
@@ -815,21 +840,24 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
 async def _listed_page(org: str, preview_id: str, cursor: str | None) -> tuple[list[Row], bool]:
     """The recorded rows a listing from `cursor` lists, the next ADDED_LISTED of the
     record the caller is shown (`_shown`), and whether a shown row follows them. The
-    record is read ADDED_LISTED + 1 rows at a time (`recorded_page`) on past the rows the
-    caller is not shown, until a shown row follows the page or the record ends, as the
-    receipt reads its rows; no head or text is read. ValidationError for a cursor this op
-    did not issue for this preview."""
+    record is read on past the rows the caller is not shown (`recorded_page`), first
+    ADDED_LISTED + 1 rows and each read on four times as many as the read before, at most
+    READ_ON_MAX, until a shown row follows the page or the record ends, as the receipt
+    reads its rows; no head or text is read. ValidationError for a cursor this op did not
+    issue for this preview."""
     after: speaker_items.After = None
     if cursor:
         [at] = _opened(_LIST_CURSOR, _cursor_scope(org, preview_id), cursor, 1)
         after = _position(at)
     shown: list[Row] = []
+    size = ar.ADDED_LISTED + 1
     while len(shown) <= ar.ADDED_LISTED:
-        page = await recorded_page(org, preview_id, after, ar.ADDED_LISTED + 1)
+        page = await recorded_page(org, preview_id, after, size)
         shown += await _shown(org, page)
-        if len(page) <= ar.ADDED_LISTED:
+        if len(page) < size:
             break
         after = (page[-1][0], page[-1][1])
+        size = min(4 * size, READ_ON_MAX)
     return shown[: ar.ADDED_LISTED], len(shown) > ar.ADDED_LISTED
 
 

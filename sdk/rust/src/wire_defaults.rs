@@ -13049,9 +13049,6 @@ fn default_knowledge_source_add_output_mining_origin() -> String {
 fn default_knowledge_source_warning_registrations() -> Vec<KnowledgeSourceRegistration> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_knowledge_source_warning_hidden() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
 fn default_knowledge_source_add_output_warnings() -> Vec<KnowledgeSourceWarning> {
     serde_json::from_str("[]").expect("schema default")
 }

@@ -4485,19 +4485,15 @@ class KnowledgeSourceWarning(BaseModel):
 
     code: Literal["already_registered"] = Field(
         description="already_registered: an active registration of the same upstream "
-        "tenant exists in the org, under this credential or another."
+        "tenant exists in a namespace the caller reads, under this credential or another."
     )
     message: str = Field(
-        description="What the warning says, naming no namespace the caller does not read."
+        description="What the warning says, naming the registrations the caller reads."
     )
     registrations: list[KnowledgeSourceRegistration] = Field(
         default_factory=list,
-        description="The other registrations in namespaces the caller reads.",
-    )
-    hidden: int = Field(
-        0,
-        description="The other registrations in namespaces the caller does not read, "
-        "counted and never named.",
+        description="The other registrations in namespaces the caller reads; one in a "
+        "namespace it does not read is neither listed nor counted.",
     )
 
 
@@ -4505,8 +4501,8 @@ class KnowledgeSourceOverlap(BaseModel):
     """The items a source and another registration of its upstream tenant both hold, as
     the source's last pass counted them."""
 
-    # The other registration's namespace and name; both '' for one in a namespace the
-    # caller does not read, shown as "another registration (an org admin can see where)".
+    # The other registration's namespace and name: only a registration in a namespace the
+    # caller reads is listed.
     namespace: str = ""
     name: str = ""
     # The item addresses both hold copies of.
@@ -5682,7 +5678,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     covered: int | None = None
     # To a caller shown the source's details: the items it and each other registration of
     # its upstream tenant both hold, as its last pass counted them, the most first; a
-    # registration in a namespace the caller does not read is shown unnamed. A count of
+    # registration in a namespace the caller does not read is left out. A count of
     # copies read per item, a shared source's own or the other registration's, goes to no
     # caller. None before a pass counted them, to anyone else, and for a source whose
     # tenant is unknown.

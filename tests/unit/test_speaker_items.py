@@ -24,6 +24,7 @@ from server.erasure.domain.scopes import IdentifiedHashes
 from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import After, Item
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.speaker_world import ERASURE_ID, NS, ORG, WHEN
 
 # Values as the saga writes them: sorted keys, compact.
@@ -396,3 +397,45 @@ async def test_a_read_by_keys_binds_one_field_at_a_time_and_reads_every_key(
     bound = [s.params["keys"] for s in ch.calls]
     assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
     assert [k for part in bound for k in part] == sorted(set(_LONG_KEYS))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_counts_by_namespace_and_entries_read_the_newest_row_of_the_record() -> None:
+    """Fails when the grouped count reads another record's or another kind's rows, counts
+    an older version of a row beside its newest, or groups rows by anything other than
+    their namespace and the strings of the field asked: a row with no such field groups
+    with no entry."""
+
+    def row(kind: str, ns: str, key: str, value: str, *, of: str = PREVIEW_ID, v: int = 1) -> str:
+        return (
+            f"INSERT INTO {speaker_items.TABLE} (org, erasure_id, kind, namespace, key, value,"
+            f" requested_at, version) VALUES ('{ORG}', '{of}', '{kind}', '{ns}', '{key}',"
+            f" '{value}', now(), {v})"
+        )
+
+    added, held = speaker_items.PREVIEW_ADDED, speaker_items.PREVIEW_DOC
+    labelled = '{"kind":"document","reach_removed":["finance#0:default_label"]}'
+    local = LocalCH(
+        ddl("speaker_erasure_items"),
+        row(added, NS, "a", '{"kind":"document","reach_removed":[]}'),
+        row(added, NS, "b", '{"kind":"memory"}'),
+        row(added, NS, "c", labelled),
+        row(added, NS, "d", '{"kind":"document"}'),
+        row(added, NS, "d", labelled, v=2),
+        row(added, "hr", "e", labelled),
+        row(held, NS, "f", labelled),
+        row(added, NS, "g", labelled, of=ERASURE_ID),
+    )
+    found = await speaker_items.counts_by_entries(
+        ORG,
+        PREVIEW_ID,
+        added,
+        "reach_removed",
+        ch=local,  # type: ignore[arg-type]
+    )
+    assert NS < "hr"
+    assert found == [
+        (NS, (), 2),
+        (NS, ("finance#0:default_label",), 2),
+        ("hr", ("finance#0:default_label",), 1),
+    ]

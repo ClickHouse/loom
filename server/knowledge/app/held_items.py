@@ -193,12 +193,12 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     cursor's position is sealed, so it names no row left out. The position stays at the
     last row read because the next call must read on past those rows: one after the last
     item listed would read the same rows again. A page holds no row of a document whose
-    newest row the caller's labels hide:
-    the statement that reads it leaves such rows out (`held_items.listed`), so they fill
-    no page, end no run of pages and place no cursor. That statement reads past them, so
-    the request's store figures are held back before the first page's read by the
-    caller's scope and the org (`documents.judged_scope`): its statement count, rows and
-    bytes read. Its time and the ledger row's share wait and peak are not held back."""
+    newest row the caller's labels hide: the statement that reads it leaves such rows out
+    (`held_items.listed`), so they fill no page, end no run of pages and place no cursor.
+    That statement reads past them, so the request's store figures are held back before
+    the first page's read by the caller's scope and the org (`documents.judged_scope`):
+    its statement count, rows and bytes read. Its time and the ledger row's share wait and
+    peak are not held back."""
     home = _home(src)
     if not home:
         return KnowledgeSourceHeldOutput()

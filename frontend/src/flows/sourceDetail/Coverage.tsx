@@ -431,9 +431,10 @@ export function Coverage({
 
 /** The items the source and each other registration of its upstream both hold, the most
  *  first, as its last pass counted them, and why an administrator keeps it beside them.
- *  Nothing before a pass counted any and for a server that does not count them. */
+ *  Nothing before a pass counted any and for a server that does not count them; a row
+ *  that names no registration is neither listed nor counted. */
 export function Overlaps({ detail }: { detail: KnowledgeSourceDetail }) {
-  const overlaps = detail.overlaps ?? [];
+  const overlaps = (detail.overlaps ?? []).filter((o) => o.namespace);
   const reason = detail.duplicate_reason ?? "";
   if (!overlaps.length && !reason) return null;
   return (

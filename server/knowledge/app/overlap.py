@@ -162,8 +162,9 @@ async def shown(
     src: KnowledgeSource, detail: Mapping[str, Any]
 ) -> list[KnowledgeSourceOverlap] | None:
     """`src`'s overlaps as its sync-state `detail` holds them, the most first, each other
-    registration that is still active named where the caller reads its namespace and
-    unnamed elsewhere; None before a turn counted them. A count against a registration
+    registration that is still active in a namespace the caller reads, by its namespace
+    and name; one elsewhere is left out, neither named nor counted. None before a turn
+    counted them. A count against a registration
     whose copies are read per item (not `counts_shown`) describes copies only some readers
     of its namespace read, so it goes to no caller."""
     stored = detail.get(OVERLAPS_KEY)
@@ -179,11 +180,8 @@ async def shown(
             )
         )
     out = [
-        KnowledgeSourceOverlap(
-            namespace=r.namespace if r.namespace in readable else "",
-            name=r.name if r.namespace in readable else "",
-            items=counts[r.source_id],
-        )
+        KnowledgeSourceOverlap(namespace=r.namespace, name=r.name, items=counts[r.source_id])
         for r in live
+        if r.namespace in readable
     ]
     return sorted(out, key=lambda o: (-o.items, o.namespace, o.name))

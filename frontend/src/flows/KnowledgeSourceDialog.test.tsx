@@ -252,7 +252,6 @@ describe("AddSourceDialog", () => {
       code: "already_registered",
       message: "this upstream is already registered as eng/wiki",
       registrations: [{ namespace: "eng", name: "wiki" }],
-      hidden: 0,
     };
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
       ...addResult(dryRun),

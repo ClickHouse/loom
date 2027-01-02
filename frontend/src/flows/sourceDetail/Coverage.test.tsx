@@ -9,7 +9,7 @@ import {
   UNREAD_REASON_WORDS,
   type KnowledgeSourceUnread,
 } from "../../lib/sourceUnread";
-import { COVERED_LABEL, coveredWords, HIDDEN_REGISTRATION } from "../../lib/sourceCovering";
+import { COVERED_LABEL, coveredWords } from "../../lib/sourceCovering";
 import { axeViolations } from "../../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../../test/renderAsRoles";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -518,8 +518,8 @@ describe("Coverage, Check a link", () => {
 
 describe("Coverage: covered items and other registrations", () => {
   // Fails when a connected source's owner is not told how many items a shared source
-  // already gives them, or when an overlap names a place the server left unnamed.
-  it("shows the covered count and each overlap, a hidden registration unnamed", async () => {
+  // already gives them, or when a row that names no registration is listed or counted.
+  it("shows the covered count and each named overlap", async () => {
     const detail: KnowledgeSourceDetail = {
       ...DETAIL,
       credential_mode: "connected",
@@ -537,7 +537,7 @@ describe("Coverage: covered items and other registrations", () => {
       within(list)
         .getAllByRole("listitem")
         .map((li) => li.textContent),
-    ).toEqual(["eng/wiki: 9 items in common", `${HIDDEN_REGISTRATION}: 1 item in common`]);
+    ).toEqual(["eng/wiki: 9 items in common"]);
     expect(screen.getByText("Kept for: support reads it apart")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });

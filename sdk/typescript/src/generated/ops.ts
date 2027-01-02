@@ -14906,14 +14906,12 @@ export interface TierOverrideView {
 }
 
 export interface KnowledgeSourceWarning {
-  /** already_registered: an active registration of the same upstream tenant exists in the org, under this credential or another. */
+  /** already_registered: an active registration of the same upstream tenant exists in a namespace the caller reads, under this credential or another. */
   code: "already_registered";
-  /** What the warning says, naming no namespace the caller does not read. */
+  /** What the warning says, naming the registrations the caller reads. */
   message: string;
-  /** The other registrations in namespaces the caller reads. */
+  /** The other registrations in namespaces the caller reads; one in a namespace it does not read is neither listed nor counted. */
   registrations?: KnowledgeSourceRegistration[];
-  /** The other registrations in namespaces the caller does not read, counted and never named. */
-  hidden?: number;
 }
 
 export interface KnowledgeSourceRegistration {

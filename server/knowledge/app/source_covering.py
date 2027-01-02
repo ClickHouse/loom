@@ -77,7 +77,6 @@ from server.knowledge.domain.sources import (
     TENANT_KEY,
     KnowledgeSource,
     copy_tag,
-    hidden_words,
     is_observed,
     is_worker_source,
     mirror_synced,
@@ -212,8 +211,10 @@ async def duplicates(org: str) -> dict[str, list[KnowledgeSource]]:
 
 async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
     """The `already_registered` warning of an add of `tenant`, None when no active
-    registration holds it or its kind reads channels (`_CHANNEL_KINDS`): each registration
-    in a namespace the caller reads by its namespace and name, the others only counted."""
+    registration in a namespace the caller reads holds it or its kind reads channels
+    (`_CHANNEL_KINDS`): each such registration by its namespace and name. A registration
+    in a namespace the caller does not read is neither named nor counted, so the answer,
+    warning or none, tells nothing of it."""
     if tenant.partition(":")[0] in _CHANNEL_KINDS:
         return None
     others = await tenant_registrations(org, tenant)
@@ -225,8 +226,9 @@ async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
         )
     )
     named = [s for s in others if s.namespace in readable]
-    hidden = len(others) - len(named)
-    words = [f"{s.namespace}/{s.name}" for s in named] + ([hidden_words(hidden)] if hidden else [])
+    if not named:
+        return None
+    words = [f"{s.namespace}/{s.name}" for s in named]
     return KnowledgeSourceWarning(
         code=ALREADY_REGISTERED,
         message=f"this upstream is already registered as {', '.join(words)}; adding it stores "
@@ -234,7 +236,6 @@ async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
         registrations=[
             KnowledgeSourceRegistration(namespace=s.namespace, name=s.name) for s in named
         ],
-        hidden=hidden,
     )
 
 

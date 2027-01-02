@@ -163,7 +163,7 @@ Preview one person's words and items across the sources of one or more namespace
 | `outside_line` | `str` | Who erases a copy an erasure leaves outside its reach: the same words on every preview and receipt. |
 | `continued` | `bool` | True on a call with preview_id: the answer carries the added rows and, unless it only lists a later page, the hash; the namespaces of the earlier answer stand. |
 | `added_rows` | `list[SpeakerAddedRow]` | The rows the requester added from the identifier search, a page from added_cursor (at most 500), each read from its current text now; added_next reads the next page. |
-| `added_rows_total` | `int` | Every row the preview record holds as added. |
+| `added_rows_total` | `int` | The rows the preview record holds as added that you are shown: in a namespace you read, carrying no removal your labels leave out; the hash covers every row. |
 | `added_next` | `NextCall \| None` |  |
 | `added_unrecorded` | `list[SpeakerAddedUnrecorded]` | The keys of this call's pages it did not add, each with why. |
 | `added_left_out` | `list[str]` | The added rows an erasure built from this answer leaves, as NS/KEY: those a completed erasure left, carried by from_erasure, of every row carried so far. |

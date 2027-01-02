@@ -10,18 +10,16 @@ export interface KnowledgeSourceRegistration {
 }
 
 /** Something an add stored the source despite: `already_registered` when an active
- *  registration of the same upstream exists in the org, naming only those in places the
- *  caller reads; `hidden` counts the rest. A later server may send another code. */
+ *  registration of the same upstream exists in a place the caller reads, naming each
+ *  such one. A later server may send another code. */
 export interface KnowledgeSourceWarning {
   code: string;
   message: string;
   registrations: KnowledgeSourceRegistration[];
-  hidden?: number;
 }
 
-/** The items a source and another registration of its upstream both hold, as the
- *  source's last pass counted them; `namespace` and `name` are "" for a registration in a
- *  place the caller does not read. */
+/** The items a source and another registration of its upstream, in a place the caller
+ *  reads, both hold, as the source's last pass counted them. */
 export interface KnowledgeSourceOverlap {
   namespace: string;
   name: string;
@@ -47,13 +45,9 @@ export function coveredWords(n: number): string {
   return `${fmtInt(n)} ${n === 1 ? "item" : "items"} readable through a shared source of the same workspace, not stored again`;
 }
 
-/** How a registration in a place the caller does not read is named. */
-export const HIDDEN_REGISTRATION = "another registration (an org admin can see where)";
-
 /** One overlap in words: the other registration and the items both hold. */
 export function overlapLine(o: KnowledgeSourceOverlap): string {
-  const who = o.namespace ? `${o.namespace}/${o.name}` : HIDDEN_REGISTRATION;
-  return `${who}: ${fmtInt(o.items)} ${o.items === 1 ? "item" : "items"} in common`;
+  return `${o.namespace}/${o.name}: ${fmtInt(o.items)} ${o.items === 1 ? "item" : "items"} in common`;
 }
 
 /** The add answer's warnings this dashboard shows: an `already_registered` one, the only

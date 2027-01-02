@@ -3465,9 +3465,11 @@ namespace's live mirror where the turns write it. Either read of a mirror marks 
 request.
 
 An add of a shared source whose tenant another active central source holds stores the
-source and answers a `warnings` entry with `code: already_registered`. The warning names
-each such registration whose namespace the caller reads, and counts the others as
-"another registration (an org admin can see where)". An upstream that does not answer
+source and answers a `warnings` entry with `code: already_registered` when one of those
+registrations stands in a namespace the caller reads. The warning names each such
+registration, and neither names nor counts the others, so an add whose other
+registrations all lie outside the caller's namespaces answers no warning and tells
+nothing of them (`source_covering.warning_for`). An upstream that does not answer
 the credential's tenant leaves the add unchecked, which `degraded` names
 (`tenant_unread`), and the source learns its tenant after its next turn that ends ok.
 `duplicate_reason`, at most 200 characters, records why both are kept: it is sent with
@@ -3484,8 +3486,9 @@ counts in its sync state. A connected turn counts against the registrations its 
 already read, so it reads the org's source registry once. Each statement reads the other registration's copies only at
 the stored addresses the source's own items would have there, on the documents table's
 key, so a person's small source counted against a large central one reads its own share
-of it. Inspect answers the counts as `overlaps`, most first, naming only the
-registrations in namespaces the caller reads. A count describes the copies of both
+of it. Inspect answers the counts as `overlaps`, most first, listing only the
+registrations in namespaces the caller reads (`overlap.shown`): a count against one
+elsewhere is left out, neither named nor counted. A count describes the copies of both
 registrations, so one against a registration whose copies are read per item goes to no
 caller, and a shared source whose own copies are read per item answers none, as a mirrored
 source's other counts do. A connected source's owner, who reads every copy of it, reads

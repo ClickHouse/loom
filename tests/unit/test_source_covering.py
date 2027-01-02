@@ -433,6 +433,8 @@ async def test_registrations_are_the_central_copies_of_the_tenant(world: _World)
 async def test_the_warning_names_only_registrations_the_caller_reads(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when the warning names, counts or words a registration in a namespace the
+    caller does not read, or warns when every other registration lies in one."""
     hidden = dataclasses.replace(WIDE, namespace="finance", name="ledger", source_id="h")
     world.sources = [WIDE, hidden]
 
@@ -443,10 +445,15 @@ async def test_the_warning_names_only_registrations_the_caller_reads(
     warning = await source_covering.warning_for(ORG, TENANT)
     assert warning is not None and warning.code == "already_registered"
     assert [(r.namespace, r.name) for r in warning.registrations] == [("eng", "wiki")]
-    assert warning.hidden == 1
-    assert "eng/wiki" in warning.message and "finance" not in warning.message
-    assert "another registration (an org admin can see where)" in warning.message
+    assert warning.message == (
+        "this upstream is already registered as eng/wiki; adding it stores it all the same,"
+        " and duplicate_reason records why both are kept"
+    )
+    assert "hidden" not in warning.model_dump()
     assert await source_covering.warning_for(ORG, "linear:org-9") is None
+    # Every other registration in a namespace the caller does not read: no warning.
+    world.sources = [hidden]
+    assert await source_covering.warning_for(ORG, TENANT) is None
 
 
 async def test_a_second_chat_source_of_one_team_warns_of_nothing(world: _World) -> None:

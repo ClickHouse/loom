@@ -733,6 +733,23 @@ async def count(org: str, erasure_id: str, kind: str, *, ch: _CHClient | None = 
     return int(rows[0]["n"]) if rows else 0
 
 
+async def counts_by_entries(
+    org: str, erasure_id: str, kind: str, field: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, tuple[str, ...], int]]:
+    """How many items of `kind` a saga or a preview record holds with each namespace and
+    list of strings under `field` of their value, as (namespace, entries, count) in that
+    order, in ClickHouse alone, which every write reaches: one read of the record that
+    returns a row per distinct pair, never an item."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT namespace, JSONExtract(value, {field:String}, 'Array(String)') AS entries,"
+            f" count() AS n FROM {TABLE} FINAL WHERE {_ch_where(None)}"
+            " GROUP BY namespace, entries ORDER BY namespace, entries",
+            {"org": org, "id": erasure_id, "kind": kind, "field": field},
+        )
+    return [(str(r["namespace"]), tuple(str(e) for e in r["entries"]), int(r["n"])) for r in rows]
+
+
 async def preview_holders(
     org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, set[str]]:
@@ -829,6 +846,7 @@ __all__ = [
     "ItemBatch",
     "PreviewWriter",
     "count",
+    "counts_by_entries",
     "decision_item",
     "dumps",
     "found_item",

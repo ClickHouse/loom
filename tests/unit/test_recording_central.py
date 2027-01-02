@@ -304,7 +304,7 @@ def test_one_store_account_is_one_tenant_whatever_its_app() -> None:
 
 
 @pytest.mark.parametrize("reads_it", [True, False])
-def test_a_second_add_of_one_account_is_warned_of_naming_what_the_caller_reads(
+def test_a_second_add_of_one_account_warns_only_of_a_registration_the_caller_reads(
     meeting_store: _Store, monkeypatch: pytest.MonkeyPatch, reads_it: bool
 ) -> None:
     held = _source(IDS, namespace="sales", name="sales-calls", source_id="s-sales")
@@ -320,11 +320,12 @@ def test_a_second_add_of_one_account_is_warned_of_naming_what_the_caller_reads(
     monkeypatch.setattr(source_store, "shared_sources_of", _shared)
     monkeypatch.setattr(authz, "readable_among", _readable)
     dry = asyncio.run(app.handle_knowledge_source_add(_add_calls(PARTICIPANTS, dry_run=True)))
-    [warning] = dry.warnings
-    assert warning.code == "already_registered"
-    named = [(r.namespace, r.name) for r in warning.registrations]
-    assert named == ([("sales", "sales-calls")] if reads_it else [])
-    assert ("sales" in warning.message) is reads_it and warning.hidden == (0 if reads_it else 1)
+    if reads_it:
+        [warning] = dry.warnings
+        assert warning.code == "already_registered" and "sales" in warning.message
+        assert [(r.namespace, r.name) for r in warning.registrations] == [("sales", "sales-calls")]
+    else:
+        assert dry.warnings == []
     asyncio.run(
         app.handle_knowledge_source_add(_add_calls(PARTICIPANTS, duplicate_reason="segment"))
     )

@@ -523,6 +523,48 @@ def test_a_call_reads_one_window_of_vectors_and_goes_on_past_it(monkeypatch: Any
     assert (row["memory_key"], row["content_excerpt"]) == ("k2", '"Зоя" (#k2)')
 
 
+def test_a_key_whose_head_the_caller_is_not_served_fills_no_page_and_ends_none(
+    monkeypatch: Any,
+) -> None:
+    """The first vector of the window whose excerpt holds an escape is of a key whose head
+    carries a removal the caller does not hold, while the vector does not carry it, so the
+    first excerpt read takes it. Fails when a page ends at it: an empty page, or a cursor
+    at the hidden key. The call reads on within the window to the next key it keeps, four
+    times as many excerpts as the read before, and its cursor follows that key."""
+    from server.core import label_scope
+    from server.memory.app.ops import _reindex_position
+
+    removal = "hr#3:declassified"
+
+    async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={"n": (removal,)})
+
+    monkeypatch.setattr(label_scope, "_loader", unheld)
+    base = _memory_mirror_row()
+    rows = [
+        {**base, "memory_key": "k1", "reach_removed": [removal]},
+        {**base, "memory_key": "k2", "reach_removed": []},
+        {**base, "memory_key": "k3", "reach_removed": []},
+    ]
+    # A stored excerpt this build cuts otherwise, so each kept row is re-embedded.
+    documents = [{**r, "scope": "private", "stored_excerpt": "\\u0417"} for r in rows]
+    ch = _EscapedCH(rows, documents)
+    scope = ("memory.reindex", "o", "n", "fill")
+    cursors, cursor = [], None
+    for _ in range(4):
+        out = _run(monkeypatch, ch, limit=1, **({"cursor": cursor} if cursor else {}))
+        cursor = out.next_cursor
+        cursors.append(cursor and _reindex_position(cursor, scope).key)
+        if cursor is None:
+            break
+    assert cursors == ["k2", "k3", None]
+    assert _keys(ch) == ["k2", "k3"]
+    # The first call read one excerpt, then four past it.
+    first = _EscapedCH(rows, documents)
+    _run(monkeypatch, first, limit=1)
+    assert sum("AS stored_excerpt" in q for q in first.sql) == 2
+
+
 class _Recorded(KeptCH):
     """A KeptCH that records each read it answers."""
 
@@ -544,7 +586,7 @@ async def test_a_forced_walk_reads_the_granules_of_the_shared_vectors_alone(
     """A forced walk's excerpt read filters the stored `scope`, a sorting key column, so
     ClickHouse skips the private vectors' granules. A `scope` the select list renamed to a
     string would be what the filter reads, and no granule would be skipped."""
-    from server.memory.store.sweeps import _escaped_documents
+    from server.memory.store.sweeps import _escaped_excerpts, _window_end
 
     private, granule = 2048, 256  # the table's index_granularity
     ch = _Recorded(
@@ -557,8 +599,10 @@ async def test_a_forced_walk_reads_the_granules_of_the_shared_vectors_alone(
         f"FROM numbers({private + 8})",
     )
 
-    documents, end = await _escaped_documents(
-        "o", "n", "m", force=True, limit=100, label=LabelScope(("n",)), after=None, ch=ch
+    label = LabelScope(("n",))
+    end = await _window_end("o", "n", "m", force=True, label=label, after=None, ch=ch)
+    documents = await _escaped_excerpts(
+        "o", "n", "m", force=True, limit=100, label=label, after=None, end=end, ch=ch
     )
 
     assert end is None

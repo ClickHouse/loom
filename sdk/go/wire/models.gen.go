@@ -16533,7 +16533,6 @@ type KnowledgeSourceWarning struct {
 	Code          string                         `json:"code"`
 	Message       string                         `json:"message"`
 	Registrations *[]KnowledgeSourceRegistration `json:"registrations,omitempty"`
-	Hidden        *int64                         `json:"hidden,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.

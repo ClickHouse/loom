@@ -2055,12 +2055,13 @@ neither is a candidate whose head there is a newer version the scope leaves out.
 walks no hidden row: the set of rows it walks is the same with and without one. Under the
 Postgres authority, though, it reads ClickHouse's rows, so while a newer head that carries a
 removal the caller lacks waits for its publication, the walk can still take the key's
-earlier version, as it would had that head never been written. Its page boundaries and
-`next_cursor` can also follow a vector row of a hidden key that does not carry the key's
-removal. The second part reads its vectors a window at a time: the window's end, read
-without `FINAL`, counts an older version of such a key until its merge, and a head vector
-without the removal takes a place among the excerpts, read under `FINAL` with the page's
-limit, so a full page can end at the hidden key, which `_document_rows` then leaves out. The
+earlier version, as it would had that head never been written. The second part reads its
+vectors a window at a time and cuts a page only once `_document_rows` has judged the heads
+of its excerpts, reading on within the window past a key whose head the caller is not
+served, so such a key fills no page and ends none (`sweeps._escaped_page`). The window's
+end, read without `FINAL`, still counts a vector row of a hidden key that does not carry
+the key's removal, an older version until its merge or a head vector without it, so a
+short page's `next_cursor`, which is that end, can follow the hidden key. The
 expiry worker has no caller and sweeps a hidden row on its own pass; a reindex leaves it to
 a caller who is served it. `governance.declassify` selects the rows of the target and its
 shadow that carry a dropped entry whatever the caller is served, and passes over the rest,

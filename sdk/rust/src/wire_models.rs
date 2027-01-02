@@ -77388,8 +77388,6 @@ pub struct KnowledgeSourceWarning {
     pub message: String,
     #[serde(default = "default_knowledge_source_warning_registrations")]
     pub registrations: Vec<KnowledgeSourceRegistration>,
-    #[serde(default = "default_knowledge_source_warning_hidden")]
-    pub hidden: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

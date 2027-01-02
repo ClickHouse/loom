@@ -417,9 +417,10 @@ async def find_memories_to_reindex(
     the epoch seconds of its position (`created_at_s`, `ReindexPosition.of`). Both parts
     read the namespace's own rows that `label`, the caller's scope of it, keeps: a row it
     leaves out by its removal entries (`label_scope.removals_and`) is read as no row, so
-    the set of rows walked holds none the caller is not served. A page's end and the
-    position returned can still follow a vector row of a hidden key that does not carry
-    the key's removal, such as an older version until its merge (`_escaped_documents`).
+    the set of rows walked holds none the caller is not served, and a page of the second
+    part is cut after `_document_rows` judged its heads (`_escaped_page`). The end of the
+    second part's window, where a short page ends, can still follow a vector row of a
+    hidden key that does not carry the key's removal (`_window_end`).
 
     1. The namespace's live memories, newest first, as embedding-mirror rows
        (`_EMBEDDING_MIRROR_COLUMNS`). Without `force`, only memories (by the whole identity:
@@ -439,7 +440,8 @@ async def find_memories_to_reindex(
     unsearchable. Part 1 reads the page whole in one statement: under `ORDER BY ... LIMIT`
     ClickHouse reads `m.value` only for the rows the limit keeps (lazy materialization, on
     by default for limits up to 10,000), `FINAL` too. Part 2 reads the window's last key,
-    then the excerpts of the window, then the rows of the keys they name."""
+    then the excerpts of the window and the rows of the keys they name, reading on within
+    the window past the keys whose rows it leaves out."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = []
     position: ReindexPosition | None = None
@@ -458,21 +460,17 @@ async def find_memories_to_reindex(
             position = ReindexPosition.of(rows[-1])
         after = None
     if position is None:
-        documents, end = await _escaped_documents(
+        found, position = await _escaped_page(
             org,
             namespace,
             embedding_model,
             force=force,
-            limit=limit - len(rows),
+            need=limit - len(rows),
             label=label,
             after=after,
             ch=ch,
         )
-        if len(documents) >= limit - len(rows):
-            position = ReindexPosition.of(documents[-1])
-        else:
-            position = end
-        rows += await _document_rows(org, namespace, embedding_model, documents, label, ch=ch)
+        rows += found
     return await _with_versions(org, namespace, embedding_model, rows, ch=ch), position
 
 
@@ -535,32 +533,60 @@ async def _memories_to_reindex(
     )
 
 
-async def _escaped_documents(
+async def _escaped_page(
     org: str,
     namespace: str,
     embedding_model: str,
     *,
     force: bool,
-    limit: int,
+    need: int,
     label: LabelScope,
     after: ReindexPosition | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], ReindexPosition | None]:
-    """Part 2 of `find_memories_to_reindex`: the identity, scope and excerpt of the live
-    vectors of the model after `after` whose excerpt holds an escape, in key order,
-    positioned at `DOCUMENT_WALK`, among the next `_DOCUMENT_WINDOW` vectors; and the
-    window's last key, None when the window reaches the namespace's end.
+    """Part 2 of `find_memories_to_reindex`: the first `need` rows after `after`, within
+    the next `_DOCUMENT_WINDOW` vectors (`_window_end`), that `_document_rows` keeps, and
+    the position of the last when there are `need`, else the window's end. The excerpts are
+    read `need` at first, then on past the last one read, each read on four times as many
+    as the read before, within the same window: a key whose head `_document_rows` leaves
+    out, such as one whose vector does not carry the removal its head carries, fills no
+    page and ends none. A read on reads only the window's granules after its position."""
+    end = await _window_end(
+        org, namespace, embedding_model, force=force, label=label, after=after, ch=ch
+    )
+    kept: list[dict[str, Any]] = []
+    size = need
+    while True:
+        documents = await _escaped_excerpts(
+            org,
+            namespace,
+            embedding_model,
+            force=force,
+            limit=size,
+            label=label,
+            after=after,
+            end=end,
+            ch=ch,
+        )
+        kept += await _document_rows(org, namespace, embedding_model, documents, label, ch=ch)
+        if len(kept) >= need:
+            return kept[:need], ReindexPosition.of(kept[need - 1])
+        if len(documents) < size:
+            return kept, end
+        after = ReindexPosition.of(documents[-1])
+        size = min(4 * size, _DOCUMENT_WINDOW)
 
-    The window's end is read from the key columns alone, without FINAL and in the table's
-    own order, so ClickHouse stops at it (a key's older rows only shorten the window). The
-    excerpts are read under FINAL with every condition on the sorting key a PREWHERE, the
-    window's bounds included, so only the window's granules are read. Both reads take the
-    removal term of `label`: the window counts only the vector rows it keeps, and the
-    excerpts are judged on the head. A hidden key's vector row that does not carry its
-    removal still counts in the window, so it can move where the window ends: an older
-    version until its merge, whose head the excerpts leave out, or a head without it, which
-    takes a place among the excerpts until `_document_rows` leaves its memory out. Neither
-    reaches a page."""
+
+def _walk_params(
+    org: str,
+    namespace: str,
+    embedding_model: str,
+    force: bool,
+    label: LabelScope,
+    after: ReindexPosition | None,
+) -> tuple[dict[str, Any], str, str]:
+    """The parameters both reads of part 2 bind, the condition of a vector after `after`
+    ('' for none) and the removal term of `label`."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -570,6 +596,28 @@ async def _escaped_documents(
     }
     removals = label_scope.removals_and(label, namespace, params)
     above = f"\n          AND {_AFTER}" if after else ""
+    return params, above, removals
+
+
+async def _window_end(
+    org: str,
+    namespace: str,
+    embedding_model: str,
+    *,
+    force: bool,
+    label: LabelScope,
+    after: ReindexPosition | None,
+    ch: _CHClient,
+) -> ReindexPosition | None:
+    """The key of the `_DOCUMENT_WINDOW`th vector of the model after `after`, positioned at
+    `DOCUMENT_WALK`: the last of part 2's window, None when the window reaches the
+    namespace's end. It is read from the key columns alone, without FINAL and in the
+    table's own order, so ClickHouse stops at it (a key's older rows only shorten the
+    window), under the removal term of `label`, so the window counts only the vector rows
+    it keeps. A hidden key's vector row that does not carry its removal still counts, so it
+    can be the window's end, where a short page's position is: an older version until its
+    merge, or a head vector without it."""
+    params, above, removals = _walk_params(org, namespace, embedding_model, force, label, after)
     ends = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key FROM loom.memory_embeddings
@@ -581,12 +629,33 @@ async def _escaped_documents(
         """,
         params={**params, "last": _DOCUMENT_WINDOW - 1},
     )
-    end = ReindexPosition.of({**ends[0], "created_at_s": DOCUMENT_WALK}) if ends else None
+    return ReindexPosition.of({**ends[0], "created_at_s": DOCUMENT_WALK}) if ends else None
+
+
+async def _escaped_excerpts(
+    org: str,
+    namespace: str,
+    embedding_model: str,
+    *,
+    force: bool,
+    limit: int,
+    label: LabelScope,
+    after: ReindexPosition | None,
+    end: ReindexPosition | None,
+    ch: _CHClient,
+) -> list[dict[str, Any]]:
+    """The identity, scope and excerpt of the first `limit` live vectors of the model after
+    `after` and at or before `end` (the namespace's end for None) whose excerpt holds an
+    escape, in key order, positioned at `DOCUMENT_WALK`. They are read under FINAL with
+    every condition on the sorting key a PREWHERE, the window's bounds included, so only
+    the window's granules are read, and judged on the head by the removal term of
+    `label`."""
+    params, above, removals = _walk_params(org, namespace, embedding_model, force, label, after)
     up_to = ""
     if end is not None:
         up_to = f"\n          AND {_UP_TO}"
         params |= {f"end_{k}": v for k, v in end._asdict().items() if k != "at"}
-    documents = await ch.query_all(
+    return await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key, scope,
                content_excerpt AS stored_excerpt, {{walk:Int64}} AS created_at_s
@@ -605,7 +674,6 @@ async def _escaped_documents(
             "lim": int(limit),
         },
     )
-    return documents, end
 
 
 async def _document_rows(

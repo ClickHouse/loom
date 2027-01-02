@@ -453,17 +453,14 @@ def _history_fields(out: dict[str, Any]) -> list[str]:
 def _overlaps(out: dict[str, Any]) -> list[str]:
     """The items the source and each other registration of its upstream both hold, as its
     last pass counted them, a line each in the answer's order (the most first): the
-    registration's namespace and name, or `HIDDEN_REGISTRATION` for one in a namespace the
-    caller does not read, then the count; the first `SHOWN_ROWS` and how many more."""
-    rows = [o for o in out.get("overlaps") or () if isinstance(o, dict)]
+    registration's namespace and name, then the count; the first `SHOWN_ROWS` and how many
+    more. A row that names no registration is neither printed nor counted."""
+    rows = [o for o in out.get("overlaps") or () if isinstance(o, dict) and o.get("namespace")]
     if not rows:
         return []
-    from server.knowledge.domain.sources import HIDDEN_REGISTRATION
-
     lines = [f"overlaps: {len(rows)}"]
     for o in rows[:SHOWN_ROWS]:
-        namespace, name = str(o.get("namespace") or ""), str(o.get("name") or "")
-        who = _one_line(f"{namespace}/{name}") if namespace else HIDDEN_REGISTRATION
+        who = _one_line(f"{o['namespace']}/{o.get('name') or ''}")
         items = o.get("items")
         lines.append(f"  {who}\t{items if type(items) is int else 0} items")
     if len(rows) > SHOWN_ROWS:

@@ -3299,9 +3299,10 @@ async def test_an_already_registered_warning_names_no_namespace_its_caller_canno
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the warning an add answers for an upstream other sources already read
-    names a namespace the caller does not read. Two central sources of one tenant, one in
-    the namespace the caller's token names and one in a namespace it does not: the warning
-    names the first and only counts the second, which appears nowhere in it."""
+    names or counts a registration in a namespace the caller does not read. Two central
+    sources of one tenant, one in the namespace the caller's token names and one in a
+    namespace it does not: the warning names the first, and the second appears nowhere in
+    it; a caller who reads neither namespace is warned of nothing."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.knowledge.app import source_covering
     from server.knowledge.domain.sources import KnowledgeSource
@@ -3319,10 +3320,12 @@ async def test_an_already_registered_warning_names_no_namespace_its_caller_canno
             await source_store.insert_source(src)
         with as_person("leak-reader", org, mine):
             warning = await source_covering.warning_for(org, tenant)
+        with as_person("leak-outsider", org, f"reg-none-{uuid.uuid4().hex[:8]}"):
+            unwarned = await source_covering.warning_for(org, tenant)
     assert warning is not None and warning.code == "already_registered"
     assert [(r.namespace, r.name) for r in warning.registrations] == [(mine, "wiki")]
-    assert warning.hidden == 1
-    assert hidden not in warning.model_dump_json()
+    assert hidden not in warning.model_dump_json() and "hidden" not in warning.model_dump()
+    assert unwarned is None
 
 
 def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
