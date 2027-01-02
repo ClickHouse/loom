@@ -463,17 +463,48 @@ async def test_a_constructor_check_keeps_its_position_and_body(
         assert ranked[1].symbol.endswith("::record")
 
 
+@pytest.mark.parametrize("header", [False, True])
+async def test_only_runtime_reads_in_an_outline_need_a_helper(header: bool) -> None:
+    source = _SOURCE.replace(
+        "  #factor: number",
+        "  #factor: number\n  #unused?: ReturnType<typeof validateMeterFactor>",
+    )
+    st, hits = _pool(source + _VALIDATOR, early=("validateMeterFactor",), split_class=True)
+    if header:
+        hits.append(
+            CodeUnit(
+                unit_id="header",
+                kind="file_header",
+                path="src/meter.ts",
+                symbol="",
+                start_line=1,
+                end_line=1,
+                body="// " + "a" * 8192,
+            )
+        )
+    ranked = await _order(st, hits, _QUERY)
+    assert ranked[1].symbol.endswith("::record")
+
+
 @pytest.mark.parametrize("limit", [2, 4])
-async def test_a_constructor_can_read_its_limit_from_an_exported_object(limit: int) -> None:
-    check = "if (factor > meterLimits.maxFactor) throw new RangeError()"
-    source = _SOURCE.replace("this.#source = source", f"{check}\n    this.#source = source")
+@pytest.mark.parametrize(("rank", "budget"), [(2, 2048), (6, 704)])
+async def test_a_constructor_or_its_option_can_read_an_exported_limit(
+    limit: int, rank: int, budget: int
+) -> None:
+    check = "this.#source = source"
+    query, source = _QUERY, _SOURCE
+    if rank == 2:
+        check = "if (factor > meterLimits.maxFactor) throw new RangeError()"
+        source = source.replace("this.#source = source", f"{check}\n    this.#source = source")
+    else:
+        query = query.replace("() => count", "() => count + meterLimits.maxFactor")
     source += (
         f"export const meterLimits = {{ maxFactor: {limit}, maxBucket: 128, "
         "maxEntries: 1024, maxSamples: 128 }\n"
     )
-    st, hits = _pool(source, early=("meterLimits",))
-    assert hits[2].kind == "class_skeleton"
-    ranked = await _order(st, hits, _QUERY, k=8)
+    st, hits = _pool(source, early=("meterLimits",), early_start=rank)
+    assert hits[rank].kind == "class_skeleton"
+    ranked = await _order(st, hits, query, k=8)
     await _serve_page(
         cast(Any, Mock(spec_set=[])),
         "o",
@@ -482,12 +513,12 @@ async def test_a_constructor_can_read_its_limit_from_an_exported_object(limit: i
         ranked,
         top_k=8,
         bodies="auto",
-        token_budget=2048,
+        token_budget=budget,
         track_path="",
         embedder=None,
-        question=_QUERY,
+        question=query,
     )
-    assert f"maxFactor: {limit}" in st.result.units[1].body
+    assert f"maxFactor: {limit}" in st.result.units[rank - 1].body
     assert check in st.result.units[6].body
 
 

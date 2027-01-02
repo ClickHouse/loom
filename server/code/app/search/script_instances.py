@@ -37,8 +37,9 @@ _BINDING = re.compile(
 )
 _CALL = re.compile(r"""`\s*([a-z]\w*)\.([a-z]\w*)\(\s*(?:'[^'\\]*'|"[^"\\]*"|\d+)?\s*\)\s*;?\s*`""")
 _INITIALIZER = re.compile(
-    r"(?m)^[ \t]*(?:(?:private|protected|public|readonly|static|override)[ \t]+)*"
-    r"#?[\w$]+[!?]?(?:[ \t]*:[^\n;]*)?[ \t]*=(?![=>])"
+    r"(?m)^(?P<indent>[ \t]*)(?:(?:private|protected|public|readonly|static|override)[ \t]+)*"
+    r"#?[\w$]+[!?]?(?:[ \t]*:[^\n;]*?)?[ \t]*=(?![=>])"
+    r"(?P<value>[^\n]*(?:\n(?P=indent)[ \t]+[^\n]*)*)"
 )
 
 
@@ -327,13 +328,13 @@ def _runtime_source(unit: CodeUnit) -> bool:
     )
 
 
-def _helper_names(pool: list[CodeUnit], cls: CodeUnit, *methods: _Function) -> set[str]:
+def _helper_names(pool: list[CodeUnit], cls: CodeUnit, *methods: _Function) -> set[str] | None:
     """A check can run through a field, a local alias or a callback."""
     sources = [u for u in pool[:_POOL_KEEP] if _runtime_source(u)]
     names = {bare_name(unnumbered(u.symbol)) for u in sources}
     headers = [u.body for u in pool if u.path == cls.path and u.kind == "file_header"]
-    if sum(map(len, headers)) > _MAX_BODY:
-        return names
+    if sum(map(len, headers)) > _MAX_READS * _MAX_BODY:
+        return None
     aliases: set[tuple[str, str]] = set()
     for header in headers:
         for binding in ts_import_bindings(strip_comments(header), []):
@@ -358,8 +359,8 @@ def _helper_names(pool: list[CodeUnit], cls: CodeUnit, *methods: _Function) -> s
     for unit in pool:
         if unit.kind == "class_skeleton" and unit.path == cls.path and unit.symbol == cls.symbol:
             source = _NON_CODE.sub(" ", unit.body)
-            if _INITIALIZER.search(source):
-                reads.update(re.findall(r"[\w$]+", source))
+            for field in _INITIALIZER.finditer(source):
+                reads.update(re.findall(r"[\w$]+", field["value"]))
     # A quoted key can name the same validator as a dotted property.
     for method in methods:
         for node in named_descendants(method.body):
@@ -533,7 +534,12 @@ def _trace(
         init, assigned, example.second, body, ctor, entry.method, others
     ):
         return ()
-    return selected, _helper_names(pool, cls, ctor, init, entry.method, body, *others)
+    helpers = _helper_names(pool, cls, ctor, init, entry.method, body, *others)
+    if helpers is None:
+        return ()
+    # An option may supply a callback that reads an exported object directly.
+    helpers.update(re.findall(r"[\w$]+", _NON_CODE.sub(" ", example.options)))
+    return selected, helpers
 
 
 async def installed_methods(
@@ -589,8 +595,8 @@ async def installed_methods(
             or (bare_name(unnumbered(u.symbol)) in helpers and _runtime_source(u))
         )
     )
-    # Named slots already keep both declarations in place. Only an outline
-    # with field values can supply runtime state missing from the methods.
-    if _INITIALIZER.search(_NON_CODE.sub(" ", cls.body)):
-        protected = (*protected, owners[-1])
+    # A split class has only one ranked part. Other parts stay in duplicates.
+    for i in owners:
+        if _INITIALIZER.search(_NON_CODE.sub(" ", ranked[i].body)):
+            protected = (*protected, i)
     return selected, example.subject, protected
