@@ -246,6 +246,8 @@ async def test_a_replica_with_every_check_passing_is_ready(
     # Read on the pass's clock: the wall clock may have reached the next second.
     world.loom.who = {"exp": int(world.clock.now) + 30 * 86_400}
     check = make_readiness()
+    # The fake can answer in the next second, after the readiness clock stopped.
+    world.loom.who = {"exp": int(world.clock.now) + 30 * 86_400}
     state = await check.check_once()
     assert (state.ready, state.failures, state.warnings) == (True, (), ())
     assert state.answer_set == ("handbook",)
