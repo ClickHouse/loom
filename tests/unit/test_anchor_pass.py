@@ -146,7 +146,7 @@ async def test_repository_rows_with_no_callback_list_every_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no callback (`workers.status` with auth off) every org's trunks are listed; a
-    callback keeps the trunks of the orgs it answers."""
+    callback is asked the `(org, code namespace)` pairs and keeps those it answers."""
     stored = PassDetail(outcome="ok", head=NEW, checked=NEW)
 
     async def rows(keys: Any, **_: Any) -> Any:
@@ -156,9 +156,9 @@ async def test_repository_rows_with_no_callback_list_every_org(
     async def counts(pairs: Any, *, since_s: int) -> dict[Any, Any]:
         return {}
 
-    async def only_acme(orgs: Any) -> list[str]:
-        assert set(orgs) == {ORG, "globex"}
-        return [ORG]
+    async def only_acme(trunks: Any) -> list[tuple[str, str]]:
+        assert sorted(trunks) == [(ORG, CNS), ("globex", "globex-app")]
+        return [(ORG, CNS)]
 
     monkeypatch.setattr(code, "state_rows_for_keys", rows)
     monkeypatch.setattr(anchor_pass, "repo_for_namespace", lambda org, cns: None)
@@ -276,6 +276,30 @@ async def test_no_mirror_records_skipped_and_takes_no_lease(
     )
     assert result.skipped == [f"anchors {ORG}/{CNS}: no git mirror on this host"]
     assert result.errors == [] and result.repositories == 0
+
+
+async def test_the_pass_outcome_counts_the_skipped_repositories_and_names_none(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the outcome a pass stores, which `workers.status` serves as the worker's
+    pass text to a caller it may not list the repository to, names a skipped repository or
+    why it was skipped, or when the log stops naming it."""
+
+    async def gap(org: str, cns: str) -> str:
+        return "no git mirror on this host"
+
+    monkeypatch.setattr(code, "mirror_gap", gap)
+    result = AnchorPassResult()
+    with caplog.at_level(logging.INFO, logger=anchor_pass.log.name):
+        for cns in (CNS, "acme-vault", CNS):
+            await anchor_pass._repository(ORG, cns, {}, _work(), result, float("inf"))
+    outcome = result.as_dict()
+    assert outcome["skipped"] == 2
+    assert all(isinstance(v, int) for v in outcome.values())
+    assert [r.getMessage() for r in caplog.records if r.name == anchor_pass.log.name] == [
+        f"document anchors: anchors {ORG}/{cns} skipped: no git mirror on this host"
+        for cns in (CNS, "acme-vault")
+    ]
 
 
 async def test_follow_repository_is_none_when_the_worker_is_off(

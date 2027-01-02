@@ -272,19 +272,29 @@ async def _add_anchor_repositories(
     merged: dict[str, dict[str, Any]], auth: AuthInfo | None
 ) -> None:
     """`repositories` under the document anchor worker's entry: each trunk's last pass,
-    failing first, then by lag, of the orgs `admitted_orgs` passes `auth` in (every org
-    with auth off). Absent when it cannot be read, or one org's decision cannot."""
+    failing first, then by lag, of the orgs `admitted_orgs` passes `auth` in, less the
+    repositories `hidden_namespaces` leaves out there (every trunk with auth off). Absent
+    when it cannot be read, or one org's decision, restricted set or label state cannot."""
     from server.knowledge.app import anchor_pass
 
     entry = merged.get("code_doc_anchors")
     if entry is None:
         return
-    readable = None if auth is None else (lambda orgs: admitted_orgs(auth, orgs))
+
+    async def readable(trunks: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        orgs = await admitted_orgs(auth, {org for org, _ in trunks})
+        hidden = set(await hidden_namespaces(auth, orgs))
+        kept = set(orgs)
+        return {(org, cns) for org, cns in trunks if org in kept and (org, cns) not in hidden}
+
     try:
-        entry["repositories"] = await anchor_pass.repository_rows(readable)
+        entry["repositories"] = await anchor_pass.repository_rows(
+            None if auth is None else readable
+        )
     except Exception as e:  # noqa: BLE001 — the status answers without the repositories
-        # The 503 of a per-org decision that cannot be read lands here too: worker health
-        # answers, and no repository is listed for an org that was not decided.
+        # The 503 of a per-org decision, restricted set or label state that cannot be read
+        # lands here too: worker health answers, and no repository is listed for an org
+        # that was not decided.
         log.warning("workers.status: anchor repositories not read (%s)", type(e).__name__)
 
 
@@ -353,7 +363,9 @@ async def admin_workers_status(
     `partial_failures`.
 
     `repositories` under the document anchor worker lists the repositories of the orgs
-    the caller may read, and is absent while one org's decision cannot be read.
+    the caller may read, less a restricted one the caller may not read and one whose
+    default label it does not hold, and is absent while one org's decision, restricted set
+    or label state cannot be read.
 
     A pass runs for every org, so the text it wrote can name any of them: `last_error`,
     `namespace` and the strings of `last_outcome` and `detail` are served where every org
@@ -538,22 +550,20 @@ async def _summary_hidden(
     auth: AuthInfo | None, orgs: list[str] | None
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]] | None]:
     """What the summary leaves out of `orgs`, as an org-wide `audit.list` by `auth` leaves
-    it out: the `(org, namespace)` pairs of the restricted namespaces the gate refuses it
-    (`hidden_namespaces`) and of those whose default label the request does not hold
-    (`namespace_labels.hidden_names`), and the pairs of the collections it reads, each
-    other collection left out (`sharing.readable`; None with auth off, which reads every
-    one). Raises `LabelStateUnavailable` (503) when the label state of an org cannot be
-    read."""
-    from server.auth import namespace_labels, sharing
+    it out: the `(org, namespace)` pairs `hidden_namespaces` names (the restricted
+    namespaces the gate refuses it and those whose default label the request does not
+    hold), and the pairs of the collections it reads, each other collection left out
+    (`sharing.readable`; None with auth off, which reads every one). Raises
+    `LabelStateUnavailable` (503) when the label state of an org cannot be read."""
+    from server.auth import sharing
 
     hidden = await hidden_namespaces(auth, orgs)
     if auth is None or orgs is None:
         return hidden, None
     collections: list[tuple[str, str]] = []
     for org in sorted(set(orgs)):
-        hidden += [(org, name) for name in await namespace_labels.hidden_names(auth, org)]
         collections += [(org, name) for name in await sharing.readable(auth, org)]
-    return sorted(set(hidden)), collections
+    return hidden, collections
 
 
 async def _served_lists(lists: list[dict[str, Any]]) -> list[tuple[str, str]]:
@@ -581,9 +591,11 @@ async def admin_events_tail(
     """Recent rows from `loom.agent_events` for live debugging, of the orgs and
     namespaces the caller may read.
 
-    The rows of a restricted namespace the caller may not read are left out before
-    `limit` is applied, so a call that names one answers as for a namespace with no
-    events. A restricted set that cannot be read in an org the call reads answers 503."""
+    The rows of a namespace `hidden_namespaces` leaves out, a restricted one the caller
+    may not read or one whose default label it does not hold, are left out before `limit`
+    is applied, so a call that names one answers as for a namespace with no events. A
+    restricted set or a label state that cannot be read in an org the call reads answers
+    503."""
     _refuse_unserved(input.namespace)
     orgs = await _orgs_to_read(
         auth, input.org, "read the events of", lambda: admin_repo.event_orgs(input.since_seconds)
@@ -640,9 +652,10 @@ async def admin_budget_violations(
     per-namespace drill-down of the requests over their latency budget, in the orgs and
     namespaces the caller may read.
 
-    The events of a restricted namespace the caller may not read are left out before
-    they are counted or `limit` is applied. A restricted set that cannot be read in an
-    org the call reads answers 503."""
+    The events of a namespace `hidden_namespaces` leaves out, a restricted one the caller
+    may not read or one whose default label it does not hold, are left out before they are
+    counted or `limit` is applied. A restricted set or a label state that cannot be read in
+    an org the call reads answers 503."""
     since_seconds = input.since_seconds
     orgs = await _orgs_to_read(
         auth,
@@ -702,9 +715,10 @@ async def admin_consumers(
     agent_events and code_search_outcome, joined by consumer name, of the orgs and
     namespaces the caller may read.
 
-    The requests, outcome feedback and tagging of a restricted namespace the caller may
-    not read are left out before they are counted. A restricted set that cannot be read
-    in an org the call reads answers 503."""
+    The requests, outcome feedback and tagging of a namespace `hidden_namespaces` leaves
+    out, a restricted one the caller may not read or one whose default label it does not
+    hold, are left out before they are counted. A restricted set or a label state that
+    cannot be read in an org the call reads answers 503."""
     from server.observability.budgets import get_overrides
 
     # The longest window reads every org a shorter one does.
@@ -1369,10 +1383,12 @@ async def admin_fleet_cost(
     """Top-N tenants by attributed cost over a window, over the orgs the caller may read
     and the namespaces the caller may read there.
 
-    In every grouping the events of a restricted namespace the caller may not read are
-    left out before any sum or `top_n`, and a restricted set that cannot be read in an org
-    the call reads answers 503. An org's row is the cost of its namespaces the caller may
-    read: one that took the others would tell their cost beside its namespace rows."""
+    In every grouping the events of a namespace `hidden_namespaces` leaves out, a
+    restricted one the caller may not read or one whose default label it does not hold,
+    are left out before any sum or `top_n`, and a restricted set or a label state that
+    cannot be read in an org the call reads answers 503. An org's row is the cost of its
+    namespaces the caller may read: one that took the others would tell their cost beside
+    its namespace rows."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by
@@ -1417,9 +1433,11 @@ async def admin_vector_search_report(
 ) -> dict[str, Any]:
     """`knowledge.vector_search_report` of every org, or of the one `org` names, for a
     platform admin: the orgs that refuse the subject the token acts for are left out, and
-    each restricted namespace the caller cannot read, as `fleet.cost` leaves them out. An
-    org admin reads its own org's with the op. Answered as a plain object, the op's fields
-    with its `degraded` notes, which the op's transport would add."""
+    each namespace the caller cannot read, a restricted one or one whose default label it
+    does not hold, as `fleet.cost` leaves them out; a restricted set or a label state that
+    cannot be read answers 503. An org admin reads its own org's with the op. Answered as a
+    plain object, the op's fields with its `degraded` notes, which the op's transport would
+    add."""
     from server.knowledge.app import vector_search_report as report
 
     set_query_tag("admin.vector_search_report")  # this route is not under the transports
@@ -1862,13 +1880,17 @@ async def every_org_admits(info: AuthInfo | None) -> bool:
 async def hidden_namespaces(
     info: AuthInfo | None, orgs: Iterable[str] | None
 ) -> list[tuple[str, str]]:
-    """The `(org, namespace)` pairs a platform-admin diagnostic leaves out of `orgs`: each
-    restricted namespace, by its directory row or its repository configuration, that the
-    restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose grant
-    could not be read included. Empty with auth off and for no org. The restricted rows of
-    the orgs are read together, before any check: a set that cannot be read raises a 503
-    with no check started, so the read never answers for part of its orgs. The gate is then
-    asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time."""
+    """The `(org, namespace)` pairs a platform-admin diagnostic leaves out of `orgs`, sorted:
+    each restricted namespace, by its directory row or its repository configuration, that
+    the restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose
+    grant could not be read included, and each namespace whose default label `info` does
+    not hold (`namespace_labels.hidden_names`), which in another org it holds only through
+    platform grants there. Empty with auth off and for no org. The restricted rows of the
+    orgs are read together, before any check: a set that cannot be read raises a 503 with
+    no check started, so the read never answers for part of its orgs. The gate is then
+    asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time, and an org's label state
+    that cannot be read raises its 503 and ends the others."""
+    from server.auth import namespace_labels
     from server.auth.directory import ClassificationUnavailable, directory
     from server.code.domain.index.repos import derived_once
 
@@ -1886,11 +1908,11 @@ async def hidden_namespaces(
     async def hidden_in(org: str) -> list[tuple[str, str]]:
         async with at_once:
             names = directory().restricted_code_namespaces(org) | restricted[org]
-            hidden = []
-            for name in sorted(names):
+            hidden = set(await namespace_labels.hidden_names(info, org))
+            for name in sorted(names - hidden):
                 if not await authz.restricted_verdict(info, Role.VIEWER, org, name):
-                    hidden.append((org, name))
-            return hidden
+                    hidden.add(name)
+            return [(org, name) for name in sorted(hidden)]
 
     with derived_once():  # the gate is asked of each restricted namespace
         checks = [asyncio.create_task(hidden_in(org)) for org in spanned]
