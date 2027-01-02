@@ -649,8 +649,15 @@ def _collection_result(query: str) -> str:
     prose = _QUOTED_INPUT.sub(" ", example)
     variables.update(re.findall(r"\bwith (data|items|values|rows|entries)\b", prose))
     if re.search(r"\bfields\b", prose, re.I):
-        variables.update(re.findall(r"\b(\w+)\s+(?=\[\]|\*?\w+\b)", prose))
-        if request[2].lower() == "under" and len(targets) == 2:
+        variables.update(
+            re.findall(r"\b(\w+)\s+(?=\[\]|\*?(?:string|bool|u?int\d*|float\d+|byte)\b)", prose)
+        )
+        if (
+            request[1].casefold() == "slices"
+            and request[2].casefold() == "under"
+            and len(targets) == 2
+            and re.search(r"\bstruct\b", prose, re.I)
+        ):
             variables.update(targets)
     if not targets <= variables:
         return ""
@@ -660,6 +667,12 @@ def _collection_result(query: str) -> str:
         or _example_names_path(prefix, example)
         or _EVIDENCE.search(prefix.replace("-", " "))
         or _EVIDENCE.search(inputs)
+        or re.search(
+            r"\b(?:call|dependency|reference|import)[ -](?:graph|tree|chain|hierarchy)s?\b"
+            r"|\b(?:need|want|require|give|show|include|find|trace|list|locate|provide)\b",
+            prose,
+            re.I,
+        )
         or re.search(
             r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible|usages?|uses? of|"
             r"occurrences?|matches? of)\b",
