@@ -14,10 +14,12 @@ from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
-from server.code.app.search.state import _FIRST_PAGE, _model_name, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, DeferredBody, _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
-from server.code.domain.units import CodeUnit
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit, estimate_unit_tokens, whole_for_card
 from server.code.store.index import CodeRepo
 from server.memory.domain.retrieval_calibration import RetrievalCalibration, finalize_abstain
 
@@ -98,6 +100,48 @@ def _body_group(st: _SearchState, ranked: list[CodeUnit], top_k: int) -> tuple[i
     return ()
 
 
+def _deferred_body(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    question: str,
+    preferred: int | None,
+    group: tuple[int, ...],
+    top_k: int,
+) -> DeferredBody | None:
+    """Complete the named call or its group before considering a supporting function."""
+    from server.code.app.search.function_question import asks_for_behavior_source
+
+    page = st.result.units
+    if len(page) != min(len(ranked), top_k):
+        return None
+    if preferred is not None and page[preferred].elided:
+        index = preferred
+    elif group:
+        missing = [i for i in group if not page[i].body]
+        if not missing:
+            missing = [i for i, u in enumerate(page) if u.elided and u.unit_id in st.supporting_ids]
+        if len(missing) != 1:
+            return None
+        index = missing[0]
+    else:
+        return None
+    # Check the exact card and price the change before annotations alter its metadata.
+    card = page[index]
+    source = whole_for_card(card, ranked[index])
+    if (
+        source is None
+        or source.body.startswith(continuation_prefixes())
+        or any(u.path == card.path and u.symbol == card.symbol for u in st.repeated_units)
+        or retained_source_lines(
+            dict(start_line=source.start_line, end_line=source.end_line, content=source.body)
+        )
+        is None
+        or not asks_for_behavior_source(" ".join(question.split()))
+    ):
+        return None
+    return DeferredBody(card, source, estimate_unit_tokens(source) - estimate_unit_tokens(card))
+
+
 async def _serve_page(
     repo: CodeRepo,
     org: str,
@@ -111,6 +155,7 @@ async def _serve_page(
     track_path: str,
     embedder: Any,
     question: str = "",
+    defer_body: bool = False,
 ) -> int:
     """Settle the route, pay for the history section, fill the page's
     bodies within the budget and track the named path; returns the
@@ -223,6 +268,11 @@ async def _serve_page(
                 st, ranked, question, token_budget
             ) or await fit_assignments(st, ranked, question, token_budget):
                 result.units, result.tokens_returned = alternative
+        result.deferred_body = (
+            _deferred_body(st, ranked, question, preferred, group, top_k)
+            if defer_body and (group or preferred is not None)
+            else None
+        )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:
