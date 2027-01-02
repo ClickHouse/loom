@@ -45,7 +45,7 @@ from server.identity.api.models_labels import LABEL_FIELDS
 from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
 from server.observability import invocation
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, refused_in_batch
 from server.operations.toolsets import (
     ASSISTANT_TOOLSET,
     CONTEXT_TOOLSET,
@@ -1221,9 +1221,9 @@ HELP_QUERY_ERROR = (
 )
 
 
-def private_op_name(req: dict[str, Any]) -> str | None:
-    """The op that retains no payload a `tools/call` reaches, directly or through
-    `loom_op`, or None."""
+def refused_in_batch_op_name(req: dict[str, Any]) -> str | None:
+    """The op a `tools/call` reaches, directly or through `loom_op`, that MCP refuses
+    inside a multi-entry batch before it runs (`registry.refused_in_batch`), or None."""
     params = req.get("params")
     if req.get("method") != "tools/call" or not isinstance(params, dict):
         return None
@@ -1232,7 +1232,7 @@ def private_op_name(req: dict[str, Any]) -> str | None:
         return None
     if name != LOOM_OP_TOOL_NAME:
         direct = TOOLS_BY_NAME.get(name)
-        return direct.name if direct is not None and direct.retains_no_payload else None
+        return direct.name if direct is not None and refused_in_batch(direct.name) else None
     args = params.get("arguments")
     op = args.get("op") if isinstance(args, dict) else None
     if not isinstance(op, str):
@@ -1240,7 +1240,7 @@ def private_op_name(req: dict[str, Any]) -> str | None:
     # The two spellings route() resolves: the exact name, then the first `_` as `.`.
     named = op.strip()
     for spelling in (named, named.replace("_", ".", 1)):
-        if retains_no_payload(spelling):
+        if refused_in_batch(spelling):
             return spelling
     return None
 

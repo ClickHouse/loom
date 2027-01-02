@@ -463,7 +463,8 @@ async def _ledger_leg(
     namespace (a release-branch namespace holds its own backports only; the trunk entry
     holds the PR record), merged by PR number, with `closure` each with the issues it
     closes in its own namespace. The transport gated only `ns`, so the trunk is read only
-    when the caller may read it, and named in `skipped` otherwise."""
+    when the caller may read it, and otherwise named in `skipped` only when `code.repos`
+    lists it to the caller (`fanout.listed_skips`)."""
     from server.code.domain.index.repos import trunk_entry
 
     namespaces = [ns]
@@ -472,8 +473,9 @@ async def _ledger_leg(
     mine = next((c for c in siblings if c.namespace == ns), None)
     trunk = trunk_entry(mine, siblings) if mine is not None else None
     if trunk is not None:
-        readable, skipped = await fanout.readable_subset(org, [trunk.namespace])
+        readable, unread = await fanout.readable_subset(org, [trunk.namespace])
         namespaces.extend(readable)
+        skipped = await fanout.listed_skips(org, unread)
     since = datetime.fromtimestamp(w.from_time, tz=UTC).replace(tzinfo=None)
     until = datetime.fromtimestamp(w.to_time, tz=UTC).replace(tzinfo=None)
 

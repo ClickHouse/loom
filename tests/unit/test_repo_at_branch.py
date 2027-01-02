@@ -861,9 +861,8 @@ def test_the_docs_namespace_and_the_release_set_answer_as_they_did(
     for c in entries:
         assert repo_scope.trunk_namespace_of(c.org, c.namespace) == docs[(c.org, c.repo)]
         assert memory_links.trunk_namespace(c.org, c.namespace) == docs[(c.org, c.repo)]
-        assert (
-            backport.resolve_branches(c.org, c.namespace, [])
-            == _was_release_namespaces(entries, c.org, c.namespace)[: backport.MAX_BRANCHES]
+        assert backport.resolve_branches(c.org, c.namespace, []) == _was_release_namespaces(
+            entries, c.org, c.namespace
         )
     assert repo_scope.trunk_namespace_of(ORG, "code-nosuch") == ""
     assert backport.resolve_branches(ORG, "code-nosuch", []) == []

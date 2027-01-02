@@ -100,6 +100,29 @@ async def test_the_speaker_key_is_read_unwrapped_and_none_for_an_org_with_no_row
     assert await source_keys.speaker_key(_Conn(), "acme") is None
 
 
+async def test_a_batchs_key_statement_reads_the_speaker_key_only_when_asked() -> None:
+    def row(kind: str, key_no: int | None) -> dict[str, Any]:
+        ns, source = (None, None) if key_no is None else ("team", SOURCE)
+        return {"kind": kind, "namespace": ns, "source_id": source, "key_no": key_no, "key": KEY}
+
+    conn = _Conn([row("seal", 2), row("read", 1), row("speaker", None)])
+    found = await source_keys.batch_keys(
+        conn, "acme", [("team", SOURCE)], [("team", SOURCE, 1)], "team", speaker=True
+    )
+    assert found == source_keys.BatchKeys(
+        {("team", SOURCE): (2, SourceKey(KEY))},
+        {("team", SOURCE, 1): SourceKey(KEY)},
+        [],
+        speaker=SpeakerKey(KEY),
+    )
+    [(sql, args)] = conn.sent
+    assert sql == source_keys._BATCH and args[-1] is True
+    assert "k.org = $1 AND $9::boolean" in sql
+    unasked = _Conn()
+    assert (await source_keys.batch_keys(unasked, "acme", [], [], "team")).speaker is None
+    assert unasked.sent[0][1][-1] is False
+
+
 async def test_the_speaker_key_is_made_under_the_orgs_key_lock_shared() -> None:
     conn = _Conn()
     await core_keys.make_speaker_key(conn, "acme")

@@ -354,7 +354,11 @@ class _World:
             return True
 
         def spend(table: str) -> Any:
-            async def read(org: str, *args: Any) -> dict[str, tuple[float, float]]:
+            # The rows a per-item source's work on its items left out (`per_item`,
+            # `item_work`) are the statement's, which `test_catalog_costs.py` runs.
+            async def read(
+                org: str, *args: Any, **_left_out: Any
+            ) -> dict[str, tuple[float, float]]:
                 ids = list(args[-1])
                 if not ids:
                     return {}

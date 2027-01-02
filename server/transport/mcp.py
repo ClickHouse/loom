@@ -153,7 +153,7 @@ from server.transport.mcp_op import (
     envelope_of,
     invalid_request_id,
     op_of,
-    private_op_name,
+    refused_in_batch_op_name,
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
@@ -743,9 +743,13 @@ async def _dispatch_batch(
     on the shared batch request span. A refusal the entries repeat is
     ledgered once (`mcp_ledger.one_refusal_row_each`).
 
-    A live read is refused before it runs when other entries share the batch: its
-    publication would have to outlast the entries after it, and two of them would
-    each hold the source lock while waiting on the other."""
+    An op MCP refuses in a batch (`registry.refused_in_batch`), a live read among them,
+    is refused before it runs when other entries share the batch: a live read's
+    publication would have to outlast the entries after it, and two of them would each
+    hold the source lock while waiting on the other; a source worker's call of a turn is
+    marked once it proves a per-item source's turn, and a marked entry's result never
+    goes out in a batch, so one that had written would be written again when sent
+    alone."""
     from server.transport.mcp_ledger import one_refusal_row_each
 
     responses: list[dict[str, Any]] = []
@@ -755,8 +759,8 @@ async def _dispatch_batch(
                 # It runs nothing and files no row, so it holds none of the request's
                 # time: the clock is not restarted after it.
                 continue
-            private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
-            if private is not None:
+            shared = len(payload) > 1 and isinstance(req, dict)
+            if shared and refused_in_batch_op_name(req) is not None:
                 # Refused for its framing before any dispatch, so like a bad request id
                 # it writes no ledger row.
                 req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]

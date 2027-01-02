@@ -48,6 +48,27 @@ def test_the_ops_that_retain_no_payload() -> None:
     assert not retains_no_payload("no.such.op")
 
 
+def test_the_ops_sent_alone() -> None:
+    from server.operations.registry import refused_in_batch
+
+    # A source worker's call of a turn is marked once it proves a per-item source's turn,
+    # and a marked entry's result never goes out in an MCP batch: a commit, which writes the
+    # turn's state, a renew, which teaches the budget, and a stored are refused inside a
+    # multi-entry batch before they run, as the turn's claim and uploads, which retain no
+    # payload, are.
+    assert {op.name for op in ALL_OPERATIONS if op.sent_alone} == {
+        "knowledge.source.worker.commit",
+        "knowledge.source.worker.renew",
+        "knowledge.source.worker.stored",
+    }
+    assert {op.name for op in ALL_OPERATIONS if refused_in_batch(op.name)} == {
+        op.name for op in ALL_OPERATIONS if op.retains_no_payload or op.sent_alone
+    }
+    assert refused_in_batch("knowledge.source.worker.claim")
+    assert not refused_in_batch("knowledge.search")
+    assert not refused_in_batch("no.such.op")
+
+
 @pytest.mark.parametrize("success", [True, False])
 def test_live_ledger_ignores_arguments_results_and_exception_text(monkeypatch, success) -> None:
     dispatch = Mock(return_value=False)

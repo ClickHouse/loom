@@ -8,7 +8,8 @@ name the sha (as the built commit or as the base of the synthetic merge CI built
 `exact`; otherwise the distinct base commits of the runs in the 72 h after the merge are
 checked oldest first with `git merge-base --is-ancestor` on the bare mirror (≤ 10), and the
 first descendant is the first build that carried the change (`lower_bound`). The mirror's
-`git branch --contains` names the release-branch namespaces whose head holds the sha.
+`git branch --contains` names the release-branch namespaces whose head holds the sha, those
+the caller may read alone: a branch that only namespaces you cannot read index is not named.
 
 Verdicts: `built`, `not_yet_built` (every base in the window was checked and none descends),
 `unknown` with causes `tracker_unbound | tracker_unavailable | sha_unknown |
@@ -36,6 +37,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.code.api.models_history import CodeFirstBuildOutput
+from server.code.app import search_fanout as fanout
 from server.code.app.blame import IndexedView, repo_siblings
 from server.code.app.common import (
     new_trace_run_id,
@@ -100,8 +102,8 @@ class Subject:
 
     def merged(self, in_a_branch: bool) -> bool:
         """Whether the commit is known to be merged: the ledger holds its merge, or an
-        indexed head contains it. With nothing indexed it is when a configured branch
-        contains it (`in_a_branch`)."""
+        indexed head contains it. With nothing indexed it is when the branch of a
+        namespace of the repository the caller can read contains it (`in_a_branch`)."""
         contained = self.placed and (self.bounded or in_a_branch)
         return bool(self.sha and (self.ledger_known or contained))
 
@@ -253,6 +255,22 @@ async def _tracker_reads(
     return list(naming), list(after), True
 
 
+async def _readable_holders(
+    org: str, ns: str, siblings: list[Any], branches: list[str]
+) -> tuple[list[Any], list[str]]:
+    """(the entries on the mirror whose branch contains the commit and that the caller may
+    read, the containing `branches` it may be shown). The addressed namespace was gated
+    by the transport; each other one is asked of `fanout.readable_subset`. A branch that
+    only entries the caller cannot read index is left out of both, so it is not named,
+    not the nearest and does not make the commit merged."""
+    held = [c for c in siblings if c.git_branch and c.git_branch in branches]
+    others = [c.namespace for c in held if c.namespace != ns]
+    readable, _ = await fanout.readable_subset(org, others)
+    kept = [c for c in held if c.namespace == ns or c.namespace in readable]
+    hidden = {c.git_branch for c in held} - {c.git_branch for c in kept}
+    return kept, [b for b in branches if b not in hidden]
+
+
 async def handle_code_first_build(input: Any) -> Any:
     from server.tracker.app.binding import authorized_tracker_namespace
     from server.tracker.app.source import tracker_source
@@ -287,7 +305,8 @@ async def handle_code_first_build(input: Any) -> Any:
             )
     named, own = fb.split_named(naming, sub.sha, sub.tracker_pr)
     candidates = fb.candidates_of(after)
-    contained, nearest = fb.nearest_namespace(sub.branches, siblings, ns)
+    holders, shown_branches = await _readable_holders(org, ns, siblings, sub.branches)
+    contained, nearest = fb.nearest_namespace(shown_branches, holders, ns)
     carrier: fb.BaseCandidate | None = None
     checked, exhausted = 0, False
     if qa_ok and not named and candidates:
@@ -352,7 +371,7 @@ async def handle_code_first_build(input: Any) -> Any:
         candidates_checked=checked,
         candidates_total=len(candidates),
         own_builds=[b.as_dict() for b in own[-8:]],
-        containing_branches=sub.branches,
+        containing_branches=shown_branches,
         containing_namespaces=contained,
         nearest_namespace=nearest,
         note=VIEW_NOTE if qa_ok else "",

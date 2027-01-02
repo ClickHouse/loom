@@ -39,7 +39,9 @@ _COUNTED = {
     "loom.shared": 2,
     "loom.memory_embeddings": 2,
     "loom.memory_versions": 3,  # alice's row, the summary's, the rebuilt one's first
-    "loom.memory_chunks": 1,
+    # the summary's chunk, and the two stamped with an empty user: one at the summary's
+    # key, one at alice's own
+    "loom.memory_chunks": 3,
     # alice's link, the summary's three, the rebuilt summary's from its old text
     "loom.entity_triple_memories": 5,
     "loom.entity_triple_rows": 1,
@@ -98,6 +100,7 @@ def _seed(ch_client: Any, org: str) -> None:
     memory("-", "topic-rebuilt", "bob eats fish", ["consolidated", "src:bob-diet"], rebuilt, v=2)
     chunks = [("-", "alice is vegetarian", "topic-diets"), ("-", "bob eats fish", "topic-bob")]
     chunks.append(("carol", "carol is vegan", "topic-diets"))
+    chunks += [("", "alice eats no meat", "topic-diets"), ("", "alice likes salad", "user_diet")]
     _insert(
         ch_client,
         "loom.memory_chunks",

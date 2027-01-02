@@ -210,6 +210,11 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
+# What a summary's cut judges a source by (`source_passes.counts_shown`): its address, id,
+# kind, access, mode and worker subject. No config, secret, item, option or approval.
+_JUDGED_COLUMNS = (
+    "org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject"
+)
 # What a grant's check and the stamp pass read of a source read collection-wide
 # (`acknowledged_in`, `collection_wide_page`): its address, kind, mode, worker, options,
 # which hold the acknowledgement, and an assigned one's config, which names the reader that
@@ -740,6 +745,45 @@ async def latest_by_id(
     ids, bound = ch_params.one_of("toString(source_id)", source_ids, "ids")
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND {ids} "
+        "ORDER BY namespace, name",
+        params={"org": org, **bound},
+    )
+    return [_source(r) for r in rows]
+
+
+async def registered_in(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The latest row of each name `namespaces` hold, active or not, by namespace and name,
+    with only `_JUDGED_COLUMNS`: its config, secrets, items and options are left empty. An
+    id whose name was assigned again since is absent, as `latest_by_id` has it. One
+    statement on the registry's sorting-key prefix (org, namespace), whose namespaces bind
+    in parameters that each fit one form field (`ch_params.one_of`), sent for no namespace
+    too, so a caller fails while the registry cannot be read, whatever namespaces it asks
+    for."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.judged_rows(org, namespaces)]
+    within, bound = ch_params.one_of("namespace", namespaces, "names")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_JUDGED_COLUMNS} FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND {within} ORDER BY namespace, name",
+        params={"org": org, **bound},
+    )
+    return [_source(r) for r in rows]
+
+
+async def judged_by_id(
+    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """`latest_by_id` with only `_JUDGED_COLUMNS`, as `registered_in` reads them: the
+    latest row of each name that holds one of `source_ids`; one statement."""
+    if not source_ids:
+        return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.judged_by_ids(org, source_ids)]
+    ids, bound = ch_params.one_of("toString(source_id)", source_ids, "ids")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_JUDGED_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND {ids} "
         "ORDER BY namespace, name",
         params={"org": org, **bound},
     )

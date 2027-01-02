@@ -205,6 +205,37 @@ def test_a_mirror_checks_source_ids_are_those_postgres_returns(fake_pg: FakePG) 
     assert "kind" not in sql and sql.endswith("LIMIT $3")
 
 
+def test_the_spend_judgement_reads_select_its_columns_alone_for_any_list(
+    fake_pg: FakePG,
+) -> None:
+    """`pg_sources.judged_rows` and `judged_by_ids`, which `sources.registered_in` and
+    `judged_by_id` read under Postgres: fails when either selects a column but those a
+    source's spend is judged by (`sources._JUDGED_COLUMNS`: no config, items, credential,
+    secret, options or approval), reads past the org, or sends no statement for an empty
+    list, on which a viewer's `cost.summary` relies to fail while the registry cannot be
+    read. An org Postgres cannot store is answered none, with no statement."""
+    source_id = ch_path.SOURCE.source_id
+    row = {"org": ORG, "namespace": NS, "name": "wiki", "source_id": source_id}
+    fake_pg.on("credential_mode, worker_subject FROM", [row])
+    judged = sources._JUDGED_COLUMNS.split(", ")
+    for read, where, values in (
+        (pg_sources.judged_rows, "namespace = ANY($2::text[])", [NS]),
+        (pg_sources.judged_by_ids, "source_id::text = ANY($2::text[])", [source_id]),
+    ):
+        for asked in (values, []):
+            before = len(fake_pg.calls)
+            found = asyncio.run(read(ORG, asked))
+            ((kind, sql, args),) = fake_pg.calls[before:]
+            selected = sql.removeprefix("SELECT ").split(" FROM ", 1)[0].split(", ")
+            assert [column.split(" AS ")[-1] for column in selected] == judged, read.__name__
+            assert f" WHERE org = $1 AND {where} ORDER BY namespace, name" in sql
+            assert (kind, args, found) == ("fetch", (ORG, asked), [row])
+    before = len(fake_pg.calls)
+    assert asyncio.run(pg_sources.judged_rows("a\x00b", [NS])) == []
+    assert asyncio.run(pg_sources.judged_by_ids("a\x00b", [source_id])) == []
+    assert fake_pg.calls[before:] == []
+
+
 def test_text_postgres_cannot_store_is_refused_before_any_statement(fake_pg: FakePG) -> None:
     unstorable = dataclasses.replace(ch_path.SOURCE, name="a\x00b")
     with pytest.raises(ValidationError):

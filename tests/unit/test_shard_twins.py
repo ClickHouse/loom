@@ -2,15 +2,16 @@
 (server/knowledge/store/shard_{tables,terms,turns,parses,links}.py and
 `stack_knowledge.content_collect`). On clickhouse-local: a per-document row is read beside
 its document's newest landed live head (a deleted one's too, when asked) at a version whose
-newest head row serves it and holds a key, so an erased or taken-back version's row is
-never returned; the ranking keeps a posting only at its document's newest live version and
-scores it as main's does; the term counts sum a namespace's unmerged slices; the postings
-report counts 0 for a namespace that holds nothing; the change mark moves with every landed
-head row; every statement keeps only the key range a shard owns of a spread namespace. An
-import scan finds no op, worker, boot step or CLI command reaching the twins. On fakes: the
-stack's marked read searches the namespace and its plan's mirrors by the vector leg alone
-and chooses its hits as `collect` does. tests/integration/test_shard_twins_pg.py compares
-each twin with main's read after a cutover."""
+newest head row serves it and holds a key, so an erased or taken-back version's row is never
+returned; the ranking keeps a posting only at its document's newest live version and scores
+it as main's does; the term counts sum a namespace's unmerged slices; the postings report
+counts 0 for a namespace that holds nothing and leaves out a chunk row with no term; the
+change mark moves with every landed head row; every statement keeps only the key range a
+shard owns of a spread namespace. An import scan finds no op, worker, boot step or CLI
+command reaching the twins. On fakes: the stack's marked read searches the namespace and its
+plan's mirrors by the vector leg alone and chooses its hits as `collect` does.
+tests/integration/test_shard_twins_pg.py compares each twin with main's read after a
+cutover."""
 
 from __future__ import annotations
 
@@ -243,10 +244,19 @@ async def test_the_postings_report_counts_the_live_versions_of_the_key_range(
             "chunk_length": 12,
         }
 
-    # Document 2 is deleted and 3's version 50 erased: their rows are not counted.
+    # Document 2 is deleted and 3's version 50 erased: their rows are not counted. Nor is
+    # the row a keyed chunk with no term keeps, which the cell's table does not hold.
+    keyed = {**terms(1, 101, 2), "terms": [], "tfs": [], "chunk_length": 0, "keys": ["h"]}
     shard.insert(
         "chunk_terms",
-        [terms(1, 101, 0), terms(1, 101, 1), terms(2, 102, 0), terms(3, 50, 0), terms(4, 104, 0)],
+        [
+            terms(1, 101, 0),
+            terms(1, 101, 1),
+            keyed,
+            terms(2, 102, 0),
+            terms(3, 50, 0),
+            terms(4, 104, 0),
+        ],
     )
     shard.insert(
         "vectors",

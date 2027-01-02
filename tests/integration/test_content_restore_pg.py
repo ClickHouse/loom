@@ -114,8 +114,16 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
         yield found
 
 
-def _write(entry: content_directory.Entry, uri: str, text: str, user: str = "ann") -> Entry:
-    segment = Segment(chunk=0, chunk_count=1, window_start=0, window_end=len(text), text=text)
+def _write(
+    entry: content_directory.Entry,
+    uri: str,
+    text: str,
+    user: str = "ann",
+    keys: tuple[str, ...] = (),
+) -> Entry:
+    segment = Segment(
+        chunk=0, chunk_count=1, window_start=0, window_end=len(text), text=text, keys=keys
+    )
     return Entry(
         source_uri=uri,
         op=Op.WRITE,
@@ -524,8 +532,9 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
         ]
     )
     c = await content_directory.writer_client(shard_id)
+    # Each chunk holds a lookup key, whose HMAC on `chunk_terms` comes back with its row.
     for e in (a, b):
-        assert await cw.submit(e, [_write(e, FIRST, "first notes")]) == [None]
+        assert await cw.submit(e, [_write(e, FIRST, "first notes", keys=("sql:a",))]) == [None]
         await _code_org_row(c, e)
     listed_at = datetime.now(UTC)
     feeds = {e.org: FeedKey(e.org, e.namespace, str(uuid.uuid4())) for e in (a, b)}
@@ -533,10 +542,11 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
         await permission_feeds.listed(key, started_at=listed_at, cursor="c0")
     await _backed_up(monkeypatch, shard_id)
     for e in (a, b):
-        assert await cw.submit(e, [_write(e, SECOND, "second notes")]) == [None]
+        assert await cw.submit(e, [_write(e, SECOND, "second notes", keys=("sql:b",))]) == [None]
     tables = ("heads", "segments", "chunk_terms", "postings", "term_df", "vectors")
     a_served, b_served = await _rows(c, a, tables), await _rows(c, b, tables)
     assert a_served["postings"] and a_served["term_df"]
+    assert [len(r["keys"]) for r in a_served["chunk_terms"]] == [1, 1]
     b_placed = await _placed(c, b)
     # A's usage since the backup: its second batch's bytes, an hour's stored bytes and
     # search CPU; and a count of live documents 3 above its heads.
@@ -595,11 +605,12 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
     lost = shards.pooled[0]
     entry = await directory_cases.place(unique_org("cr-part"), "docs", lost)
     text = "ranking notes on lexical scoring and lexical ranking"
-    assert await cw.submit(entry, [_write(entry, FIRST, text)]) == [None]
+    assert await cw.submit(entry, [_write(entry, FIRST, text, keys=("sql:ranking",))]) == [None]
     old = await _client(entry)
     tables = ("heads", "segments", "chunk_terms", "postings", "term_df", "embed_queue")
     served = await _rows(old, entry, tables)
     assert served["postings"] and served["term_df"] and served["embed_queue"]
+    assert [len(r["keys"]) for r in served["chunk_terms"]] == [1]
     model = entry.models[0]
     assert await vector_store.unembedded(old, entry.org_id, entry.ns_id, model) == 1
     assert await content_postings.documents(old, entry.org_id, entry.ns_id) == (1, 1)

@@ -170,8 +170,8 @@ FROM loom.content_speaker_keys k WHERE k.org = $1
 
 # A content writer's batch's one key statement: the key that seals new versions at each
 # address that has one ($2, $3), the key of each stored version it opens by number ($5, $6,
-# $7), and the active holds of the namespace whose holds keep its documents ($8), one more
-# than a build takes so the writer sees too many.
+# $7), the active holds of the namespace whose holds keep its documents ($8), one more than
+# a build takes so the writer sees too many, and the org's speaker key when asked ($9).
 _BATCH = f"""
 (SELECT 'seal' AS kind, m.namespace, m.source_id, last.key_no::integer AS key_no,
         decrypt(last.wrapped, {wrap_key_sql("last", "generation")}, '{WRAP_MODE}') AS key,
@@ -188,21 +188,27 @@ UNION ALL
  FROM loom.legal_holds h
  WHERE h.org = $1 AND h.namespace = $8 AND h.state = 'active'
  LIMIT {MAX_ACTIVE_HOLDS + 1})
+UNION ALL
+(SELECT 'speaker', NULL::text, NULL::uuid, NULL::integer,
+        decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}'), NULL::text
+ FROM loom.content_speaker_keys k WHERE k.org = $1 AND $9::boolean)
 """
 
 
 @dataclass(frozen=True)
 class BatchKeys:
     """What a writer's batch read in its key statement: the sealing key and its number at
-    each address that has one, the keys of the stored versions it opens, by number, and the
-    active hold rows of its namespace (as `pg_legal_holds.row_from_json` gives them); then
-    the document key a legal hold's `held_keys` row keeps of each stored version it opens
-    whose source key is gone, by (doc_key, content_version)."""
+    each address that has one, the keys of the stored versions it opens, by number, the
+    active hold rows of its namespace (as `pg_legal_holds.row_from_json` gives them) and the
+    org's speaker key when it asked for it; then the document key a legal hold's `held_keys`
+    row keeps of each stored version it opens whose source key is gone, by (doc_key,
+    content_version)."""
 
     sealing: dict[Address, tuple[int, SourceKey]]
     read: dict[SourceKeyRef, SourceKey]
     holds: list[dict[str, Any]]
     held: dict[tuple[bytes, int], DocumentKey] = field(default_factory=dict)
+    speaker: SpeakerKey | None = None
 
 
 async def batch_keys(
@@ -211,11 +217,14 @@ async def batch_keys(
     addresses: Iterable[Address],
     refs: Iterable[SourceKeyRef],
     holds_namespace: str,
+    *,
+    speaker: bool = False,
 ) -> BatchKeys:
-    """A content writer's batch's keys and holds in one read-only statement that makes no
-    key and takes no lock (`_BATCH`). An address with no key yet is left out: the writer
-    makes it with `writer_keys`, on the first batch that writes there. A ref left out was
-    erased. Its caller holds the writer lease an erasure takes before it deletes keys."""
+    """A content writer's batch's keys and holds, and the org's speaker key if `speaker`, in
+    one read-only statement that makes no key and takes no lock (`_BATCH`). An address with
+    no key yet is left out: the writer makes it with `writer_keys`, on the first batch that
+    writes there. A ref left out was erased. Its caller holds the writer lease an erasure
+    takes before it deletes keys."""
     columns = _addresses(addresses)
     wanted = sorted(set(refs))
     rows = await conn.fetch(
@@ -227,18 +236,24 @@ async def batch_keys(
         [r[1] for r in wanted],
         [r[2] for r in wanted],
         holds_namespace,
+        speaker,
     )
-    found = BatchKeys({}, {}, [])
+    sealing: dict[Address, tuple[int, SourceKey]] = {}
+    read: dict[SourceKeyRef, SourceKey] = {}
+    holds: list[dict[str, Any]] = []
+    speaker_key = None
     for r in rows:
         if r["kind"] == "hold":
-            found.holds.append(row_from_json(str(r["hold"])))
-            continue
-        key = SourceKey(_unwrapped(org, r))
-        if r["kind"] == "seal":
-            found.sealing[(str(r["namespace"]), r["source_id"])] = (int(r["key_no"]), key)
+            holds.append(row_from_json(str(r["hold"])))
+        elif r["kind"] == "speaker":
+            speaker_key = SpeakerKey(_unwrapped(org, r))
+        elif r["kind"] == "seal":
+            address = (str(r["namespace"]), r["source_id"])
+            sealing[address] = (int(r["key_no"]), SourceKey(_unwrapped(org, r)))
         else:
-            found.read[(str(r["namespace"]), r["source_id"], int(r["key_no"]))] = key
-    return found
+            ref = (str(r["namespace"]), r["source_id"], int(r["key_no"]))
+            read[ref] = SourceKey(_unwrapped(org, r))
+    return BatchKeys(sealing, read, holds, speaker=speaker_key)
 
 
 def _addresses(addresses: Iterable[Address]) -> list[list[Any]]:

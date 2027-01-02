@@ -121,55 +121,92 @@ def _marked_costs_allowed(input: CostSummaryInput) -> bool:
     )
 
 
-async def _mining_cut(
+async def _source_cut(
     input: CostSummaryInput,
     where: str,
     params: dict[str, Any],
     ch: CHClient,
     *,
     include_marked: bool,
-) -> cost_store.MiningCut | None:
-    """The decision mining worker's rows the summary leaves out: those of the sources whose
-    spend goes only where marked spend goes (`source_names.spend_withheld`). A per-item
-    source's copies are each read by the people its item's list admits, so what mining
-    them spent goes to an org admin of the org, and into complete namespace-day totals, as
-    marked spend does (`_marked_costs_allowed`); any other summary leaves the rows out of
-    its rows and its totals alike. Their compute goes to an org admin alone, as a marked
-    call's does, so complete totals that measure compute take the cut for their compute.
-    None for an org admin, for an operation filter that holds no mining row, and for
-    complete totals that do not measure compute.
+    scope: OrgScopeFilter | None,
+) -> cost_store.SourceCut | None:
+    """The rows of a source's work on its items (`mining.ITEM_WORK_OPERATIONS`: a decision
+    mining run, a re-derivation's call, a source worker's call that proves a turn) the
+    summary reads: those of the sources whose counts are shown, and of the namespaces'
+    uploads (`source_names.spend_kept`), and the re-derivation rows booked to such a source
+    or uploads wherever they are registered (`source_names.rederive_kept`), since a
+    re-derivation books in the decision's namespace a source of its documents' namespace.
+    Every other row of those operations goes only where marked spend goes: a per-item
+    source's copies are each read by the people its item's list admits, so what work on them
+    spent, and how long it took, goes to an org admin of the org, and into complete
+    namespace-day totals, as marked spend does (`_marked_costs_allowed`); any other summary
+    leaves the rows out of its rows and its totals alike. Their compute goes to an org admin
+    alone, as a marked call's does, so complete totals that measure compute take the cut for
+    their compute. None for an org admin, for an operation filter that holds no such row,
+    and for complete totals that do not measure compute.
 
-    The worker marks such a run's row (`source_names.spend_marked`), which the roll-up then
-    folds as marked spend; the cut is for the rows booked before it did, which the roll-up
-    folded as any other. The roll-up holds no source, so the cut leaves every mining row
-    out of it and reads that operation's rows from the events (`cost_store.mining_cut`):
-    such a summary counts mining spend only while the ledger keeps its rows.
+    The worker marks such a run's row and a source worker's call of such a turn is marked
+    (`source_names.spend_marked`), which the roll-up then folds as marked spend; the cut is
+    for the rows booked before they were, which the roll-up folded as any other. The roll-up
+    holds no source, so the cut leaves every row of those operations out of it and reads the
+    rows it keeps from the events (`cost_store.source_cut`): such a summary counts them only
+    while the ledger keeps its rows.
 
-    Whether the cut applies follows the request alone, and so does what it changes: a
-    summary the roll-up answers keeps its shape (`_rollup_summary_sql`), and its store parts
-    are held back whatever the cut leaves out, so neither the answer's fields nor
-    `Server-Timing` tells whether a per-item source mined. The label judgement
-    (`cost_store.served_labels`) holds every summary's before its first read; the hold
-    here is a second guard. The rows' sources are read and judged as decision statements,
-    since their answer decides which rows the caller reads; the registry read counts in no
-    figure. It runs only when the ledger names a source, so while the registry cannot be
-    read, whether the summary fails can turn on whether a source mined in its window."""
-    from server.knowledge.app.source_names import spend_withheld
-    from server.knowledge.domain import mining
+    Whether the cut applies follows the request alone. Which statements it sends follows the
+    window as well. A summary of one namespace, or of the namespaces its scope lists, reads
+    the registry of those namespaces; an org-wide summary whose scope lists none first reads
+    which namespaces the window's rows of those operations are in
+    (`cost_store.namespaces_worked`), which reads no row's source, and past that read's
+    bound keeps none of those rows and reads no re-derivation source. Within the bound, a
+    summary that may hold a re-derivation row reads the sources the window's re-derivation
+    rows book to (`cost_store.sources_rederived`), then the registry rows of those sources
+    when there are any. The registry statement for its namespaces alone is sent whatever the
+    window holds: one, for no namespace and past the bound too. A summary the roll-up
+    answers keeps its shape (`_rollup_summary_sql`), and its store parts are held back
+    whatever the cut leaves out, so neither the answer's fields nor `Server-Timing` tells
+    whether a per-item source was worked on. The label judgement
+    (`cost_store.served_labels`) holds them back before the summary's first read
+    (`event_reads.judging`); the cut holds them itself as well, so it does not depend on
+    running after that judgement. These reads are decision statements, since their answer
+    decides which rows the caller reads; the registry reads count in no figure, and while
+    the registry cannot be read such a summary fails, whatever its window holds."""
+    from server.knowledge.app.source_names import rederive_kept, spend_kept
+    from server.knowledge.domain.mining import ITEM_WORK_OPERATIONS
+    from server.memory.domain.decision_rederive import OPERATION as REDERIVE
 
-    if _org_admin(input.org) or input.operation not in (None, mining.LEDGER_OPERATION):
+    if _org_admin(input.org):
+        return None
+    if input.operation is not None and input.operation not in ITEM_WORK_OPERATIONS:
         return None
     if include_marked and "compute" not in input.measures:
         return None
-    request_work.withhold_store_parts()  # a second guard: the label judgement held them
+    request_work.withhold_store_parts()  # held by the label judgement too; see above
+    namespaces: Sequence[str] | None
+    if input.namespace:
+        namespaces = [input.namespace]
+    elif scope is not None and scope.names is not None:
+        namespaces = list(scope.names)
+    else:
+        namespaces = None
+    # The ids the window's re-derivation rows book to, None past their bound.
+    booked: list[str] | None = []
     with decision_reads():
-        booked = await cost_store.sources_booked(
-            where, params, operation=mining.LEDGER_OPERATION, ch=ch
-        )
+        if namespaces is None:
+            namespaces = await cost_store.namespaces_worked(
+                where, params, operations=ITEM_WORK_OPERATIONS, ch=ch
+            )
+        # Past the namespaces' bound the cut keeps no row of the operations.
+        if namespaces is not None and input.operation in (None, REDERIVE):
+            booked = await cost_store.sources_rederived(where, params, operation=REDERIVE, ch=ch)
         with uncounted_in_request():
-            withheld = None if booked is None else await spend_withheld(input.org, booked)
-    return cost_store.mining_cut(
-        mining.LEDGER_OPERATION, None if withheld is None else sorted(withheld)
+            # One registry statement, for no namespace too, so that the summary fails while
+            # the registry cannot be read, whatever its window holds.
+            held = await spend_kept(input.org, namespaces or [])
+            # Those of the ids the cut keeps; no id sends no statement.
+            rederived = None if booked is None else await rederive_kept(input.org, booked)
+    kept = None if namespaces is None else held
+    return cost_store.source_cut(
+        ITEM_WORK_OPERATIONS, kept, rederive_op=REDERIVE, rederived=rederived
     )
 
 
@@ -454,7 +491,7 @@ async def _summary_reads(
     scan: bool,
     include_marked: bool,
     groups: ExternalData | None,
-    cut: cost_store.MiningCut | None,
+    cut: cost_store.SourceCut | None,
     ch: CHClient,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, int, float]:
     """The summary's rows; grouped by identity-provider group, the ungrouped row its totals
@@ -589,12 +626,12 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     )
     # A ledger row filed through a row the caller may not read counts only for a caller
     # that row is served to (`cost_store.served_labels`), whichever read the summary takes,
-    # the mining cut's read of the sources booked included. The judgement holds the store
-    # figures back (`event_reads.judging`): every read tests each row of its window for
-    # labels.
+    # the cut's reads of the namespaces worked and the sources re-derived included. The
+    # judgement holds the store figures back (`event_reads.judging`): every read tests each
+    # row of its window for labels.
     params.update(await cost_store.served_labels(input.org, where, params, ch=ch))
     include_marked = _marked_costs_allowed(input)
-    cut = await _mining_cut(input, where, params, ch, include_marked=include_marked)
+    cut = await _source_cut(input, where, params, ch, include_marked=include_marked, scope=scope)
     if cut is not None:
         params = {**params, **cut.params}
     # Complete totals count the rows the cut leaves out; their compute does not count them.

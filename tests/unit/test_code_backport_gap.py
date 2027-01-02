@@ -464,6 +464,47 @@ async def test_pr_path_composes_record_release_and_presence(wired) -> None:
     assert set(out.stage_ms) == {"fix", "presence"}
 
 
+def _twelve_branches(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Release branches 26.1 to 26.12 configured for the trunk; the caller reads 26.1 to
+    26.9, `code.repos` lists 26.10 to it request-only, and 26.11 and 26.12 are hidden.
+    Returns the namespaces the caller reads, newest first."""
+    import server.auth.authz as authz
+    import server.code.app.repos as code_repos
+    import server.code.domain.index.repos as repos
+
+    names = {i: f"code-clickhouse-26-{i}" for i in range(1, 13)}
+    cfgs = [_Cfg(NS, "master"), *(_Cfg(ns, f"26.{i}") for i, ns in names.items())]
+    monkeypatch.setattr(repos, "configured_repos", lambda: cfgs)
+    readable = {NS, *(names[i] for i in range(1, 10))}
+
+    async def row_reach(org: str, ns: str, role: object) -> bool:
+        return ns in readable
+
+    async def listed(auth: object, org: str, namespaces: Any) -> frozenset[str]:
+        return frozenset(ns for ns in namespaces if ns in readable or ns == names[10])
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(code_repos, "listed", listed)
+    return [names[i] for i in range(9, 0, -1)]
+
+
+@pytest.mark.asyncio
+async def test_the_branch_cap_counts_only_branches_the_caller_reads(wired, monkeypatch) -> None:
+    """The two newest release branches are hidden from the caller and the third it cannot
+    read. The expansion asks reach before it keeps eight, so the answer covers the eight
+    newest the caller reads, and `skipped_branches` names only the branch `code.repos`
+    lists to it: a hidden branch is neither named nor counted."""
+    readable = _twelve_branches(monkeypatch)
+    wired(_Source(change=CHANGE), _Repo(fix=LEDGER_FIX))
+    out = await h.handle_code_backport_gap(
+        CodeBackportGapInput(org=ORG, namespace=NS, pr_number=115670)
+    )
+    assert sorted(b["namespace"] for b in out.branches) == sorted(readable[:8])
+    assert out.skipped_branches == [
+        {"namespace": "code-clickhouse-26-10", "reason": "not_readable"}
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_read_takes_the_held_ledgers_and_reads_the_branches_they_lack(wired) -> None:
     """The nightly pass hands each fix's read the branch ledgers it read once

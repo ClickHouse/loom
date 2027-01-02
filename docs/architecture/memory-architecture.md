@@ -1429,7 +1429,9 @@ the graph write mark: the insert observer records one for an insert into `loom.m
 of a row that holds no edge, and a revision of the value, or a revision or a touch of a
 row that held no edge (`graph_write_marks.note_revision`), a restore, a rollback page,
 an expiry pass and an accepted proposal record one where they write
-(`graph_write_marks.note_rows`). A write over a live row that retires nothing and
+(`graph_write_marks.note_rows`). A redaction rewrites its versions in place, which is no
+insert, and records one once the rewrite ended, raised or not
+(`graph_write_marks.note_write`). A write over a live row that retires nothing and
 changes no value records none. Under the Postgres memory authority the test reads the
 published copy of the row.
 

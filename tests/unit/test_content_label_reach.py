@@ -6,17 +6,18 @@ tests/integration/test_content_erasure_pg.py runs it on Postgres and ClickHouse.
 
 A defect this fails on: a read that takes a version by a head row older than its newest, ends
 again one an erasure ended, leaves a withdrawn version whose newest row still holds its key,
-lets a withdrawn version decide whether the whole document goes, keeps the older versions of
-a document whose latest version it takes or takes the latest version of one whose latest
-version the plan leaves, reads a document another shard owns, or pages past a document; a
-step that ends a held document's version, writes its wait outside the writer or with another
-scope, writes after a flip or a restore, or reads the placement for a shard with nothing
-reached; an outside count that counts a version the release of a held document ends; a
-census that counts a held document."""
+lets a withdrawn version or a copy a move took back decide whether the whole document goes,
+keeps the older versions of a document whose latest version it takes or takes the latest
+version of one whose latest version the plan leaves, reads a document another shard owns, or
+pages past a document; a step that ends a held document's version, writes its wait outside
+the writer or with another scope, writes after a flip or a restore, reads the placement for
+a shard with nothing reached, or sizes a page's batches by the setting read for the page; an
+outside count that counts a version the release of a held document ends; a census that
+counts a held document."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +194,40 @@ async def test_on_the_real_table_a_document_goes_whole_or_by_its_taken_versions(
 
 
 @needs_ch
+async def test_on_the_real_table_a_taken_back_copy_never_decides_the_document(
+    tmp_path: Path,
+) -> None:
+    """A document is judged by its latest version that is neither withdrawn nor taken back,
+    as the cell judges it: a move's take-back deletes its copy's row there. A reached copy
+    ends either way, as its rows stay on the shard."""
+    heads = _LocalHeads(tmp_path)
+    # A reached copy over a version the reach leaves: the copy alone ends.
+    heads.write("a", 1, "superseded")
+    heads.write("a", 2, set_id=7)
+    heads.write("a", 2, "taken_back", set_id=7)
+    # A copy over a reached version: the document goes whole.
+    heads.write("b", 1, "superseded", set_id=7)
+    heads.write("b", 2)
+    heads.write("b", 2, "taken_back")
+    # No other version to decide: the taken ones alone.
+    heads.write("only", 1, set_id=7)
+    heads.write("only", 1, "taken_back", set_id=7)
+    # A version written after the take-back decides.
+    heads.write("again", 1, "superseded", set_id=7)
+    heads.write("again", 2, set_id=7)
+    heads.write("again", 2, "taken_back", set_id=7)
+    heads.write("again", 3)
+
+    every = Reach((7,), (), None)
+    found = await shard_erasure.label_reached(heads, 7, 11, every, 100)  # type: ignore[arg-type]
+    assert _taken(found) == {"a": (2,), "b": (1, 2), "only": (1,), "again": (1, 2)}
+    # Set 7 reached and not admitted: a copy the plan leaves stays on the shard, counted.
+    outside = Reach((7,), (), (0,))
+    assert await shard_erasure.label_reached(heads, 7, 11, outside, 100) == []  # type: ignore[arg-type]
+    assert await shard_erasure.count_outside(heads, 7, 11, outside) == 5  # type: ignore[arg-type]
+
+
+@needs_ch
 async def test_on_the_real_table_the_read_pages_by_document_and_keeps_to_the_keys_owned(
     tmp_path: Path,
 ) -> None:
@@ -304,6 +339,24 @@ async def test_a_label_reach_ends_each_pages_versions_through_the_writers_in_bat
         ],
         [(cb.Op.ERASE, "doc://c", 5, True)],
     ]
+
+
+async def test_a_label_reach_reads_the_batch_setting_before_each_batch(
+    shards: _Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page's batches all take the size read for the page: a live change, such
+    as a lower size for a writer that refuses big batches, would wait for the next page."""
+    monkeypatch.setattr(settings, "content_erasure_page_versions", 2)
+    shards.pages["shard1"] = [[_doc("a", 1, 2, 3, 4, 5)]]
+    sent = content_writer.submit
+
+    async def submit(entry: Directory, entries: Sequence[cb.Entry]) -> list[cb.Refusal | None]:
+        monkeypatch.setattr(settings, "content_erasure_page_versions", 3)
+        return await sent(entry, entries)
+
+    monkeypatch.setattr(content_writer, "submit", submit)
+    assert await ce.end_label_reached_on_shards(TEAM, [7], [], None) == (5, {})
+    assert [[e.content_version for e in b] for b in shards.sent] == [[1, 2], [3, 4, 5]]
 
 
 async def test_a_label_reach_skips_a_held_document_with_a_wait_per_hold_naming_its_versions(

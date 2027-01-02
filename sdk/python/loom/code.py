@@ -1379,8 +1379,8 @@ class CodeClient:
         """Which release branches still carry the bug `pr_number` fixed (or
         the fix of `issue_number`), and the PR to cherry-pick there.
         `branches` names release-branch namespaces or versions
-        (`"26.4"`); unset means every configured release branch, newest
-        first. `verdict` is gap / pending / covered / not_affected / unknown;
+        (`"26.4"`); unset means the eight newest release branches you can
+        read, newest first. `verdict` is gap / pending / covered / not_affected / unknown;
         `branches` in the response carries one row each, gaps first, with
         `cherry_pick: {pr_number, merge_sha}` on a gap and `evidence`.
         `exact=True` tests the fix's own lines on every
@@ -1417,8 +1417,8 @@ class CodeClient:
     ) -> dict[str, Any]:
         """The set-wide backport report: which merged fixes
         labelled for backport does release branch `branch` (a namespace or a
-        version such as `"26.6"`; unset = every configured release branch)
-        still owe? Rows from loom.code_backport_gaps, written nightly by the
+        version such as `"26.6"`; unset = the eight newest release branches
+        you can read) still owe? Rows from loom.code_backport_gaps, written nightly by the
         `code_backport_gaps` worker, gaps first with `cherry_pick`; `counts`
         per verdict, `counts_by_branch`, `computed` (the table's stamps) and
         `stale`. `wanted_only=False` includes unlabelled fixes the pass
