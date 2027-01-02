@@ -34,7 +34,7 @@ from server.core import governance_journal, label_scope, org_registry, pg_regist
 from server.core.datetimes import naive_utc_now
 from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
-from server.observability.store.event_reads import MASKED_EVENTS, none_served
+from server.observability.store.event_reads import MASKED_EVENTS, hold_serving_none
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -221,7 +221,9 @@ async def _walked_namespaces(ch: _CHClient, cfg: EntityCommunitiesConfig) -> lis
     thousand namespaces of events stays under 100 ms)."""
     where, params = _scope_where(cfg, "a")
     # A worker's pass is served no row filed through a row some reader may not read.
-    params.update({"days": int(cfg.walked_days), "ops": list(WALK_OPERATIONS), **none_served()})
+    params.update(
+        {"days": int(cfg.walked_days), "ops": list(WALK_OPERATIONS), **hold_serving_none()}
+    )
     with pg_registry.skipping("n.org") as registry:  # an owing org waits for a later pass
         left_out = await registry.term(params)
         sql = (

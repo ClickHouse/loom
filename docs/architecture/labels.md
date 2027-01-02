@@ -8017,7 +8017,7 @@ after the judgement is served to nobody until the next read. The readers that do
 through `MASKED_EVENTS` judge the rows the same way: `session.receipt` over the session's
 rows, which takes no namespace from a row that carries labels; `policy.check` over the
 window of the rule (`policy_rules.CallContext.served_labels`); the admin route's alert
-counts; and `policy.decisions`, over the newest labelled decisions, whose decision rows
+counts; and `policy.decisions`, over the newest decisions, whose decision rows
 carry the same labels as the first key of their detail (`policy_gate._record`) less a
 per-item decision's key, which a table with no erasure step does not keep, so the decision
 row of a per-item call is listed to nobody, as is one whose detail was cut. The gate's
@@ -8027,10 +8027,14 @@ refusal and in the decision row, count the rows that carry no labels.
 Each reader that tests rows for labels holds the request's store figures back
 (`event_reads.judging`, `request_work.withhold_store_parts`) before its first read,
 whatever its window holds: its statements read `row_labels` of each row of the window, so
-the rows and bytes they read grow with a row its caller is not served, and
-`Server-Timing` and the request's own ledger row would tell that row from none. A judged
-read does it, as does a read that binds no label (`event_reads.none_served`), a policy
-leaf and a session receipt, and `erasure.export`'s ledger section.
+the rows and bytes they read grow with a row its caller is not served, and the store
+figures in `Server-Timing` and in the request's own ledger row would tell that row from
+none. Only those figures are held: the request's time still grows with what it read. A
+judged read does it, as does a read that binds no label (`event_reads.hold_serving_none`),
+every policy leaf (a breadth leaf's marker reads the window's rows too), so every call a
+history rule with a ledger leaf gates, a write too, answers no store part; a session
+receipt; `erasure.export`'s ledger section; and an `insights.query` report over an event
+view, whose rows the view tests for labels, decided by the table.
 
 The bound counts distinct label sets, and a per-item entry holds the decision's key and
 its item's keyed hash, so every per-item decision read by id in a reader's window is a
@@ -8045,10 +8049,17 @@ tie with the last, judges their labels, and reads no row past the last of them (
 reach); a page that ends before its reach takes the reach as its cursor, so the next
 page goes on past it. A page holds fewer rows than asked only while more than 2,000
 labelled rows lie within it, and every row its caller is served is listed. A page of
-`policy.decisions`, which takes no cursor, judges the newest 2,000 labelled decisions
-and those of the same instant as the last, and lists none older than the last of them
-when there are that many; a page that stops there short of its size notes in `degraded`
-that older decisions may be left out (`policy: decisions_left_out`).
+`policy.decisions`, which takes no cursor, reads the newest 2,000 decisions, judges the
+labels of those that carry them, and when there are that many lists only decisions newer
+than the last of them, so its read stops there however long the history (a `LIMIT WITH
+TIES` would read on through it); a page that stops there short of its size notes in
+`degraded` that older decisions may be left out (`policy: decisions_left_out`). With at
+most 1,000 rows a page, that happens only when about 1,000 of those 2,000 carry labels the
+caller is not served, so the page's length and the note turn on decisions the caller
+cannot read: they tell it that many such decisions are that recent, and nothing of them.
+In a namespace of 5M decisions over 87 days, 500 of them labelled, that read took 12 ms,
+reading 91k rows and 0.25 MB compressed, where one of the newest 2,000 labelled decisions
+read all 5M rows and 148 MB in 60 ms, and a page of 100 read 75k rows in 17 ms.
 
 Measured on clickhouse-local (8 threads, median of 5 runs after a warm-up): in a window
 of 2.4M ledger rows of an org, 18,750 of them labelled under 2,000 distinct per-item

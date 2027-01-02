@@ -28,7 +28,7 @@ from server.memory.api.models_apply import (
 )
 from server.memory.domain.activity_facts import is_activity_narration
 from server.memory.domain.memory_stage import is_coding_row
-from server.observability.store.event_reads import MASKED_EVENTS, none_served
+from server.observability.store.event_reads import MASKED_EVENTS, hold_serving_none
 
 LABEL = "activity_narration"
 _READ_BY_NAME_OPS = ("memory.get", "memory.update", "memory.history", "memory.get_by_id")
@@ -151,7 +151,7 @@ async def _read_by_name(
             "days": int(days),
             # A row filed through a row its reader may not read names no key
             # (`ledger.emit_agent_event` keeps none), so it could protect none.
-            **none_served(),
+            **hold_serving_none(),
         },
     )
     return {str(r["memory_key"]) for r in got or []}

@@ -3,7 +3,7 @@ row that carries labels (`event_source.ROW_LABELS`) only for a caller those labe
 on clickhouse-local over the production table definitions.
 
 Each case files one call every reader is served and one whose labels the caller is served
-or not (`event_reads.judge`, over a fake of `audit_label.served`, which has its own
+or not (`event_reads.judged`, over a fake of `audit_label.served`, which has its own
 tests), and reads it back: `cost.summary` on the roll-up and on the events,
 `session.receipt`'s ledger reads, `erasure.export`'s ledger section, `policy.decisions`, a
 policy leaf for the gate and for `policy.check`, and the admin route's alert counts. A
@@ -238,7 +238,6 @@ def test_an_erasure_export_loses_no_served_call_past_the_labels_a_page_judges(
     from server.erasure.store import exports
 
     third = json.dumps({"row_labels": [{"namespace": "n~derived", "label_set_id": 9}]})
-    monkeypatch.setattr(exports, "LABELS_MAX", 2)
     monkeypatch.setattr(event_reads, "LABELS_MAX", 2)
     calls = [("a", ""), ("b", LABEL), ("c", OTHER), ("d", LABEL), ("e", ""), ("f", third)]
     ch = RecordedCH(*EVENTS, *(_call(agent, labels) for agent, labels in calls), _call("g", LABEL))
@@ -338,13 +337,14 @@ def test_policy_decisions_lists_a_labelled_decision_only_to_a_caller_it_serves(
         assert sorted(r["agent"] for r in rows) == agents
 
 
-def test_policy_decisions_list_none_past_the_labelled_decisions_a_page_judges(
+def test_policy_decisions_list_none_past_the_decisions_a_page_judges(
     served: set[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a page of `policy.decisions` lists a decision older than a labelled one it
-    did not judge, so that what it lists turns on decisions its caller cannot read, or
-    stops short of its size there with no note in `degraded`: the page judges the newest
-    labelled decisions, as many as it judges at once, and lists none past them."""
+    """Fails when a page of `policy.decisions` lists a decision older than the newest ones
+    it judged, so that what it lists turns on decisions its caller cannot read, or stops
+    short of its size there with no note in `degraded`: the page judges the labels among
+    the newest decisions, as many as it judges at once, and lists none past them, so its
+    read stops there however few of them carry labels."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.identity.store import policy
     from server.observability import degradations
@@ -366,11 +366,12 @@ def test_policy_decisions_list_none_past_the_labelled_decisions_a_page_judges(
     )
     served.add(LABEL)
     for bound, limit, agents, notes in (
-        (4, 10, ["a", "b", "d", "e"], []),
-        (2, 10, ["a", "b"], ["policy"]),
-        (2, 2, ["a", "b"], []),
+        (6, 10, ["a", "b", "d", "e"], []),
+        (3, 10, ["a", "b"], ["policy"]),
+        (3, 2, ["a", "b"], []),
+        (5, 10, ["a", "b", "d"], ["policy"]),
     ):
-        monkeypatch.setattr(policy, "LABELS_MAX", bound)
+        monkeypatch.setattr(event_reads, "LABELS_MAX", bound)
         with degradations.scoped():
             rows = asyncio.run(
                 policy.list_decisions(ORG, NS, limit=limit, scope=WHOLE_NAMESPACE, ch=ch)
@@ -570,17 +571,43 @@ async def _gate_leaf(ch: LocalCH) -> Any:
     return await history_policy._eval_leaf(leaf, ctx, ch, [])
 
 
+async def _breadth_leaf(ch: LocalCH) -> Any:
+    from server.identity.app import history_policy
+    from server.identity.domain import policy_rules
+
+    leaf = policy_rules.BreadthWithin(
+        op="breadth_within", within="1h", key="user", cmp="gte", value=1
+    )
+    ctx = policy_rules.CallContext(
+        org=ORG,
+        namespace=NS,
+        agent="a",
+        user_id="u",
+        session_id="-",
+        operation="memory.get_by_id",
+    )
+    exposures = _FoldedCH(ddl("memory_exposures"), *ch.setup)
+    return await history_policy._eval_leaf(leaf, ctx, exposures, [])
+
+
 async def _unjudged(ch: LocalCH) -> Any:
     return await ch.query_all(
         f"SELECT count() AS n FROM {event_reads.MASKED_EVENTS} WHERE org = {{org:String}}",
-        {"org": ORG, **event_reads.none_served()},
+        {"org": ORG, **event_reads.hold_serving_none()},
     )
 
 
 @pytest.mark.parametrize(
     "read",
-    [_alerts, _export, _session_spend, _gate_leaf, _unjudged],
-    ids=["org-alerts", "erasure-export", "session-receipt", "policy-gate", "none-served"],
+    [_alerts, _export, _session_spend, _gate_leaf, _breadth_leaf, _unjudged],
+    ids=[
+        "org-alerts",
+        "erasure-export",
+        "session-receipt",
+        "policy-gate",
+        "policy-breadth",
+        "none-served",
+    ],
 )
 def test_a_judging_reader_reports_the_same_figures_with_a_call_its_caller_is_not_served(
     read: Any, monkeypatch: pytest.MonkeyPatch
@@ -614,3 +641,30 @@ def test_a_judging_reader_reports_the_same_figures_with_a_call_its_caller_is_not
     assert reported[0] == reported[1]
     assert "ch;" not in reported[0][0]
     assert not any(key.startswith("out_ch_") for key in reported[0][1])
+
+
+def test_an_insights_report_over_an_event_view_holds_its_figures_by_the_table() -> None:
+    """Fails when an `insights.query` report over an event view answers its store figures:
+    the view tests each row of its window for labels and leaves out those that carry them,
+    so its rows and bytes read grow with a call its caller is not served. The hold is
+    decided by the table: a report that reads no table keeps them."""
+    from server.insights.app import analysis
+    from server.insights.domain import analysis as boundary
+    from server.insights.domain.report import Report
+    from server.transport.http import server_timing_header
+
+    tables = {t.name: t for t in boundary.TABLES}
+    asked: Any = type("Asked", (), {"org": ORG, "namespace": NS})()
+    shown = {}
+    for name in (*boundary.EVENT_VIEWS, None):
+
+        async def answer(name: str | None = name) -> str:
+            request_work.begin()
+            report = Report(table=tables[name] if name else None)
+            assert await analysis._label_scope(asked, report) is None
+            request_work.note_ch_summary({"read_rows": 5, "read_bytes": 50, "elapsed_ns": 10})
+            return server_timing_header(1, narrowed=False)
+
+        with request_work.http_owner({}):
+            shown[name] = "ch;" in asyncio.run(answer())
+    assert shown == {**dict.fromkeys(boundary.EVENT_VIEWS, False), None: True}

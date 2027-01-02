@@ -96,15 +96,16 @@ def _leaf_failure(leaf: Any, e: Exception, started: float, out: list[LeafResult]
 
 async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]) -> bool:
     started = time.perf_counter()
+    # A leaf's statement reads the ledger rows of its window, those that carry labels its
+    # caller is not served too (a breadth leaf through its marker subquery): the request's
+    # store figures are held back whatever the window holds.
+    event_reads.judging()
     if isinstance(leaf, BreadthWithin):
         compiled = compile_breadth(leaf, ctx)
         if compiled is None:
             out.append(LeafResult(op=leaf.op, holds=False, skipped="no actor on this call"))
             return False
     else:
-        # A ledger leaf's statement tests each row of its window for labels, one no caller
-        # is served too: the request's store figures are held back whatever it holds.
-        event_reads.judging()
         compiled = compile_leaf(leaf, ctx)
     try:
         rows = await ch.query_all(compiled.sql, compiled.params)

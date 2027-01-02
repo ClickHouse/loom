@@ -54,7 +54,7 @@ from server.knowledge.domain import turn_liveness, turn_saves
 from server.memory.domain.sealed_memory import key_sql, open_row
 from server.observability.store import event_reads
 from server.observability.store.erasure_audit import erasure_rows_shown
-from server.observability.store.event_reads import LABELS_MAX, MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS
 
 # Export-side reads (data subject access request).
 
@@ -731,11 +731,11 @@ async def _page_reach(
         f"SELECT {LEDGER_KEY.order()}, {ROW_LABELS}, {label_hash_sql()} AS {LABEL_HASH} "
         f"FROM {LABELLED_EVENTS} AS raw "
         f"WHERE {labelled_sql('raw')} AND {not_reserved_sql('raw.namespace')} "
-        f"AND ({where}) ORDER BY {LEDGER_KEY.order()} LIMIT {LABELS_MAX} WITH TIES",
+        f"AND ({where}) ORDER BY {LEDGER_KEY.order()} LIMIT {event_reads.LABELS_MAX} WITH TIES",
         params,
         ch=ch,
     )
-    reach = LEDGER_KEY.of(rows[-1]) if len(rows) >= LABELS_MAX else None
+    reach = LEDGER_KEY.of(rows[-1]) if len(rows) >= event_reads.LABELS_MAX else None
     return reach, {SERVED_PARAM: served}
 
 

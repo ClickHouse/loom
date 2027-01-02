@@ -19,7 +19,7 @@ from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.erasure_audit import erasure_rows_shown_by_org
-from server.observability.store.event_reads import MASKED_EVENTS, none_served
+from server.observability.store.event_reads import MASKED_EVENTS, hold_serving_none
 
 # `(org, namespace)` pairs: those a read leaves out (`admin_routes.hidden_namespaces`), or the
 # collections it reads.
@@ -257,7 +257,7 @@ async def events_tail(
         ORDER BY ts DESC
         LIMIT {{lim:UInt32}}
         """,
-        params={**params, **none_served()},
+        params={**params, **hold_serving_none()},
     )
 
 
@@ -363,7 +363,7 @@ async def consumers(
         ORDER BY calls DESC
         LIMIT {{lim:UInt32}}
         """,
-        params={**params, **none_served()},
+        params={**params, **hold_serving_none()},
     )
 
 
@@ -414,7 +414,7 @@ async def consumer_tagging(
         ORDER BY calls DESC
         LIMIT {{lim:UInt32}}
         """,
-        params={**params, "untagged": list(_UNTAGGED_CONSUMERS), **none_served()},
+        params={**params, "untagged": list(_UNTAGGED_CONSUMERS), **hold_serving_none()},
     )
 
 
@@ -569,5 +569,5 @@ async def fleet_cost(
         ORDER BY total_cost_usd DESC
         LIMIT {{top_n:UInt32}}
         """,
-        params={**params, **none_served()},
+        params={**params, **hold_serving_none()},
     )

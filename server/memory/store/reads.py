@@ -878,7 +878,10 @@ async def namespaces_of_id(
     answer. `own_actor`: a write's writer, whose own derived shadow heads count too.
     `label`: the request's org-wide scope, as an org-wide `live_heads` takes it.
     `removed`, when given, takes those of them outside a derived shadow whose live head
-    carries a removal entry, which its label entry names (`audit_label.label_of`)."""
+    carries a removal entry, which its label entry names (`audit_label.label_of`), of the
+    heads read with their label columns: under an org-wide `label` that leaves rows out
+    (`LabelScope.reads_labels`), and on ClickHouse for an `own_actor` too; under any other
+    read it takes none."""
     if pg.enabled():
         heads = await live_heads(org, [memory_id], strong=strong, own_actor=own_actor, label=label)
     else:

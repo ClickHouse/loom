@@ -108,8 +108,10 @@ async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "
     across the org, those of a kept version and of a namespace the caller cannot reach too,
     so the read runs apart from the request (`_lookup_scope`, `apart_read`): a head a check
     the read could not verify left out is no holder, and marks nothing. The holders whose
-    head is in their shadow alone, or carries a removal entry, are kept in the request's
-    memo (`_SHADOWED`)."""
+    head is in their shadow alone are kept in the request's memo (`_SHADOWED`), with those
+    whose head carries a removal entry where the read took the heads' label columns
+    (`namespaces_of_id`'s `removed`): for a caller whose org-wide scope leaves a row out,
+    or for a write's writer; a caller that holds every removal entry of the org reads none."""
     import server.memory.store as memory_repo
 
     try:

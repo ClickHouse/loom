@@ -26,7 +26,7 @@ from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL as _TRANSCRIPT_ROW
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.observability.store.event_reads import MASKED_EVENTS, none_served
+from server.observability.store.event_reads import MASKED_EVENTS, hold_serving_none
 
 _TRACKER_TAG_RE = "(^|[^a-z])(test|tests|flaky|ci|regression|crash|failure|failing)([^a-z]|$)"
 _KEY_ID_RE = r"\d{2,}$"
@@ -171,7 +171,7 @@ class ProfileReads:
             # A profile is kept for every caller of its reach and read on past the caller
             # that started it, so its counts take no ledger row filed through a row some
             # caller may not read (`event_reads.MASKED_EVENTS`).
-            **none_served(),
+            **hold_serving_none(),
         }
 
     def _label(self) -> LabelScope:
@@ -566,7 +566,7 @@ async def top_writers(
         GROUP BY agent ORDER BY n DESC LIMIT {{lim:UInt32}}
         """,
         params={
-            **none_served(),
+            **hold_serving_none(),
             "org": org,
             "ns": namespace,
             "win": int(window_seconds),
@@ -604,7 +604,7 @@ async def hints_shown(
             LIMIT {{cap:UInt32}}
             """,
             params={
-                **none_served(),
+                **hold_serving_none(),
                 "org": org,
                 "ns": namespace,
                 "agent": agent,
@@ -641,7 +641,7 @@ async def last_calls(
             GROUP BY session_id, operation
             """,
             params={
-                **none_served(),
+                **hold_serving_none(),
                 "org": org,
                 "ns": namespace,
                 "agent": agent,
@@ -695,7 +695,7 @@ async def call_evidence(
         WHERE {_SCOPE} AND agent = {{agent:String}} AND {_WIN}
         """,
         params={
-            **none_served(),
+            **hold_serving_none(),
             "org": org,
             "ns": namespace,
             "agent": agent,
@@ -781,7 +781,7 @@ async def reported_keys(
         "agent": agent,
         "win": int(window_seconds),
         "inspectors": list(INSPECTOR_CONSUMERS),
-        **none_served(),
+        **hold_serving_none(),
     }
     label = _resolved(scope)
     names = label_scope.namespaces_sql(label, params, table="loom.memory")

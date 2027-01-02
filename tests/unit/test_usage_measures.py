@@ -47,7 +47,7 @@ from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as sources_store
 from server.memory.app.vector_index_build import MEMORY
 from server.observability.cost_accumulator import _Accumulator
-from server.observability.store.event_reads import none_served
+from server.observability.store.event_reads import hold_serving_none
 from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.fixtures.ledger_rows import event_row, insert_sql
@@ -444,7 +444,7 @@ def _compute(
     where, params = cost_store.summary_where(
         "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
-    params.update(none_served())  # the summary binds the ledger labels it serves
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
     client = _compute_client(path)
     if keys is None:
         held = asyncio.run(
@@ -584,7 +584,7 @@ def _withheld_compute(
     where, params = cost_store.summary_where(
         "acme", *window, scope_where=scope_where, scope_params=scope_params, filters={}
     )
-    params.update(none_served())  # the summary binds the ledger labels it serves
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
 
     async def on_every_replica(
         ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
@@ -714,7 +714,7 @@ def test_a_held_call_whose_row_retention_dropped_counts_for_no_call_sent_under_i
     where, params = cost_store.summary_where(
         "acme", first, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
-    params.update(none_served())  # the summary binds the ledger labels it serves
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
 
     async def on_every_replica(
         ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
@@ -786,7 +786,7 @@ def test_compute_from_is_the_query_logs_first_day_whatever_a_namespaces_retentio
     where, params = cost_store.summary_where(
         "acme", first, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
-    params.update(none_served())  # the summary binds the ledger labels it serves
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
 
     async def on_every_replica(
         ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
@@ -894,7 +894,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
     asyncio.run(
         usage_measures.compute_rows(
             "",
-            {"org": "acme", "from_d": TODAY, "to_d": TODAY, **none_served()},
+            {"org": "acme", "from_d": TODAY, "to_d": TODAY, **hold_serving_none()},
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
             org_admin=False,
@@ -1030,7 +1030,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
     rows, total = asyncio.run(
         usage_measures.compute_rows(
             "",
-            {"org": "acme", "from_d": TODAY, "to_d": TODAY, **none_served()},
+            {"org": "acme", "from_d": TODAY, "to_d": TODAY, **hold_serving_none()},
             dims=[],
             of_rows=[],
             org_admin=False,
@@ -1061,7 +1061,7 @@ Sent = tuple[str, str | None]
 
 async def _no_labels(*_: Any, **__: Any) -> dict[str, list[str]]:
     """The summary's label read where no ledger row of the window carries labels."""
-    return none_served()
+    return hold_serving_none()
 
 
 def _noted(rows: int, sent: list[Sent]) -> None:

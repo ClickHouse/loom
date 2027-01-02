@@ -103,11 +103,12 @@ MASKED_EVENTS = (
 )
 
 
-def none_served() -> dict[str, list[int]]:
-    """`{SERVED_PARAM: []}`: what a statement over `MASKED_EVENTS` binds when it serves no
-    labelled row: a worker's read, and a read kept for more than one caller or run on past
-    its caller (the mentor's profile). Its statement tests each row for labels as a judged
-    one does, so a request's figures are held back (`judging`)."""
+def hold_serving_none() -> dict[str, list[int]]:
+    """Hold the request's store figures back (`judging`), and answer `{SERVED_PARAM: []}`,
+    what a statement over `MASKED_EVENTS` binds when it serves no labelled row: a worker's
+    read, and a read kept for more than one caller or run on past its caller (the mentor's
+    profile). Its statement tests each row for labels as a judged one does, so the hold
+    is as a judged read's; outside a request it holds nothing."""
     judging()
     return {SERVED_PARAM: []}
 
@@ -126,7 +127,7 @@ async def served_labels(
     """`{SERVED_PARAM: hashes}` for a statement over `MASKED_EVENTS` in `org` under the
     condition `where` (with `params`, over its columns): of the distinct labels of the rows
     that carry them under that condition, at most `LABELS_MAX`, the hashes of those the
-    request is served (`judge`)."""
+    request is served (`judged`)."""
     return {SERVED_PARAM: await judged(org, _labels_sql(where), params, ch=ch)}
 
 
@@ -146,7 +147,7 @@ async def judged(
 ) -> list[int]:
     """Of the labels `sql` reads (a `row_labels` column and its `label_hash`, one row each,
     at most one past `LABELS_MAX`) for rows of `org`, the hashes of those the request is
-    served (`judge`), for a statement to bind (`SERVED_PARAM`). The request's store figures
+    served, for a statement to bind (`SERVED_PARAM`). The request's store figures
     are held back first (`judging`), and the read runs as private work; none is read
     outside a request. For `served_labels`, and a reader of the session's rows
     (`session_cost`)."""
@@ -155,33 +156,33 @@ async def judged(
     judging()
     with private_work():
         rows = await (ch or _default_client()).query_all(sql, dict(params))
-    return await judged_hashes(org, rows)
+    return await _judged_hashes(org, rows)
 
 
 async def judged_rows(
     org: str, sql: str, params: Mapping[str, Any], *, ch: _CHClient | None = None
 ) -> tuple[list[dict[str, Any]], list[int]]:
-    """The rows `sql` reads, each with a `row_labels` column and its `label_hash`, and the
-    hashes of their labels the request is served, every one of them judged: for a listing
-    whose `sql` reads its first `LABELS_MAX` labelled rows with those that tie with the
-    last, and which reads no row past the last of them when there are that many, so every
-    row it lists was judged and the hashes fit one parameter. As `judged`, the figures are
-    held back first, the read runs as private work, and none is read outside a request."""
+    """The rows `sql` reads, each with a `row_labels` column (empty on a row that carries
+    none) and its `label_hash`, and the hashes of their labels the request is served,
+    every one of them judged: for a listing whose `sql` reads its first `LABELS_MAX` rows,
+    or labelled rows, and which lists no row past the last of them when there are that
+    many, so every row it lists was judged and the hashes fit one parameter. As `judged`,
+    the figures are held back first, the read runs as private work, and none is read
+    outside a request."""
     if not request_work.bound():
         return [], []
     judging()
     with private_work():
         rows = await (ch or _default_client()).query_all(sql, dict(params))
-    return rows, await judged_hashes(org, rows, cap=len(rows))
+    # Its statement bounds the rows, so every label they carry is judged, however many.
+    return rows, await _judged_hashes(org, rows, capped=False)
 
 
-async def judged_hashes(
-    org: str, rows: list[dict[str, Any]], *, cap: int | None = None
-) -> list[int]:
-    """The hashes (`LABEL_HASH`) of the labels (`ROW_LABELS`) of `rows` the request is
-    served (`judge`), each label judged once; past `cap` labels, none."""
+async def _judged_hashes(org: str, rows: list[dict[str, Any]], *, capped: bool = True) -> list[int]:
+    """The hashes (`LABEL_HASH`) of the labels (`ROW_LABELS`) of `rows` that carry them the
+    request is served (`_judge`), each label judged once."""
     hashes = {str(r[ROW_LABELS]): int(r[LABEL_HASH]) for r in rows if r.get(ROW_LABELS)}
-    served = await judge(org, sorted(hashes), cap=cap)
+    served = await _judge(org, sorted(hashes), capped=capped)
     return [hashes[label] for label in served]
 
 
@@ -193,21 +194,17 @@ def judging() -> None:
     request_work.withhold_store_parts()
 
 
-async def judge(org: str, labels: list[str], *, cap: int | None = None) -> list[str]:
+async def _judge(org: str, labels: list[str], *, capped: bool) -> list[str]:
     """Those of `labels`, ledger rows' labels of `org`, the request is served, judged at
-    once as audit rows are (`audit_label.served`), as private work; none outside a request
-    and for a request with no caller, where no label scope admits one. Past `cap` labels
-    (`LABELS_MAX` by default), none either, and the answer carries a note that its counts
-    leave out every labelled call (`_PAST_CAP`), so no served row drops out unseen. Holds
-    the store figures back (`judging`)."""
-    if not request_work.bound():
-        return []
-    judging()
+    once as audit rows are (`audit_label.served`), as private work; none for a request with
+    no caller, where no label scope admits one. `capped`: past `LABELS_MAX` labels, none
+    either, and the answer carries a note that its counts leave out every labelled call
+    (`_PAST_CAP`), so no served row drops out unseen. Its callers held the store figures
+    back before their read (`judging`)."""
     if not labels:
         return []
-    limit = LABELS_MAX if cap is None else cap
-    if len(labels) > limit:
-        degradations.partial(*_PAST_CAP, f"more than {limit} label sets")
+    if capped and len(labels) > LABELS_MAX:
+        degradations.partial(*_PAST_CAP, f"more than {LABELS_MAX} label sets")
         return []
     with private_work():
         shown = await audit_label.served(org, labels)

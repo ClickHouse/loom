@@ -40489,14 +40489,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       takes, in its org, and each person erasure, in its namespaces, the rows where
       `user_id`, `subject`, `audience` or `impersonated_by` is `<erased>` and `row_labels`
       is neither empty nor that entry, and writes the entry over their labels
-      (`steps_memory._LABELS_LEFT`); the rest of each row is as N-1's erasure left it. Until
-      N runs such an erasure in the org, clear them by hand: in `loom.agent_events` and
-      `loom.agent_events_private`, on those rows, write `audit_label.unread_labels_sql()`
-      over `row_labels`. A row N-1's user erasure scrubbed for an entry of its `args` alone
-      keeps its columns and may keep labels that name the user: run that user's erasure
-      again on N, which takes labels that name the user. A rollback needs the same
-      clearing after each erasure of a user or a person N-1 runs, since N-1's erasure
-      leaves the entries of N's rows. Otherwise N-1 writes no entry again and reads none of
+      (`steps_memory._LABELS_LEFT`); the rest of each row is as N-1's erasure left it. Every
+      erasure of a user or a person N-1 runs leaves such rows, and a person erasure N runs
+      clears them in its own namespaces only, so after the last erasure N-1 runs, in the
+      rollout and again after a rollback, clear them in both tables (the value is
+      `audit_label.unread_labels_sql()`):
+
+      ```sql
+      ALTER TABLE loom.agent_events
+      UPDATE row_labels = concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+              toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                              concat(namespace, '~derived'))),
+              ', "reach_removed": []}]}')
+      WHERE row_labels != ''
+        AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+                toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                                concat(namespace, '~derived'))),
+                ', "reach_removed": []}]}')
+        AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
+             OR impersonated_by = '<erased>');
+      ALTER TABLE loom.agent_events_private
+      UPDATE row_labels = concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+              toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                              concat(namespace, '~derived'))),
+              ', "reach_removed": []}]}')
+      WHERE row_labels != ''
+        AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+                toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                                concat(namespace, '~derived'))),
+                ', "reach_removed": []}]}')
+        AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
+             OR impersonated_by = '<erased>');
+      ```
+
+      A row N-1's user erasure scrubbed for an entry of its `args` alone keeps its columns
+      and may keep labels that name the user: run that user's erasure again on N, which
+      takes labels that name the user. Otherwise N-1 writes no entry again and reads none of
       those stored, the views keep leaving out rows that carry one, the roll-up keeps
       folding none of them, and the analyst entities stay at version 17, which N-1's probe
       leaves to the newer build. `tests/unit/test_ledger_row_labels.py`,
