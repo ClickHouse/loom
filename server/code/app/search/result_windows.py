@@ -9,7 +9,7 @@ from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 
-class RustLines(frozenset[int]):
+class CompactLines(frozenset[int]):
     """Numbered statements with no literal spanning two source lines."""
 
     @staticmethod
@@ -65,7 +65,7 @@ def _excerpt(unit: CodeUnit, window: _Range) -> CodeUnit | None:
         if not window or min(window) < unit.start_line or max(window) > unit.end_line:
             return None
         # Nonadjacent statements must not look like consecutive source.
-        if isinstance(window, RustLines):
+        if isinstance(window, CompactLines):
             lines = [window.compact(line) for line in lines]
         body = "".join(f"{n}\t{lines[n - unit.start_line]}" for n in sorted(window))
         return unit.model_copy(

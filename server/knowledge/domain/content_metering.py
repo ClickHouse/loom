@@ -62,12 +62,14 @@ def live_delta(stored: Iterable[StoredHead], written: Iterable[Mapping[str, Any]
 
 def entry_documents(e: Entry, own: Sequence[StoredHead]) -> int:
     """What `e` adds to its namespace's live documents (`live_delta`), from its document's
-    heads `own` as step 1 read them: what the documents quota checks before the batch builds
-    its rows. A metadata change and a scrub keep their version's state."""
+    heads `own` as step 1 read them, less those its op deletes after it (`retiring`): what
+    the documents quota checks before the batch builds its rows. A metadata change and a
+    scrub keep their version's state."""
     if not STATE_OF[e.op]:
         return 0
     if STATE_OF[e.op] == "live":
-        return 0 if any(h.state == "live" for h in own) else 1
+        added = 0 if any(h.state == "live" for h in own) else 1
+        return max(added - e.retiring, 0)
     return -int(any(h.state == "live" and h.content_version == e.content_version for h in own))
 
 
