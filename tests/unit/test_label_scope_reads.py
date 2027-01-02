@@ -220,8 +220,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.knowledge.store.chunk_terms:_counts_sql": _POSTINGS_GATE,
     **dict.fromkeys(
         (
-            "server.memory.store.sweeps:_escaped_documents",
+            "server.memory.store.sweeps:_escaped_excerpts",
             "server.memory.store.sweeps:_memories_to_reindex",
+            "server.memory.store.sweeps:_window_end",
             "server.memory.store.sweeps:find_expired_candidates",
         ),
         _OWN_ROWS_REMOVALS,
