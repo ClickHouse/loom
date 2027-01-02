@@ -286,9 +286,8 @@ def description(op: str, *, over_a_set: bool) -> str:
 # (`ad_hoc_engines`), else `LIVE_DESCRIPTION`. Neither names an operation: they are listed
 # as data in the system block (`live_block`).
 _LIVE_CALLS: Final = (
-    "Run approved live operations of this answer's namespaces, those listed under Live "
-    "operations, each `op` named <namespace>/<live source>/<operation> with its typed "
-    "`params`"
+    "Run approved operations from this answer's Live operations list with `op` named "
+    "<namespace>/<live source>/<operation> and typed `params`"
 )
 # What holds for each call: it counts as one tool call (`tools._counted`), so a request of
 # many calls spends the answer's tool calls as that many requests would, one that answers
@@ -302,18 +301,17 @@ _LIVE_PER_CALL: Final = (
 )
 LIVE_DESCRIPTION: Final = f"{_LIVE_CALLS}{_LIVE_PER_CALL}"
 LIVE_SQL_DESCRIPTION: Final = (
-    f"{_LIVE_CALLS}, or one read-only SQL statement, `sql`, on a live source, `source` "
-    f"named <namespace>/<live source>, where its admin turned ad hoc SQL on{_LIVE_PER_CALL}"
+    f"{_LIVE_CALLS}, or one read-only `sql` statement on `source` "
+    f"<namespace>/<live source> where its admin allows ad hoc SQL{_LIVE_PER_CALL}"
 )
 # The clause `live.query`'s description ends with when the answer's catalogue holds
 # approved composite reads: how one is called and how its parts are cited
 # (`server.assistant.domain.composite_parts`).
 _LIVE_COMPOSITES: Final = (
-    "a call of an approved composite read listed under Live operations, named "
-    "<namespace>/composite/<name> with its `params`, answers each of its parts in "
-    "`parts`: cite a search or fetch part's hits and documents by their doc or memory "
-    "marker, as the reads they ran, and a query or live part's rows by the part's `cite` "
-    "marker; a part that is not ok or partial holds nothing to cite"
+    "for an approved composite listed under Live operations, call "
+    "<namespace>/composite/<name> with its `params` and cite only `ok` or `partial` "
+    "entries in `parts`, using doc or memory markers for search and fetch results and "
+    "each part's `cite` marker for query and live rows"
 )
 
 
