@@ -57,6 +57,8 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
             "outranked": progress.outranked,
             "dropped_over_cap": progress.dropped_over_cap,
             "aged_out": progress.aged_out,
+            "recounted": progress.recounted,
+            "unmentioned": progress.unmentioned,
             "behind": progress.behind,
         }
         rec.outcome = outcome
