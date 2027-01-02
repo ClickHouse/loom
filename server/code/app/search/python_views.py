@@ -22,7 +22,7 @@ from server.code.app.search.python_protocols import (
     _Owner,
 )
 from server.code.app.search.ranked_python import production_source, source_lines
-from server.code.app.search.receiver_methods import _calls, _method, _replaced
+from server.code.app.search.receiver_methods import _calls, _method, _outline_source, _replaced
 from server.code.app.search.related_methods import _eligible, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -166,10 +166,10 @@ def _dict_uses(fn: ast.FunctionDef) -> frozenset[ast.Name]:
     return frozenset(uses)
 
 
-def _calls_local(fn: ast.FunctionDef, local: set[str]) -> bool:
+def _uses_local(fn: ast.FunctionDef, local: set[str]) -> bool:
     """A module helper can replace either class's methods without the receiver."""
     return any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in local
+        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in local
         for node in ast.walk(fn)
     )
 
@@ -225,7 +225,7 @@ def _stable(
             not _inside(owner, unit)
             or any(u.path == unit.path and unnumbered(u.symbol) == unit.symbol for u in hidden)
             or not (fn := _function(unit))
-            or _calls_local(fn, local)
+            or _uses_local(fn, local)
             or writes_attribute(ast.walk(fn), protected)
             or (name == "__init__" and _arguments(fn, create, bound=True) is None)
         ):
@@ -304,12 +304,19 @@ def _known_bases(
         b.id: {} for b in container.bases if isinstance(b, ast.Name)
     }
     unshadowed = {**builtins, "len": {}} if "dict" in builtins else builtins
+    # The extractor can also return the class header as a standalone chunk.
+    head = units[0]
+    header = _outline_source(head).partition("\n")[0].strip()
     return (
         not container.keywords
         and len(container.bases) == len(builtins) <= 1
         and builtins.keys() <= {"dict", "list", "set", "object"}
         and not (bases | unshadowed.keys()) & module.keys()
-        and not any(_replaced(u, unshadowed, _OPERATIONS) for u in units)
+        and not any(
+            _replaced(u, unshadowed, _OPERATIONS)
+            for u in units
+            if not (u.start_line == head.start_line and header and u.body.strip() == header)
+        )
         and _bases(view.cls, relevant, view.first)
     )
 
@@ -379,7 +386,7 @@ def _select(
                 reads is None
                 or reads & counts.keys()
                 or _calls(fn, include_discarded=True)
-                or _calls_local(fn, local)
+                or _uses_local(fn, local)
             ):
                 return ()
         if ast.get_docstring(fn) is not None and len(fn.body) > 1:

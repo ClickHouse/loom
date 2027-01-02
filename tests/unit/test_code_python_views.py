@@ -214,6 +214,18 @@ def _fragment(body: str, line: int) -> CodeUnit:
     )
 
 
+def test_only_the_same_declaration_can_also_supply_a_standalone_header() -> None:
+    rows = _rows()
+    head = rows[0]
+    head.body = head.body.replace("class Bag:", "class Bag(dict):")
+    header = _fragment("class Bag(dict):\n", head.start_line)
+    rows.append(header)
+    assert place_python_views(_named(), rows, _QUERY, []) is not rows
+    header.start_line += 1
+    header.end_line += 1
+    assert place_python_views(_named(), rows, _QUERY, []) is rows
+
+
 def test_a_split_class_and_imported_view_base_supply_visible_bindings() -> None:
     rows = _rows()
     root = rows[0]
@@ -312,13 +324,14 @@ def test_a_second_definition_can_be_outside_the_ranked_pool() -> None:
         ("Rows.__getitem__", "return self.bag", "Rows.__delitem__"),
     ],
 )
+@pytest.mark.parametrize("call", ["install()", "setup = install; setup()"])
 def test_a_module_function_can_change_dispatch_without_the_receiver(
-    method: str, before: str, attribute: str
+    method: str, before: str, attribute: str, call: str
 ) -> None:
     rows = _rows()
     unit = next(u for u in rows if u.unit_id == method)
     assert before in unit.body
-    unit.body = unit.body.replace(before, "install(); " + before)
+    unit.body = unit.body.replace(before, call + "; " + before)
     rows.append(
         CodeUnit(
             unit_id="install",
