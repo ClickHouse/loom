@@ -358,14 +358,27 @@ _TEST_READING = re.compile(r"\bcan (?:my|our) test (?=(?:read|observe|see|get) f
 _OTHER_TARGET = re.compile(
     r"\b(?:files?|paths?|callers?|tests?|definitions?|declarations?|signatures?|"
     r"examples?|implementations?|docs?|documentation|usages?|invocations?|uses of|"
+    r"occurrences?|snippets?|want|need|would like|prefer|requests?|calls? to|"
     r"search|locate|list all|show|provide|include|omit|skip|without|no code|"
     r"(?:all|its|the|every) (?:uses?|calls?))\b",
     re.I,
 )
 
 
-def _observation_only(prose: str, last: str) -> bool:
+def _observation_only(prose: str, parts: list[str]) -> bool:
+    last = parts[-1]
     if not last.endswith("?") or not re.search(r"\b(?:find|test)\b", last, re.I):
+        return False
+    # Accept a setup before the question. A separate command, restriction
+    # or abbreviated request should retain the original search mode.
+    if any(
+        not re.match(
+            r"(?:I|we|it|my|our|the|a|an|in|on|for|with|given|when|if|after|before)\b",
+            part,
+            re.I,
+        )
+        for part in parts[:-1]
+    ):
         return False
     rest = _TEST_READING.sub("can I ", prose)
     return not (_OTHER_TARGET.search(rest) or _LOCATION.search(rest) or _EVIDENCE.search(rest))
@@ -463,7 +476,7 @@ def asks_for_behavior_source(query: str) -> bool:
         return True
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     parts = re.split(r"(?<=[.?!;])\s+|\n+", prose)
-    observation = _observation_only(prose, parts[-1])
+    observation = _observation_only(prose, parts)
     behavior = False
     expanded = False
     extra = False
