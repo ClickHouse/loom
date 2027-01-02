@@ -1929,7 +1929,7 @@ and the mark a purge under any other cause writes, so the pass judges that row; 
 takes the row, under the shadow's name alone or with the row living on under the
 namespace's name, the pass deletes them too, at a later turn where that delete fails. A
 copy that a purge under an erasure cause on an earlier build left there has no edge under
-the namespace ([rolling upgrades](rolling-upgrades.md), rule 1448), and the worker cannot
+the namespace ([rolling upgrades](rolling-upgrades.md), rule 1478), and the worker cannot
 tell it from the row of a decision whose edges the cascade dropped when its documents left
 with no privacy cause, which stays served. A speaker erasure counts the rows of the keys
 it purged under both names in its census, and its purge takes both.
@@ -4581,4 +4581,7 @@ statement as `external` (rule 1017). Per-item decisions, their keys and their re
 N's (rule 1059). A purged decision's recorded label is N's: an edge N-1 writes or rewrites
 records none, and N counts it only for a caller whose scope leaves no row of the
 namespace out (rule 1358). The purge of what a purge of the namespace's name alone left in
-the derived shadow is N's (rule 1448).
+the derived shadow is N's (rule 1448). The lineage worker's judgment of a row a move stored
+back under the namespace's name in place of the move's tombstone there, and the `deleted`
+edges a purge under an erasure cause writes where it keeps a row there, which the pass
+deletes once the row is gone, are N's (rule 1478).
