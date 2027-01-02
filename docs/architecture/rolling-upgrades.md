@@ -39985,7 +39985,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       migration, no setting, no stored form; `admin.users`' `total_active_last_7d` may be
       null; `admin_repo.audit_label_lists`, `admin_repo.audit_summary`,
       `admin_repo.audit_orgs`, `admin_routes._summary_hidden`,
-      `admin_routes._served_lists`, `admin_users._account_scope`,
+      `admin_routes._served_lists`, `admin_users._activity_scope`,
       `admin_users._activity`, `erasure_audit.erasure_rows_shown_by_org`,
       `audit_label.COUNTED_LABELS_SQL`). N leaves out, as an org-wide `audit.list` does,
       the rows of a restricted namespace the caller may not read, of a namespace whose
@@ -41218,7 +41218,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       namespaces (ten runs each) read what N-1's read, 274,950 rows each, in 12 to 27, 11
       to 12 and 10 to 21 ms with at most 12.5, 5.5 and 9.0 MiB, where N-1's took 19 to 35,
       11 to 13 and 9 to 10 ms with at most 19.5, 5.8 and 8.7 MiB. Neither build stores
-      anything the other does not, so an upgrade and a rollback need no step.
+      anything the other does not, so an upgrade and a rollback need no step. The last
+      activity rule 1477 names is read through `admin_users._account_scope`, which replaces
+      `admin_users._activity_scope` and scopes the contacts too.
       `tests/unit/test_admin_users_restricted_namespace.py`,
       `tests/unit/test_admin_audit_aggregates_labels.py` and
       `tests/unit/test_platform_grants.py` check N's side; the mixed-version gate does not
