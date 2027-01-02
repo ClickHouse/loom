@@ -1121,6 +1121,34 @@ async def test_the_erase_of_an_erasure_s_edges_takes_only_the_deleted_edges_it_r
     ]
 
 
+async def test_an_erasure_s_edge_left_after_its_delete_keeps_its_key_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two keys an erasure's keep marked, on clickhouse-local, whose `deleted` edges one
+    DELETE takes, the first key's edge still there after it at a version at or below the
+    one read (as a replica that has not applied the delete reads it). Fails when that key
+    is answered done while its edge is left: the turn would not be marked behind, and the
+    edge would wait for its page's next reading rather than the next turn."""
+    k1 = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    k2 = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k2")
+    ch = KeptCH(tmp_path, ddl("decision_sources"))
+    await ch.execute(_edge("decision:k1", M1, cause="erasure", kept_by="pinned"))
+    await ch.execute(_edge("decision:k2", M2, cause="erasure", kept_by="pinned"))
+    real = ch.execute
+
+    async def execute(sql: str, *args: Any, **kw: Any) -> int:
+        written = await real(sql, *args, **kw)
+        if sql.lstrip().startswith("DELETE"):
+            # an older version of the edge the delete did not take
+            await real(_edge("decision:k1", M1, cause="erasure", kept_by="pinned", version=3))
+        return written
+
+    monkeypatch.setattr(ch, "execute", execute)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    assert await decision_purge.erase_edges(ORG, [k1, k2]) == [k2]
+    assert await _edge_states(k1) == ["deleted"] and await _edge_states(k2) == []
+
+
 async def test_a_living_on_erasure_whose_link_erase_failed_loses_its_links_and_edges_next_turn(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
