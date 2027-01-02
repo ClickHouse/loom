@@ -352,7 +352,11 @@ def _source_lookup(text: str) -> bool:
     )
 
 
-_TEST_READING = re.compile(r"\bcan (?:my|our) test (?=(?:read|observe|see|get) from \w+)", re.I)
+_TEST_READING = re.compile(
+    r"\bcan (?:my|our) test (?=(?:read|observe|see|get) from (?:the )?[\w.]+"
+    r"(?:\?$|,? and (?:what|which|how)\b))",
+    re.I,
+)
 # A request for locations can be a separate sentence with no verb.
 # Apply the observation rules only when the whole question is unambiguous.
 _OTHER_TARGET = re.compile(
@@ -360,6 +364,7 @@ _OTHER_TARGET = re.compile(
     r"examples?|implementations?|docs?|documentation|usages?|invocations?|uses of|"
     r"occurrences?|snippets?|want|need|would like|prefer|requests?|calls? to|"
     r"search|locate|list all|show|provide|include|omit|skip|without|no code|"
+    r"(?:can|could|will|would) you|please|"
     r"(?:all|its|the|every) (?:uses?|calls?))\b",
     re.I,
 )
@@ -389,14 +394,14 @@ def _observed_result(text: str) -> str:
     # is also a result, even when the question uses the verb find.
     text = re.sub(
         r"\b((?:what|which) (?:\w+ ){0,3}(?:does|will|would)) find(?:\(\))? "
-        r"(?=return\b|yield\b|produce\b|emit\b)",
+        r"(?=(?:return|yield|produce|emit)\?$)",
         r"\1 it ",
         text,
         flags=re.I,
     )
     text = re.sub(
         r"\b((?:what|which) (?:exact )?(?:value|slice|list|entry|object|string) "
-        r"(?:do|will|would|can) (?:I|we)) find (?=(?:at|under|for) (?:the )?key \w+)",
+        r"(?:do|will|would|can) (?:I|we)) find (?=(?:at|under|for) (?:the )?key \w+\?$)",
         r"\1 get ",
         text,
         flags=re.I,
