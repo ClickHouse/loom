@@ -526,11 +526,13 @@ async def _written_there(
 
 @dataclass(frozen=True, slots=True)
 class Head:
-    """A key's newest row under one name as a judgement read it: its version and who
-    wrote it."""
+    """A key's newest row under one name as a judgement read it: its version, who wrote
+    it, and whether a read serves it (`served`: no tombstone, a move's or a delete's, and
+    a status the cascade judges)."""
 
     version: int
     actor: str
+    served: bool
 
 
 # A key's heads under the namespace's name and under its other name, None where it had
@@ -543,15 +545,15 @@ HeldAt = tuple[int | None, int | None]
 async def head_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Heads]:
     """key -> its newest row under the namespace's name and under its other name, read
     from the memory authority, tombstones and a move's tombstone included: what a purge
-    over the heads a judgement read checks (`held_at`), and who wrote each. Two row reads,
-    decision statements."""
+    over the heads a judgement read checks (`held_at`), who wrote each, and whether a
+    read serves it. Two row reads, decision statements."""
     idents = [(org, *k) for k in keys]
     with decision_reads():
         here = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
     there = await decision_purge.rows_under_other_name(idents)
 
     def head(row: MemoryRow | None) -> Head | None:
-        return None if row is None else Head(int(row.version), row.actor)
+        return None if row is None else Head(int(row.version), row.actor, served(row))
 
     return {k: (head(here.get(i)), head(there.get(i))) for k, i in zip(keys, idents, strict=True)}
 
@@ -562,6 +564,13 @@ def held_at(heads: Heads) -> HeldAt:
         None if heads[0] is None else heads[0].version,
         None if heads[1] is None else heads[1].version,
     )
+
+
+def served_nowhere(heads: Heads) -> bool:
+    """Whether no read serves a row of the key under either name: each head a tombstone
+    (a delete's or a move's), in a status no read serves, or gone. A walk that finds
+    decisions by their served rows finds no such key again."""
+    return not any(h is not None and h.served for h in heads)
 
 
 def headed_by_a_person(heads: Heads, since: int, *, here: bool = False) -> bool:

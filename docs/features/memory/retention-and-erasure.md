@@ -228,10 +228,16 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   completion, its quotes of the person's words are emptied, the person's keys go from its
   records and people tags, and every version of it up to the completion is redacted. One
   that quotes someone else stays. A decision whose row is written while the worker judges
-  it keeps its rows, and the next judgement judges it again as it then stands. A decision
-  record written alone with `memory.record.write`, which changes no row, is judged as the
-  extractor's, as a running erasure judges it, and a purge the worker began takes such a
-  record with the decision whenever it was written. The worker files an
+  it keeps its rows, and the next judgement judges it again as it then stands; once a
+  delete leaves no row of it that a read serves, the worker purges it. A decision record
+  written alone at the extractor's identity with `memory.record.write`, which changes no
+  row, is judged as the extractor's, as a running erasure judges it, and a purge the
+  worker began takes such a record written before the purge is confirmed with the
+  decision. When such a record replaced the current version, quoting nobody, while the
+  decision's row still states an earlier version that quotes the person, the decision
+  stays, and the scrub of that version is refused as the row's live head: the worker
+  judges the erasure again at each pass, with no failure of the pass, until the erasure's
+  records expire, and files no audit row for it. Otherwise the worker files an
   `erasure.shadow_judged` audit row with the erasure's id and how many decisions it
   purged, kept and recorded outside the erasure's reach. The judgement reads only the
   documents and mirror copies the erasure's preview recorded, so it reaches nothing of an

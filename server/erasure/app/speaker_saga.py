@@ -1801,16 +1801,17 @@ async def _judge_page(
     pkeys: frozenset[str],
     *,
     include_naming: bool,
-    bounded: Mapping[MemoryKey, int] | None = None,
+    written_since: Mapping[MemoryKey, int] | None = None,
     record_purge: bool = True,
 ) -> tuple[list[MemoryKey], list[Kept]]:
     """Recorded decisions of `ns` judged over their versions, each with the versions any
     page recorded quoting the person, a naming one deleted only with `include_naming`: one
     to delete recorded for the purge, and one kept recorded with what keeping it changes,
     added to what an earlier run recorded for it (a judgement never drops a recorded item).
-    A key of `bounded` (a decision a person wrote since the erasure completed, with that
-    completion's version) is kept whatever it quotes, scrubbing only its versions from
-    before that bound (`speaker_decisions.scrubbed_before`). `record_purge` False (the
+    A key of `written_since` (a decision a person wrote since the erasure completed, with
+    that completion's version) is kept whatever it quotes, judged by what it held then
+    (`judge_keys`' `bounded`), scrubbing only its versions from before that bound
+    (`speaker_decisions.scrubbed_before`). `record_purge` False (the
     shadow judgement, whose verdict holds its purge and which a later judgement may turn
     into a keep) records no item for a key to purge, so no later run of the step purges
     it by key.
@@ -1830,7 +1831,7 @@ async def _judge_page(
         held = await run.values(DECISION_QUOTE, ns, list(asked))
         return {pair for key, pair in asked.items() if key in held}
 
-    bounded = bounded or {}
+    theirs = written_since or {}
     judged = await speaker_decisions.judge_keys(
         run.org,
         found,
@@ -1838,12 +1839,12 @@ async def _judge_page(
         person_keys=pkeys,
         needles=run.person.needles,
         apart=True,
-        bounded=bounded,
+        bounded=theirs,
     )
     purge = {
         k
         for k, j in judged.items()
-        if k not in bounded and j.purged(include_naming) and speaker_decisions.purgeable(k)
+        if k not in theirs and j.purged(include_naming) and speaker_decisions.purgeable(k)
     }
     changes = {
         k: Judged(j.judgement, clear=True) if k in purge else j
@@ -4100,8 +4101,8 @@ async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any]) -> boo
     nothing is left, the `erasure.shadow_judged` audit row with its counts and the mark
     (`SHADOW_JUDGED`, namespace and key ''). `row`: its ledger row, with when it was
     requested and when it completed (`completed_s`). Answers whether it is marked; False
-    while a purge waits or a key was written since its judgement. The receipt stays as
-    the saga wrote it."""
+    while a purge waits, a key was written since its judgement, or storage refuses a keep.
+    The receipt stays as the saga wrote it."""
     from server.erasure.app.saga import RECOVERY_WORKER_ACTOR  # it imports this module
 
     completed_ns = int(row["completed_s"]) * 10**9
@@ -4161,10 +4162,11 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
     as the extractor's version, as the saga's decisions step judges it. Such a one none of
     whose record versions stood by the completion (no record version at all, or only ones
     written since) is judged whole over its texts and, when they quote the person, kept
-    whole (`_keep_whole`). One with no head under the namespace's name, whose records there
-    a purge begun took, is judged by the record versions that stood by the completion too:
-    with none left, whole over its texts, and purged when they quote the person, whatever
-    was recorded at it since. Each is then recorded as `SHADOW_JUDGED` with its verdict and
+    whole (`_keep_whole`). One with no head under the namespace's name (a purge begun took
+    it with the records there, or the retention window took the move's tombstone) is
+    judged by the record versions that stood by the completion too: with none left, whole
+    over its texts, and purged when they quote the person, whatever was recorded at it
+    since. Each is then recorded as `SHADOW_JUDGED` with its verdict and
     the head versions read before the judgement, which its purge checks and which replace
     any verdict recorded before, a `moved` one too; no `decision` item is recorded, so only
     the verdict purges a key. One outside it that quotes or names the person is recorded
@@ -4206,8 +4208,9 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
             cited[k] = (erased, runs.of(erased) | _said_quotes(run, runs, ns, by_key[k]))
     if not cited:
         return
-    # A key with no head under the namespace's name lost its records there to a purge begun:
-    # judged by those that stood by the completion, whole over its row's texts with none.
+    # A key with no head under the namespace's name lost it to a purge begun, which took its
+    # records there, or to the retention window, which took the move's tombstone: judged by
+    # the records that stood by the completion, whole over its row's texts with none.
     taken = {k for k in cited if heads[k][0] is None}
     items, outside = await speaker_outside.judge_cited(
         run, cited, lambda: Runs(run), bounded={k: completed_ns for k in (*written, *taken)}
@@ -4223,14 +4226,13 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
     pkeys = await run.person_keys()
     include_naming = run.scope.include_naming_decisions
     for of, page in sorted(speaker_decisions.by_namespace(found).items()):
-        bounded = {k: completed_ns for k in page if k in written}
         gone, _kept = await _judge_page(
             run,
             of,
             page,
             pkeys,
             include_naming=include_naming,
-            bounded=bounded,
+            written_since={k: completed_ns for k in page if k in written},
             record_purge=False,
         )
         purge.update(gone)
@@ -4330,14 +4332,15 @@ async def _settle_shadow(run: SpeakerRun) -> dict[str, int] | None:
     version and copy under both names over the head versions its judgement read
     (`speaker_decisions.purge_held`), so a key written since is left and recorded as
     moved, and a purge begun runs on to confirmation, a record written at the key with no
-    row, which moves no head, going with it; then each kept one's recorded changes
-    written, and a purged one's people clear once its purge is confirmed (`_keep`), each
-    confirmed purge recorded so that no later judgement purges the key again; then the
-    cached answers of their namespaces dropped. Answers the counts of the keys purged,
+    row before then, which moves no head, going with it; then each kept one's recorded
+    changes written, and a purged one's people clear once its purge is confirmed (`_keep`),
+    each confirmed purge recorded so that no later judgement purges the key again; then
+    the cached answers of their namespaces dropped. Answers the counts of the keys purged,
     kept and recorded outside the reach, or None while a purge waits (its heads are gone,
-    so only the record finds the key again) or a key was written since its judgement: the
-    next walk judges such a key again from its current row, and its `moved` stands,
-    counted kept, only for a key that walk no longer finds."""
+    so only the record finds the key again), a key was written since its judgement, or a
+    keep is refused (`_settle_page`): the next walk judges a written key again from its
+    current row, and its `moved` stands, counted kept, only for a key that walk no longer
+    finds and a read still serves."""
     pkeys = await run.person_keys()
     counts = Counter({"decisions_purged": 0, "decisions_kept": 0, "decisions_outside": 0})
     left = False
@@ -4372,15 +4375,31 @@ async def _settle_page(
 ) -> Counter[str] | None:
     """One namespace's page of `_settle_shadow`: its counts, or None while a key of it
     waits. A key an earlier judgement's purge confirmed (`purged`) is counted purged and
-    not purged again; one written since its judgement that the walk did not find again
-    (`moved`) is counted kept. Each key whose purge is confirmed here is recorded as
-    `purged` once the keeps are written, so a keep that raises leaves the purge and the
-    keep to the next judgement. `changed` gains `ns` once a purge or a keep may have
-    changed its rows."""
+    not purged again. One written since its judgement that the walk did not find again
+    (`moved`) is counted kept while a read serves a row of it under either name; one no
+    read serves any more (`served_nowhere`: a delete tombstoned it, as after a purge began)
+    is purged over the heads read now, as the writer of that tombstone asked for the row
+    to be gone. A keep storage refuses (`SpeakerPurgeIncomplete`: a record or an edge
+    rewritten since its read, or the scrub of a version the row states as its live head)
+    leaves its key recorded as `pending` and the page waiting, which is no failure: a later
+    judgement tries it again. Each key whose purge is confirmed here is recorded as
+    `purged` once its keep is written, so a refused one leaves the purge and the keep to
+    the next judgement. `changed` gains `ns` once a purge or a keep may have changed its
+    rows. One head read of the keys moved."""
     counts: Counter[str] = Counter()
     reached = {k: v for k, v in verdicts.items() if not v.get("outside")}
     done = [k for k, v in reached.items() if v.get("purged")]
-    mine = {k: v for k, v in reached.items() if not v.get("moved") and not v.get("purged")}
+    mine = {
+        k: {f: x for f, x in v.items() if f != "pending"}
+        for k, v in reached.items()
+        if not v.get("moved") and not v.get("purged")
+    }
+    if stale := [k for k, v in reached.items() if v.get("moved")]:
+        heads = await speaker_decisions.head_rows(run.org, stale)
+        for k in stale:
+            if speaker_decisions.served_nowhere(heads[k]):
+                at, there = speaker_decisions.held_at(heads[k])
+                mine[k] = {"purge": True, "at": at, "there": there}
     counts["decisions_outside"] = len(verdicts) - len(reached)
     gone = [k for k, v in mine.items() if v.get("purge")]
     with decision_reads():
@@ -4394,17 +4413,24 @@ async def _settle_page(
         waiting, moved = await speaker_decisions.purge_held(
             run.org, gone, held, erasure_id=run.erasure_id
         )
+    pending: list[MemoryKey] = []
     for k in mine:
         if k in waiting or k in moved or (value := kept.get(key_text(k))) is None:
             continue
         item = kept_of(k, value).written(purged=k in gone)
-        if item.scrub or item.proposals or item.clear:
+        if not (item.scrub or item.proposals or item.clear):
+            continue
+        try:
             await _keep(run.org, run.actor, item, pkeys)
-    confirmed = [k for k in gone if k not in waiting and k not in moved]
+        except SpeakerPurgeIncomplete as e:
+            log.info("erasure %s: decision %s in %s waits: %s", run.erasure_id, k[4], k[0], e)
+            pending.append(k)
+    confirmed = [k for k in gone if k not in waiting and k not in moved and k not in pending]
     recorded = {k: {"moved": True} for k in moved}
     recorded |= {k: {**mine[k], "purged": True} for k in confirmed}
+    recorded |= {k: {**mine[k], "pending": True} for k in pending}
     await _record_verdicts(run, recorded)
-    if waiting or moved:
+    if waiting or moved or pending:
         return None
     counts["decisions_purged"] = len(done) + len(confirmed)
     counts["decisions_kept"] = len(reached) - counts["decisions_purged"]

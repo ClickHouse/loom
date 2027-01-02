@@ -40482,12 +40482,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the Postgres authority, again under their locks in the transaction that deletes
       (`pg_memory.delete_pg_memory_keys`' `judged`), its record step taking only the
       records it read (`pg_records.purge_writer_heads`' `only_read`), so a key whose row
-      is written since keeps its rows and the next walk judges it again, while a purge
-      begun runs on to confirmation, a record written at the key with no row going with
-      it, and a key found again once a purge took its records under the namespace's name
-      is judged by those that stood by the completion, records each confirmed purge so
-      that no later judgement purges the key again, records one outside it in
-      `loom.speaker_outside_rows`, and, once every purge is confirmed,
+      is written since keeps its rows and the next walk judges it again, or, once no read
+      serves a row of it under either name (a delete tombstoned it), purges it over the
+      heads it reads then, while a purge begun runs on to confirmation, a record written
+      at the key with no row before then going with it, and a key with no head under the
+      namespace's name (a purge begun or the retention window took it) is judged by the
+      records that stood by the completion, records each confirmed purge so that no later
+      judgement purges the key again, records one outside it in
+      `loom.speaker_outside_rows`, records a key whose keep storage refuses as pending and
+      leaves the erasure unmarked for a later pass, which is no failure of the pass, and,
+      once every purge is confirmed,
       writes the `erasure.shadow_judged` audit row with its counts, served where the saga's
       `erasure.started` row is, and the mark. The receipt is not rewritten. N-1 runs no
       judgement, writes no mark and reads no `shadow_judged` item: while both serve, an
@@ -40502,8 +40506,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       moved before the judgement ran, whose preview items it renamed `archived_*`, so the
       walk reads no record and the erasure is marked with zero counts; a decision a
       labelled write stored in the shadow after N's decisions step marked the erasure,
-      when N-1 reran that step after a census reopen; and, after a restore of Postgres to
-      a point before an erasure's judgement, the heads the judgement purged there:
+      when N-1 reran that step after a census reopen; a decision whose current record a
+      write with no row replaced, quoting nobody, while its row states an earlier version
+      that quotes the person, whose scrub storage refuses as the row's live head, so the
+      key stays pending and the erasure unmarked, its counts never filed and each pass
+      judging it again, until its records expire; and, after a restore of Postgres to a
+      point before an erasure's judgement, the heads the judgement purged there:
       `loom reconcile --restored postgres` replays only the recorded `decision` items, of
       which the judgement writes none. A rollback needs no step: N-1 leaves the marks and
       the items, and N judges only the erasures not marked once it serves again. The
@@ -40513,8 +40521,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       Postgres authority), with no rollback past rule 1440 since.
       `tests/unit/test_speaker_shadow_judge.py` checks N's side; the mixed-version gate
       does not check this rule.
-
-||||||| 96ff345a327
 
 ## What checks them
 

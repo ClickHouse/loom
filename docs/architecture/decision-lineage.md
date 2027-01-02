@@ -2030,11 +2030,16 @@ none of its record versions dates from before the completion, the quotes of the 
 words on its edges are emptied, the person's keys go from its records and people tags, and
 every memory version of it up to the completion is redacted. A key whose row is written
 between the judgement's read and its purge keeps its rows, and the next judgement judges
-it again from its current row. A record written at the key with no row moves no head, and
-is judged as the extractor's version, as the decisions step judges it, so a purge begun
-runs on to confirmation and takes it with the key, and a key found again once a purge took
-its records under the namespace's name is judged by those that stood by the completion
-([speaker erasure](speaker-erasure.md#decisions-version-by-version);
+it again from its current row, or, once a delete leaves no row of it that a read serves,
+purges it over the heads it reads then. A record written at the key with no row moves no
+head, and is judged as the extractor's version, as the decisions step judges it, so a
+purge begun runs on to confirmation and takes it with the key, and a key with no head
+under the namespace's name, which a purge begun or the retention window took, is judged by
+the records that stood by the completion. A decision whose current record such a record
+replaced, quoting nobody, while its row states an earlier version that quotes the person,
+is kept, and the scrub of that version is refused as the row's live head: the erasure
+stays unmarked and is judged again at each pass, with no failure of it, until its records
+expire ([speaker erasure](speaker-erasure.md#decisions-version-by-version);
 [rolling upgrades](rolling-upgrades.md), rule 1488).
 
 ### Restore

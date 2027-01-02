@@ -20,15 +20,16 @@ from before the completion that no memory version states for one written since; 
 leaves one only a tag, a label or the extractor wrote since, a version mining placed since
 or a record written with no row included, or keeps its earlier quoting versions
 unscrubbed; one that purges a key written again between two judgements, or stops a purge
-begun for a record written at the key since, or judges a key found again after its purge
-began by such a record, or records a purge a replay of the step would run after a keep;
+begun for a record written at the key since or for a delete that leaves no row a read
+serves, or judges a key found again after its purge began by such a record, or records a
+purge a replay of the step would run after a keep;
 one that purges one that quotes another person, another writer's, or one the erasure
 judged under the namespace's name; one that marks the erasure while a purge waits, or
 loses the key whose purge a run left unconfirmed; one that purges a decision outside the
 erasure's reach rather than record it; one that judges an erasure again once it is marked;
 a walk that misses a mirror's pages or a quote shorter than a run; a pass that one
-erasure's failure stops, or that judges under Postgres an erasure its ledger does not hold
-completed; a listing that answers an erasure marked, unfinished, superseded, of another
+erasure's failure stops, that a keep storage refuses fails, or that judges under Postgres
+an erasure its ledger does not hold completed; a listing that answers an erasure marked, unfinished, superseded, of another
 scope, past its days or outside the ids it is handed, or that puts one whose judgement
 began before one no judgement began.
 """
@@ -730,6 +731,85 @@ async def test_a_key_found_again_after_its_purge_began_is_judged_by_no_later_rec
     assert _purged(w) == [f.key, f.key] and _marked(w)
     assert _verdict(w, f)["purged"] is True and w.kept_changes == []
     assert _counts(w) == [(1, 0, 0)]
+
+
+@pytest.mark.parametrize("write", ["delete", "edit"])
+async def test_a_delete_in_the_shadow_after_the_purge_began_does_not_stop_it(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """d1's purge took its head and records under the namespace's name and left its row
+    in the shadow, the key unconfirmed; Ben then deleted d1 there, or edited it. His
+    tombstone moves the head there, so the next purge call leaves d1 as written since and
+    records it as moved, and no walk finds it again: no read serves a tombstone. Fails
+    when `moved` then stands for the delete: d1 would be counted kept, its edges live and
+    its versions and tombstone under the shadow's name holding Ana's words. No read serves
+    a row of d1 under either name, so the judgement after it purges d1 over the heads it
+    reads then, as Ben asked for the row to be gone. An edit leaves a row a read serves,
+    which the walk would judge again: one it no longer finds is counted kept."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    w.there_left = {f.key}
+    assert not await _judge(w)
+    assert _purged(w) == [f.key] and not _marked(w)
+    w.decision_heads[f.key] = (None, COMPLETED_NS + 9)
+    w.head_actors[f.key] = "human:ben"
+    if write == "delete":
+        w.unserved.add(f.key)
+    else:
+        # Its edges no longer serve the meeting, so the walk does not find it.
+        w.mined[(sw.NS, URI)] = []
+    assert not await _judge(w)
+    assert _purged(w) == [f.key] and _verdict(w, f) == {"moved": True, "rev": 2}
+    assert await _judge(w)
+    assert _marked(w)
+    if write == "edit":
+        assert _purged(w) == [f.key] and w.decision_heads[f.key] == (None, COMPLETED_NS + 9)
+        assert _counts(w) == [(0, 1, 0)]
+        return
+    assert _purged(w) == [f.key, f.key]
+    assert _verdict(w, f) == {
+        "purge": True,
+        "at": None,
+        "there": COMPLETED_NS + 9,
+        "purged": True,
+        "rev": 3,
+    }
+    assert f.key not in w.decision_heads and _counts(w) == [(1, 0, 0)]
+
+
+async def test_a_keep_storage_refuses_leaves_the_erasure_unmarked_and_fails_no_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """d1's current version quotes nobody, and the version its row still states quotes
+    Ana, so the keep scrubs a version the row states as its live head, which a redaction
+    refuses (as after a record written with no row replaced the current version). Fails
+    when the refusal fails the recovery pass, which feeds the worker's failure streak on
+    every pass until the erasure's records expire, or when the erasure is marked with the
+    key unscrubbed: the pass notes no failure, the erasure stays unmarked with the key
+    recorded as pending, and a later judgement whose scrub goes through marks it."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    w.decision_versions[f.key] = [
+        sw.version("r0", sw.SHIP, memory_versions=(BEFORE_NS,)),
+        sw.version("r1", "Ship it later", current=True),
+    ]
+    w.stamp_left = 1
+    failures: list[str] = []
+
+    async def unjudged(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return [_row()]
+
+    monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged)
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": failures.append(what))
+    result = recovery.RecoveryResult()
+    await recovery._judge_shadows(result)
+    assert result.shadow_judged == 0 and failures == []
+    assert not _marked(w) and w.audits == [] and _purged(w) == []
+    assert _verdict(w, f)["pending"] is True and _verdict(w, f)["purge"] is False
+    w.stamp_left = 0
+    assert await _judge(w)
+    assert _marked(w) and _purged(w) == [] and _counts(w) == [(0, 1, 0)]
+    assert w.kept_changes[-1] == ("scrub", f.key, {"r0": [BEFORE_NS]})
 
 
 async def test_a_decision_moved_back_within_the_clock_margin_of_the_request_is_judged(

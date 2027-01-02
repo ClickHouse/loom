@@ -97,6 +97,9 @@ class _World:
         self.pending_records: dict[str, set[str]] = {}
         self.record_scrubs: list[set[str]] = []
         self.deleted_records: list[list[str]] = []
+        # In ClickHouse: the extractor's decision records under the namespace's name, by
+        # key, which the group's delete takes by writer and key.
+        self.ch_records: dict[str, set[str]] = {}
         self.review_ids: list[list[str]] = []
         self.inside = False
         self.instant = False  # a mutation sent finishes before the residue reads
@@ -181,7 +184,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def record_ids(org: str, ns: str, keys: list[str], **kw: Any) -> dict:
         note("record_ids")
         w.identities.append(("record_ids", kw["identity"], kw["derived"]))
-        return {}
+        return {k: set(w.ch_records[k]) for k in keys if k in w.ch_records and not is_shadow(ns)}
 
     async def shared_keys(org: str, ns: str, keys: list[str], **kw: Any) -> set[str]:
         note("shared_keys")
@@ -230,6 +233,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.deleted_under.append(("rows", ns))
         w.row_ids.append({k: sorted(v) for k, v in ids.items()})
         w.deleted_records.append(list(records))
+        if not is_shadow(ns):
+            for k in keys:
+                w.ch_records.pop(k, None)
         w.identities.append(("rows", kw["identity"], kw["derived"]))
         w.kept.append(list(kw["kept"]))
         return 1
@@ -305,6 +311,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.by_id.append(kw.get("by_id", False))
         owner = {i: k for k, v in ids.items() for i in v}
         left = {k: 1 for k in keys if k in (w.shadow_left if is_shadow(ns) else w.versions_left)}
+        left |= {k: 1 for k in keys if k in w.ch_records and not is_shadow(ns)}
         for i in w.entity_rows | (w.by_id_left if kw.get("by_id") else set()):
             if i in owner:
                 left[owner[i]] = left.get(owner[i], 0) + 1
@@ -395,7 +402,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     ) -> dict[str, set[str]]:
         note("pg_records")
         w.only_read.append(bool(kw.get("only_read")))
-        gone = {k: w.record_heads.pop(k) for k in keys if k in w.record_heads}
+        # With `only_read`, only the heads of the records read go.
+        gone: dict[str, set[str]] = {}
+        for k in keys:
+            held = w.record_heads.pop(k, set())
+            took = held & set(record_ids) if kw.get("only_read") else held
+            if took:
+                gone[k] = took
+            if held - took:
+                w.record_heads[k] = held - took
         w.record_scrubs.append(set(record_ids).union(*gone.values()))
         w.pending_records = {k: v for k, v in w.pending_records.items() if k not in keys}
         return gone
@@ -1503,11 +1518,12 @@ async def test_a_record_written_after_an_erasure_purges_deletes_goes_with_the_ke
     """A speaker erasure's purge over the heads its judgement read, of a decision stored
     in the derived shadow: the first call's deletes under `team` ran and its history there
     has not gone, so the key is unconfirmed with its rows under the shadow's name; then a
-    record is written at the key with no row. Fails when the next call leaves that record,
-    or the rows under the shadow's name, or the key's edges: under either authority it
+    record is written at the key with no row, in ClickHouse or as a Postgres record head.
+    Fails when the next call leaves that record, which the residue check then finds, or
+    the rows under the shadow's name, or the key's edges: under either authority it
     deletes the key's records again under `team` (by writer and key in ClickHouse, the
-    record heads it reads under Postgres), takes the rows under the shadow's name, and
-    writes the edges deleted."""
+    record heads it reads under Postgres, `only_read`), takes the rows under the shadow's
+    name, and writes the edges deleted."""
     monkeypatch.setattr(app.pg, "enabled", lambda: storage == "postgres")
     shadow = shadow_of("team")
     a = _stored_apart(world)
@@ -1516,13 +1532,17 @@ async def test_a_record_written_after_an_erasure_purges_deletes_goes_with_the_ke
     assert await app.purge_decisions(ORG, [a], **args, **held) == 0
     assert world.edge_writes == [] and world.shadow_left == {"decision:a"}
     assert ("heads", shadow) not in world.deleted_under
-    world.record_heads = {"decision:a": {"r9"}}
+    if storage == "postgres":
+        world.record_heads = {"decision:a": {"r9"}}
+    else:
+        world.ch_records = {"decision:a": {"r9"}}
     world.versions_left, world.instant, world.deleted_under = set(), True, []
     assert await app.purge_decisions(ORG, [a], **args, **held) == 1
     assert ("rows", "team") in world.deleted_under and ("heads", shadow) in world.deleted_under
     assert world.shadow_left == set() and len(world.edge_writes) == 1
+    assert world.ch_records == {} and world.record_heads == {}
     if storage == "postgres":
-        assert {"r9"} in world.record_scrubs and world.record_heads == {}
+        assert {"r9"} in world.record_scrubs and world.only_read[-1] is True
 
 
 async def test_a_purge_under_the_other_name_alone_leaves_the_namespace_s_name_as_it_is(

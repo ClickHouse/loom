@@ -1218,21 +1218,22 @@ class World:
                     label_set_id=w.decision_stored.get(k, (k[0], 0))[1],
                 )
                 for k in keys
-                if k in w.decision_texts or w.decision_versions.get(k)
+                if (k in w.decision_texts or w.decision_versions.get(k)) and k not in w.unserved
             }
 
         async def head_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Any]:
             w.calls.append("head_rows")
 
-            def head(version: int | None, actor: str) -> speaker_decisions.Head | None:
-                return None if version is None else speaker_decisions.Head(version, actor)
+            def head(version: int | None, actor: str, served: bool) -> Any:
+                return None if version is None else speaker_decisions.Head(version, actor, served)
 
             out = {}
             for k in keys:
+                # A head a read serves, unless no row of the key is one (`unserved`).
                 at, there = w.decision_heads.get(k, (None, None))
                 out[k] = (
-                    head(at, w.head_actors_here.get(k, "")),
-                    head(there, w.head_actors.get(k, "")),
+                    head(at, w.head_actors_here.get(k, ""), k not in w.unserved),
+                    head(there, w.head_actors.get(k, ""), k not in w.unserved),
                 )
             return out
 

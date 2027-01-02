@@ -1030,10 +1030,11 @@ quotes of its edges that hold the person's words are emptied, with the speaker o
 left with no quote or naming them, the person's keys go from every record of the key and
 its rows' people tags, as a key kept version by version loses them, and its memory
 versions under both names up to the completion are redacted, quoting or not, as the purge
-the erasure would have run takes them. One with no head under the namespace's name is one
-whose records there a purge begun took: it is judged by the record versions that stood by
-the completion too, so, with none left, over its row's record and its edges, and purged
-when they quote the person, whatever was recorded at the key since. A tag, label, pin or
+the erasure would have run takes them. One with no head under the namespace's name lost it
+to a purge begun, which took its records there, or to the retention window, which took the
+move's tombstone: it is judged by the record versions that stood by the completion too,
+so, with none left, over its row's record and its edges, and purged when they quote the
+person, whatever was recorded at the key since. A tag, label, pin or
 confirm write keeps the writer of the row it rewrites, so on the extractor's row it moves
 the version with no person behind its words, and such a row is judged as any other. Each
 in the reach is recorded as found, judged as the step judges a found decision, and
@@ -1055,27 +1056,38 @@ write, so the transaction that deletes a group's heads locks the heads it judged
 both names, with them in the commit's order and compares them again before it deletes
 anything (`pg_memory.delete_pg_memory_keys`' `judged`), and the group's record step takes
 only the records its reads found (`pg_records.purge_writer_heads`' `only_read`): a record
-a write committed since stays from that call, and the key unconfirmed with it, and a
-decision write that brought it moved the head the next call checks. A record written at
-the key with no row moves no head and stops no purge: a purge begun runs on to
-confirmation, and such a record goes with the key whenever it was written, in ClickHouse
-by the group's delete of the key's records by writer and key, under Postgres by the record
-heads the next call reads. A write under the other name that lands after that group's
-deletes and before the purge there keeps its rows there; the purge leaves the key
-unconfirmed, and a read of the heads there of the keys left, before the purge waits to
-call again, records it as moved. The next walk judges a moved key again from its current
-row, a written one as the person's, and its new verdict replaces `moved`, which stands,
-counted as kept, only for a key that walk no longer finds. Each kept one's recorded
-changes are written, then each purge confirmed is recorded in its verdict, so no later
-judgement purges that key again, whatever is written at it since. Once every purge is
+a write committed since keeps its Postgres head from that call, and the key unconfirmed
+with it, and a decision write that brought it moved the head the next call checks. The
+fence holds back no publication of a Postgres record to ClickHouse, so that record's copy
+there goes with the group's delete of the key's records by writer and key when its
+publication lands first. A record written at the key with no row moves no head and stops
+no purge: a purge begun runs on to confirmation, and such a record written before then
+goes with the key, in ClickHouse by the group's delete of the key's records by writer and
+key, under Postgres by the record heads the next call reads. A write under the other name
+that lands after that group's deletes and before the purge there keeps its rows there; the
+purge leaves the key unconfirmed, and a read of the heads there of the keys left, before
+the purge waits to call again, records it as moved. The next walk judges a moved key again
+from its current row, a written one as the person's, and its new verdict replaces `moved`.
+A moved key that walk no longer finds is counted as kept while a read serves a row of it
+under either name, a move's tombstone in the shadow leaving the row live under the
+namespace's name. One no read serves any more, as after a delete tombstoned its row in the
+shadow, is purged over the heads read then (`speaker_decisions.served_nowhere`): the
+delete's writer asked for the row to be gone, and the purge takes the tombstone too, which
+holds the last version's text. Each kept one's recorded changes are written, then each
+purge confirmed is recorded in its verdict, so no later judgement purges that key again,
+whatever is written at it since. Once every purge is
 confirmed the worker files a hash-only `erasure.shadow_judged` audit row under `-` with
 the erasure's id as its request id and the counts of the decisions purged, kept and
 recorded outside the reach, then writes the mark. The row is one of the saga's rows: it is
 served where the saga's `erasure.started` row is, and a caller who does not read counts is
 served it without them. A purge left unconfirmed leaves the erasure unmarked, and the next
 judgement purges that key again from its verdict, as its heads are gone; a key written
-since its judgement leaves the erasure unmarked for one more judgement. A failure leaves
-the erasure to a later pass, and the receipt stays as the saga wrote it. The recovery
+since its judgement leaves the erasure unmarked for one more judgement. A keep that
+storage refuses (a record or an edge rewritten since its read, or the scrub of a version
+the row states as its live head) records its key as pending and leaves the erasure
+unmarked, which is no failure of the pass, logged at info: a later judgement tries it
+again. A failure leaves the erasure to a later pass, and the receipt stays as the saga
+wrote it. The recovery
 worker runs on the one process that holds the worker supervisor's lease; while two copies
 overlap during a handover, one that finds the saga's claim held by the other leaves the
 judgement to it, counting no failure, and one that finds the erasure marked after both
@@ -1087,8 +1099,9 @@ authority), of a document the saga found past the preview, whose runs no record 
 of a mirror copy the preview did not match. One whose current record a write with no row
 replaced, quoting nobody, while its row still states an earlier version that quotes the
 person, is kept by that record, and the scrub of the version the row states is refused as
-the row's live head: the erasure stays unmarked and each later pass tries again, as the
-saga's decisions step does with such a key. An org `loom instance absorb` moved under
+the row's live head: the key stays pending and the erasure unmarked, its counts never
+filed, and each later pass judges it again, with no failure of the pass, until the
+erasure's records expire. An org `loom instance absorb` moved under
 another name before the judgement ran has its preview items renamed `archived_*`, so the
 walk reads no preview record and the erasure is marked with zero counts. A restore of
 Postgres to a point before an erasure's judgement brings back the heads the judgement
