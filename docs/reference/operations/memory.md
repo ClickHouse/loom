@@ -1620,7 +1620,7 @@ Fetch a memory by its UUID (not memory_key).
 | `redacted_at` | `datetime \| None` | When the version's content was removed; set with `verdict: "redacted"`. |
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
-| `found` | `bool` | False when no live row carries this id in the org, its namespace is soft-deleted or the caller cannot read it, or the caller can read more than one holding it (a restored namespace keeps the ids; use memory.get by key). |
+| `found` | `bool` | False when no live row carries this id in the org, the row is past its `expires_at`, its namespace is soft-deleted or the caller cannot read it, or the caller can read more than one holding it (use memory.get by key). |
 | `coverage` | `Coverage \| None` | What the answer covers: the past-time block with a time field, else the memory read and what the request's audience withheld. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
 | `review_text` | `DecisionReviewText \| None` | With include_review_text, the active record's text when the row still states it and the caller may correct it. |

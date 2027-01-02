@@ -3180,7 +3180,8 @@ class ErasureSettings(BaseModel):
     erasure_recovery_interval_seconds: int = 60
     # The compaction pass (the erasure_reclaim worker): a lightweight delete only masks
     # its rows, and their bytes stay in the part until a rewrite. False = the masked
-    # rows wait for merges, and no erasure receipt gets `storage_clear_at`.
+    # rows wait for merges, and no erasure receipt gets `storage_clear_at`; finished hold
+    # waits still leave 90 days after they finish.
     erasure_reclaim_enabled: bool = True
     # Hours from the start of one compaction pass to the start of the next; each pass
     # applies the deleted mask of every table with masked parts. Content shards take

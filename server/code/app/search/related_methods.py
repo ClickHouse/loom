@@ -16,6 +16,7 @@ from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.go_observations import select_go_observations
 from server.code.app.search.go_result import select_go_result
+from server.code.app.search.go_result_fields import result_writer
 from server.code.app.search.java_arguments import select_java_arguments
 from server.code.app.search.java_companions import select_java_companions
 from server.code.app.search.java_context import select_java_context
@@ -497,6 +498,35 @@ async def _place_go(
             )
         )
     ):
+        producer = next(
+            i for i, u in enumerate(ranked) if u.unit_id == str(st.definition_rows[0]["chunk_id"])
+        )
+        if allow_callback and (
+            writer := await result_writer(
+                ranked, query, duplicates, ranked[producer], steps, st.result.budget
+            )
+        ):
+            i, start, end, setup = writer
+            # The verified header is part of the writer, not a second declaration.
+            hidden = [u for u in duplicates if u.symbol != ranked[i].symbol]
+            order = _place(
+                st,
+                ranked,
+                query,
+                hidden,
+                (*steps, i),
+                fixed=0,
+                priority=steps,
+                reserved=(producer,),
+            )
+            if order is not ranked:
+                # A single sentence can name the producer alongside both observations.
+                st.supporting_ids += (ranked[producer].unit_id,)
+                st.go_result_windows = {
+                    ranked[i].unit_id: (start, end),
+                    ranked[producer].unit_id: (setup, ranked[producer].end_line),
+                }
+                return order
         return _place(st, ranked, query, duplicates, steps)
     if (
         allow_callback
