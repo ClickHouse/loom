@@ -440,13 +440,13 @@ async def _reuse_from(org: str, namespace: str) -> str:
     return namespace
 
 
-def _way_to_another_namespace(indexer: str = "local", base_namespace: str = "") -> str:
+def _way_to_another_namespace(indexer: str = "local", added_from: bool = False) -> str:
     """The clause that ends the refusal of a taken namespace with the way to another one;
-    '' for a branch added from an entry (`base_namespace`), which takes that entry's stem
-    and has no name to give. A shipment fits an entry another Loom instance indexes only
-    when both have one namespace (`path_snapshot.shape_of`), so an external entry added
-    under another name alone would never get an index."""
-    if base_namespace:
+    '' for a branch added from an entry (`added_from`), which takes that entry's stem and
+    has no name to give. A shipment fits an entry another Loom instance indexes only when
+    both have one namespace (`path_snapshot.shape_of`), so an external entry added under
+    another name alone would never get an index."""
+    if added_from:
         return ""
     if indexer == "external":
         return (
@@ -701,6 +701,7 @@ async def _register(
                 trunk=trunk,
                 subject=subject,
                 indexer=indexer,
+                added_from=isinstance(entry, _AddedFrom),
                 **keywords,
             )
     if cfg is not None:  # outside the account claim, as the fan-out's own claims wait
@@ -776,6 +777,7 @@ async def _store_entry(
     git_proxy_identity: str = "",
     base_namespace: str = "",
     indexer: str = "local",
+    added_from: bool = False,
     name_stem: str = "",
     inherits_trunk_access: int = inheritance.UNDECIDED,
     columns: Mapping[str, Any] | None = None,
@@ -784,7 +786,8 @@ async def _store_entry(
     being erased, the caller's admin grant, the entry's row, and its directory row.
     Answers the entry as this process then lists it (None when it does not), with the
     classification and join policy registered: a name taken back restricted stays so,
-    and a branch given yes for another access than the name keeps is stored undecided."""
+    and a branch given yes for another access than the name keeps is stored undecided.
+    `added_from`: a branch added from an entry, whose taken name has no way to another."""
     from server.code.app.index import erasing
     from server.code.app.index.registry import ensure_registered
     from server.core.ch import get_client
@@ -793,7 +796,7 @@ async def _store_entry(
 
     # Checked again under the account claim sign-up and register hold: the probe took time.
     if await _namespace_taken(org, namespace):
-        raise _taken_refusal(namespace, _way_to_another_namespace(indexer, base_namespace))
+        raise _taken_refusal(namespace, _way_to_another_namespace(indexer, added_from))
     await _require_branch_claim_fleet(name_stem)
     columns = {**(columns or {}), "trunk": int(trunk)}
     await _require_settings_fleet(columns)
@@ -1023,7 +1026,7 @@ async def _add_extra_branches(
             skipped.append({"branch": branch, "reason": _indexed_refusal(repo, branch).message})
             continue
         if await _namespace_taken(input.org, namespace):
-            taken = _taken_refusal(namespace, _way_to_another_namespace(base_namespace=reuse_from))
+            taken = _taken_refusal(namespace, _way_to_another_namespace())
             skipped.append({"branch": branch, "reason": taken.message})
             continue
         try:

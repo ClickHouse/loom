@@ -30418,6 +30418,7 @@ async def test_an_add_over_a_closed_repository_names_nothing_of_it(
     from server.core.errors import NotFoundError, ValidationError
     from server.identity.api.models import NamespaceJoinInput
     from server.identity.app.namespace_membership import handle_namespace_join
+    from server.identity.app.registration import namespace_row
     from server.operations.base import Role
     from server.settings import settings
     from tests.integration._resources import mirror_sender
@@ -30488,7 +30489,14 @@ async def test_an_add_over_a_closed_repository_names_nothing_of_it(
         )
         set_current_auth(member)
         try:
-            # The premise: the member is answered the closed repository as a missing name.
+            # The premise: the closed repository's directory row is there, and the member
+            # is answered it as a missing name.
+            row = await namespace_row(org, held[closed])
+            assert row is not None and bool(row.get("active")), row
+            assert (row.get("join_policy"), row.get("classification")) == (
+                "closed",
+                "restricted",
+            ), row
             nowhere = f"code-none-{tag}"
             joined = await join(held[closed])
             assert joined.replace(held[closed], nowhere) == await join(nowhere), joined

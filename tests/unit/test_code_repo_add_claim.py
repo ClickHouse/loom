@@ -45,9 +45,10 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
 ) -> None:
     """The free-name check runs again under the account's claim, which sign-up and
     namespace.register hold: one that took the name meanwhile wins. The refusal of an add
-    says to give the index another name; that of an entry another Loom instance indexes
-    says both entries get the other namespace, since a shipment fits no other; a branch
-    added from an entry takes that entry's stem, so its refusal offers none."""
+    says to give the index another name, whatever namespace it copies vectors from; that
+    of an entry another Loom instance indexes says both entries get the other namespace,
+    since a shipment fits no other; a branch added from an entry takes that entry's stem,
+    so its refusal offers none, whatever namespace it copies vectors from."""
     held: list[str] = []
 
     @asynccontextmanager
@@ -58,15 +59,24 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
         finally:
             held.pop()
 
+    @asynccontextmanager
+    async def _accounts_change(org: str, namespaces: list[str]) -> Any:
+        held.extend(namespaces)
+        try:
+            yield
+        finally:
+            del held[-len(namespaces) :]
+
     async def _taken(org: str, namespace: str) -> bool:
         # Asked under the account claim, inside the branch's.
-        assert held == [
+        assert held[:2] == [
             repo_admin._branch_claim_key("o/x", "https://github.com/o/x", "main"),
             "code-x",
         ]
         return True
 
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
+    monkeypatch.setattr(repo_admin, "accounts_change", _accounts_change)
     emptied = AsyncMock()
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
     monkeypatch.setattr(repo_admin, "_namespace_taken", _taken)
@@ -76,7 +86,18 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     make = AsyncMock()
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", make)
 
-    async def refusal(indexer: str = "local", base_namespace: str = "") -> dict[str, Any]:
+    def from_entry(base_namespace: str) -> repo_admin._AddedFrom:
+        """A branch added from the entry `code-x-trunk`, copying vectors from `base_namespace`."""
+
+        async def read() -> repo_admin.EntryKeywords:
+            return _given(base_namespace=base_namespace)
+
+        return repo_admin._AddedFrom(namespace="code-x-trunk", read=read)
+
+    async def refusal(
+        indexer: str = "local",
+        entry: repo_admin.EntryKeywords | repo_admin._AddedFrom | None = None,
+    ) -> dict[str, Any]:
         with pytest.raises(ValidationError) as ei:
             await repo_admin._register(
                 org="dev",
@@ -87,7 +108,7 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
                 branch="main",
                 remote_head="abc",
                 indexer=indexer,
-                entry=_given(base_namespace=base_namespace),
+                entry=_given() if entry is None else entry,
             )
         return ei.value.to_detail()
 
@@ -95,18 +116,20 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     # does not read, a closed repository included, which `namespace.join` answers as a
     # missing name.
     taken = "the namespace 'code-x' is taken in this org"
-    of_an_add = await refusal()
-    assert of_an_add["code"] == "REPO_EXISTS"
-    assert of_an_add["message"] == f"{taken}; give the index another name"
+    for entry in (_given(), _given(base_namespace="code-base")):
+        of_an_add = await refusal(entry=entry)
+        assert of_an_add["code"] == "REPO_EXISTS"
+        assert of_an_add["message"] == f"{taken}; give the index another name"
     of_an_external_add = await refusal(indexer="external")
     assert of_an_external_add["code"] == "REPO_EXISTS"
     assert of_an_external_add["message"] == (
         f"{taken}; a shipment fits an entry only under the namespace of the indexer's own "
         "entry, so give both entries the same other namespace"
     )
-    of_a_branch = await refusal(base_namespace="code-x-trunk")
-    assert of_a_branch["code"] == "REPO_EXISTS"
-    assert of_a_branch["message"] == taken
+    for base_namespace in ("code-x-trunk", ""):
+        of_a_branch = await refusal(entry=from_entry(base_namespace))
+        assert of_a_branch["code"] == "REPO_EXISTS"
+        assert of_a_branch["message"] == taken
     insert.assert_not_awaited()
     emptied.assert_not_awaited()  # another's tracker links are left alone
     make.assert_not_awaited()

@@ -900,17 +900,21 @@ caller and every index, closed or open: the repository and branch the caller nam
 already indexed here. That refusal names neither the index's namespace nor its owner, and
 offers no join. A namespace in use is refused naming it: it is the caller's own, given by
 the repository, branch and `name` it sent, or sent as `index_namespace`, and the reach check
-before it names it in its own refusal. The refusal says only that it is taken, not whose it is or what holds
-it, and offers no join. An extra branch of the add is skipped with the sentence the add
-would refuse that branch with, whether it was found indexed or taken before its registration
-or under its claims. `code.repo.add` answers so only after the branch's remote answered the
-caller's token, but for an entry another Loom instance indexes, which reads no remote;
-`code.repo.add_branch` answers only an admin of the entry the branch is added from; and
-every add answers only for a name within the token's reach (`refuse_unreached_name`), where
-a free name and a taken one get one answer. `code.repo.remote_branches`, which prepares the
-add, lists such a branch as indexed with an empty namespace, and the `TRUNK_EXISTS` of an add
-marked `trunk` says only that the repository has its trunk here. `namespace.register` tells
-that a name is in use the same way, by refusing it.
+before it names it in its own refusal. The refusal says only that it is taken, not whose it
+is or what holds it, and offers no join. An extra branch of the add is skipped with the
+sentence the add would refuse that branch with, whether it was found indexed or taken before
+its registration or under its claims. `code.repo.add` answers so only after the branch's
+remote answered the caller's token, but for an entry another Loom instance indexes, which
+reads no remote; `code.repo.add_branch` answers only an admin of the entry the branch is
+added from; and every add answers only for a name within the token's reach
+(`refuse_unreached_name`), where a free name and a taken one get one answer. A name a
+token's role map names is within its reach only where the gate admits the token there: a
+restricted repository the map names, where the token's subject holds no grant, is refused as
+a name outside the map is, which is the gate's answer to that token on every op that names
+it. `code.repo.remote_branches`, which prepares the add, lists such a branch as indexed with
+an empty namespace, and the `TRUNK_EXISTS` of an add marked `trunk` says only that the
+repository has its trunk here. `namespace.register` tells that a name is in use the same
+way, by refusing it.
 
 #### What an org admin reaches
 

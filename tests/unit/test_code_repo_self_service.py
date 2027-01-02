@@ -3470,6 +3470,66 @@ async def test_a_branch_a_closed_repository_indexes_is_refused_as_any_indexed_br
 
 
 @pytest.mark.asyncio
+async def test_a_token_whose_map_names_a_restricted_repository_is_answered_as_the_gate_answers_it(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token whose role map names, at writer, a closed restricted repository's namespace,
+    an open one's, a closed standard one's and a free name, and whose subject holds no
+    grant. The gate refuses it the restricted one on every op, a read included, and
+    admits it to the others. An add into the restricted name is refused as one outside
+    the map is, in the same words, so it tells nothing the gate does not; a closed
+    standard repository's name is refused as taken, as an open one's is, and the free
+    name is added."""
+    from server.auth import authz
+    from server.settings import settings
+
+    entries = [
+        {
+            "namespace": "code-vault",
+            "repo": "acme/vault",
+            "git_branch": "main",
+            "classification": "restricted",
+        },
+        {"namespace": "code-open", "repo": "acme/open", "git_branch": "main"},
+        {"namespace": "code-shut", "repo": "acme/shut", "git_branch": "main"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    reg.reset_for_tests()
+    monkeypatch.setattr(repos, "_registry_loaded", True)  # as a read leaves it
+    directory = [
+        {"namespace": "code-vault", "classification": "restricted", "join_policy": "closed"},
+        {"namespace": "code-open", "classification": "standard", "join_policy": "open"},
+        {"namespace": "code-shut", "classification": "standard", "join_policy": "closed"},
+    ]
+    plane.ch.inserted.append(("loom.namespaces", directory))
+    mapped = ("code-vault", "code-open", "code-shut", "code-free")
+    set_current_auth(_mapped(*((ns, "writer") for ns in mapped)))
+    read = {ns: await authz.row_reach(ORG, ns, Role.VIEWER) for ns in mapped}
+    assert read == {"code-vault": False, "code-open": True, "code-shut": True, "code-free": True}
+
+    async def answer(name: str) -> tuple[str, str]:
+        try:
+            out = await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo="other/thing", branch="main", name=name)
+            )
+        except LoomServerError as e:
+            detail = e.to_detail()
+            return str(detail["code"]), str(detail["message"])
+        return "added", out.namespace
+
+    restricted, outside = await answer("vault"), await answer("elsewhere")
+    assert restricted == (
+        "AUTH_INSUFFICIENT",
+        "'alice@x' is not an admin of 'clickhouse/code-vault'; cannot update an existing namespace",
+    )
+    assert (restricted[0], restricted[1].replace("vault", "elsewhere")) == outside
+    taken = "the namespace 'code-{}' is taken in this org; give the index another name"
+    assert await answer("open") == ("REPO_EXISTS", taken.format("open"))
+    assert await answer("shut") == ("REPO_EXISTS", taken.format("shut"))
+    assert await answer("free") == ("added", "code-free")
+
+
+@pytest.mark.asyncio
 async def test_a_branch_added_from_an_entry_whose_namespace_is_taken_names_that_namespace(
     plane,
 ) -> None:

@@ -81,7 +81,7 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   SOURCE_PAUSED: "Paused: resume it first.",
   // An add of a repository or of a branch: the branch is indexed here already, or the
   // namespace its index would get is taken. The server's words say which reason it is, and
-  // for an add of a repository the way through.
+  // for a taken namespace of an add of a repository the way through.
   REPO_EXISTS: "Not added:",
   DOCUMENTS_PLACED: "This repository's documents are in a collection:",
   REPO_QUOTA: "The repository limit is reached:",
