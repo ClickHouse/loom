@@ -481,6 +481,28 @@ async def test_an_initializer_can_write_a_field_through_a_pointer(value: str) ->
     assert "json.Unmarshal" in got[0].body
 
 
+@pytest.mark.parametrize("ref", ["row", "targets[key]", "holders[0].owner"])
+async def test_a_container_can_carry_a_pointer_to_the_record(ref: str) -> None:
+    page = _page()
+    data = (
+        "func (r *Reader) read(target reflect.Value, row *Record, values []string) {\n"
+        "    t := target.Type()\n"
+        "    if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        + ('        targets := map[string]any{"owner": row}\n' if ref == "targets[key]" else "")
+        + ("        holders := []Holder{{owner: row}}\n" if ref.startswith("holders") else "")
+        + "        for _, raw := range values {\n"
+        f"            if err := json.Unmarshal([]byte(raw), {ref}); err != nil {{ return }}\n"
+        + "            items = reflect.Append(items, next())\n" * 50
+        + "        }\n        target.Set(items)\n    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert "json.Unmarshal" in got[0].body
+
+
 @pytest.mark.parametrize(
     "call",
     [

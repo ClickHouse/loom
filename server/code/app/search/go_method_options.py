@@ -373,6 +373,15 @@ def _slice_writes(block: Any, steps: list[Any], field: str, destination: str) ->
     for node in named_descendants(block):
         if node.type == "identifier" and _text(node) == destination and node != receiver:
             return set()
+        # A temporary container can retain any of its elements, including
+        # a pointer to the row. Only inline arguments (checked separately)
+        # and direct returns leave no local container to follow.
+        if node.type == "composite_literal" and node.parent.type != "argument_list":
+            if (
+                node.parent.type != "expression_list"
+                or node.parent.parent.type != "return_statement"
+            ):
+                return set()
         # A call in an initializer can fill a field through its address.
         if node.type == "unary_expression" and _text(node, "operator") == "&":
             return set()
