@@ -10,7 +10,6 @@ from server.code.app.search.priors import (
     _BENCH_INTENT,
     _source_mention,
     is_generated_file,
-    query_names_file,
 )
 from server.code.app.search.ranked_python import adjacent_source
 from server.code.app.search.related_methods import _eligible
@@ -135,6 +134,17 @@ def _option_branch(hit: CodeUnit, source: str, keys: set[str], owner: str) -> se
             or calls._binding(site) != param
         ):
             continue
+        parent = member.parent
+        if (
+            (
+                parent.type
+                in {"assignment_expression", "augmented_assignment_expression", "for_in_statement"}
+                and parent.child_by_field_name("left") == member
+            )
+            or parent.type == "update_expression"
+            or (parent.type == "unary_expression" and parent.children[0].type == "delete")
+        ):
+            return set()
         if member.end_byte <= boundary:
             seen.add(field.text)
         elif field.text in seen and (test := _condition(site)) and test.start_byte >= boundary:
@@ -241,11 +251,7 @@ async def fit_continuation(
         rf"(?<![\w$.:\>]){re.escape(bare_name(hit.symbol))}\s*\(", query
     ):
         return None
-    trade = (
-        decisions
-        and not query_names_file(query)
-        and not _BENCH_INTENT.intersection(re.findall(r"\w+", query.lower()))
-    )
+    trade = decisions and not _BENCH_INTENT.intersection(re.findall(r"\w+", query.lower()))
     keep = _keep(page, whole, query, keys) if trade else tuple(range(len(page)))
     proposed, cost = budget_units([whole, *page[1:]], budget, body_group=keep)
     if (

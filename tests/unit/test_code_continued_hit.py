@@ -123,6 +123,8 @@ async def test_a_repeated_read_and_later_check_keep_both_sides_of_the_split() ->
         "another call",
         "unresolved alias",
         "other argument",
+        "overwrite",
+        "delete option",
         "destructured callback",
         "destructured assignment",
         "benchmark request",
@@ -182,6 +184,14 @@ async def test_do_not_trade_source_without_an_exact_continuation_and_option(reas
     elif reason == "other argument":
         first.body = first.body.replace("options.mode", "records.mode")
         tail.body = tail.body.replace("options.mode", "records.mode")
+    elif reason == "overwrite":
+        first.body = first.body.replace(
+            "const full = options.mode === 'all'", "options.mode = 'all'"
+        )
+    elif reason == "delete option":
+        first.body = first.body.replace(
+            "const full = options.mode === 'all'", "delete options.mode"
+        )
     elif reason == "destructured callback":
         tail.body = tail.body.replace("if (", "records.map(({options}) => { if (").replace(
             "records[0]; }", "records[0]; } });"
