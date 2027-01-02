@@ -1647,8 +1647,8 @@ async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(
     """The documents limit against the org's usage as this process last read it: a new
     document past it is refused by its unit and nothing is written; a deletion in the batch
     gives its document back before the batch's additions are counted; of two new documents
-    with room for one, the second is refused; an erasure step is admitted and a new version
-    adds no document. The check sends no statement: the batch's Postgres statements stay its
+    with room for one, the second is refused; a new version adds no document and an erasure
+    step is admitted. The check sends no statement: the batch's Postgres statements stay its
     key read and its lease re-check, and it counts nothing in `loom.org_usage_counts`."""
     sent: list[str] = []
 
@@ -1682,14 +1682,15 @@ async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(
         Refusal.QUOTA_DOCUMENTS,
     ]
     assert [h["source_uri"] for h in _inserted(fakes)["heads"]] == ["doc://c"]
-    fakes.calls.clear()
-    fakes.heads = [_head(100, cb.head_version(1, 2))]
-    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
-    assert await cw.run(b, [erase]) == [None]
+    # Usage 2 of 2: a new version of a live document still fits.
     fakes.calls.clear()
     fakes.heads = [_head(200, cb.head_version(1, 3))]
     assert await cw.run(b, [_write(over=Read(200, cb.head_version(1, 3)))]) == [None]
     assert [n for n, _ in fakes.calls if n in ("keys", "recheck")] == ["keys", "recheck"]
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(1, 2))]
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    assert await cw.run(b, [erase]) == [None]
     assert sent == []
 
 
