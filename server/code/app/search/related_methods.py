@@ -37,6 +37,7 @@ from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.rust_iteration_question import place_iterator
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
+from server.code.app.search.script_projections import select_projection
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -583,6 +584,48 @@ def _place_rust(
     return include_parsed_value(st, placed, rust.duplicates, query)
 
 
+async def _place_script(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    order = await _place_private(st, ranked, query, duplicates)
+    if order is not ranked:
+        return order
+    selected = await select_factory(st, ranked, query, duplicates)
+    if not selected and (projection := await select_projection(st, ranked, query, duplicates)):
+        # A qualifier or argument can be a named hit in its own right.
+        # Moving a larger card ahead of it can also push it off a short page.
+        mentioned = set(re.findall(r"[\w$]+", query))
+        direct = tuple(
+            i
+            for i, u in enumerate(ranked[:_POOL_KEEP])
+            if bare_name(unnumbered(u.symbol)) in mentioned
+        )
+        # A deeper page may still spend its entire budget on those
+        # preceding cards. Keep every unselected direct hit in the prefix.
+        last = max(
+            (i for i in direct if i < _FIRST_PAGE or i not in projection.selected), default=0
+        )
+        if last >= _FIRST_PAGE:
+            return ranked
+        placed = _place(
+            st,
+            ranked,
+            query,
+            duplicates,
+            projection.selected,
+            priority=projection.selected[:3],
+            request=projection.request,
+            fixed=last + 1,
+        )
+        if placed is not ranked:
+            st.result_windows = projection.windows
+            st.option_table_id = ranked[projection.selected[-1]].unit_id
+            st.group_question = projection.request
+            st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
+        return placed
+    return _place(st, ranked, query, duplicates, selected) if selected else ranked
+
+
 async def place_related(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -661,10 +704,7 @@ async def place_related(
         return _place(st, ranked, query, duplicates, failure.helpers, entry=failure.entry)
     selected = _select(ranked, query, duplicates)
     if not selected and allow_callback and ranked[0].path.endswith(_SCRIPT):
-        order = await _place_private(st, ranked, query, duplicates)
-        if order is not ranked:
-            return order
-        selected = await select_factory(st, ranked, query, duplicates)
+        return await _place_script(st, ranked, query, duplicates)
     if not selected and "@" in query and ranked[0].path.endswith(".py"):
         selected = await select_decorator(ranked, query, duplicates, verify_factory)
         # Split helpers or pinned results can leave room for only the decorator.
@@ -701,11 +741,12 @@ def _place(
     fixed: int = 1,
     bound: str = "",
     reserved: tuple[int, ...] = (),
+    request: str = "",
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
 
-    subject = wrapper_request(query) if bound else query
+    subject = wrapper_request(query) if bound else request or query
     for i in selected:
         name = bare_name(ranked[i].symbol)
         if asks_for_named_callers(subject, name) or asks_for_wrapper(subject, name):
