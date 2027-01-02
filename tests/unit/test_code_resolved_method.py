@@ -629,14 +629,15 @@ async def test_a_pair_preserves_the_public_field_type(visibility: str) -> None:
     assert await _reply(st, page, cap, query) == before
 
 
-async def test_a_private_helper_can_share_the_called_methods_spelling() -> None:
+@pytest.mark.parametrize("helper", ["_get", "__get__", "get_"])
+async def test_a_private_helper_can_share_the_called_methods_spelling(helper: str) -> None:
     st, page, _ = _siblings()
-    page[1].body += "\n    def _get(self): ...\n"
+    page[1].body += f"\n    def {helper}(self): ...\n"
     cards, _ = budget_units(page, 0, bodies="none")
     cap = sum(map(estimate_unit_tokens, [*page[:3], cards[3]]))
     after = await _reply(st, page, cap, _PAIR)
     assert after[1].elided and after[3].body == page[3].body
-    query = _PAIR + " What about _get?"
+    query = _PAIR + f" What about {helper}?"
     assert await _reply(st, page, cap, query) == budget_units(page, cap)[0]
 
 

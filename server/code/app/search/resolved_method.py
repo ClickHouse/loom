@@ -102,7 +102,7 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
         if f" {name.casefold()} " in prose:
             return True
         # Calling read() need not request the private _read() helper.
-        if name.lstrip("_") in targets:
+        if name.strip("_") in targets:
             continue
         parts = [part.casefold() for part in _subtokens(name)]
         if parts and f" {' '.join(parts)} " in prose:
