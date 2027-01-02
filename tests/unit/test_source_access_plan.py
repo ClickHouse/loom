@@ -258,18 +258,18 @@ async def test_candidate_failure_discards_prior_results_without_read_marker(
     assert await plan.check([candidate()], chunks=True) == []
 
 
-@pytest.mark.parametrize(
-    "state", ["missing", "deleted", "wrong_revision", "missing_chunk_state", "old_chunk_version"]
-)
-async def test_pg_requires_current_live_head_and_recorded_chunk_pair(world, monkeypatch, state):
+@pytest.mark.parametrize("state", ["missing", "deleted", "wrong_revision", "old_chunk_version"])
+async def test_pg_requires_current_live_head_and_its_recorded_chunk_version(
+    world, monkeypatch, state
+):
+    """A head that records no chunks for its revision serves every chunk of it
+    (`test_source_unrecorded_chunks.py`)."""
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     head = app.store.ReadHead(dict(world["doc"]), Serving(False, 0, 0, 10))
     if state == "deleted":
         head = head._replace(serving=Serving(True, 0, 0, 10))
     elif state == "wrong_revision":
         head = head._replace(serving=Serving(False, 1, 1, 10))
-    elif state == "missing_chunk_state":
-        head = head._replace(serving=Serving(False, 0, None, None))
     elif state == "old_chunk_version":
         head = head._replace(serving=Serving(False, 0, 0, 11))
     world["heads"].return_value = {} if state == "missing" else {(MIRROR, URI): head}
@@ -363,13 +363,21 @@ async def test_wrong_tenant_document_metadata_cannot_authorize(world, monkeypatc
 
 
 @pytest.mark.parametrize("chunks", [False, True])
-async def test_pg_head_metadata_must_match_requested_pair_and_serving_revision(
+async def test_pg_head_must_be_live_and_match_requested_pair_and_serving_revision(
     world, monkeypatch, chunks
 ):
+    """A listing admits with `chunks=False`, and its chunk count checks no head, so
+    admission refuses a deleted head under either value."""
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
-    for change in ({"namespace": "other"}, {"source_uri": "other"}, {"revision": 1}):
+    live, deleted = Serving(False, 0, 0, 10), Serving(True, 0, 0, 10)
+    for change, serving in (
+        ({"namespace": "other"}, live),
+        ({"source_uri": "other"}, live),
+        ({"revision": 1}, live),
+        ({}, deleted),
+    ):
         world["heads"].return_value = {
-            (MIRROR, URI): app.store.ReadHead({**world["doc"], **change}, Serving(False, 0, 0, 10))
+            (MIRROR, URI): app.store.ReadHead({**world["doc"], **change}, serving)
         }
         plan = await app.prepare("acme", ["docs"])
         assert await plan.check([candidate()], chunks=chunks) == []

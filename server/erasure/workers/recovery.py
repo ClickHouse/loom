@@ -74,6 +74,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
     cfg = cfg or RecoveryConfig()
     result = RecoveryResult()
 
+    from server.erasure.app.saga_steps import PASS_MARGIN_S
     from server.erasure.store import ledger as erasure_ledger
 
     with record_pass("erasure_recovery") as rec:
@@ -85,6 +86,10 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
         result.scanned = len(stuck)
 
         for row in stuck:
+            # The rest of the pass is its tail's: a saga started now would spend it, its
+            # waits already past their cut (`saga_steps.pass_cut`). The next pass runs it.
+            if pass_context.time_left() <= PASS_MARGIN_S:
+                break
             try:
                 if not await _recover_one(row=row, cfg=cfg, result=result):
                     break  # the long session is busy: the rest would wait for it too

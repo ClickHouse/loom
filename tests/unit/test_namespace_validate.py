@@ -445,7 +445,7 @@ async def test_a_keys_list_one_parameter_cannot_carry_is_refused_before_any_read
     field and holds no key."""
     waits: list[Any] = []
 
-    async def admit(*args: Any) -> bool:
+    async def admit(*args: Any, **_: Any) -> bool:
         waits.append(args)
         return False
 
@@ -533,10 +533,17 @@ async def test_stale_code_links_count_memories_and_sample_the_links_read(
     asked: list[Any] = []
 
     async def stale_links(
-        org: str, namespace: str, keys: Any = None, *, limit: int, states: Any = ()
+        org: str,
+        namespace: str,
+        keys: Any = None,
+        *,
+        limit: int,
+        states: Any = (),
+        counted: bool = False,
     ) -> Any:
         if "moved" in states:
             return []  # the rename check's read
+        assert counted  # the check reports `total`
         asked.append((keys, limit))
         return [link("new")]
 
@@ -547,6 +554,50 @@ async def test_stale_code_links_count_memories_and_sample_the_links_read(
     assert stale.count == 2 and [s["memory_key"] for s in stale.samples] == ["new"]
     await nv.handle_namespace_validate(_inp())
     assert asked == [(["old", "new"], 1), (None, 5)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("left", "checks", "warns"),
+    [
+        ("stale", ["code_links_stale"], True),
+        ("moved", ["code_rename_edits"], False),
+        ("unlinked", sorted(nv._CODE_UNLINKED), False),
+    ],
+)
+async def test_a_code_report_whose_rows_all_left_is_named_skipped_not_counted_as_none(
+    monkeypatch: pytest.MonkeyPatch, left: str, checks: list[str], warns: bool
+) -> None:
+    """Under the Postgres authority every row a code link report listed can have left the
+    authority's heads (`code_links.ListedRowsLeft`), a memory the report would still count
+    among them. Fails when the report then counts none for the stale links, the rename
+    edits or the unlinked memories: each check the read feeds is named in `skipped`, and
+    under `strict` the verdict rests on no skipped check that warns (the stale links)."""
+    from server.memory.app import code_unlinked
+    from server.memory.store.code_links import ListedRowsLeft
+
+    gone = ListedRowsLeft("1 listed, none served as read")
+
+    async def stale_links(org: str, namespace: str, keys: Any = None, **kw: Any) -> Any:
+        assert kw["counted"]  # both checks count their rows
+        if left == ("moved" if "moved" in kw.get("states", ()) else "stale"):
+            raise gone
+        return []
+
+    async def unlinked(org: str, namespace: str, keys: Any = None) -> Any:
+        if left == "unlinked":
+            raise gone
+        return {cause: [] for cause in code_unlinked.CAUSES}
+
+    monkeypatch.setattr("server.memory.app.code_link_reads.stale_links", stale_links)
+    monkeypatch.setattr(code_unlinked, "unlinked", unlinked)
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp())
+    named = sorted(s for s in out.skipped if s.endswith(": ListedRowsLeft"))
+    assert named == [f"{check}: ListedRowsLeft" for check in checks]
+    assert not [f for f in out.findings if f.check in checks]
+    assert out.warnings == 0 and out.healthy is True
+    assert (await nv.handle_namespace_validate(_inp(strict=True))).healthy is not warns
 
 
 def test_every_check_declares_its_kind_version_and_uncertainty() -> None:
@@ -654,7 +705,7 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
 
-    async def behind(*_: object) -> bool:
+    async def behind(*_: object, **__: object) -> bool:
         raise ProjectionBehindError()
 
     monkeypatch.setattr(pg_validation, "admit", behind)
@@ -696,7 +747,7 @@ async def test_a_validation_waits_for_publication_in_the_shadows_it_reads(
         assert targets == scope.targets
         return scope
 
-    async def published(_org: str, names: list[str]) -> bool:
+    async def published(_org: str, names: list[str], **_: object) -> bool:
         seen.extend(names)
         return True
 

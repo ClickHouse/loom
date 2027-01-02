@@ -16,13 +16,14 @@ recounts them through `window_stats_many`; its progress and requeue rows are aud
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
 from server.core import ch_params
+from server.core.audit_label import PER_DOCUMENT_EVENTS
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -110,13 +111,23 @@ DOCUMENT_EVENTS = (
     "knowledge.move",
     "knowledge.restore",
     "knowledge.source.exclude",
-    "knowledge.document.removed",
-    "knowledge.document.deferred",
-    "knowledge.document.purged",
-    "knowledge.document.rewritten",
-    "erasure.hold_wait.finished",
+    *PER_DOCUMENT_EVENTS,
+)
+# The DOCUMENT_EVENTS rows that can name a document by a hash of its address, the only
+# ones a check by day matches: it matches on the day's hashes and on no `source_uri`.
+HASH_NAMED_EVENTS = ("knowledge.delete", "knowledge.source.exclude", *PER_DOCUMENT_EVENTS)
+
+# An earlier build's exclusion row of a mirrored source (`served_counts.mirrored_exclusion`,
+# the same shape): its hashes name copies only the readers each copy's access admits may
+# know of, so a document check matches none of them, as it matches no hash on the row this
+# build writes for such a source, which holds none.
+MIRRORED_EXCLUSION = (
+    "(event_type = 'knowledge.source.exclude' AND NOT JSONHas(subject, 'label_hmacs')"
+    " AND JSONExtractInt(subject, 'add') >= 1 AND JSONHas(subject, 'excluded')"
+    " AND JSONExtractInt(subject, 'excluded') = 0)"
 )
 _DOCUMENT_MATCH = (
+    f" AND NOT {MIRRORED_EXCLUSION}"
     " AND event_type IN {doc_events:Array(String)}"
     " AND (JSONExtractString(subject, 'address_hmac') IN {doc_k:Array(String)}"
     " OR hasAny(JSONExtract(subject, 'address_hmacs', 'Array(String)'), {doc_k:Array(String)})"
@@ -126,6 +137,34 @@ _DOCUMENT_MATCH = (
     " OR hasAny(JSONExtract(subject, 'released_sha256s', 'Array(String)'), {doc_h:Array(String)})"
     " OR JSONExtractString(subject, 'source_uri') IN {doc_u:Array(String)}"
     " OR hasAny(JSONExtract(subject, 'source_uris', 'Array(String)'), {doc_u:Array(String)}))"
+)
+
+
+# The DOCUMENT_EVENTS rows a document check leaves out for a reader whose label scope may
+# hide a row of the namespace: the `knowledge.delete` row of a retirement page and of the
+# delete a released hold lets run, which name their addresses in a list (`address_hmacs`,
+# an earlier build's `address_sha256s`) where a person's delete and a sync's retirement of
+# one document name one `source_uri`. Such a row may name a copy the reader is not
+# served.
+_LISTED_DELETES_CUT = (
+    " AND NOT (event_type = 'knowledge.delete'"
+    " AND (JSONHas(subject, 'address_hmacs') OR JSONHas(subject, 'address_sha256s')))"
+)
+# Those of them a document check leaves out for a reader with a caller served the counts
+# over the namespace's documents, as `served_counts.listed_served` judges them: a row that
+# names the lapsed removal entries of its namespace when it was written (`label_hmacs`)
+# where the reader does not hold every one (`listed_held`), and a null list or one not of
+# strings, which names no entry to hold. An earlier build's row, which holds no such key,
+# is matched. `JSONExtract` reads a number as its digits, so each raw element must be a
+# JSON string.
+_UNHELD_DELETES_CUT = (
+    " AND NOT (event_type = 'knowledge.delete'"
+    " AND (JSONHas(subject, 'address_hmacs') OR JSONHas(subject, 'address_sha256s'))"
+    " AND JSONHas(subject, 'label_hmacs')"
+    " AND NOT (JSONType(subject, 'label_hmacs') = 'Array'"
+    " AND arrayAll(h -> startsWith(h, '\"'), JSONExtractArrayRaw(subject, 'label_hmacs'))"
+    " AND hasAll({listed_held:Array(String)},"
+    " JSONExtract(subject, 'label_hmacs', 'Array(String)'))))"
 )
 
 
@@ -233,6 +272,52 @@ async def removed_on_day(
     return keyed, sorted(str(r["h"]) for r in rows if not r["k"])
 
 
+def _subject_filters(
+    *,
+    document: DocumentMatch | None,
+    listed_deletes: bool,
+    listed_held: Collection[str] | None,
+    purged: DocumentMatch | None,
+    term: tuple[str, str | None] | None,
+    reasons: Sequence[str],
+    per_document: bool,
+) -> tuple[str, dict[str, Any]]:
+    """The terms and parameters of `list_page`'s filters on an event's kind and subject."""
+    where = ""
+    params: dict[str, Any] = {}
+    if document is not None:
+        where += _DOCUMENT_MATCH
+        params.update(
+            doc_events=list(DOCUMENT_EVENTS),
+            doc_k=list(document.hmacs),
+            doc_h=list(document.sha256s),
+            doc_u=list(document.addresses),
+        )
+        if not listed_deletes:
+            where += _LISTED_DELETES_CUT
+        elif listed_held is not None:
+            where += _UNHELD_DELETES_CUT
+            params["listed_held"] = sorted(listed_held)
+    if purged is not None:
+        match, bound = _purge_match(purged)
+        where += match
+        params.update(bound)
+    if term is not None:
+        kind, name = term
+        where += _TERM_MATCH
+        params.update(term_events=list(ONTOLOGY_EVENTS), term_kind=kind)
+        if name is not None:
+            where += " AND JSONExtractString(subject, 'name') = {term_name:String}"
+            params["term_name"] = name
+    if reasons:
+        where += " AND JSONExtractString(subject, 'reason') IN {reasons:Array(String)}"
+        params["reasons"] = list(reasons)
+    if not per_document:
+        where += " AND event_type NOT IN {per_document_events:Array(String)}"
+        params["per_document_events"] = list(PER_DOCUMENT_EVENTS)
+    return where, params
+
+
 async def list_page(
     org: str,
     *,
@@ -246,9 +331,12 @@ async def list_page(
     before: tuple[datetime, str] | None = None,
     write: tuple[datetime, str] | None = None,
     document: DocumentMatch | None = None,
+    listed_deletes: bool = True,
+    listed_held: Collection[str] | None = None,
     purged: DocumentMatch | None = None,
     term: tuple[str, str | None] | None = None,
     reasons: Sequence[str] = (),
+    per_document: bool = True,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[AuditRow]:
@@ -262,12 +350,17 @@ async def list_page(
     `write` = (ts, request_id) keeps only that one write's rows. `document` keeps only
     the DOCUMENT_EVENTS rows that name one of its values: a keyed hash in `address_hmac`,
     `address_hmacs` or `released_hmacs`, a sha256 in `address_sha256`, `address_sha256s`
-    or `released_sha256s`, an address in `source_uri` or `source_uris`. `purged` keeps
-    only the rows whose `address_hmac` or `address_sha256` is one of its hashes, a
-    `knowledge.document.purged` row's two fields (`_purge_match`). `term` = (kind,
-    name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of that exact
-    name when given, that are no dry run. `reasons` keeps only the rows whose subject's
-    `reason` is one of them."""
+    or `released_sha256s`, an address in `source_uri` or `source_uris`; without
+    `listed_deletes`, none of the `knowledge.delete` rows that name their addresses in a
+    list (`_LISTED_DELETES_CUT`), and with it and `listed_held`, the keyed hashes of the
+    lapsed removal entries the reader holds, none of those whose `label_hmacs` names an
+    entry it does not hold or is null (`_UNHELD_DELETES_CUT`), in the same statement.
+    `purged` keeps only the rows whose `address_hmac` or `address_sha256` is one of its
+    hashes, a `knowledge.document.purged` row's two fields (`_purge_match`). `term` =
+    (kind, name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of
+    that exact name when given, that are no dry run. `reasons` keeps only the rows whose
+    subject's `reason` is one of them. `per_document` false leaves out the
+    PER_DOCUMENT_EVENTS rows."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
@@ -299,28 +392,17 @@ async def list_page(
     if write is not None:
         where += f" AND ts = {_ts_sql(write[0])} AND request_id = {{w_rid:String}}"
         params["w_rid"] = write[1]
-    if document is not None:
-        where += _DOCUMENT_MATCH
-        params.update(
-            doc_events=list(DOCUMENT_EVENTS),
-            doc_k=list(document.hmacs),
-            doc_h=list(document.sha256s),
-            doc_u=list(document.addresses),
-        )
-    if purged is not None:
-        match, bound = _purge_match(purged)
-        where += match
-        params.update(bound)
-    if term is not None:
-        kind, name = term
-        where += _TERM_MATCH
-        params.update(term_events=list(ONTOLOGY_EVENTS), term_kind=kind)
-        if name is not None:
-            where += " AND JSONExtractString(subject, 'name') = {term_name:String}"
-            params["term_name"] = name
-    if reasons:
-        where += " AND JSONExtractString(subject, 'reason') IN {reasons:Array(String)}"
-        params["reasons"] = list(reasons)
+    subject_where, subject_params = _subject_filters(
+        document=document,
+        listed_deletes=listed_deletes,
+        listed_held=listed_held,
+        purged=purged,
+        term=term,
+        reasons=reasons,
+        per_document=per_document,
+    )
+    where += subject_where
+    params.update(subject_params)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject,

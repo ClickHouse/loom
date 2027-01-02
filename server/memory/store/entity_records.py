@@ -152,15 +152,16 @@ _DELETE_UP_TO_CUTS: Final = (
     "SETTINGS lightweight_deletes_sync = 2"
 )
 # The suggestion pass's window: the namespace's rows past its position `(version, kind,
-# key)` up to a version, in that order, retired ones too. One write gives a chunk of rows
-# one version, so the position names the last row read and not its version alone; the
-# version is bound apart too, so `idx_version` prunes.
+# hash of the key)` up to a version, in that order, retired ones too. One write gives a
+# chunk of rows one version, so the position names the last row read and not its version
+# alone, by a hash, so the stored position names no key; the version is bound apart too,
+# so `idx_version` prunes.
 _CHANGED_SINCE: Final = (
-    f"SELECT {_RECORD} FROM {TABLE} FINAL "
+    f"SELECT {_RECORD}, cityHash64(key) AS key_hash FROM {TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} "
     "AND version >= {v:UInt64} AND version <= {upto:UInt64} "
-    "AND (version, kind, key) > ({v:UInt64}, {kind:String}, {key:String}) "
-    "ORDER BY version, kind, key LIMIT {limit:UInt32}"
+    "AND (version, kind, key_hash) > ({v:UInt64}, {kind:String}, {h:UInt64}) "
+    "ORDER BY version, kind, key_hash LIMIT {limit:UInt32}"
 )
 # The blocking read of many names in one statement: each query `(index, keys)` keeps its
 # `pool` records with the most keys in common, the union of every query's keys on
@@ -672,15 +673,16 @@ async def by_match_keys(
 async def changed_since(
     org: str,
     namespace: str,
-    after: tuple[int, str, str],
+    after: tuple[int, str, int],
     *,
     upto: int,
     limit: int,
     ch: _CHClient | None = None,
-) -> list[EntityRecord]:
-    """The namespace's records past `after`, a `(version, kind, key)` position, with a
-    version of at most `upto`, by position, at most `limit`, retired ones too."""
-    v, kind, key = after
+) -> list[tuple[EntityRecord, int]]:
+    """The namespace's records past `after`, a `(version, kind, hash of the key)` position,
+    with a version of at most `upto`, by position, at most `limit`, retired ones too, each
+    with the hash of its key."""
+    v, kind, h = after
     rows = await (ch or _default_client()).query_all(
         _CHANGED_SINCE,
         params={
@@ -688,12 +690,12 @@ async def changed_since(
             "ns": namespace,
             "v": v,
             "kind": kind,
-            "key": key,
+            "h": h,
             "upto": upto,
             "limit": limit,
         },
     )
-    return [_record(r) for r in rows]
+    return [(_record(r), int(r["key_hash"])) for r in rows]
 
 
 def _query_widths(query: tuple[int, list[str]]) -> tuple[int, int]:

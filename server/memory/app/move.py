@@ -283,10 +283,10 @@ async def _destination_label(
 def _renamed(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> None:
     """The row the destination renames, for the move and its dry run alike: the row is
     held to its width as a rename (`MemorySetInput._renamed_label`), whether it is stored
-    apart is kept for the refusal of a held kind row (`MemorySetInput._renamed_apart`), an
-    override of its content is held to its readers (`MemorySetInput._renamed_user`,
-    `labels.refuse_renamed_readers`), and a kind's or a decision's row to its namespace
-    (`MemorySetInput._kind_row`)."""
+    apart is kept for the refusal of a held kind row or of a move over one
+    (`MemorySetInput._renamed_apart`), an override of its content is held to its readers
+    (`MemorySetInput._renamed_user`, `labels.refuse_renamed_readers`), and a kind's or a
+    decision's row to its namespace (`MemorySetInput._kind_row`)."""
     set_input._renamed_label = label_rules.row_label(source)
     set_input._renamed_apart = naming.is_shadow(source.namespace)
     set_input._renamed_user = source.user_id if _overrides_content(input) else None
@@ -569,7 +569,7 @@ async def _keeps_chain(own: _OwnRows) -> bool:
     org, key = source.org, source.memory_key
     namespace = naming.target_of(source.namespace)
     # Only the versions' move markers are read: no state.
-    into, (versions, _) = await asyncio.gather(
+    into, ladder = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),
         upstream_reads.ladder_versions(
             org,
@@ -584,7 +584,9 @@ async def _keeps_chain(own: _OwnRows) -> bool:
     if any(map(counted, into)):
         return True
     mine = str(source.memory_id)
-    marked = {v.namespace for v in versions.get(key, []) if v.memory_id == mine and v.moved_from}
+    marked = {
+        v.namespace for v in ladder.versions.get(key, []) if v.memory_id == mine and v.moved_from
+    }
     if source.namespace in marked:
         return True
     return bool(marked) and await own.moved()

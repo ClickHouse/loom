@@ -104,7 +104,7 @@ async def test_one_passage_per_evidence_by_rank_within_budget(monkeypatch):
     # No FINAL on either read; the version column decides
     link_sql, _ = ch.sql[0]
     assert "FINAL" not in link_sql and "FINAL" not in ev_sql
-    assert "argMax(content, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
+    assert "argMax(content, created_at)" in ev_sql and "HAVING live" in ev_sql
     # One read for every turn of the page, each keyed by the name its link is stored in.
     assert len(ch.sql) == 2
     assert "(namespace, evidence_id) IN {pairs:Array(Tuple(String, UUID))}" in ev_sql
@@ -186,8 +186,10 @@ async def test_two_rows_of_one_key_each_serve_the_passage_of_their_own_row(monke
     assert [x.content_excerpt for x in hits] == ["bob's turn", "alice's turn", "fact k"]
     sql, params = ch.sql[0]
     assert params["rows"] == [("a", user, "-", "k") for user in ("alice", "bob", "carol")]
-    # The primary key selects the links of those rows' memories; the join names each.
-    assert "AND (memory_key, memory_id) IN (" in sql and ") AS named\n" in sql
+    # The latest row of each key and turn of those rows' keys is picked, the links of their
+    # memories kept, and each named.
+    assert "WHERE NOT tombstoned AND has(read_memories, (memory_key, link_memory))" in sql
+    assert "ARRAY JOIN arrayFilter(" in sql
 
 
 @pytest.mark.asyncio
@@ -385,7 +387,7 @@ async def test_probation_holds_a_records_unclassed_passage_of_an_external_memory
     assert record.content_excerpt == "Call the desk."
     assert is_probationary(record) is held
     links_sql, _ = ch.sql[0]
-    assert "named.held AS memory_held" in links_sql
+    assert "named.4 AS memory_held" in links_sql
 
 
 @pytest.mark.asyncio

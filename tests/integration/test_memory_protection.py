@@ -916,15 +916,18 @@ def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     assert team.head(plain).version > before[1]
 
 
-def _held_apart(team: _Team, **more: Any) -> tuple[MemoryRow, MemoryRow]:
+def _held_apart(
+    team: _Team, *, memory_type: str = "semantic", **more: Any
+) -> tuple[MemoryRow, MemoryRow]:
     """A live row at KEY in the target beside the newer memory of the shadow that ann
-    verified, as a restore of the target alone leaves them: the row, which holds `more`,
-    and the memory."""
+    verified, as a restore of the target alone leaves them: the row, of `memory_type` and
+    holding `more`, and the memory. The restore gives the row its type: a write that takes
+    the place of a hypothesis is not stored under a label."""
     team.set("bot", **more)
     old = _stored(team, NS)
     team.call("ann", "memory.verify", memory_id=_from_elsewhere(team, OTHER))
     memory = _stored(team, SHADOW)
-    back = build_memory_version_row(old, version=memory.version - 1)
+    back = build_memory_version_row(old, version=memory.version - 1, memory_type=memory_type)
 
     async def restore() -> None:
         with protection.exempt("restore"):

@@ -1,7 +1,9 @@
 """A content shard's restore (server/knowledge/app/content_restore.py,
 server/knowledge/store/content_restores.py) without stores: the replay's pages and its order
 across writer buckets, the flip it reads from once a move was set back after the backup, the
-erasures a batch of unknown outcome is read against, the queue rows the drain has nothing to
+erasures a batch of unknown outcome is read against, failed ones among them, the ledger read
+on clickhouse-local, the waits a held document of such a batch gets in place of its heads,
+the run's failure where its holds cannot be read, the queue rows the drain has nothing to
 send for, deleted a page at a time, the leases of buckets a change of count added, the name
 a refusal gives a namespace a move or a drop runs on, the target a whole shard's run
 restores into and what it drops there, the moves onto the lost shard whose drop was claimed
@@ -10,7 +12,9 @@ shard's by its UUID, clears of this cell's rows where another cell's namespaces 
 it, or keeps whole where its `placement` does not read, a run on a replaced shard that does
 that step again, a per-org run's scratch database, the tables it leaves and the namespaces
 it hands the org lists, its refusal of an org with no namespace on the shard, the backups a
-run refuses, what the runs mean for the backups, and a restore whose status row is gone.
+run refuses, what the runs mean for the backups, a restore whose status row is gone, the
+thread a replay parses its logged batches and picks their rows on, the loop it leaves free
+and a run cancelled during a parse.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -19,7 +23,12 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
+import gc
 import logging
+import random
+import re
+import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -34,21 +43,41 @@ from server.core import ch, content_backups, content_directory, content_placemen
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_backups import Backup
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
-from server.core.errors import BackendTimeoutError, BackendUnavailableError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, HoldsUnreadableError
 from server.erasure.app import content_masking, saga_steps
+from server.knowledge.app import content_holds, content_writer, org_lists
 from server.knowledge.app import content_restore as restore
-from server.knowledge.app import content_writer, org_lists
 from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain.content_holds import NO_HOLDS, ShardHolds
+from server.knowledge.domain.content_postings import Posting, TermCount
 from server.knowledge.domain.content_replay import Batch
-from server.knowledge.store import batch_logs, content_moves, shard_writes
+from server.knowledge.store import batch_logs, content_moves, shard_holds, shard_writes
 from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_cutover as cutover_store
+from server.knowledge.store import content_postings as postings_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store.batch_logs import Log
 from server.settings import settings
+from tests.unit import clickhouse_local
 
 AT = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SECOND = timedelta(seconds=1)
 SOURCE = uuid.UUID(int=7)
+BOBS_ERASURE = uuid.UUID(int=8)
+
+
+@pytest.fixture(autouse=True)
+def cutover(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """When the content tier's cutover copy ended, as a restore reads it: never, unless a
+    test sets `copied`."""
+    found = {"copied": ""}
+
+    async def record(name: str, key: str = "") -> str:
+        assert name == cutover_store.COPIED
+        return found["copied"]
+
+    monkeypatch.setattr(cutover_store, "record", record)
+    return found
 
 
 def _entry(buckets: int = 2, state: str = "restoring") -> Entry:
@@ -136,6 +165,8 @@ class _Replay:
         self.pages: list[tuple[int, int, int, int]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.erasures_since: list[datetime] = []
+        # The namespace's active holds, as a read of them answers.
+        self.holds = NO_HOLDS
 
 
 @pytest.fixture
@@ -181,7 +212,7 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
             found.append(row)
         return found
 
-    async def present(*_a: Any) -> set[tuple[str, ...]]:
+    async def present(*_a: Any) -> set[str]:
         return set()
 
     async def insert(_c: Any, table: str, rows: list[dict[str, Any]], token: str = "") -> None:
@@ -193,9 +224,23 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
     async def head_rows_of(*_a: Any) -> list[Any]:
         return []
 
-    async def erasures_since(_cell: Any, _org: str, since: datetime) -> list[str]:
+    async def erasures_since(_cell: Any, _org: str, since: datetime) -> list[tuple[uuid.UUID, str]]:
         seen.erasures_since.append(since)
-        return ["bob"]
+        return [(BOBS_ERASURE, "bob")]
+
+    async def read_holds(entry: Entry) -> content_holds.Holds:
+        return content_holds.Holds(entry.namespace, shard=seen.holds)
+
+    async def named(
+        _c: Any, _org_id: int, _ns_id: int, holds: ShardHolds, doc_keys: Iterable[bytes]
+    ) -> dict[bytes, tuple[int, ...]]:
+        # From the holds it is given, as the statement binds them.
+        wanted = set(doc_keys)
+        found: dict[bytes, tuple[int, ...]] = {}
+        for doc, hold in holds.docs:
+            if doc in wanted:
+                found[doc] = (*found.get(doc, ()), hold)
+        return found
 
     async def folded_spellings(_org: str, _user: str) -> list[str]:
         return []
@@ -204,6 +249,8 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
     monkeypatch.setattr(batch_logs, "page", page)
     monkeypatch.setattr(store, "present", present)
     monkeypatch.setattr(store, "erasures_since", erasures_since)
+    monkeypatch.setattr(content_holds, "read", read_holds)
+    monkeypatch.setattr(shard_holds, "named", named)
     monkeypatch.setattr(shard_writes, "insert", insert)
     monkeypatch.setattr(shard_writes, "epochs", epochs)
     monkeypatch.setattr(shard_writes, "head_rows_of", head_rows_of)
@@ -253,21 +300,201 @@ async def test_a_replay_page_holds_batches_up_to_their_logged_payload(
     assert entries == ["new"]
 
 
-def test_a_splits_replay_keeps_the_postings_and_heads_of_its_buckets_documents() -> None:
+async def test_each_logged_batch_is_parsed_and_its_rows_picked_on_the_replay_thread(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch the next row decides, a closing row's heads, the last batch, which no row
+    decides, and the rows a page inserts are read and picked on the replay thread, as a
+    move's rows of its buckets are. Fails when one of them runs on the event loop."""
+    ran: dict[str, set[str]] = {}
+
+    def recording(module: Any, name: str) -> None:
+        step = getattr(module, name)
+        ran[name] = set()
+
+        def recorded(*args: Any) -> Any:
+            ran[name].add(threading.current_thread().name)
+            return step(*args)
+
+        monkeypatch.setattr(module, name, recorded)
+
+    for name in ("rows_of", "heads_of"):
+        recording(cb, name)
+    for name in ("_candidates", "_missing", "_in_buckets"):
+        recording(restore, name)
+    out = await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    assert (out.batches, out.unknown) == (4, 1)
+
+    async def before_page() -> None:
+        return None
+
+    c: Any = object()
+    await restore.replay_postings(c, _entry(), AT, before_page, range(2))
+    assert ran == dict.fromkeys(ran, {"loom-content-restore_0"})
+
+
+def _long_batch() -> str:
+    """The payload of a batch of 100 documents of about 2,800 tokens, as a writer logs it:
+    their heads and a posting a token, over 50 MB."""
+    rng = random.Random(7)
+    rows: dict[str, list[dict[str, Any]]] = {"heads": [], "postings": []}
+    for _ in range(100):
+        doc = rng.randbytes(16)
+        rows["heads"].append(_head(doc, cb.head_version(1, 1)))
+        key8 = int.from_bytes(doc[:8], "big")
+        rows["postings"] += [
+            Posting(7, 9, rng.getrandbits(64), 1, key8, 5, i // 265, 1, 265, 0, 0, 0)._asdict()
+            for i in range(2_800)
+        ]
+    return cb.payload(rows)
+
+
+@pytest.mark.parametrize("move", [False, True])
+async def test_a_replay_leaves_the_loop_free_while_it_takes_in_a_long_batch(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch, move: bool
+) -> None:
+    """A restore's replay, or a move's of the postings, of a logged batch of 100 documents
+    of about 2,800 tokens leaves the loop free: a timer task on it is never late by 200 ms.
+    Fails when the batch's parse, or the presence read's leads or missing rows of its
+    postings, run on the loop."""
+    text = _long_batch()
+    assert len(text) > 50_000_000
+    hv = cb.head_version(1, 1)
+    replayed.logs = {
+        0: [
+            Log(7, 9, "acme", 0, hv, batch_logs.BATCH, True, text, AT),
+            Log(7, 9, "acme", 0, hv, batch_logs.CLOSING, True, cb.payload({}), AT),
+        ]
+    }
+    monkeypatch.setattr(settings, "content_restore_page_bytes", 1 << 30)
+    late: list[float] = []
+    reading = True
+
+    async def timer() -> None:
+        while reading:
+            at = time.perf_counter()
+            await asyncio.sleep(0.01)
+            late.append(time.perf_counter() - at - 0.01)
+
+    async def before_page() -> None:
+        return None
+
+    # As a server's startup does (`boot.freeze_startup_heap`; tests/conftest.py unfreezes):
+    # a full collection then walks what was made since, not every module the test loaded.
+    gc.collect()
+    gc.freeze()
+    ticking = asyncio.create_task(timer())
+    await asyncio.sleep(0.05)
+    c: Any = object()
+    try:
+        if move:
+            await restore.replay_postings(c, _entry(1), AT, before_page, range(1))
+        else:
+            await restore._replay(c, _entry(1), [0], AT)
+    finally:
+        reading = False
+        await ticking
+    inserted = [len(rows) for t, rows in replayed.inserted if t == "postings"]
+    assert inserted == [280_000]
+    late.sort()
+    p99 = late[len(late) * 99 // 100]
+    assert late[-1] < 0.2, f"the loop waited {late[-1]:.3f} s (p99 {p99:.3f} s)"
+
+
+async def test_a_replay_cancelled_while_a_batch_parses_inserts_each_logged_row_once(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run cancelled while a batch parses on the replay thread inserts nothing of that
+    batch, whose parse goes on there, and a run started again inserts each logged row once,
+    the restored table holding what the first run inserted."""
+    doc = b"d" * 16
+    logs = [_log(0, 1, n, AT + n * SECOND, segments=[_segment(doc, n)]) for n in range(1, 5)]
+    replayed.logs = {0: logs}
+    # One batch a page: each goes in before the next is parsed.
+    monkeypatch.setattr(settings, "content_restore_page_bytes", 1)
+    parsing, release = threading.Event(), threading.Event()
+    rows_of = cb.rows_of
+
+    def parse(payload: str) -> dict[str, list[dict[str, Any]]]:
+        if payload == logs[2].payload and not release.is_set():
+            parsing.set()
+            release.wait(5)
+        return rows_of(payload)
+
+    async def present(_c: Any, table: Any, *_a: Any) -> set[str]:
+        rows = [r for t, found in replayed.inserted if t == table.name for r in found]
+        return {restore.content_replay.present_key(table, r) for r in rows}
+
+    def chunks() -> list[int]:
+        return [r["chunk"] for t, found in replayed.inserted if t == "segments" for r in found]
+
+    monkeypatch.setattr(cb, "rows_of", parse)
+    monkeypatch.setattr(store, "present", present)
+    c: Any = object()
+    run = asyncio.create_task(restore._replay(c, _entry(1), [0], AT))
+    assert await asyncio.to_thread(parsing.wait, 5)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    release.set()
+    # The parse ends on the thread, and nothing takes its batch.
+    await asyncio.get_running_loop().run_in_executor(restore._REPLAYS, lambda: None)
+    assert chunks() == [1, 2]
+    await restore._replay(c, _entry(1), [0], AT)
+    assert chunks() == [1, 2, 3, 4]
+
+
+def test_a_splits_replay_keeps_the_postings_pairs_and_heads_of_its_buckets_documents() -> None:
     # A bucket's log from before a change of bucket count holds other buckets' documents.
     inside, outside = b"\x80" + bytes(15), b"\x10" + bytes(15)
+    keyed = [{"doc_key8": int.from_bytes(k[:8], "big")} for k in (inside, outside)]
     batch = Batch(
         head_version=7,
         rows={
-            "postings": [{"doc_key8": int.from_bytes(k[:8], "big")} for k in (inside, outside)],
+            "postings": keyed,
+            "pair_postings": keyed,
             "heads": [{"doc_key": k} for k in (inside, outside)],
             "segments": [{"doc_key": inside}],
         },
         size=3,
     )
     kept = restore._in_buckets(batch, 4, {2, 3})
-    assert kept.rows == {"postings": [{"doc_key8": 0x80 << 56}], "heads": [{"doc_key": inside}]}
+    assert kept.rows == {
+        "postings": [{"doc_key8": 0x80 << 56}],
+        "pair_postings": [{"doc_key8": 0x80 << 56}],
+        "heads": [{"doc_key": inside}],
+    }
     assert (kept.head_version, kept.size) == (7, 3)
+
+
+def _posting(term: int, doc: bytes) -> dict[str, Any]:
+    key8 = int.from_bytes(doc[:8], "big")
+    row = {"org_id": 7, "ns_id": 9, "term": term, "level": 0, "doc_key8": key8}
+    return {**row, "content_version": 5, "chunk": 0}
+
+
+async def test_a_moves_replay_inserts_the_logged_postings_and_pairs_the_target_lacks(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move's replay of what the writers logged since its copy read carries both tables a
+    copy ranges by key, and inserts the rows whose key the target does not hold."""
+    doc = b"d" * 16
+    held, word, pair = _posting(1, doc), _posting(2, doc), _posting(3, doc)
+    logged = {"postings": [held, word], "pair_postings": [pair], "segments": [_segment(doc, 0)]}
+    replayed.logs = {0: [_log(0, 1, 1, AT, **logged)], 1: []}
+    table = restore.content_replay.TABLES["postings"]
+
+    async def present(_c: Any, found: Any, *_a: Any) -> set[str]:
+        return {restore.content_replay.present_key(found, held)} if found is table else set()
+
+    async def before_page() -> None:
+        return None
+
+    monkeypatch.setattr(store, "present", present)
+    c: Any = object()
+    out = await restore.replay_postings(c, _entry(), AT, before_page, range(2))
+    assert replayed.inserted == [("postings", [word]), ("pair_postings", [pair])]
+    assert out.postings == 2
 
 
 async def test_each_buckets_read_is_cut_by_its_share_of_the_payload_bytes(
@@ -299,6 +526,77 @@ async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin
     assert (ended["state"], ended["head_version"]) == ("erased", cb.head_version(3, 0))
     # The erased head counts as a row, not as a batch.
     assert out.rows == 5 and out.batches == 4
+
+
+async def test_a_held_document_of_an_unknown_batch_waits_for_its_holds(
+    replayed: _Replay,
+) -> None:
+    """Bob's erasure ran before his batch landed, on a document two active holds name: as
+    its step would have, the run leaves his version and writes a wait per hold, which the
+    release leg runs once no hold names the document. Fails when the run ends a held
+    version, or leaves no wait for the release leg."""
+    doc = b"d" * 16
+    replayed.holds = ShardHolds(docs=((doc, 3), (doc, 4)))
+    out = await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    table, waits = replayed.inserted[-1]
+    assert table == "hold_waits"
+    assert [(w["hold"], w["erasure"], w["doc_key"], w["user_id"], w["done"]) for w in waits] == [
+        (3, BOBS_ERASURE, doc, "bob", 0),
+        (4, BOBS_ERASURE, doc, "bob", 0),
+    ]
+    heads = [r for t, rows in replayed.inserted if t == "heads" for r in rows]
+    assert [r["state"] for r in heads] == ["live"]
+    assert out.rows == 6
+
+
+async def test_a_run_whose_holds_cannot_be_read_fails_before_it_ends_an_unknown_batch(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holds of bob's namespace cannot be read: the run fails before it ends his version
+    or writes a wait, and runs again. Fails when the run erases a version a hold it could
+    not read may name."""
+
+    async def unreadable(_entry: Entry) -> content_holds.Holds:
+        raise content_holds.unreadable("docs")
+
+    monkeypatch.setattr(content_holds, "read", unreadable)
+    with pytest.raises(HoldsUnreadableError):
+        await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    assert not [t for t, _ in replayed.inserted if t == "hold_waits"]
+    heads = [r for t, rows in replayed.inserted if t == "heads" for r in rows]
+    assert [r["state"] for r in heads] == ["live"]
+
+
+# The ledger read itself, kept before the `replayed` fixture replaces it.
+_ERASURES_SINCE = store.erasures_since
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_batch_of_unknown_outcome_ends_under_a_failed_erasure_that_ran_its_content_step(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob's erasure ran its content step before his batch landed and then failed: resumed,
+    it skips that step, so only the restore ends his version. An erasure that failed or
+    completed more than the margin before the batch was logged is not read. Fails when the
+    read leaves out failed erasures."""
+    ledger = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("erasure_requests"),
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, status, "
+        "steps_completed, completed_at, version) VALUES "
+        f"('{BOBS_ERASURE}', 'acme', 'user_id', 'bob', 'failed', "
+        "['content_shards.erase_by_user'], '2026-06-01 12:00:10', 1), "
+        "(generateUUIDv4(), 'acme', 'user_id', 'cy', 'failed', [], '2026-06-01 10:00:00', 1), "
+        "(generateUUIDv4(), 'acme', 'user_id', 'dee', 'completed', "
+        "['content_shards.erase_by_user'], '2026-06-01 10:00:00', 1)",
+    )
+    monkeypatch.setattr(store, "erasures_since", _ERASURES_SINCE)
+    monkeypatch.setattr(ch, "get_client", lambda: ledger)
+    await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    ended = replayed.inserted[-1][1][0]
+    assert (ended["state"], ended["head_version"]) == ("erased", cb.head_version(3, 0))
+    since = AT + 5 * SECOND - restore.LOG_MARGIN
+    found = await store.erasures_since(ledger, "acme", since)  # type: ignore[arg-type]
+    assert found == [(BOBS_ERASURE, "bob")]
 
 
 async def test_a_replay_reads_from_the_flip_of_a_move_set_back_after_the_backup(
@@ -408,6 +706,7 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
         report,
         lost=5,
         into=5,
+        slots=asyncio.Semaphore(1),
     )
     assert order.index("vectors") < order.index("recount") < order.index("serves")
     assert order.index("epochs") < order.index("unembedded") < order.index("serves")
@@ -420,6 +719,273 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
     assert order.index("hold_rule") < order.index("queue")
     assert order.index("hold_rule") < order.index("documents")
     assert ruled == [("shard", [0, 1])] and report.rows == 2
+
+
+class _Steps:
+    """A restore's namespaces brought back with every step faked, passed as the shard
+    client: each replay, each recount's plan and each of its range reads is a statement,
+    which `running` counts while it runs (`most`, the most at once). Statements can be held
+    on an event (`holds`, by statement and namespace), and the nth of a namespace's can fail
+    (`failing`, by statement, namespace and n). `log` records the statements, the recounts'
+    inserts, each namespace's term statistics and when it serves, in order. A namespace has
+    `ranges` term ranges, 1 by default, and each range writes one correction."""
+
+    def __init__(self, entries: Sequence[Entry]) -> None:
+        self.names = {e.ns_id: e.namespace for e in entries}
+        self.ranges: dict[str, int] = {}
+        self.holds: dict[tuple[str, str], asyncio.Event] = {}
+        self.failing: set[tuple[str, str, int]] = set()
+        self.log: list[tuple[str, str]] = []
+        self.running = 0
+        self.most = 0
+
+    async def statement(self, what: str, namespace: str) -> None:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            self.log.append((what, namespace))
+            nth = self.log.count((what, namespace))
+            if (what, namespace) in self.holds:
+                await self.holds[what, namespace].wait()
+            for _ in range(3):
+                await asyncio.sleep(0)
+            if (what, namespace, nth) in self.failing:
+                self.log.append(("failed", namespace))
+                raise RuntimeError("MEMORY_LIMIT_EXCEEDED")
+        finally:
+            self.running -= 1
+
+    async def plan(self, org_id: int, ns_id: int, span: int) -> postings_store.Plan:
+        await self.statement("plan", self.names[ns_id])
+        return postings_store.Plan(self.ranges.get(self.names[ns_id], 1) * span, {})
+
+    async def recount(
+        self, org_id: int, ns_id: int, lo: int, hi: int, heavy: Sequence[int]
+    ) -> list[TermCount]:
+        await self.statement("read", self.names[ns_id])
+        return [TermCount(org_id, ns_id, lo + 1, 0, 1, 1)]
+
+    async def insert_term_counts(self, rows: Sequence[TermCount], token: str) -> None:
+        self.log.append(("insert", self.names[rows[0].ns_id]))
+
+    def seen(self, what: str) -> list[str]:
+        return [namespace for done, namespace in self.log if done == what]
+
+
+def _at_once(
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    concurrency: int,
+    pool: int = 64,
+    pg_pool: int = 20,
+) -> tuple[_Steps, list[Entry], restore._Leases]:
+    """`count` namespaces on shard 5, `n0` the smallest, each holding its writer leases,
+    brought back `concurrency` statements at once within a ClickHouse pool of `pool` and a
+    Postgres pool of `pg_pool`."""
+    entries = [
+        Entry("acme", f"n{i}", 7, 100 + i, (ShardRange(0, 1, 5),), "restoring", 3, 2)
+        for i in range(count)
+    ]
+    steps = _Steps(entries)
+    leases = restore._Leases()
+    for e in entries:
+        leases.held[e.org, e.namespace] = contextlib.AsyncExitStack()
+    monkeypatch.setattr(settings, "knowledge_content_recount_now_concurrency", concurrency)
+    monkeypatch.setattr(settings, "knowledge_content_recount_range_postings", 100)
+    monkeypatch.setattr(settings, "ch_pool_maxsize", pool)
+    monkeypatch.setattr(settings, "pg_pool_max_size", pg_pool)
+    for name in ("plan", "recount", "insert_term_counts"):
+        monkeypatch.setattr(postings_store, name, getattr(_Steps, name))
+
+    async def sizes(_c: Any, pairs: Any) -> dict[tuple[int, int], int]:
+        return {(e.org_id, e.ns_id): i for i, e in enumerate(entries)}
+
+    async def replay(_c: Any, entry: Entry, *_a: Any) -> restore._Replayed:
+        await steps.statement("replay", entry.namespace)
+        return restore._Replayed()
+
+    async def nothing(*_a: Any, **_kw: Any) -> int:
+        await asyncio.sleep(0)
+        return 0
+
+    async def term_stats(_c: Any, entry: Entry, *_a: Any, **_kw: Any) -> None:
+        steps.log.append(("term_stats", entry.namespace))
+
+    async def end_restore(_w: Any, entry: Entry, *_a: Any, **_kw: Any) -> None:
+        steps.log.append(("serves", entry.namespace))
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield object()
+
+    monkeypatch.setattr(store, "sizes", sizes)
+    monkeypatch.setattr(restore, "_replay", replay)
+    for name in ("_since", "_next_epochs", "spaces_whole", "settle_queue", "count_unembedded"):
+        monkeypatch.setattr(restore, name, nothing)
+    monkeypatch.setattr(restore, "_count_documents", nothing)
+    monkeypatch.setattr(restore.content_holds, "rule_after_restore", nothing)
+    monkeypatch.setattr(restore.content_masking, "start_over", nothing)
+    monkeypatch.setattr(restore.mirrors, "stale_listings", nothing)
+    monkeypatch.setattr(restore.permission_feeds, "mark_restored", nothing)
+    monkeypatch.setattr(restore.content_term_stats, "refresh_namespace", term_stats)
+    monkeypatch.setattr(restore.content_placement, "insert", nothing)
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "end_restore", end_restore)
+    return steps, entries, leases
+
+
+def _bring_back_all(
+    steps: _Steps, entries: Sequence[Entry], leases: restore._Leases
+) -> asyncio.Task[None]:
+    report = restore.Report("r", 5)
+    c: Any = steps
+    return asyncio.create_task(
+        restore._bring_back_all(c, _run(), entries, leases, report, lost=5, into=5)
+    )
+
+
+async def _settle() -> None:
+    """Let every task that can run do so until it waits on something the test holds."""
+    for _ in range(300):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize(
+    ("held", "concurrency", "pool", "at_once"),
+    [
+        ("read", 3, 64, 3),
+        ("read", 8, 2, 2),
+        ("replay", 3, 64, 3),
+    ],
+)
+async def test_the_namespaces_of_a_restore_share_one_bound_of_statements(
+    monkeypatch: pytest.MonkeyPatch, held: str, concurrency: int, pool: int, at_once: int
+) -> None:
+    """A shard of 10 namespaces of one range each runs as many statements at once as the
+    setting, within a bounded pool: their recounts' range reads, or their replays."""
+    steps, entries, leases = _at_once(monkeypatch, 10, concurrency, pool)
+    release = asyncio.Event()
+    steps.holds = {(held, e.namespace): release for e in entries}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == at_once
+    assert sorted(steps.seen(held)) == [e.namespace for e in entries[:at_once]]
+    release.set()
+    await run
+    assert steps.most == at_once
+    assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+    assert sorted(steps.seen("insert")) == sorted(steps.seen("read")) and leases.held == {}
+
+
+@pytest.mark.parametrize(
+    ("concurrency", "ranges", "held", "at_once"),
+    [
+        # 5 with n1's and n2's steps outside the slots.
+        (3, 3, "replay", 3),
+        # 3 with n1's plan outside them.
+        (2, 2, "plan", 2),
+    ],
+)
+async def test_a_namespaces_steps_hold_slots_another_namespaces_ranges_wait_for(
+    monkeypatch: pytest.MonkeyPatch, concurrency: int, ranges: int, held: str, at_once: int
+) -> None:
+    """With as many namespaces as slots, n0's held range reads get only the one slot that
+    the others' held replays, or n1's held plan, leave, so the run never sends more
+    statements at once than the setting."""
+    steps, entries, leases = _at_once(monkeypatch, concurrency, concurrency)
+    steps.ranges["n0"] = ranges
+    release = asyncio.Event()
+    steps.holds = {("read", "n0"): release} | {(held, e.namespace): release for e in entries[1:]}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == at_once and steps.seen("read") == ["n0"]
+    release.set()
+    await run
+    assert steps.most == at_once and steps.seen("read").count("n0") == ranges
+    assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+
+
+@pytest.mark.parametrize(("pg_pool", "under_way"), [(3, 3), (20, 8)])
+async def test_a_restore_has_no_more_namespaces_under_way_than_the_postgres_pool(
+    monkeypatch: pytest.MonkeyPatch, pg_pool: int, under_way: int
+) -> None:
+    """At 8 statements at once, 10 namespaces' held replays run as many at a time as the
+    Postgres pool holds, up to the 8, since each namespace's steps hold a pooled connection
+    one at a time."""
+    steps, entries, leases = _at_once(monkeypatch, 10, 8, pg_pool=pg_pool)
+    release = asyncio.Event()
+    steps.holds = {("replay", e.namespace): release for e in entries}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == under_way
+    assert sorted(steps.seen("replay")) == [e.namespace for e in entries[:under_way]]
+    release.set()
+    await run
+    assert steps.most == under_way
+    assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+
+
+async def test_the_postgres_pool_leaves_a_namespaces_ranges_every_statement_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At 8 statements at once and a Postgres pool of 3, one namespace's 8 held range reads
+    still run at once: the pool bounds the namespaces, not the statements."""
+    steps, entries, leases = _at_once(monkeypatch, 1, 8, pg_pool=3)
+    steps.ranges["n0"] = 8
+    release = asyncio.Event()
+    steps.holds = {("read", "n0"): release}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == 8
+    release.set()
+    await run
+    assert steps.most == 8 and steps.seen("read").count("n0") == 8
+    assert steps.seen("serves") == ["n0"]
+
+
+async def test_a_namespace_serves_once_its_own_steps_end_while_others_go_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At 3 at a time, n1's two ranges read at once and wait, and n0 and n2 come back on the
+    slot left and hand back their leases meanwhile."""
+    steps, entries, leases = _at_once(monkeypatch, 3, 3)
+    steps.ranges["n1"] = 2
+    release = asyncio.Event()
+    steps.holds[("read", "n1")] = release
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.seen("read").count("n1") == 2 and steps.running == 2
+    assert sorted(steps.seen("serves")) == ["n0", "n2"] and not run.done()
+    assert list(leases.held) == [("acme", "n1")]
+    release.set()
+    await run
+    assert steps.seen("serves")[-1] == "n1" and steps.seen("insert").count("n1") == 2
+
+
+async def test_a_failed_step_fails_only_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """At 3 at a time, the read of n1's 2nd range fails: no range of n1 starts after it, and
+    n1 gets no term statistics and does not serve, while n0, n2 and n3, which starts only
+    once a namespace has ended, come back; n1's failure is logged as it happens, and the run
+    raises its error once they are back."""
+    steps, entries, leases = _at_once(monkeypatch, 4, 3)
+    steps.ranges = dict.fromkeys(("n0", "n1", "n2", "n3"), 3)
+    steps.failing.add(("read", "n1", 2))
+    with caplog.at_level(logging.WARNING, logger=restore.__name__):
+        with pytest.raises(RuntimeError, match="MEMORY_LIMIT_EXCEEDED"):
+            await _bring_back_all(steps, entries, leases)
+    [logged] = [r.getMessage() for r in caplog.records if "failed" in r.getMessage()]
+    assert logged == "content restore: 'acme/n1' failed: MEMORY_LIMIT_EXCEEDED"
+    failed = steps.log.index(("failed", "n1"))
+    assert ("read", "n1") not in steps.log[failed:]
+    assert "n1" not in steps.seen("term_stats") + steps.seen("serves")
+    assert sorted(steps.seen("serves")) == ["n0", "n2", "n3"]
+    assert ("serves", "n3") in steps.log[failed:]
+    for namespace in ("n0", "n2", "n3"):
+        assert steps.seen("insert").count(namespace) == 3
+    # Its leases go back when the run ends, the others' as each served.
+    assert list(leases.held) == [("acme", "n1")]
 
 
 async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_at_a_time(
@@ -933,6 +1499,58 @@ def source_read(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
     return failure
 
 
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "left_open"])
+async def test_a_set_back_of_a_renumbered_namespace_only_ends_its_move(
+    monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """An erasure that gave the namespace a fresh id after the flip ended the move in that
+    transaction: a set-back that read the move before it commits finds the fresh id and the
+    move ended. One an older build's erasure left open it ends `dropped`. Either way it
+    writes nothing on either copy."""
+    calls: list[str] = []
+
+    async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
+        return [dataclasses.replace(_entry(state="active"), ns_id=10, generation=1)]
+
+    async def finish(move: content_moves.Move, step: str, **_kw: Any) -> content_moves.Move:
+        calls.append(f"finish:{step}")
+        if ended:
+            raise content_moves.MoveEnded("the move ended meanwhile")
+        return move
+
+    async def writer_client(shard_id: int) -> str:
+        calls.append(f"client:{shard_id}")
+        return f"shard{shard_id}"
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_moves, "finish", finish)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    assert not await restore._set_back(_move())
+    assert calls == ["finish:dropped"]
+
+
+async def test_a_set_back_whose_move_ended_meanwhile_still_counts_the_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace an earlier set-back placed back on its source, whose move an erasure
+    ended after this set-back read the namespace's row: the `reverted` end finds the move
+    ended and leaves it so, and the namespace counts as set back."""
+    ends: list[str] = []
+
+    async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
+        # Back on the move's source, shard 4.
+        return [dataclasses.replace(_entry(state="active"), shards=(ShardRange(0, 1, 4),))]
+
+    async def finish(move: content_moves.Move, step: str, **_kw: Any) -> content_moves.Move:
+        ends.append(step)
+        raise content_moves.MoveEnded("the move ended meanwhile")
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_moves, "finish", finish)
+    assert await restore._set_back(_move())
+    assert ends == ["reverted"]
+
+
 def _connect_failed(cause: BaseException) -> BackendUnavailableError:
     """`cause` as a content shard client's failed connect raises it (`connect_once`)."""
     wrapped = BackendUnavailableError("a content shard's ClickHouse service did not answer")
@@ -988,6 +1606,20 @@ async def test_a_set_back_whose_source_answers_with_an_error_fails_with_it(
     with pytest.raises(type(failure)) as raised:
         await restore._set_back(_move())
     assert raised.value is failure
+
+
+async def test_a_set_back_whose_source_endpoint_is_not_host_port_fails_with_it(
+    source_read: list[BaseException],
+) -> None:
+    # A registry row edited by hand to such an endpoint: the source was never asked, so
+    # nothing shows it lost, and a whole restore of it would delete its copy.
+    source = Shard(4, "pooled", "", "w1", "shard_4", "active", 1 << 40)
+    with pytest.raises(BackendUnavailableError) as routed:
+        content_directory.writer_route(source, Warehouse("w1", "no-port", "no-port"))
+    source_read.append(routed.value)
+    with pytest.raises(BackendUnavailableError) as raised:
+        await restore._set_back(_move())
+    assert raised.value is routed.value
 
 
 def test_the_command_refuses_a_replaced_shards_flags_in_a_dry_run_too(
@@ -1562,6 +2194,89 @@ async def test_a_backup_taken_before_the_shards_last_restore_ended_is_refused(
     assert await restore._backup_of(LOST, "bk-1") == ("bk-1", AT)
 
 
+async def test_a_backup_taken_before_the_cutover_copy_ended_is_refused(
+    ended: dict[int, datetime],
+    warehouses: dict[str, Any],
+    cutover: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a restore takes a backup that started before the content tier's cutover
+    copy ended: the copied rows went through no batch, so neither the backup nor the
+    replay holds them, and the restored namespaces would serve without them."""
+    dest = content_backups.destination("https://bkt.s3.eu-west-1.amazonaws.com/loom")
+    early = AT - timedelta(hours=3)
+    listing = [Backup(content_backups.backup_name(early, full=True), early, True, True)]
+
+    async def listed(_dest: Any, _path: str) -> list[Backup]:
+        return listing
+
+    monkeypatch.setattr(backup_store, "listed", listed)
+    monkeypatch.setattr(settings, "content_backup_destination", dest.url)
+    shard = Shard(5, "pooled", "", "other", "shard_5", "active", 1 << 40)
+    cutover["copied"] = (early + SECOND).isoformat()
+    with pytest.raises(ShardRefused) as refused:
+        await restore._backup_of(shard, "")
+    assert str(refused.value).startswith(
+        f"backup {listing[0].name} started before the content cutover's copy ended "
+        f"({cutover['copied']}), so it lacks the rows the copy wrote: "
+    )
+    cutover["copied"] = early.isoformat()
+    assert await restore._backup_of(shard, "") == (listing[0].name, early)
+
+    async def backup(_service: str, backup_id: str) -> clickhouse_cloud.Backup:
+        return clickhouse_cloud.Backup(backup_id, "done", AT)
+
+    monkeypatch.setattr(clickhouse_cloud, "backup", backup)
+    cutover["copied"] = (AT + SECOND).isoformat()
+    with pytest.raises(ShardRefused, match="backup bk-1 started before the content cutover"):
+        await restore._backup_of(LOST, "bk-1")
+    cutover["copied"] = AT.isoformat()
+    assert await restore._backup_of(LOST, "bk-1") == ("bk-1", AT)
+
+
+async def test_a_run_started_again_refuses_another_source_than_its_own(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run started again takes no notice of the source it is given: it would
+    restore its own backup and replay from that backup's start while the operator named
+    another, or restore a rebuild's copy from main's tables as a backup no destination
+    holds. The dry run refuses as the run does."""
+    warehouses["registry"] = _registry([Shard(5, "pooled", "", "other", "shard_5", "closed", 1)])
+    opened = {"run": _run(step="fenced")}
+
+    async def open_run(_shard: int, _org: str) -> store.Run:
+        return opened["run"]
+
+    async def copy(_target: int, _entries: Sequence[Entry]) -> None:
+        raise AssertionError("copied")
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    base = restore.Base(AT, copy)
+    other = f"shard 5's open restore run {uuid.UUID(int=1)} restores backup b1, not b2: "
+    for call in (
+        lambda: restore.restore_shard(5, backup="b2"),
+        lambda: restore.restore_org(5, "acme", backup="b2"),
+        lambda: restore.plan(5, backup="b2"),
+    ):
+        with pytest.raises(ShardRefused, match=re.escape(other)):
+            await call()
+    with pytest.raises(ShardRefused, match="restores backup b1: run the restore again$"):
+        await restore.restore_shard(5, base=base)
+    restore._check_resumed(opened["run"], "b1")
+    restore._check_resumed(opened["run"], "")
+
+    opened["run"] = dataclasses.replace(opened["run"], backup=restore.BASE_NAME)
+    rebuilt = "copies the shard from main's tables: run it again with `content_cutover_run"
+    for call in (
+        lambda: restore.restore_shard(5),
+        lambda: restore.restore_shard(5, backup="b2"),
+        lambda: restore.plan(5),
+    ):
+        with pytest.raises(ShardRefused, match=re.escape(rebuilt)):
+            await call()
+    restore._check_resumed(opened["run"], "", base)
+
+
 async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1617,10 +2332,10 @@ async def test_a_shard_both_cells_restored_is_replaced_by_this_cells_own_run(
 class _Admin:
     def __init__(self, answers: list[dict[str, Any] | None]) -> None:
         self.answers = answers
-        self.sent: list[str] = []
+        self.sent: list[tuple[str, Any]] = []
 
-    async def execute(self, sql: str, *_a: Any) -> None:
-        self.sent.append(sql)
+    async def execute(self, sql: str, *, settings: Any) -> None:
+        self.sent.append((sql, settings))
 
     async def query_one(self, _sql: str, _params: Any) -> dict[str, Any] | None:
         return self.answers.pop(0)
@@ -1629,7 +2344,10 @@ class _Admin:
 async def test_a_restore_waits_while_it_runs_and_returns_once_restored() -> None:
     admin = _Admin([{"status": "RESTORING", "error": ""}, {"status": "RESTORED", "error": ""}])
     await store.restore_database(admin, "shard_5", "shard_5_r5", "S3('x')", 0.0)  # type: ignore[arg-type]
-    assert admin.answers == [] and "RESTORE DATABASE" in admin.sent[0]
+    [(sql, sent)] = admin.sent
+    assert admin.answers == [] and "RESTORE DATABASE" in sql
+    # ClickHouse would count the client's read deadline over the whole restore.
+    assert sent == {"max_execution_time": 0}
 
 
 @pytest.mark.parametrize(
@@ -1645,6 +2363,31 @@ async def test_a_restore_whose_row_is_gone_or_failed_raises(
     admin = _Admin([{"status": "RESTORING", "error": ""}, answer])
     with pytest.raises(RuntimeError, match=text):
         await store.restore_database(admin, "shard_5", "shard_5_r5", "S3('x')", 0.0)  # type: ignore[arg-type]
+
+
+async def test_a_presence_read_sends_the_leads_as_given_and_keys_rows_as_present_key() -> None:
+    """The leads come sorted (`content_replay.leads`) and go as they are, and each key the
+    read returns is the one `present_key` makes of its row. Fails when the read sorts the
+    leads again on the loop or keys a row apart from the replay's rows."""
+    table = restore.content_replay.TABLES["heads"]
+    row = _head(b"d" * 16, cb.head_version(1, 1))
+    sent: list[Any] = []
+
+    def text(value: Any) -> str:
+        # `hex(toString(column))`, as ClickHouse answers it.
+        raw = value if isinstance(value, bytes) else str(value).encode()
+        return raw.hex().upper()
+
+    class Shard:
+        async def query_all(self, _sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
+            sent.append(params["leads"])
+            columns = [*table.key, "head_version"]
+            return [{f"k{i}": text(row[c]) for i, c in enumerate(columns)}]
+
+    leads = [b"z" * 16, b"d" * 16]
+    found = await store.present(Shard(), table, 7, 9, leads)  # type: ignore[arg-type]
+    assert sent == [leads]
+    assert found == {restore.content_replay.present_key(table, row)}
 
 
 def test_the_postings_presence_read_filters_by_a_prefix_of_their_key() -> None:

@@ -22,9 +22,9 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -99,9 +99,12 @@ from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
     MutationsAhead,
+    WaitCut,
     completed,
     current_doc_filter,
     current_saga,
+    cut_at,
+    cut_left,
     doc_filter_scope,
     find_pending_mutation,
     mutation_poll_s,
@@ -110,6 +113,7 @@ from server.erasure.store.mutations import (
     recorded_at,
     step_scope,
     step_tag,
+    wait_for_saga_done,
     wait_for_saga_mutations,
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
@@ -149,6 +153,7 @@ from server.memory.domain.run_reads import ERASED_KIND
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
 from server.settings import settings
+from server.workers import pass_context
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
 log = logging.getLogger(__name__)
@@ -208,15 +213,58 @@ def mirrors_reached(scope: _NS) -> int:
     return sum(1 for ns in namespaces_of(scope) if is_mirror_name(ns))
 
 
+# The longest one attempt waits, before its census, for every replica to finish the
+# saga's commands, past which the attempt counts: well inside the recovery worker's pass
+# (`recovery.MAX_PASS_SECONDS`, 900 s).
+CENSUS_WAIT_S: Final = 300.0  # not a setting: sized to fit the recovery pass deadline
+# What a wait for a mutation leaves of its worker pass, for the run's terminal rows and the
+# recovery pass's tail, within which `recovery.run_pass` starts no saga.
+PASS_MARGIN_S: Final = 60.0  # not a setting: the terminal rows' share of the pass
+
+
+def pass_cut(stop_at: float | None = None) -> AbstractContextManager[None]:
+    """End each wait for a mutation inside the block (`mutations.cut_at`)
+    `PASS_MARGIN_S` before the running worker pass's deadline, or at `stop_at`
+    (monotonic, a leg's share of the pass) when that comes first: a wait cut there raises
+    `WaitCut`, which gives the attempt back, so a replica that never lists a command (one
+    that lost its Keeper session) cannot hold the pass past its terminal rows. No end
+    outside a pass with no `stop_at`."""
+    end = time.monotonic() + pass_context.time_left() - PASS_MARGIN_S
+    return cut_at(end if stop_at is None else min(end, stop_at))
+
+
+async def every_replica_done() -> None:
+    """Wait until every replica has finished each command the running saga sent
+    (`wait_for_saga_done`), before a census that reads one replica: for up to
+    `CENSUS_WAIT_S`, or `erasure_mutation_wait_s` when shorter, past which
+    `MutationStillRunning` counts the attempt. Inside `pass_cut` the wait ends at the
+    block's end (`WaitCut`, given back). A replica that does not answer raises
+    `ReplicaUnreachable`, which gives the attempt back; one that refuses the read counts
+    it."""
+    await wait_for_saga_done(wait_s=min(float(settings.erasure_mutation_wait_s), CENSUS_WAIT_S))
+
+
 async def _step_verify_residue(
-    org: str, scope_type: str, scope_value: str | Sequence[str], holder: dict[str, Any]
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    holder: dict[str, Any],
+    row: RequestRow | None = None,
 ) -> int:
     """Verified forgetting: count what is still live in scope across every
     substrate the read paths touch. Fills `holder` for the terminal
     checkpoint; zero is the only pass. A namespace scope also counts the objects left
-    in the document bucket, current and noncurrent, and leaves what the bucket does with
-    an erased original (`holder["bucket"]`) and how many mirrors it reached
-    (`holder["mirrors"]`, the ones `erased_scope` added) for the receipt."""
+    in the document bucket, current and noncurrent, and, by the plan its request `row`
+    holds, the rows of other namespaces its label names reach that the plan admits
+    (`label_reach.residue`), and leaves what the bucket does with an erased original
+    (`holder["bucket"]`) and how many mirrors it reached (`holder["mirrors"]`, the ones
+    `erased_scope` added) for the receipt. A namespace scope without its `row` raises
+    before any count: a census that left those rows out could pass over them. The count
+    waits until every replica has finished each mutation the saga sent
+    (`every_replica_done`): it reads one replica."""
+    if scope_type == "namespace" and row is None:
+        raise ValueError("a namespace census needs its request row")
+    await every_replica_done()
     spellings = await census_spellings(org, scope_type, scope_value)
     per_table = await erasure_census.residue_census(
         org,
@@ -228,6 +276,7 @@ async def _step_verify_residue(
     if scope_type == "namespace":
         counts, holder["bucket"] = await erasure_census.bucket_census(org, scope_value)
         per_table.update(counts)
+        per_table.update(await label_reach.residue(org, scope_value, cast(RequestRow, row)))
         holder["mirrors"] = mirrors_reached(scope_value)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
@@ -877,9 +926,13 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     in all. An own mutation that keeps failing fails the run with `MutationFailed`
     (`wait_for_mutation`), one still running when the wait runs out with
     `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
-    with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
-    writer's that keeps failing, or other writers' that never leave the tables idle, end
-    the saga abandoned for a person to see. With none of them left, the step purges
+    with `MutationsAhead`. Each counts the attempt. Where the wait ends at its own limit,
+    as outside a worker pass, a mutation of the step's own or another writer's that keeps
+    failing, or other writers' that never leave the tables idle, end the saga abandoned
+    for a person to see. In the recovery worker the pass's cut ends the wait first at the
+    default limit (`WaitCut`, which gives the attempt back): an own mutation that keeps
+    failing still counts, and otherwise the saga stays `failed` under
+    `LoomErasureBehind` and runs again at each pass. With none of them left, the step purges
     `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
     fails counting the records left, as a Loom error, whose text the ledger keeps, and the
     saga runs it again, which finds the key by its history."""
@@ -926,7 +979,8 @@ async def _mutations_waited(tag: str, deadline: float) -> bool:
     pace of a wait for a mutation (`mutation_poll_s`). Once its own end, the purge runs
     again at once: it sends nothing to a table another writer's mutation runs on, and its
     residue check confirms the keys whose rows are gone. Outside a saga a mutation carries
-    no tag, so none is the step's."""
+    no tag, so none is the step's. Inside `pass_cut` the wait for other writers' ends at
+    the cut too, with `WaitCut`, as a wait for the step's own does."""
     own = False
     for table in decision_purge.MUTATION_TABLES if tag else ():
         if await find_pending_mutation(table, tag) is not None:
@@ -936,16 +990,19 @@ async def _mutations_waited(tag: str, deadline: float) -> bool:
         return True
     started, waited = time.monotonic(), False
     while (wait := deadline - time.monotonic()) > 0 and await decision_purge.mutations_running():
-        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait))
+        if (cut := cut_left()) <= 0:
+            raise WaitCut("a wait for other writers' mutations reached the end of its worker pass")
+        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait, cut))
         waited = True
     return waited
 
 
 async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:
     """Under the Postgres authority, the user as the verifier, the lock holder, the resolver
-    or the writer of a memory head or journal row of any writer (`MEMORY_PRINCIPALS`),
-    under each of their spellings, then the wait for the publishers that
-    may still send one as it was."""
+    or the writer of a memory head or journal row of any writer (`MEMORY_PRINCIPALS`), and
+    as the writer who committed a revision in its delivery and delivery marker, under each
+    of their spellings, then the wait for the publishers that may still send a head or
+    journal row as it was (`steps_pg.scrub_pg_principals`)."""
     return await pg_steps.scrub_pg_principals(org, await folded_spellings(org, user_id))
 
 
@@ -1690,6 +1747,10 @@ _Sleep = Callable[[float], Awaitable[None]]
 # The user and namespace sagas' step that erases the scope's originals and deletes its
 # documents: the one a replay after a ClickHouse restore keeps to the restored rows.
 DOCUMENTS_TOMBSTONE_STEP = "documents.tombstone"
+# The step after it that deletes the scope's label heads (`loom.document_label_heads`):
+# a step of its own, so `loom erasure-re-verify --completed-since` finds a saga that
+# completed without it by its `steps_completed` and deletes what it left.
+LABEL_HEADS_STEP = "document_label_heads.delete"
 # The user saga's step that rewrites the user's name on other writers' documents. The
 # ledger's `steps_completed` stores the name: renaming it makes a resumed saga's
 # checkpoint name a step no build runs.
@@ -2336,6 +2397,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "chunk_ivf.recentre",
         "chunk_vectors.drop",
         DOCUMENTS_TOMBSTONE_STEP,
+        LABEL_HEADS_STEP,
         DOCUMENT_PEOPLE_STEP,
         "pg_document_catalog.delete",
         "living_documents.delete",
@@ -2685,7 +2747,7 @@ async def drop_class_vectors_of_build(cls: VectorClass, org: str, namespace: str
     for the class's index build, as `drop_chunk_vectors_of_build` is for the document
     index: the rows are copies of vectors the class's base tables still hold."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=CLASS_INDEXES[cls].index_table
+        org, namespace, table=CLASS_INDEXES[cls].index_table, every_replica=False
     )
 
 
@@ -2715,7 +2777,7 @@ async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
     return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
 
 
-async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
+async def drop_chunk_vectors_without_index(org: str, namespace: str) -> None:
     """The index rows of a namespace that has no index: what a write left that put its
     rows in after `_step_drop_chunk_vectors_by_ns`, or under a method that was turned off and whose
     index the build has dropped since. No search reads them and no build fills them,
@@ -2723,8 +2785,21 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     once the drop is done. The caller leaves an index the build has still to drop to
     the build (`vector_index.drop_to_come`): a search may still read that one. Every
     graph table of the index: the write put its rows in the one the namespace's state
-    named."""
-    return await index_vector_steps.drop_graph_partitions(org, namespace)
+    named. The rows are erased content, so the drop is an erasure's, on every replica
+    (`steps_index_vectors.EVERY_REPLICA`). A knowledge write an erasure refused runs it
+    before it answers (`chunk_writes.reset_after_erasure`): the drop waits for the active
+    replicas alone, so a replica that is inactive does not hold that answer. Every
+    partition then goes from the active replicas, and each drop it left unfinished waits
+    in the replication log for it (`DropUnfinished`): that is logged, not raised, so the
+    caller reads the state again, as after any drop."""
+    try:
+        await index_vector_steps.drop_graph_partitions(org, namespace)
+    except index_vector_steps.DropUnfinished:
+        log.warning(
+            "knowledge write: an inactive ClickHouse replica drops the index partitions of "
+            "%s once it is back",
+            quoted_name(namespace),
+        )
 
 
 async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
@@ -2734,7 +2809,7 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
     waits out its own fill statements before it calls this; the rows are copies of
     chunks `loom.chunks` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=DOCUMENT_INDEX.index_table
+        org, namespace, table=DOCUMENT_INDEX.index_table, every_replica=False
     )
 
 
@@ -2745,9 +2820,10 @@ async def drop_vector_partitions_of_build(
     of its `scope` alone for an index built per scope, but those whose id `keep` names,
     for the index build: a staging table's rows it no longer needs, the graph table's
     partitions that the staging table's parts do not replace, and the rows a graph table
-    holds of a namespace whose index is in another."""
+    holds of a namespace whose index is in another. A drop answers once the replica it
+    reached has dropped the partition: the rows are copies the build no longer needs."""
     return await index_vector_steps.drop_partitions_by_namespace(
-        org, namespace, table=table, keep=keep, scope=scope
+        org, namespace, table=table, keep=keep, scope=scope, every_replica=False
     )
 
 
@@ -2772,7 +2848,7 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
     for the memory index build, as `drop_chunk_vectors_of_build` is for the document
     index: the rows are copies of vectors `loom.memory_embeddings` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=MEMORY_INDEX.index_table
+        org, namespace, table=MEMORY_INDEX.index_table, every_replica=False
     )
 
 
@@ -2793,7 +2869,7 @@ async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
     table, for the memory chunk index build: the rows are copies of vectors
     `loom.memory_chunks` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table, every_replica=False
     )
 
 
@@ -3075,6 +3151,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
+    ("memory_folds.delete", memory_steps.delete_memory_folds_by_user),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_user),
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_user),
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
@@ -3140,6 +3217,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The proposals quoting the user's documents, found as the edges are.
     ("decision_proposals.delete_by_user", _step_delete_decision_proposals_by_user),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_user),
+    # The label heads of the rows the user wrote, which the documents' view wrote: after
+    # the documents, as a step of their own (`LABEL_HEADS_STEP`).
+    (LABEL_HEADS_STEP, memory_steps.delete_label_heads_by_user),
     # The upload records Postgres holds, once `documents.tombstone` has read them to erase
     # the user's originals.
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_user),
@@ -3315,6 +3395,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("entity_pairs.delete", memory_steps.delete_entity_pairs_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
+    ("memory_folds.delete", memory_steps.delete_memory_folds_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_namespace),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_namespace),
@@ -3358,6 +3439,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
+    (LABEL_HEADS_STEP, memory_steps.delete_label_heads_by_namespace),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),

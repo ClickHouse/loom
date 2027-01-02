@@ -26,6 +26,28 @@ const OPENS_UNVERIFIED =
   "Loom couldn't check whether you can read every namespace, so a grant may open more sources than listed. Reopen this dialog to retry.";
 // The people the dialog names before it counts the rest.
 const NAMED = 20;
+// What a dry run whose counts are withheld says, in place of the confirm.
+const WITHHELD =
+  "Your labels may hide copies these registrations count, so Loom shows no counts and you can't consolidate them. An org admin whose labels hide no copy here can.";
+// What a dry run withheld because a registration is read per item says when it answers a
+// hash: the confirm retires every registration picked without counting their copies.
+const RETIRE_UNCOUNTED =
+  "A registration of this upstream is read per item, where each item's list decides who reads a copy, so Loom shows no counts. Consolidate still retires each registration picked, with its copies, without counting them; grant the readers listed above who lose reach first. The labels and decisions that cite their copies of items the survivor holds move to the survivor's copies. Items only they hold go with them, and labelled rows carrying those are served to nobody and listed label_item_gone. The survivor's copies per item are not checked.";
+// What such a dry run says when it answers no hash: a server that retires them without
+// counts does so only with neither option set, and a registration read per item only into a
+// survivor read per item; one that does not never does. So the dialog gives the steps that
+// finish it by hand.
+const READ_PER_ITEM =
+  "A registration of this upstream is read per item, where each item's list decides who reads a copy, so Loom shows no counts. A server that consolidates without counts does so only with neither option set, and retires a registration read per item only into a survivor read per item, since a label names only a per-item copy. To finish by hand, grant the readers listed above who lose reach first. Then, to a survivor that reads an item list, add the entries of the duplicate's item list it lacks (knowledge.source.update with add_items), and after the survivor's next complete listing remove the duplicate with its documents (knowledge.source.remove). Or record why it stays (knowledge.source.update with duplicate_reason). By hand, the survivor's readiness is not checked, and once the duplicate is removed, labelled rows carrying its copies are served to nobody and listed label_item_gone, where a consolidation moves them to the survivor's copies.";
+// What a dry run notes when it could not read the caller's labels, and what the dialog says.
+const LABELS_UNREAD_NOTE = "knowledge.source.consolidate: label_scope_unread";
+const LABELS_UNREAD =
+  "Loom couldn't read your labels, so it shows no counts and you can't consolidate yet. Reopen this dialog to retry.";
+// What a dry run notes when the org holds more label removal entries than the server
+// reads, which hide copies from every admin, and what the dialog says.
+const PAST_BOUND_NOTE = "knowledge.source.consolidate: label_removals_past_bound";
+const PAST_BOUND =
+  "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so Loom shows no counts and no one can consolidate these registrations until it holds fewer entries, or an operator raises LOOM_LABEL_REMOVALS_MAX above them.";
 
 const path = (s: SourceAt) => `${s.namespace}/${s.name}`;
 const people = (n: number) => `${fmtInt(n)} ${n === 1 ? "person" : "people"}`;
@@ -36,15 +58,21 @@ const WIDE: Readonly<Record<string, string>> = {
 };
 const who = (subject: string) => WIDE[subject] ?? subject;
 
-/** What the confirm does with one retiring registration, and what it holds. */
+/** What the confirm does with one retiring registration, and what it holds; its counts and
+ *  an outcome they decide are null when withheld. */
 function retiringLine(r: ConsolidateRetiring): string {
-  const held = `${fmtInt(r.items)} items, ${fmtInt(r.shared)} also in the survivor, ${fmtInt(r.only_here)} only here`;
+  const held =
+    r.items === null
+      ? "counts withheld"
+      : `${fmtInt(r.items)} items, ${fmtInt(r.shared)} also in the survivor, ${fmtInt(r.only_here)} only here`;
   const what =
-    r.outcome === "keep"
-      ? "kept with your reason"
-      : r.outcome === "extend"
-        ? "kept until the survivor's next listing holds its items, which are added to the survivor's"
-        : "retired, with its copies";
+    r.outcome === null
+      ? "retired, or kept as you chose for items only it holds"
+      : r.outcome === "keep"
+        ? "kept with your reason"
+        : r.outcome === "extend"
+          ? "kept until the survivor's next listing holds its items, which are added to the survivor's"
+          : "retired, with its copies";
   return `${path(r)}: ${held}; ${what}.`;
 }
 
@@ -58,6 +86,18 @@ function labelledLine(r: ConsolidateRetiring): string | null {
   return `${n} labelled or kept rows carry an item only it holds: after it retires they are served to nobody and listed for deletion.`;
 }
 
+/** Why a dry run answered no count: a registration is read per item, which a hash still
+ *  lets the admin retire without counts, the caller's labels could not be read, the org
+ *  holds more removal entries than the server reads, or the caller's labels may hide a
+ *  copy. */
+function withheldLine(a: ConsolidateAnswer): string {
+  if (a.read_per_item) return a.preview_sha256 ? RETIRE_UNCOUNTED : READ_PER_ITEM;
+  const degraded = a.degraded ?? [];
+  if (degraded.some((note) => note.startsWith(LABELS_UNREAD_NOTE))) return LABELS_UNREAD;
+  if (degraded.some((note) => note.startsWith(PAST_BOUND_NOTE))) return PAST_BOUND;
+  return WITHHELD;
+}
+
 /** Who loses reach: how many people, then those named, `everyone` and `public` in words;
  *  null when no one does. */
 function losingLine(a: ConsolidateAnswer): string | null {
@@ -69,7 +109,9 @@ function losingLine(a: ConsolidateAnswer): string | null {
 
 /** The other sources an offered grant opens, and the acknowledgements it renews. */
 function opensWords(o: ConsolidateOffer): { opens: string; renewals: string } {
-  const opens = o.opens.map((s) => `${s.namespace}/${s.name} (${fmtInt(s.items)} items)`);
+  const opens = o.opens.map((s) =>
+    s.items === null ? `${s.namespace}/${s.name}` : `${s.namespace}/${s.name} (${fmtInt(s.items)} items)`,
+  );
   if (o.opens_truncated) opens.push("more");
   const renewals = o.renewal.renewals.length
     ? ` Renews the acknowledgement of ${o.renewal.renewals.map((r) => `${r.namespace}/${r.name}`).join(", ")}.`
@@ -98,8 +140,12 @@ function grantMessage(o: ConsolidateOffer): string {
  * a dry run could not check a namespace, whose sources no offer lists), what each retiring
  * registration holds and what the confirm does with it. Items only a retiring registration
  * holds are extended into the survivor's, kept with a reason, or left to go with it. The
- * confirm sends the dry run's hash after a prompt. Only the newest call's answer is shown.
- * `onClose` says whether it ran.
+ * confirm sends the dry run's hash after a prompt; a dry run whose counts are withheld, as
+ * they are where a registration is read per item or the admin's labels may hide a copy,
+ * says so. One withheld because a registration is read per item that answers a hash offers
+ * the confirm that retires them without counts, and one that answers none gives the steps
+ * that finish it by hand; any other offers no confirm. Only the newest call's answer is
+ * shown. `onClose` says whether it ran.
  */
 export function ConsolidateDialog({
   org,
@@ -194,9 +240,10 @@ export function ConsolidateDialog({
   const confirm = async () => {
     if (!answer) return;
     const losing = losingLine(answer);
+    const uncounted = answer.counts_withheld ? " Loom counted none of their copies." : "";
     const ok = await confirmAction({
       title: `Consolidate into ${path(survivor)}?`,
-      message: `${losing ? `${losing} ` : ""}Registrations retired go with their copies.`,
+      message: `${losing ? `${losing} ` : ""}Registrations retired go with their copies.${uncounted}`,
       confirmLabel: "Consolidate",
       danger: true,
     });
@@ -224,7 +271,7 @@ export function ConsolidateDialog({
     }
   };
 
-  const onlyHere = answer?.retiring.filter((r) => r.only_here > 0) ?? [];
+  const onlyHere = answer?.retiring.filter((r) => (r.only_here ?? 0) > 0) ?? [];
   // `extend` adds items only where every registration holding some reads an item list.
   const extendable = onlyHere.length > 0 && onlyHere.every((r) => r.extendable);
   const losing = answer && losingLine(answer);
@@ -273,6 +320,11 @@ export function ConsolidateDialog({
                 )}
               </section>
             )}
+            {answer.counts_withheld && !done && (
+              <p className="m-0 text-warn" role="status">
+                {withheldLine(answer)}
+              </p>
+            )}
             <section aria-label="Retiring registrations" className="space-y-2">
               {answer.retiring.map((r) => (
                 <div key={path(r)} className="space-y-1">
@@ -317,7 +369,7 @@ export function ConsolidateDialog({
         <Button
           type="danger"
           htmlType="button"
-          disabled={busy || done || !answer || !retiring.length}
+          disabled={busy || done || !answer?.preview_sha256 || !retiring.length}
           onClick={() => void confirm()}
         >
           Consolidate

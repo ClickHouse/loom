@@ -25,7 +25,8 @@ from .catalog import load_evaluation
 from .conventions import ConventionsMissing, conventions_path
 from .corrections_report import Refused, earlier_launch, summary_lines
 from .host_tunnel import HostTunnel
-from .native_environment import MCP_SCHEMA_PROFILES, claude_code_options
+from .native_environment import FACTORY_AGENT, claude_code_options
+from .pricing import PER_ATTEMPT_HIGH_USD
 from .project_guidance import guidance
 from .workspace import BINDINGS_ENV, MANIFEST_ENV
 from .workspace import manifest as workspace_manifest
@@ -137,12 +138,9 @@ def plan(
     pilot_task=None,
     *,
     pilot_repeats=1,
-    loom_schema_profile="standard",
     disable_prompt_caching=False,
     attempt_budget_usd=None,
 ):
-    if loom_schema_profile not in MCP_SCHEMA_PROFILES:
-        raise LaunchError("Choose the standard or compact Loom MCP schema profile")
     if attempt_budget_usd is not None and disable_prompt_caching:
         raise LaunchError(CAPPED_CACHE_REFUSAL)
     descriptor = load_evaluation(root, evaluation)
@@ -179,7 +177,6 @@ def plan(
         "schema_version": 1,
         "study_mode": mode,
         "pilot_task": pilot_task,
-        "loom_schema_profile": loom_schema_profile,
         "disable_prompt_caching": disable_prompt_caching,
         "evaluation": {
             key: descriptor[key] for key in ("id", "title", "adapter", "descriptor_sha256")
@@ -189,7 +186,7 @@ def plan(
         "native_provider": "anthropic",
         "native_model": native_model(root),
         "native_solver": {
-            "name": solver["name"],
+            "import_path": FACTORY_AGENT,
             "options": claude_code_options(solver, attempt_budget_usd),
         },
         "arms": list(ARMS),
@@ -214,7 +211,8 @@ def plan(
             "memory_namespaces": memory_attempts,
             "seeded_memory_attempts": seeded_attempts,
             "memory_disabled_primary_attempts": cases * repeats * len(PRIMARY) - memory_attempts,
-            "delivery": "Optional tools; project records are not inserted into the prompt",
+            "delivery": "The Loom plugin at its defaults, session memory off: optional tools "
+            "and its hooks",
         },
         "paid_requests": False,
     }
@@ -576,11 +574,11 @@ def execute(
     evaluation="flask",
     pilot_task=None,
     pilot_repeats=1,
-    loom_schema_profile=None,
     disable_prompt_caching=False,
     study="primary",
     corrections=None,
     attempt_budget_usd=None,
+    max_spend_usd=None,
 ):
     if amount is not None:
         raise LaunchError("--budget-usd is a gateway allowance, which native runs refuse")
@@ -594,9 +592,16 @@ def execute(
         for key, default in CORRECTIONS_DEFAULTS.items()
     ):
         raise LaunchError(
-            "--max-spend-usd, --repeats, --repeats-from and --qualified-from apply to "
-            "--study corrections"
+            "--repeats, --repeats-from and --qualified-from apply to --study corrections"
         )
+    if action == "run":
+        if max_spend_usd is None:
+            raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
+        if float(max_spend_usd) < PER_ATTEMPT_HIGH_USD:
+            raise LaunchError(
+                f"--max-spend-usd {max_spend_usd} admits no attempt: the controller stops "
+                f"before one that could pass it, counting each at ${PER_ATTEMPT_HIGH_USD:.2f}"
+            )
     docker = docker or Docker()
     if study == "corrections" and action == "run":
         conventions_path(Path(root), evaluation)
@@ -614,17 +619,12 @@ def execute(
             raise LaunchError("A cache-disabled run uses only ANTHROPIC_API_KEY")
         if attempt_budget_usd is not None and (disable_prompt_caching or manifest_path):
             raise LaunchError(CAPPED_CACHE_REFUSAL)
-        if loom_schema_profile is None:
-            loom_schema_profile = "standard"
-        if loom_schema_profile not in MCP_SCHEMA_PROFILES:
-            raise LaunchError("Choose the standard or compact Loom MCP schema profile")
         if pilot_task is not None or pilot_repeats != 1:
             plan(
                 root=root,
                 evaluation=evaluation,
                 pilot_task=pilot_task,
                 pilot_repeats=pilot_repeats,
-                loom_schema_profile=loom_schema_profile,
             )
         if not docker.key or any(c.isspace() for c in docker.key):
             raise LaunchError("Run requires ANTHROPIC_API_KEY")
@@ -659,11 +659,11 @@ def execute(
                     descriptor=descriptor,
                     pilot_task=pilot_task,
                     pilot_repeats=pilot_repeats,
-                    loom_schema_profile=loom_schema_profile,
                     workspace_manifest_path=manifest_path,
                     disable_prompt_caching=disable_prompt_caching,
                     corrections=corrections if study == "corrections" else None,
                     attempt_budget_usd=attempt_budget_usd,
+                    max_spend_usd=max_spend_usd,
                 )
             finally:
                 if tunnel is not None:
@@ -680,11 +680,11 @@ def _execute(
     descriptor,
     pilot_task,
     pilot_repeats,
-    loom_schema_profile,
     workspace_manifest_path,
     disable_prompt_caching,
     corrections=None,
     attempt_budget_usd=None,
+    max_spend_usd=None,
 ):
     path = output / "launch.json"
     if action == "run":
@@ -696,13 +696,13 @@ def _execute(
             evaluation=descriptor["id"],
             pilot_task=pilot_task,
             pilot_repeats=pilot_repeats,
-            loom_schema_profile=loom_schema_profile,
             disable_prompt_caching=disable_prompt_caching,
             source_root=str(root),
             output_root=str(output),
             source_sha256=source_hash(root, output),
             budget_usd=amount,
             attempt_budget_usd=attempt_budget_usd,
+            max_spend_usd=max_spend_usd,
             image_tag="loom-factory-controller:" + owner,
             image_id=None,
             containers=[],
@@ -727,8 +727,6 @@ def _execute(
             return 2
         if pilot_task is not None and pilot_task != record["pilot_task"]:
             raise LaunchError("Resume must keep the frozen pilot selection")
-        if loom_schema_profile is not None and loom_schema_profile != record["loom_schema_profile"]:
-            raise LaunchError("Resume must keep the frozen Loom MCP schema profile")
         if (
             record.get("kind") != "loom-factory-launch"
             or record.get("schema_version") != 1
@@ -809,7 +807,6 @@ def _execute(
 
 # The corrections study's launch values when no flag names them.
 CORRECTIONS_DEFAULTS = {
-    "max_spend_usd": None,
     "repeats": SERIES_REPEATS,
     "repeats_from": 0,
     "qualified_from": None,
@@ -823,8 +820,6 @@ def corrections_options(options, pilot_task, docker, disable_prompt_caching=Fals
         raise LaunchError("The corrections study runs its own pilot with --repeats 1")
     if disable_prompt_caching or (isinstance(docker, Docker) and os.environ.get(MANIFEST_ENV)):
         raise LaunchError("The corrections study isolates the prompt cache by expiry waits")
-    if options.get("max_spend_usd") is None:
-        raise LaunchError("The corrections study needs --max-spend-usd")
     repeats = options.get("repeats", SERIES_REPEATS)
     repeats_from = options.get("repeats_from", 0)
     earlier = options.get("qualified_from")
@@ -839,7 +834,6 @@ def corrections_options(options, pilot_task, docker, disable_prompt_caching=Fals
         except Refused as error:
             raise LaunchError(str(error)) from None
     return {
-        "max_spend_usd": options["max_spend_usd"],
         "repeats": repeats,
         "repeats_from": repeats_from,
         "qualified_from": earlier,
@@ -863,7 +857,9 @@ def main(argv=None):
             child.add_argument("--pilot-task", help="Select one frozen issue")
             child.add_argument("--study", choices=("primary", "corrections"), default="primary")
             child.add_argument(
-                "--max-spend-usd", type=budget, help="Corrections: stop between attempts"
+                "--max-spend-usd",
+                type=budget,
+                help="Stop between attempts once one more could pass this amount",
             )
             child.add_argument(
                 "--repeats", type=int, default=SERIES_REPEATS, help="Corrections: repeats to run"
@@ -885,12 +881,6 @@ def main(argv=None):
             help="Repeats for the pilot issue",
         )
         command.add_argument(
-            "--loom-schema-profile",
-            choices=MCP_SCHEMA_PROFILES,
-            default="standard",
-            help="Freeze the Loom MCP catalog representation for all Loom arms",
-        )
-        command.add_argument(
             "--attempt-budget-usd",
             type=budget,
             help="End each coding session once Claude Code's reported spend passes this amount",
@@ -902,7 +892,6 @@ def main(argv=None):
                 evaluation=args.evaluation,
                 pilot_task=args.pilot_task,
                 pilot_repeats=args.pilot_repeats,
-                loom_schema_profile=args.loom_schema_profile,
                 disable_prompt_caching=args.disable_prompt_caching,
                 attempt_budget_usd=args.attempt_budget_usd,
             )
@@ -933,13 +922,13 @@ def main(argv=None):
             evaluation=args.evaluation,
             pilot_task=getattr(args, "pilot_task", None),
             pilot_repeats=getattr(args, "pilot_repeats", 1),
-            loom_schema_profile=getattr(args, "loom_schema_profile", None),
             disable_prompt_caching=getattr(args, "disable_prompt_caching", False),
             study=getattr(args, "study", "primary"),
             corrections={
                 key: getattr(args, key, default) for key, default in CORRECTIONS_DEFAULTS.items()
             },
             attempt_budget_usd=getattr(args, "attempt_budget_usd", None),
+            max_spend_usd=getattr(args, "max_spend_usd", None),
         )
     except ConventionsMissing as error:
         print(f"launch: {error}", file=sys.stderr)

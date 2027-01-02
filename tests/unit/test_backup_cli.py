@@ -36,7 +36,7 @@ from server.core import (
 from server.core import governance_journal_store as journal_store
 from server.core.backup_groups import backup_path, parse_path
 from server.core.backup_points import Attempt, PointRow
-from server.core.ch import current_query_tag
+from server.core.ch import UNTIMED, current_query_tag
 from server.core.ch_names import database, telemetry_database
 from server.core.datetimes import iso_utc_ms
 from server.core.governance_journal_keys import retirable, retire_data_keys
@@ -137,7 +137,10 @@ class _CH:
                 )
         if m := re.search(r"SETTINGS id = '([^']+)'", sql):
             kind = "STRUCTURE" if "structure_only" in sql else sql.split()[0]
-            self.ops[m[1]] = self._lacking(sql) or self.ends[kind]
+            # As ClickHouse does: a time limit holds the whole copy, so a long one fails.
+            untimed = (settings or {}).get("max_execution_time") == 0
+            late = (f"{sql.split()[0]}_FAILED", "Code: 159. DB::Exception: Timeout exceeded")
+            self.ops[m[1]] = (self._lacking(sql) or self.ends[kind]) if untimed else late
 
     def _lacking(self, sql: str) -> tuple[str, str] | None:
         path = re.search(r" FROM Disk\('backups', '([^']+)/'\)", sql)
@@ -1072,7 +1075,7 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
     assert not any("allow_different_table_def" in s for s in restores)
     assert [s.endswith(", structure_only = 1 ASYNC") for s in restores] == [False, True, False]
     coded = {"enable_quantized_codec": 1, "allow_suspicious_codecs": 1}
-    assert [ch.settings[s] for s in restores] == [coded] * 3
+    assert [ch.settings[s] for s in restores] == [coded | UNTIMED] * 3
     assert ch.reads[:2] == [
         "SELECT count() AS n FROM system.disks WHERE name = {name:String}",
         "SELECT count() FROM system.tables WHERE database = {db:String}",
@@ -1566,7 +1569,7 @@ def test_a_restore_sends_no_codec_setting_the_server_holds_or_lacks(offline: _Wo
     offline.ch.codec = [_codec_setting("enable_quantized_codec", value=1, readonly=1)]
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 0
     restores = [s for s in offline.ch.sent if s.startswith("RESTORE")]
-    assert [offline.ch.settings[s] for s in restores] == [{}, {}]
+    assert [offline.ch.settings[s] for s in restores] == [UNTIMED, UNTIMED]
 
 
 def test_a_restore_refuses_a_database_that_holds_a_table(
@@ -2108,6 +2111,21 @@ def test_the_backup_reads_ask_every_replica_of_a_replicated_database(
     for sql, _ in reads:
         assert "FROM clusterAllReplicas({c:String}, system.backups) WHERE " in sql
         assert sql.endswith("SETTINGS skip_unavailable_shards = 1")
+
+
+@pytest.mark.parametrize(
+    ("ends", "status"),
+    [(backup.BACKUP_ENDS, "BACKUP_CANCELLED"), (backup.RESTORE_ENDS, "RESTORE_CANCELLED")],
+)
+def test_a_copy_an_operator_killed_has_ended(ends: frozenset[str], status: str) -> None:
+    """Fails when the wait for a killed backup or restore goes on, as its row stays."""
+
+    class _Killed:
+        async def query_one(self, _sql: str, _params: Any) -> dict[str, Any]:
+            return {"status": status, "error": "Code: 394. Query was cancelled.", "total_size": 0}
+
+    wait = asyncio.wait_for(backup._poll("loom-x", ends, "", _Killed()), timeout=5)
+    assert asyncio.run(wait) == (status, "Code: 394. Query was cancelled.", 0)
 
 
 # -- readers of the record ------------------------------------------------------------------

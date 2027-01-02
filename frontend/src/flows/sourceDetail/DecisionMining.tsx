@@ -222,11 +222,15 @@ function MiningBlock({
 
   const on = held ?? view.mine_decisions === true;
   const reason = miningReason(view);
-  const progress = held === null ? miningProgress(view) : held ? MINING_DISCOVERING : "";
+  // The server withheld the source's counts, or shows no caller a per-item source's: the
+  // view's counts and spend read 0 and false.
+  const perItem = minesPerItem(detail);
+  const withheld = detail.counts_withheld === true || perItem;
+  const progress = held === null ? miningProgress(view, withheld, perItem) : held ? MINING_DISCOVERING : "";
   // Counted from the view read after a save: until then the rewritten notice's own link
   // says how many channels wait.
   const waiting = held === null ? miningNoticeWait(view) : "";
-  const queued = miningQueued(view);
+  const queued = miningQueued(view, withheld);
   return (
     <section className="space-y-2" aria-labelledby={`${id}heading`}>
       <SectionHeading id={`${id}heading`} label={MINING_HEADING} level={4} />
@@ -246,7 +250,7 @@ function MiningBlock({
       ) : (
         <p className="text-sm">{on ? (underWindow(detail) ? ROLLING_MINED_LINE : "On") : "Off"}</p>
       )}
-      {minesPerItem(detail) && <p className="text-sm">{PER_ITEM_MINING_LINE}</p>}
+      {perItem && <p className="text-sm">{PER_ITEM_MINING_LINE}</p>}
       {!!reason && <p className="text-sm">{reason}</p>}
       {!!progress && <p className="text-sm">{progress}</p>}
       {!!waiting && (
@@ -278,7 +282,7 @@ function MiningBlock({
         </div>
       )}
       <p className="text-sm">{miningSelection(view)}</p>
-      {miningBudget(view).map((line) => (
+      {miningBudget(view, withheld).map((line) => (
         <p key={line} className="text-sm">
           {line}
         </p>

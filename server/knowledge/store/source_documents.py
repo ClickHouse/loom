@@ -6,12 +6,11 @@ from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
-from server.core import ch_params, label_scope, pg
+from server.core import ch_params, label_scope, pg, request_work
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES
-from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import document_text
@@ -41,7 +40,7 @@ WHERE (public_namespace, public_uri, namespace, source_uri) > ($5, $6, $7, $8)
 ORDER BY public_namespace, public_uri, namespace, source_uri LIMIT 64
 """
 
-_TITLE_COLUMNS = (
+TITLE_COLUMNS = (
     "org",
     "namespace",
     "source_uri",
@@ -72,7 +71,7 @@ async def title_projection(
     """Read inspection scalars at one admitted live identity, without bodies or diagnostics."""
     if not pg.enabled():
         return await get_client().query_one(
-            f"SELECT {', '.join(_TITLE_COLUMNS)}, {_TITLE_FORMAT_SQL} AS doc_format, "
+            f"SELECT {', '.join(TITLE_COLUMNS)}, {_TITLE_FORMAT_SQL} AS doc_format, "
             f"{SCHEME_SQL} AS source_scheme, "
             "if(JSONType(metadata, 'source_revision') = 'String', "
             "JSONExtractString(metadata, 'source_revision'), '') AS source_revision "
@@ -87,7 +86,7 @@ async def title_projection(
                 "revision": revision,
             },
         )
-    fields = ", ".join(f"'{col}', row -> '{col}'" for col in _TITLE_COLUMNS)
+    fields = ", ".join(f"'{col}', row -> '{col}'" for col in TITLE_COLUMNS)
     saved = await pg.fetchrow(
         "WITH selected AS (SELECT h.row, h.source_uri, "
         "CASE WHEN pg_input_is_valid(h.row ->> 'metadata', 'jsonb') "
@@ -231,7 +230,7 @@ async def ordinary_families(
     return found
 
 
-_LIST_COLUMNS = (
+LIST_COLUMNS = (
     "org",
     "namespace",
     "source_uri",
@@ -263,26 +262,16 @@ _LOW_CARDINALITY = frozenset({"blob_content_type", "source_class", "format"})  #
 _METADATA_KEYS = (DATE_KEY, "source_name", "repo_path", "ingested_format")
 
 
-async def list_chunk_count(
-    org: str, namespace: str, source_uri: str, revision: int, serving: Serving | None
-) -> int:
-    """Count logical chunks of one admitted copy, including embedding stubs."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "uri": source_uri, "revision": revision}
-    version_filter = ""
-    if pg.enabled():
-        if serving is None or serving.deleted or serving.revision != revision:
-            raise ValueError("missing current chunk count proof")
-        if serving.chunks_revision != revision or serving.chunks_version is None:
-            return 0
-        params["version"] = serving.chunks_version
-        version_filter = " AND doc_version = {version:UInt64}"
+async def list_chunk_count(org: str, namespace: str, source_uri: str, revision: int) -> int:
+    """Count the logical chunks, embedding stubs included, of one admitted copy's revision
+    that ClickHouse reads as live (storage-authority.md, "Knowledge search")."""
     row = await get_client().query_one(
         "SELECT uniqExact(embedding_model, chunk_idx) AS chunk_count "
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri = {uri:String} "
         "AND JSONExtractUInt(chunk_metadata, 'revision') = {revision:UInt64} "
-        "AND " + live_chunk_sql(namespace="ns") + version_filter + " LIMIT 1",
-        params=params,
+        "AND " + live_chunk_sql(namespace="ns") + " LIMIT 1",
+        params={"org": org, "ns": namespace, "uri": source_uri, "revision": revision},
     )
     if row is None:
         raise ValueError("missing chunk count result")
@@ -296,7 +285,7 @@ async def list_projection(
     if not pg.enabled():
         columns = ", ".join(
             f"toString({col}) AS {col}" if col in _LOW_CARDINALITY else col
-            for col in (*_LIST_COLUMNS, "content_preview", "source_link")
+            for col in (*LIST_COLUMNS, "content_preview", "source_link")
         )
         columns += "".join(f", JSONExtractString(metadata, '{k}') AS {k}" for k in _METADATA_KEYS)
         return await get_client().query_one(
@@ -313,7 +302,7 @@ async def list_projection(
             },
         )
     # The head's list fields, then the text ones of its version (`document_text.text_at`).
-    plain = [c for c in (*_LIST_COLUMNS, "metadata") if c not in TEXT_FIELDS]
+    plain = [c for c in (*LIST_COLUMNS, "metadata") if c not in TEXT_FIELDS]
     fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in plain)
     saved = await pg.fetchrow(
         f"SELECT jsonb_build_object({fields}) AS row, {_OWED} AS owed "
@@ -330,12 +319,12 @@ async def list_projection(
     )
     if saved is None:
         return None
-    texts = tuple(c for c in (*_LIST_COLUMNS, "content_preview") if c in document_text.TEXT_COLUMNS)
+    texts = tuple(c for c in (*LIST_COLUMNS, "content_preview") if c in document_text.TEXT_COLUMNS)
     text = await _text(org, namespace, source_uri, version, bool(saved["owed"]), texts)
     if text is None:
         return None
     row = {**decode_row(saved["row"]), **text}
-    row.update(_metadata_fields(row.pop("metadata", None)))
+    row.update(metadata_fields(row.pop("metadata", None)))
     return row
 
 
@@ -361,7 +350,7 @@ async def _text(
     return got.get(source_uri)
 
 
-def _metadata_fields(metadata: object) -> dict[str, str]:
+def metadata_fields(metadata: object) -> dict[str, str]:
     """The text a stored `metadata` holds under the source link and `_METADATA_KEYS`,
     '' for none, as the ClickHouse read's `JSONExtractString` answers them."""
     held = json_object(metadata if isinstance(metadata, str) else "")
@@ -413,9 +402,12 @@ async def uris_by_link(
     readable. That version, like a document the withhold bound leaves out, can take a row
     of a link's bound, which the caller's `more` then counts, though the caller names
     neither. The links are bound a part that fits one value at a time
-    (`ch_params.chunks`), a statement each."""
+    (`ch_params.chunks`), a statement each. Each scans the namespace by its name, so the
+    read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     out: list[tuple[str, str]] = []
     own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, own)
     for part in ch_params.chunks(sorted(set(links))):
         params: dict[str, Any] = {
             "org": org,

@@ -13,9 +13,9 @@ rest still return — the report closes a task, it must never fail one. A `keys`
 long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
 every check but `event_stale` binds the list whole. Under Postgres the checks start once
 ClickHouse holds what the namespace and the derived shadows the caller reads committed
-(`pg_validation.published_reads`; as for a search, the wait may publish another writer's
-lapsed deliveries); a wait that runs out, or a Postgres that does not answer, is reported
-as `projection` in `skipped` and `coverage`.
+that the caller's label scope admits (`pg_validation.published_reads`; as for a search,
+the wait may publish another writer's lapsed deliveries); a wait that runs out, or a
+Postgres that does not answer, is reported as `projection` in `skipped` and `coverage`.
 
 Severity is fixed per check, not per row:
 
@@ -586,11 +586,14 @@ _CODE_LINKS_STALE = (
 
 
 async def _code_links_stale(params: dict[str, Any]) -> list[dict[str, Any]]:
-    """`code_links_stale`'s rows, newest check first, in the shape the SQL checks give."""
+    """`code_links_stale`'s rows, newest check first, in the shape the SQL checks give.
+    The check is named in `skipped`, not counted as zero, where the links it listed have
+    all left the authority's heads (`stale_links` with `counted`), as `code_rename_edits`
+    and the `code_unlinked_*` checks are where their rows all left."""
     from server.memory.app.code_link_reads import stale_links
 
     links = await stale_links(
-        params["org"], params["ns"], params["keys"] or None, limit=params["lim"]
+        params["org"], params["ns"], params["keys"] or None, limit=params["lim"], counted=True
     )
     return [
         {
@@ -845,9 +848,10 @@ async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceV
     # The checks prune by the names and apply the condition to the rows they read: the
     # scope and the org decide the store figures before the first read.
     label = await request_work.scope_and_withhold(input.org, [input.namespace])
-    names = label_scope.read_names(label_scope.without_requested(label), table="loom.memory")
+    reads = label_scope.without_requested(label)
+    names = label_scope.read_names(reads, table="loom.memory")
     published = pg_validation.published_reads(
-        input.org, names, lambda reason: rules.skip(pg_validation.PROJECTION, reason)
+        input.org, names, lambda reason: rules.skip(pg_validation.PROJECTION, reason), scope=reads
     )
     async with published:
         return await _validate(input, rules, label)

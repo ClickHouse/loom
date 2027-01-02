@@ -31,7 +31,7 @@ _DEDICATED = {
     "server/core/mode_steps.py": 2,  # a one-time step's locks (`pg.migration_session`)
     "server/core/pg_listen.py": 1,  # the cache generations' LISTEN (`pg.listen_session`)
     "server/core/schema/pg_migrate.py": 4,  # the migration session (`pg.dedicated`)
-    "server/core/schema/pg_online_index.py": 4,  # the migration session (`pg.dedicated`)
+    "server/core/schema/pg_online_index.py": 6,  # the migration session (`pg.dedicated`)
     "server/core/content_keys.py": 1,  # the boot seal lock (`pg.migration_session`)
     # the partition drops' lock and lock timeout (`pg.dedicated`)
     "server/core/hourly_partitions.py": 2,

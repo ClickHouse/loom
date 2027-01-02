@@ -24,7 +24,7 @@ from clickhouse_connect.driver.binding import quote_identifier
 
 from server.core import ch, ch_params, content_directory, governance_journal, pg
 from server.core.datetimes import as_aware_utc
-from server.knowledge.domain.content_replay import Table, present_columns
+from server.knowledge.domain.content_replay import Table, joined, present_columns
 from server.knowledge.store import content_moves
 from server.knowledge.store.embed_queue import QueueRow
 
@@ -241,7 +241,7 @@ async def restore_database(
     `system.backups` row is gone: the table is in memory, so a restart lost it, or a read
     reached a server the `RESTORE` did not run on. A run started again restores anew."""
     restore_id = f"content-restore-{uuid.uuid4().hex}"
-    await admin.execute(restore_sql(database, into, source, restore_id))
+    await admin.execute(restore_sql(database, into, source, restore_id), settings=ch.UNTIMED)
     while True:
         row = await admin.query_one(_RESTORE_STATUS, {"id": restore_id})
         if row is None:
@@ -296,16 +296,17 @@ def present_sql(table: Table) -> str:
 
 
 async def present(
-    c: ch.ContentShardClient, table: Table, org_id: int, ns_id: int, leads: Iterable[Any]
-) -> set[tuple[str, ...]]:
+    c: ch.ContentShardClient, table: Table, org_id: int, ns_id: int, leads: Sequence[Any]
+) -> set[str]:
     """The keys (`content_replay.present_key`) the restored `table` holds among the rows of
-    a namespace whose lead columns take one of `leads` (`Table.lead_of`)."""
-    found: set[tuple[str, ...]] = set()
+    a namespace whose lead columns take one of `leads`, sorted and each once
+    (`content_replay.leads`)."""
+    found: set[str] = set()
     width = len(present_columns(table))
-    for part in ch_params.chunks(sorted(set(leads))):
+    for part in ch_params.chunks(leads):
         params = {"org_id": org_id, "ns_id": ns_id, "leads": part}
         rows = await c.query_all(present_sql(table), params)
-        found |= {tuple(str(r[f"k{i}"]) for i in range(width)) for r in rows}
+        found |= {joined(str(r[f"k{i}"]) for i in range(width)) for r in rows}
     return found
 
 
@@ -321,21 +322,24 @@ async def group_indexes(c: ch.ContentShardClient, org_id: int, ns_id: int) -> li
     return sorted(int(r["group_index"]) for r in rows)
 
 
-# The user erasures of an org that may have run since a time: not failed, and not
-# completed before it. On the cell's own service, where every erasure is recorded.
+# The user erasures of an org that may have run since a time: not completed or failed before
+# it. A failed one counts: a step it completed does not run again when it resumes. On the
+# cell's own service, where every erasure is recorded.
 _ERASURES = (
-    "/* content:restore_erasures */ SELECT DISTINCT scope_value "
-    "FROM loom.erasure_requests FINAL WHERE org = {org:String} "
-    "AND scope_type = 'user_id' AND status != 'failed' "
+    "/* content:restore_erasures */ SELECT id, scope_value "
+    "FROM loom.erasure_requests FINAL WHERE org = {org:String} AND scope_type = 'user_id' "
     "AND (completed_at IS NULL OR completed_at >= {since:DateTime})"
 )
 
 
-async def erasures_since(cell: ch.CHClient, org: str, since: datetime) -> list[str]:
-    """The user of each user erasure of `org` that may have run after `since`
-    (`_ERASURES`)."""
-    rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
-    return [str(r["scope_value"]) for r in rows]
+async def erasures_since(
+    cell: ch.CHClient, org: str, since: datetime
+) -> list[tuple[uuid.UUID, str]]:
+    """The id and user of each user erasure of `org` that may have run after `since`
+    (`_ERASURES`). A decision statement: a restore leaves each user's content out."""
+    with ch.decision_reads():
+        rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
+    return [(uuid.UUID(str(r["id"])), str(r["scope_value"])) for r in rows]
 
 
 _SIZES = (

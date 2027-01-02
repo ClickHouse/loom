@@ -7,13 +7,13 @@ naming a derived key stay; the cascade takes them out of every read first, finds
 again through their history across passes, and purges the decision last.
 
 A defect these fail on: a statement of `DECISION_PURGE_TABLES` the table refuses, an id
-of an earlier incarnation left in a table, an edge written `deleted` while a row of its
-key is readable, the history's mutation sent twice, a purge that reaches another key, a
-name only the purged rows held left in the entity alias map (two purges beside each
-other, two groups of one call, two writers' rows), and a name another decision holds
-taken out of it. Under the Postgres authority also the heads, revisions, their
-unconfirmed markers and content keys, and the evidence the purge keeps (the
-`integration-postgres` job).
+of an earlier incarnation left in a table, a conflict row left that names a record the
+purge deleted, an edge written `deleted` while a row of its key is readable, the
+history's mutation sent twice, a purge that reaches another key, a name only the purged
+rows held left in the entity alias map (two purges beside each other, two groups of one
+call, two writers' rows), and a name another decision holds taken out of it. Under the
+Postgres authority also the heads, revisions, their unconfirmed markers and content
+keys, and the evidence the purge keeps (the `integration-postgres` job).
 """
 
 from __future__ import annotations
@@ -178,6 +178,34 @@ async def test_a_purged_decision_leaves_postgres_and_its_id_stays_as_evidence(or
     assert marked
     assert await _pg_left(org, [gone_id], marked) == {"erased": 1}
     assert (await _pg_left(org, [kept_id]))["heads"] == 1
+
+
+async def test_a_purged_decision_leaves_no_conflict_row_at_its_key(org: str) -> None:
+    """A mined decision the extractor records again with another outcome: the second
+    record's write stores a conflict row for each field the two records state otherwise,
+    naming both records and no memory id. After the purge `loom.memory_record_conflicts`
+    holds no row at the key, under either memory authority. Fails when the purge leaves a
+    conflict row that names a record it deleted."""
+    ns = "decisions"
+    await lineage.add(org, ns, URI)
+    await lineage.mine(org, ns, URI)
+    key, row = min((await lineage.rows(org, ns)).items())
+    citation = str(row["source_resource_id"])
+    # The fake model names a decision by its section, so the record lands on the mined key.
+    section = citation.rpartition("#")[2]
+    outcome = "Readers fetch two pages of rows at a time."
+    assert await lineage.record_as_extractor(org, ns, citation, section, outcome) == key
+    await lineage.projected(org, ns)
+    at_key = (
+        "org = {org:String} AND namespace = {ns:String} AND schema_name = 'decision'"
+        " AND memory_key = {key:String}"
+    )
+    params = {"org": org, "ns": ns, "key": key}
+    # Counted with no memory id: only the delete by record id reaches such a row.
+    no_memory_id = at_key + " AND prior_memory_id IS NULL AND incoming_memory_id IS NULL"
+    assert await _count("loom.memory_record_conflicts", no_memory_id, params) > 0
+    await _purge(org, ns, key)
+    assert await _count("loom.memory_record_conflicts", at_key, params) == 0
 
 
 @pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's content delivery rows")
@@ -473,7 +501,7 @@ async def _mark(org: str, ids: list[str]) -> list[int]:
     from server.memory.store import pg_memory
 
     revisions = await pg.fetch(
-        "SELECT namespace, seq, committed_at FROM loom.memory_journal WHERE org = $1"
+        "SELECT namespace, seq, committed_at, actor FROM loom.memory_journal WHERE org = $1"
         " AND memory_id = ANY($2::uuid[])",
         org,
         [UUID(i) for i in ids],
@@ -487,6 +515,7 @@ async def _mark(org: str, ids: list[str]) -> list[int]:
         [r["committed_at"] for r in revisions],
         [pg_memory.MEMORY_ROW] * n,
         [""] * n,
+        [r["actor"] for r in revisions],
     )
     return [int(m["id"]) for m in markers]
 
@@ -753,6 +782,9 @@ async def _purge_derived_rows(org: str) -> str:
     # Another writer's row at note:p, as the caller keeps it: that key is not taken whole.
     kept = [(org, ns, "agent-y", "-", "-", "note:p")]
     left = set(found)
+    # Once, before the per-name purges, as the cascade runs it: what names no writer at the
+    # keys taken whole, and the suggestions of these rows.
+    await decision_purge.purge_key_derived(org, ns, sorted(left), kept=kept)
     for _ in range(60):
         purged = await decision_purge.purge_derived(
             org,
@@ -778,7 +810,8 @@ async def _purge_derived_rows(org: str) -> str:
     assert await _prints_left(org, [derived_print]) == {}
     assert await _prints_left(org, [kept_print]) == {"loom.memory_suggestions": 1}
     assert await decision_purge.derived_identities(org, ns, DERIVED_KEYS) == {}
-    assert await _derived_left(org, ns, ["note:kept"])
+    # The other row itself: a suggestion about it is counted at its key too.
+    assert "loom.memory" in await _derived_left(org, ns, ["note:kept"])
     return ns
 
 
@@ -838,8 +871,11 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     before their purge, and the pass that deletes them audits each. While the history's
     mutation is held back the decision waits, and the next passes find the rows again
     through their history alone and audit none again; the decision is purged once they
-    are gone. The namespace's other row and a conversation's chunk naming a derived key
-    stay. Answers the namespace."""
+    are gone. What names the person's row or a derived key beside it goes too: the row's
+    suggestion with its rejection, its correction, and each key's procedure runs and
+    learning candidates, any agent's, since every derived key is taken whole. The
+    namespace's other row, a suggestion about it and a conversation's chunk naming a
+    derived key stay. Answers the namespace."""
     from server.memory.app import decision_cascade
     from server.memory.store import decision_purge as store
     from server.settings import settings
@@ -851,7 +887,19 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     decision_id = (await lineage.rows(org, ns))[decision]["memory_id"]
     await _write_derived(org, ns)
     await _link(org, ns, DERIVED_KEYS, decision)
+    derived_print, kept_print = await _write_key_rows(org, ns)
     chunk = await _conversation_chunk(org, ns, "note:p")
+    beside = {
+        "loom.learnings_queue": 2,
+        "loom.memory_user_corrections": 1,
+        "loom.procedure_runs": 3,
+    }
+    stored = await _derived_left(org, ns, DERIVED_KEYS)
+    assert {table: stored.get(table) for table in beside} == beside
+    assert await _prints_left(org, [derived_print]) == {
+        "loom.memory_suggestions": 1,
+        "loom.memory_suggestion_rejections": 1,
+    }
     await lineage.privacy_remove(org, ns, URI, cause="rolling_expired")
 
     held = True
@@ -903,8 +951,11 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     assert live and all(rows == [] for rows in live)
     assert await _derived_left(org, ns, DERIVED_KEYS) == {"loom.memory_chunks": 1}
     assert await _chunk_left(org, chunk) == 1
+    assert await _prints_left(org, [derived_print]) == {}
+    assert await _prints_left(org, [kept_print]) == {"loom.memory_suggestions": 1}
     assert await _ids_left(org, ns, decision, [decision_id]) == {}
-    assert await _derived_left(org, ns, ["note:kept"])
+    # The other row itself: a suggestion about it is counted at its key too.
+    assert "loom.memory" in await _derived_left(org, ns, ["note:kept"])
     return ns
 
 

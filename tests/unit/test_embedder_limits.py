@@ -2,12 +2,14 @@
 refuses an input past the limit (counted by model) and never cuts it, `embed` cuts a
 query to the limit with the truncation mark (counted as a query cut), and a provider's
 length answer to a request of one input refuses that input instead of failing as the
-provider's error."""
+provider's error. The fake embedder hashes its inputs in a thread, off the loop, as a
+provider's call leaves the loop free."""
 
 from __future__ import annotations
 
 import json
 import sys
+import threading
 import types
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -34,9 +36,8 @@ _MARK = TRUNCATION_MARK.strip()  # a query's whitespace is collapsed before it i
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The estimate count (no tiktoken), one attempt a call (retries off), no cache and no
-    health state carried between tests."""
-    monkeypatch.setattr(_provider, "_encoder", lambda: None)
+    """One attempt a call (retries off), no cache and no health state carried between
+    tests."""
     monkeypatch.setattr(settings, "upstream_retry_budget_ratio", 0.0)
     monkeypatch.setattr(settings, "embedding_cache_shared", False)
     emb.reset()
@@ -149,15 +150,15 @@ def test_a_label_answers_its_base_models_limit_and_count() -> None:
 
 
 @pytest.mark.parametrize(
-    ("provider", "model", "dim", "limit"),
+    ("provider", "model", "dim", "limit", "tokens"),
     [
-        ("openai", "text-embedding-3-small", 1536, 8191),
-        ("gemini", "gemini-embedding-001", 3072, int(2048 * 0.8)),
-        ("fake", "fake-ngram-8", 8, 8191),
+        ("openai", "text-embedding-3-small", 1536, 8191, 50),  # cl100k
+        ("gemini", "gemini-embedding-001", 3072, int(2048 * 0.8), 50),
+        ("fake", "fake-ngram-8", 8, 8191, 101),  # four characters a token
     ],
 )
 def test_a_rebuild_target_answers_its_providers_limit_and_count(
-    monkeypatch: pytest.MonkeyPatch, provider: str, model: str, dim: int, limit: int
+    monkeypatch: pytest.MonkeyPatch, provider: str, model: str, dim: int, limit: int, tokens: int
 ) -> None:
     from server.insights.app.provider_rebuild_target import rebuild_target
 
@@ -165,7 +166,7 @@ def test_a_rebuild_target_answers_its_providers_limit_and_count(
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     target = rebuild_target((provider, model, dim, "", False), None)
     assert target.max_input_tokens == limit
-    assert target.count_tokens("x" * 400) == _provider.count_tokens("x" * 400)
+    assert target.count_tokens("x" * 400) == tokens
 
 
 async def test_the_fake_embedder_refuses_an_input_past_its_limit(
@@ -176,6 +177,24 @@ async def test_the_fake_embedder_refuses_an_input_past_its_limit(
     with pytest.raises(EmbedderInputTooLarge, match="8192 tokens"):
         await fake.embed_many(["short", "x" * 32_764])
     assert counted["refused"] == [{"model": "fake-ngram-8"}]
+
+
+async def test_the_fake_embedder_hashes_its_inputs_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeNGramEmbedder(dim=8)
+    embed_raw, on_loop = fake._embed_raw, []
+
+    def hashed(text: str) -> list[float]:
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return embed_raw(text)
+
+    monkeypatch.setattr(fake, "_embed_raw", hashed)
+
+    found = await fake.embed_many(["first text", "second text"])
+
+    assert found == [embed_raw("first text"), embed_raw("second text")]
+    assert on_loop == [False, False]
 
 
 async def test_a_refusal_comes_before_any_call() -> None:
@@ -394,10 +413,10 @@ async def test_a_compatible_limit_refuses_past_it_and_none_sends_anything(
     limited = _compatible(monkeypatch, limit=100)
     assert limited.embedder.max_input_tokens == 80
     with pytest.raises(EmbedderInputTooLarge):
-        await limited.embedder.embed_many(["x" * 320])  # 81 tokens by the estimate
+        await limited.embedder.embed_many([" x" * 81])  # 81 cl100k tokens
     assert limited.sent == [] and counted["refused"] == [{"model": "embed-model"}]
     unlimited = _compatible(monkeypatch)
-    await unlimited.embedder.embed_many(["x" * 40_000])  # 10,001 tokens
+    await unlimited.embedder.embed_many(["x" * 40_000])  # 5,000 cl100k tokens
     assert [len(t) for t in unlimited.sent[0]] == [40_000]
 
 

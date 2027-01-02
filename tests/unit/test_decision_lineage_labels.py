@@ -15,18 +15,20 @@ figures were held when it was asked."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.store import documents
 from server.memory.api.models_crud import MemoryRestoreOutput
-from server.memory.app import decision_lineage
+from server.memory.app import decision_lineage, decision_review
 from server.memory.app import restore as memory_restore
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
 from server.memory.store import decision_sources, reads
@@ -200,6 +202,11 @@ class _World:
             self.calls.append(("set_edge_state", sorted(e.memory_id for e in written)))
             return len(written)
 
+        @contextlib.asynccontextmanager
+        async def review_lease(org: str, memory_id: str, **kw: Any) -> AsyncIterator[None]:
+            self.calls.append(("review_lease", memory_id))
+            yield
+
         async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
             self.calls.append(("audit", event, namespace, [s["memory_id"] for s in subjects]))
 
@@ -207,6 +214,7 @@ class _World:
         monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(decision_sources, "content_authors", authors)
         monkeypatch.setattr(decision_sources, "set_edge_state", set_edge_state)
+        monkeypatch.setattr(decision_review, "review_lease", review_lease)
         monkeypatch.setattr(document_state, "head_facts", head_facts)
         monkeypatch.setattr(documents, "label_hidden", label_hidden)
         monkeypatch.setattr(decision_lineage, "row_in_scope", in_scope)
@@ -414,3 +422,47 @@ async def test_a_restore_reads_nothing_of_a_hidden_decision_in_a_namespace_its_c
     got = await _restored(held)
     assert got[0] == (1, 0, 0)
     assert ("memory.restore", LABELLED_NS, "decision:hidden") not in got[2]
+
+
+@pytest.mark.parametrize("reads_set", [False, True], ids=["set unread", "set read"])
+async def test_the_other_documents_read_leaves_out_a_document_a_labelled_write_moved_out_of_reach(
+    monkeypatch: pytest.MonkeyPatch, reads_set: bool
+) -> None:
+    """`document_state.admitted_head_facts` over the real label check
+    (`documents.label_hidden`) and faked keyed reads of the namespace and its derived
+    shadow: a labelled write moved `b.md` into the shadow under a set the caller does not
+    read, leaving a tombstone under the namespace that carries no label. Fails when that
+    tombstone is counted as a deleted head where an address that never held a document
+    reads as one with no row, or when the reads differ between the two. A caller who reads
+    the set is told of the deleted head."""
+    shadow = naming.shadow_of("docs")
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    sent: list[tuple[str, str]] = []
+
+    async def newest(org: str, ns: str, uris: list[str], *_a: Any, **_k: Any) -> Any:
+        sent.append(("labels", ns))
+        return {u: {"source_uri": u, **r} for u in uris if (r := rows.get((ns, u)))}
+
+    async def head_facts(org: str, ns: str, uris: list[str], **_: Any) -> Any:
+        sent.append(("heads", ns))
+        return {u: dict(r) for u in uris if (r := rows.get((ns, u)))}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (3, 7) if reads_set else (3,)})
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(documents, "_newest", newest)
+    monkeypatch.setattr(documents, "head_facts", head_facts)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    plain = {"label_set_id": 0, "reach_removed": [], "input_namespaces": []}
+    never = await document_state.admitted_head_facts("o", "docs", ["b.md"]), list(sent)
+    sent.clear()
+    rows[("docs", "b.md")] = {**plain, "version": 1, "superseded_at": NOW}
+    rows[(shadow, "b.md")] = {**plain, "version": 2, "label_set_id": 7, "superseded_at": None}
+    moved = await document_state.admitted_head_facts("o", "docs", ["b.md"]), list(sent)
+    assert never[0] == {}
+    assert {uri: f.deleted for uri, f in moved[0].items()} == ({"b.md": True} if reads_set else {})
+    assert moved[1] == never[1] == [("heads", "docs"), ("labels", "docs"), ("labels", shadow)]

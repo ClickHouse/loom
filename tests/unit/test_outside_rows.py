@@ -4,8 +4,9 @@ asked, two erasures that leave the same row keep their own hashes, a mark writes
 version with the other columns carried and the hashes cleared, a namespace erasure
 deletes its rows, a user erasure deletes those whose key names the user and the census
 counts none left, a preview lists the rows where its caller administers (a shadow row
-only where it reads every namespace of each label the row was left under, read past the
-ones it may not list) and counts the rest, and a later confirmation over the stored rows
+only where it reads every namespace of each label the row was left under, a decision
+stored in the shadow alike, read past the ones it may not list, a decision recorded under
+both names once, whatever its name's alphabet) and counts the rest, and a later confirmation over the stored rows
 purges a decision whose source a rewrite emptied, on the runs recorded.
 
 A defect these fail on: a column a mark drops or a read misbinds, a judged row that keeps
@@ -14,7 +15,8 @@ one erasure's record overwriting another's, a marked row listed again, a namespa
 erasure that leaves a row, a user erasure that leaves a row naming the user or deletes
 another's, a row listed where its caller does not administer, two agents' memories of
 one key listed alike, a shadow row listed to a caller its label withholds it from or
-taking a place in the list, or a judgement that reads only the source's current words."""
+taking a place in the list, one decision listed or counted twice, or a judgement that
+reads only the source's current words."""
 
 from __future__ import annotations
 
@@ -147,7 +149,7 @@ async def test_two_erasures_that_leave_one_row_keep_their_own_hashes(ch: KeptCH)
     # A preview lists and counts the row once, quoting since one erasure found it quoting.
     assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {"ops": 1}
     assert await outside_rows.listed(ORG, ["ops"], ANA, kinds=KINDS, limit=10, ch=ch) == [
-        outside_rows.Listed("ops", DECISION_KEY, "decision", "quotes", (0,))
+        outside_rows.Listed("ops", DECISION_KEY, "decision", "quotes", (0,), DECISION_KEY)
     ]
 
 
@@ -365,6 +367,98 @@ async def test_a_preview_lists_a_shadow_row_only_where_each_label_it_was_left_un
     await outside_rows.record(ORG, E2, [replace(left[0], label_set_id=9)], ANA, ch=ch)
     again = await speaker_outside.preview(ORG, person, ["wiki"], may_admin)
     assert (again.rows, again.more) == ([], 2)
+
+
+async def test_a_preview_lists_a_decision_stored_in_the_shadow_only_where_its_label_reads(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision a labelled write stored in the derived shadow is recorded under its
+    namespace with the shadow's name in its row key and the row's label set: an admin of
+    ops who reads every namespace of label 7 but not of label 9 is listed the one left
+    under 7, by its namespace and key, and counted the other."""
+    monkeypatch.setattr(outside_rows, "_default_client", lambda: ch)
+    shadow = "ops~derived"
+    readable = key_text((shadow, EXTRACTOR_AGENT, "-", "-", "ship-friday"))
+    hidden = key_text((shadow, EXTRACTOR_AGENT, "-", "-", "demo-monday"))
+    left = [
+        replace(_left("ops", readable), label_set_id=7),
+        replace(_left("ops", hidden), label_set_id=9),
+    ]
+    await outside_rows.record(ORG, E1, left, ANA, ch=ch)
+
+    async def scope(org: str, namespaces: Any) -> Any:
+        return SimpleNamespace(shadows={shadow: frozenset({7})})
+
+    async def may_admin(ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(speaker_outside.label_scope, "scope", scope)
+    monkeypatch.setattr(speaker_outside.auth_context, "current_auth", lambda: object())
+    person = sm.ClearPerson.of([sw.EMAIL], [], [])
+    found = await speaker_outside.preview(ORG, person, ["ops"], may_admin)
+    assert [(r.kind, r.namespace, r.key) for r in found.rows] == [
+        ("decision", "ops", "ship-friday")
+    ]
+    assert found.more == 1
+
+
+async def test_a_decision_recorded_under_both_names_is_listed_and_counted_once(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One erasure recorded a decision under the namespace's name; a labelled write then
+    moved it into the derived shadow, where a later erasure recorded it under label 7. A
+    preview lists it once, where its caller reads label 7, and counts it once, as the
+    later confirmation judges it once (`_decision_of`); one who does not read label 7 is
+    listed neither record. Fails when the two row keys are listed or counted apart."""
+    monkeypatch.setattr(outside_rows, "_default_client", lambda: ch)
+    shadow = "ops~derived"
+    here = key_text(("ops", EXTRACTOR_AGENT, "-", "-", "ship-friday"))
+    apart = key_text((shadow, EXTRACTOR_AGENT, "-", "-", "ship-friday"))
+    other = key_text(("ops", EXTRACTOR_AGENT, "-", "-", "demo-monday"))
+    await outside_rows.record(ORG, E1, [_left("ops", here), _left("ops", other)], ANA, ch=ch)
+    await outside_rows.record(ORG, E2, [replace(_left("ops", apart), label_set_id=7)], ANA, ch=ch)
+    readable: set[int] = {7}
+
+    async def scope(org: str, namespaces: Any) -> Any:
+        return SimpleNamespace(shadows={shadow: frozenset(readable)})
+
+    async def may_admin(ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(speaker_outside.label_scope, "scope", scope)
+    monkeypatch.setattr(speaker_outside.auth_context, "current_auth", lambda: object())
+    assert await outside_rows.counts(ORG, ["ops"], ANA, ch=ch) == {"ops": 2}
+    person = sm.ClearPerson.of([sw.EMAIL], [], [])
+    found = await speaker_outside.preview(ORG, person, ["ops"], may_admin)
+    assert [(r.kind, r.namespace, r.key) for r in found.rows] == [
+        ("decision", "ops", "demo-monday"),
+        ("decision", "ops", "ship-friday"),
+    ]
+    assert found.more == 0
+    readable.clear()
+    hidden = await speaker_outside.preview(ORG, person, ["ops"], may_admin)
+    assert [r.key for r in hidden.rows] == ["demo-monday"] and hidden.more == 1
+
+
+async def test_a_decision_under_a_name_whose_key_text_escapes_is_listed_once_at_its_key(
+    ch: KeptCH,
+) -> None:
+    """An existing namespace may have a name of another alphabet, which a key's JSON
+    escapes: its decision recorded under it and under its shadow is counted and listed
+    once, by the shadow's key and label set, at the key text the namespace's record has;
+    an agent whose name ends as a shadow's does is not read as one. Fails when the listed
+    key is built by encoding the name again."""
+    ns = "Team/\u00dcn\u00ef"
+    here = key_text((ns, EXTRACTOR_AGENT, "-", "-", "ship"))
+    apart = key_text((f"{ns}~derived", EXTRACTOR_AGENT, "-", "-", "ship"))
+    odd = key_text((ns, "bot~derived", "-", "-", "ship"))
+    await outside_rows.record(ORG, E1, [_left(ns, here), _left(ns, odd)], ANA, ch=ch)
+    await outside_rows.record(ORG, E2, [replace(_left(ns, apart), label_set_id=7)], ANA, ch=ch)
+    assert await outside_rows.counts(ORG, [ns], ANA, ch=ch) == {ns: 2}
+    rows = await outside_rows.listed(ORG, [ns], ANA, kinds=["decision"], limit=10, ch=ch)
+    assert sorted((r.row_key, r.label_set_ids, r.cursor) for r in rows) == sorted(
+        [(apart, (7,), here), (odd, (0,), odd)]
+    )
 
 
 async def test_rows_the_caller_may_not_list_take_no_place_in_the_list(

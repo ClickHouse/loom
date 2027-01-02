@@ -4,18 +4,19 @@ Lite never import this module.
 
 An org's content namespaces are held to its documents limit (`org_quota`, its own or
 `org_default_max_documents`), to `content_org_max_bytes` stored and to
-`content_org_max_written_bytes_per_hour` written in a UTC hour, checked against its usage
-as this process last read it plus what this process's batches committed since: its live
+`content_org_max_written_bytes_per_hour` written in a UTC hour, checked against its usage as
+this process last read it plus what this process's batches committed since: its live
 documents, the running count of its namespaces plus what `loom.org_usage_counts` counts of
 its other namespaces; its stored bytes at each shard's newest metered hour; and the bytes
 its writers wrote in the current hour. A process reads an org's usage once every
 `content_quota_read_seconds`, in a task of its own that the writer's bucket start waits for
 and a batch only starts, so no batch sends a statement for it, and an org can pass a limit
-by what other processes write in that time. The read counts under the org's key in the
-pools' tenant reserve and sends no quota key, as a writer's batch sends none: a content
-shard meters a select with one as that org's search CPU. A read that fails is tried again
-after `content_quota_retry_seconds`, twice that after the next failure, up to the read
-interval.
+by what other processes write in that time. A shard write checks its whole call against the
+same usage before it sends its batch (`refuse_call`), waiting for a read that is due when
+the call adds a document or bytes. The read counts under the org's key in the pools' tenant
+reserve and sends no quota key, as a writer's batch sends none: a content shard meters a
+select with one as that org's search CPU. A read that fails is tried again after
+`content_quota_retry_seconds`, twice that after the next failure, up to the read interval.
 """
 
 from __future__ import annotations
@@ -27,9 +28,10 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from server.core import background, ch, content_directory, org_quota, tenant_pool
+from server.core.errors import QuotaExceededError, RateLimitedError
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.content_batch import Entry, Refusal, StoredHead
@@ -175,6 +177,68 @@ def refused(
         for e, r in zip(entries, refusals, strict=True)
     ]
     return cm.past_quota(usage, limits(org), adds)
+
+
+async def refuse_call(
+    org: str, entries: Sequence[Entry], docs: Mapping[bytes, Sequence[StoredHead]]
+) -> None:
+    """Refuse a whole call of `entries` that would take the org past a quota, before its
+    batch is sent, as main's commit refuses a call that takes the org past its documents
+    limit (`usage_counts.apply`): QuotaExceededError for the documents the call adds in all,
+    as main counts them, or the error of the first entry whose bytes the batch would refuse
+    (`refused`). Checked against the org's usage as this process read it, read first when
+    its read is due (`prime`); a writer that counts more since refuses by entry. A call
+    that adds no document and no bytes, as a bulk delete, is never refused and reads
+    nothing."""
+    adds = [(cm.entry_documents(e, docs.get(e.doc_key, [])), cm.entry_bytes(e)) for e in entries]
+    if all(n <= 0 and size <= 0 for n, size in adds):
+        return
+    await prime(org)
+    usage = _usage_in(_of(org), store.this_hour())
+    if usage is None:
+        return
+    limit = limits(org)
+    documents = sum(n for n, _ in adds)
+    if documents > 0 and limit.documents and usage.documents + documents > limit.documents:
+        measured_at = datetime.now(UTC).isoformat()
+        raise QuotaExceededError(
+            org_quota.DOCUMENTS, limit.documents, usage.documents, documents, measured_at
+        )
+    by_bytes = cm.past_quota(usage, replace(limit, documents=0), [(0, size) for _, size in adds])
+    if by_bytes:
+        first = min(by_bytes)
+        raise exceeded(org, by_bytes[first], entries[first])
+
+
+def exceeded(org: str, refusal: Refusal, e: Entry) -> QuotaExceededError | RateLimitedError:
+    """The error a batch's quota refusal of `e` answers: the unit it would pass, the org's
+    limit on it and what `e` adds, with the org's usage as this process last read it, left
+    out where it read none (the refusing writer may run on another process). 409
+    `QUOTA_EXCEEDED` for what the org holds; 429 `RATE_LIMITED` for the bytes it may write
+    in a UTC hour, which frees itself as the hour turns, with a wait until then."""
+    hour = store.this_hour()
+    state = _orgs.get(org)
+    usage = None if state is None else _usage_in(state, hour)
+    limit = limits(org)
+    now = datetime.now(UTC)
+    if refusal is Refusal.QUOTA_WRITTEN_BYTES:
+        adding = cm.entry_bytes(e)
+        left = int((hour + timedelta(hours=1) - now.replace(tzinfo=None)).total_seconds())
+        return RateLimitedError(
+            f"this org may write {limit.written_bytes_per_hour} bytes of document text an "
+            f"hour, and {adding} more would pass it: retry once the hour turns",
+            retry_after_s=max(left, 1),
+            reason="written_bytes_per_hour",
+            limit=limit.written_bytes_per_hour,
+            adding=adding,
+            **({} if usage is None else {"usage": usage.written_bytes}),
+        )
+    unit = refusal.value.removeprefix("quota_exceeded:")
+    if refusal is Refusal.QUOTA_DOCUMENTS:
+        used = None if usage is None else usage.documents
+        return QuotaExceededError(unit, limit.documents, used, 1, now.isoformat())
+    used = None if usage is None else usage.stored_bytes
+    return QuotaExceededError(unit, limit.stored_bytes, used, cm.entry_bytes(e), now.isoformat())
 
 
 def last_read(org: str) -> int:

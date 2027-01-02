@@ -41,6 +41,10 @@ _FUNCTIONS = (
     "arraySort",
 )
 _OPERATORS = ("=", "!=", "<>", "<", ">", "<=", ">=", "LIKE")
+# The functions whose value only grows with the rows they read: a count of them, or of
+# their distinct values. A sum is not one: it grows only while every value it adds is not
+# negative, which the report does not check.
+_COUNTS = frozenset({"count", "countDistinct", "uniqExact"})
 # not a setting: the parser's bound on the tokens of one request's report text
 _MAX_TOKENS = 1024
 # not a setting: the parser's bound on the fields one report selects
@@ -90,6 +94,25 @@ class Report:
     @property
     def reads_documents(self) -> bool:
         return bool(self.sets) or (self.table is not None and self.table.name == "documents")
+
+    @property
+    def tested(self) -> frozenset[str]:
+        """The sets a categorisation tests, other than the one after FROM. A document
+        such a set lost is counted under a later label, so once it is cut a count can be
+        too high as well as too low. The language has no other test of a set: no filter
+        or negation reads one, and a comparison counts each set on its own."""
+        tested = {name for field in self.fields for name, _ in field.cases}
+        return frozenset(tested - set(self.sets[:1]))
+
+    @property
+    def counted(self) -> tuple[bool, ...]:
+        """For each field, whether it counts rows or distinct values: a comparison's
+        counts, or a field whose outermost function is a count. Only such a value can
+        only grow with the documents a cut set left out; a sum, an average, a minimum, a
+        maximum or any other value over a cut set covers only the documents it kept."""
+        return tuple(
+            self.compare or (bool(f.functions) and f.functions[0] in _COUNTS) for f in self.fields
+        )
 
 
 def _invalid() -> ValidationError:

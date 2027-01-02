@@ -304,6 +304,19 @@ async def test_a_tombstone_carries_the_chunks_user_forward() -> None:
     assert n == 1 and row["user_id"] == "u-42" and row["tombstoned_at"] is not None
 
 
+def test_a_chunk_state_row_keeps_the_user_its_chunk_stores() -> None:
+    """A chunk's state row replaces the chunk under the user the chunk stores, an empty
+    one included, and `-` stands in only for a row read without the column."""
+    stored = {**_live_row(0, "old text"), "user_id": ""}
+
+    def state(row: dict[str, Any]) -> dict[str, Any]:
+        return sc._chunk_state_row(row, org="test", namespace="ops-alerts", live=True)
+
+    assert state(stored)["user_id"] == ""
+    assert state({**stored, "user_id": "u-42"})["user_id"] == "u-42"
+    assert state({k: v for k, v in stored.items() if k != "user_id"})["user_id"] == "-"
+
+
 @pytest.mark.asyncio
 async def test_a_5kb_episodic_value_writes_no_chunks() -> None:
     ch, emb = _CH(), _BatchEmbedder()

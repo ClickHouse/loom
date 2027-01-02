@@ -12,6 +12,7 @@ import unicodedata
 from typing import Any, Final
 
 from server.core import label_scope
+from server.core.ch_params import spelled
 from server.core.label_scope import LabelScope, kept_entry
 from server.core.naming import shadow_of, target_of
 from server.core.per_item_scope import OwnKept
@@ -143,9 +144,10 @@ _MEMORY_FINAL_PROJECTION = f"""
             sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
-            on_expire, expire_reason, capture_demote_days,
+            on_expire, expire_reason, capture_demote_days, seq,
             capture_origin, capture_sha256, client_op_id,
-            input_namespaces, label_set_id, reach_removed, derived_from_run
+            input_namespaces, label_set_id, reach_removed, derived_from_run,
+            readers
         FROM loom.memory FINAL"""
 
 
@@ -185,8 +187,8 @@ def unfenced_user_sql(param: str) -> str:
     an `Array(String)` of the users an erasure's fence holds, which the fence lowercases in
     Python (`app.past_time.Fence`). The term folds both the names and the stored id with
     `lowerUTF8`, so they fold alike even for a capital Python keeps and `lowerUTF8` lowers
-    (U+A7DC); a character Python lowers and `lowerUTF8` keeps stays apart."""
-    return f"NOT has(arrayMap(u -> lowerUTF8(u), {{{param}:Array(String)}}), lowerUTF8(user_id))"
+    (U+A7DC); a character Python lowers and `lowerUTF8` keeps stays apart (`ch_params.spelled`)."""
+    return f"NOT {spelled('user_id', param)}"
 
 
 def unfenced_extractor_sql(agent_column: str, params: dict[str, Any]) -> str:

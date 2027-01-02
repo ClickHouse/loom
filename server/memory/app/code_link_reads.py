@@ -18,7 +18,6 @@ from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
-from server.core.naming import target_of
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import CodeLink
@@ -96,17 +95,14 @@ def _judged_here(link: LinkRow) -> bool:
 
 async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
     """The links among `links` made from their stored memory as it is now, as they stand
-    for it (`standing`)."""
-    by_mid: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in links:
-        by_mid[a["memory_id"]].append(a)
+    for it (`standing`): each head's links are those stored at its row
+    (`store.stored_at`)."""
+    held = store.by_stored(links)
     # The links handed in name their memories. The heads only decide which of those
     # links are current and none is served, so they are read whatever the request's scope.
-    heads = await store.heads_by_identity(
-        org, [store.linked_memory(a) for a in links], scope=WHOLE_NAMESPACE
-    )
+    heads = await store.heads_by_identity(org, list(held), scope=WHOLE_NAMESPACE)
     with derived_once():  # each memory is asked for its trunk
-        return [a for h in heads for a in standing(org, h, by_mid.get(str(h["mid"]), []))]
+        return [a for h in heads for a in standing(org, h, held.get(store.stored_at(h), []))]
 
 
 async def stale_links(
@@ -116,13 +112,16 @@ async def stale_links(
     *,
     limit: int,
     states: Sequence[str] = code_change.STALE,
+    counted: bool = False,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's links in `states` (changed, unresolved and
     missing unless given), a cleared mark's left out (`code_change.standing`), into
     repositories the caller may read, of its served memories (those under `keys` when
     given) as they are now, one per memory, newest check first; each with its memory_key,
     memory_id, code_namespace, path, qualified_name, state, changed_since, checked_at and
-    `total`, the number of memories they are of."""
+    `total`, the number of memories they are of. With `counted`, for a caller that reports
+    a count of them: `store.ListedRowsLeft` where every link listed has left the
+    authority's heads (`store.stale_of_served`)."""
     with derived_once():  # each entry is asked for its trunk, and the gate for each trunk
         trunk = code.trunk_namespace(org, namespace)
         tagged = [] if trunk else _tag_namespaces(org)
@@ -138,6 +137,7 @@ async def stale_links(
         tag_namespaces=tagged,
         readable=sorted(seen),
         limit=limit,
+        counted=counted,
     )
 
 
@@ -156,8 +156,10 @@ async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
     be read is left out and noted (`identity: code_links_unverified`), naming no
     namespace."""
     from server.auth.authz import readable_among
+    from server.auth.fail_closed import keeping_unverified
 
-    return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
+    with keeping_unverified():
+        return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
 def guidance_link_state(
@@ -390,7 +392,10 @@ def head_of(row: Any) -> dict[str, Any]:
     return {
         "mid": str(get("memory_id")),
         "namespace": get("namespace"),
+        "agent": get("agent"),
         "user_id": get("user_id"),
+        "session_id": get("session_id"),
+        "memory_key": get("memory_key"),
         "tags": list(get("tags", [])),
         "files": list(get("files", [])),
         "sha": hash_text(get("content_sha256")),
@@ -516,7 +521,7 @@ async def _annotation_reads(
     heads, seen, policies = await asyncio.gather(
         store.served_heads(input.org, sorted(links), scope=scope),
         readable_namespaces(input.org, {a["code_namespace"] for v in links.values() for a in v}),
-        store.code_change_policies(input.org, sorted({target_of(i[0]) for i in links})),
+        store.code_change_policies(input.org, code_change.policy_namespaces(i[0] for i in links)),
     )
     return _heads_of(input.org, idents, links, heads), seen, policies
 
@@ -594,8 +599,7 @@ def demote_for_code(row: Mapping[str, Any], state: str) -> bool:
 def _hidden(memory: dict[str, Any], links: list[LinkRow], policies: dict[str, str]) -> bool:
     if not settings.memory_code_links_enabled:
         return False  # links that are not kept current never hide a memory
-    # a labelled memory is ruled by its target's policy: a shadow holds none of its own
-    policy = code_change.policy_of(policies.get(target_of(str(memory["namespace"])), ""))
+    policy = code_change.policy_for(policies, str(memory["namespace"]))
     complete = all(a["complete"] for a in links)
     states = [a["state"] for a in links]
     return code_change.hidden(states, complete, policy, code_change.held(memory))

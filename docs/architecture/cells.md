@@ -613,8 +613,9 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   still land. The owner's next sign-in finds the account that landed and writes any owner
   grant it lacks, or makes it under the same name and row: a live admin row does not stop an
   account that becomes the org's admin anyway from taking its name. A sign-in nothing admits
-  removes its row, so a stale row misroutes once. An org's own sign-in connection provisions
-  anyone it admits, with no index admission.
+  removes its row, so a stale row misroutes once; one refused because an account naming the
+  email was revoked leaves the row to the reconcile. An org's own sign-in connection
+  provisions anyone it admits, with no index admission.
 - **Personal orgs.** One router transaction, under a lock of the email's key taken before
   the name and placement locks, answers the email's personal org or makes one: a name of
   `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where
@@ -632,20 +633,30 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   address off an account removes its row unless another active account of the org names it,
   and posts it back invited while a live grant of the org is stored under it; the retry of a
   claim release cut off after it cleared the account does so for each address the account
-  keeps in `released_aliases`. Under `personal` a writer that gives an account its row posts
-  it before the write and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row
-  with no account. Only an add posted before its account write fails that write; every post
-  that follows a write already stored is best effort. An owner claim's redeem posts the
-  owner's row before it spends the claim. Under `fixed` every post is best effort and runs
-  on its own, so no write waits for the router; a failed one is counted on
-  `loom.identity_index.posts_skipped`. A deleted org's rows and verified domains go with its
-  deleted post. The router holds a keyed hash of each account's contact email, deleted with
-  the account, at the latest by the next daily reconcile, and every row of an org at its
-  deletion. The reconcile keeps an owner row it did not see only while the personal org's
-  `loom.namespaces` holds no row, so one whose account was released or deleted goes within a
-  day. One of a personal org that never got an account goes at the first reconcile a week
-  after the org was made, or once a newer key is set; the org stays, empty, for a platform
-  admin to delete, and the person's next sign-in makes a new one.
+  keeps in `released_aliases`. The cell compares each address as the router keys it (NFKC,
+  trimmed, lowercased), and a grant's subject the same way once it holds a character past
+  ASCII and an ASCII `@`, as the grant write and the reconcile require; an ASCII subject is
+  compared by its lower case, as the grant reads compare it. Such a removal keeps a row an
+  add refreshed within twice `CLAIM_TTL_S`: under `personal` another writer's add of the
+  address may land after the removal's read found no account naming it, and that writer's
+  account write lands within `CLAIM_TTL_S` of its add. The reconcile's adds refresh every
+  row they write, so for that long after an org's pass, or after any add of the address,
+  such a removal takes nothing and the row stays until the next reconcile. The removal that
+  follows a revoked grant, or an unlink, takes the row at once. Under `personal` a writer
+  that gives an account its row posts it before the write and runs both within
+  `CLAIM_TTL_S`, so a failure leaves at most a row with no account. Only an add posted
+  before its account write fails that write; every post that follows a write already stored
+  is best effort. An owner claim's redeem posts the owner's row before it spends the claim.
+  Under `fixed` every post is best effort and runs on its own, so no write waits for the
+  router; a failed one is counted on `loom.identity_index.posts_skipped`. A deleted org's
+  rows and verified domains go with its deleted post. The router holds a keyed hash of each
+  account's contact email, deleted with the account, at the latest by the next daily
+  reconcile, and every row of an org at its deletion. The reconcile keeps an owner row it
+  did not see only while the personal org's `loom.namespaces` holds no row, so one whose
+  account was released or deleted goes within a day. One of a personal org that never got an
+  account goes at the first reconcile a week after the org was made, or once a newer key is
+  set; the org stays, empty, for a platform admin to delete, and the person's next sign-in
+  makes a new one.
 - **The reconcile.** `loom identity reindex` and the `identity_index_reconcile` worker write
   every org's rows from its accounts and email grants, in posts within the router's body
   limit, and delete the rows the pass did not see, within a grace of ten times the
@@ -1448,8 +1459,10 @@ read-only scope, lists any tenancy row the directory does not place.
   names: the text is served, the limit set, the revocation or cutoff written and the bot
   registered only where every org of the namespace directory and every org the cell holds
   (the rows of `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the
-  subject (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names
-  its org and is decided there and revoked alone. The cell asks an org for as long as it
+  subject (`admin_routes.every_org_admits`), and the text only where the subject may also
+  read every namespace of those orgs (`admin_routes.hidden_namespaces` leaves none out);
+  an end user's key, `<org>/user:<id>`, names its org and is decided there and revoked
+  alone. The cell asks an org for as long as it
   holds the org's name: an org with no namespace yet and a deleted org, whose
   `loom.tenancy` row is kept, are asked too. An org that holds no account with the
   verified email of a person refuses a subject that is a handle, so on a cell that
@@ -1919,7 +1932,9 @@ between cells](../operations/cell-move.md).
   whose rows its delete takes as any org's, as the ClickHouse partition drop does. It reads
   the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and leaves them
   out of its reads and of the day's delete, which also leaves out an org fenced since, so
-  the delete removes only rows the check read.
+  the delete removes only rows the check read. The redacted operand sweep reads each
+  namespace once, so it passes by a `moved` org alone and holds at an org listed `moving`,
+  `sealed` or `incoming` until its move has ended.
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
@@ -2289,9 +2304,11 @@ then:
    tables, since no build of the org clears them at C1 again. Postgres goes in batches,
    `code_repos` and `namespaces` after the ClickHouse statements, each batch of `code_repos`
    marking the org in `code_repos_changes` so every C1 process drops its repository entries
-   at its next registry read, then the org's move records and its `loom.orgs` row. Before
-   each batch and ClickHouse delete it reads C2's row: anything but `held` under the move
-   and the removal's owner stops it (exit 5), since a restore of C2 seals that row;
+   at its next registry read, and the org's decision move stamps from the control state of
+   both stores (`delete_stamps`), which the move never copies, then the org's move records
+   and its `loom.orgs` row. Before each batch and ClickHouse delete it reads C2's row:
+   anything but `held` under the move and the removal's owner stops it (exit 5), since a
+   restore of C2 seals that row;
 5. proves C1 empty: no removed table or table whose rows refuse a move at `plan` holds a row
    of the org on any replica, nor does any table with an `org` column the inventory does not
    name;
@@ -2450,9 +2467,13 @@ ClickHouse tables (`server/cli/cell_move_content.py`):
   whose service does not answer. No C1 process reaches them again, and without this they
   would keep the org's documents past the backup window erasure counts on.
 - **The passes.** Between the fences a pooled shard both cells hold has two masking passes,
-  compactions, hold release legs and org list checks walking it; each leaves out an org its
-  cell's registry lists in a state that refuses work, so only the cell that serves the org
-  works on its rows.
+  compactions, retired-version purges, hold release legs and org list checks walking it;
+  each leaves out an org its cell's registry lists in a state that refuses work, and every
+  org while its cell gate is shut, when that listing may be older than a fence, so only the
+  cell that serves the org works on its namespaces. The passes' shard-wide steps still run,
+  each with the same result whichever cell runs it: masking deletes the `placement` rows
+  below a dropped namespace's `dropped` row, and compaction deletes done hold waits by age
+  and rewrites and merges parts.
 
 A shard both cells hold is backed up by each cell that backs it up itself, under its own
 directory ([backups](content-shards.md#backups)): until removal an org's dedicated shards
@@ -2939,7 +2960,9 @@ another org.
   cell asks the router with the `cell=<itself>` and `due=true` filters, so each cell, the
   first one included, starts only its own orgs. Each goes to `deleting` through the same
   delete write, which moves only an org still suspended past its `delete_after`, so one
-  reactivated between the list and the write stays active.
+  reactivated between the list and the write stays active. That write records an
+  `org_deleting` audit row in the router (`org.deleting` with no router), and so does a call
+  without `immediate` once `delete_after` has passed.
 - **The stop wait.** The worker runs on each cell, and with no router on the deployment. It
   finds the orgs deleting or deleted in the deployment's own record of them (a cell's
   `loom.orgs`), writes a record per org (`org_deletions`), and erases nothing before
@@ -2980,11 +3003,16 @@ another org.
   step: the org's rows leave its pooled shards and its dedicated shards' databases are
   dropped, with their backups and caches, before its content directory rows go. Then the
   steps no `org` column reaches (instance transfers, the link target check worker's cursors,
-  the document bucket, the external backends), the org's usage meter totals, kept in the
-  record, and one delete a ClickHouse table naming every org due, up to 1,000, never while
-  the table's last one runs. A replicated `loom.namespaces` partitioned by org loses each
-  org's partition instead, one statement an org
-  ([why](clickhouse.md#deletes-and-mutations)). The content writers' [batch
+  the decision moves' stamps in `loom.control_state`, whose keys name the org, under the
+  Postgres authority in the ClickHouse one too, which keeps those written before the
+  deployment moved, the document bucket, the external backends), the org's usage meter
+  totals, kept in the record, and one delete a ClickHouse table naming every org due, up to
+  1,000, never while the table's last one runs on any replica, each waited for within the
+  pass until every replica lists it done, as an erasure step waits. A replicated
+  `loom.namespaces` partitioned by org loses each org's partition instead, one statement an
+  org ([why](clickhouse.md#deletes-and-mutations)). That drop answers before any replica has
+  run it, so the worker counts `loom.namespaces` on every replica, before the drop and at
+  the count, and a replica that does not answer fails the pass. The content writers' [batch
   logs](content-writers.md#the-batch-log) take theirs by the content ids the deletions
   recorded at the content key step. While a `loom authority migrate` pre-copy exists, each
   org is then deleted from its Postgres too, refusals included
@@ -2997,11 +3025,12 @@ another org.
   governance outbox, the directory row and the record are kept
   (`server/erasure/store/org_scope.py` classes every table).
 - **The count.** Once the insert bound has passed after the delete, the worker counts the
-  org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket,
-  and in the pre-copy while one exists. Rows found send the org back to the erasure, and a
-  step that failed for the org, or a delete found still failing, runs again at the next
-  pass. A replica sync or count of the batch logs that does not end in most of a pass is such
-  a failure; one that other work left less time waits for the next pass and counts no round.
+  org's rows in every org-keyed table, the Postgres batch tables, the outbox, its
+  control-state keys and the bucket, and in the pre-copy while one exists. Rows found send
+  the org back to the erasure, and a step that failed for the org, or a delete found still
+  failing, runs again at the next pass. A replica sync or count of the batch logs that does
+  not end in most of a pass is such a failure; one that other work left less time waits for
+  the next pass and counts no round.
   After three such rounds the org stays, named in a log line and the
   `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again, but leaves
   a deletion still in its stop wait to that wait. A delete still failing is found again by
@@ -3118,8 +3147,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   ([deployment moves](deployment-moves.md)). Each write leaves its audit row in the org with
   actor `operator:<os user>`. On a cell the command runs with the cell's configuration and
   takes `--subject` alone, since the claim is in the router's directory. A Postgres
-  deployment with no router keeps no org admins, and the command refuses there: its platform
-  admins are its org-wide authority.
+  deployment with no router keeps no org admin rows, and the command refuses there: an org
+  admin holds `org_admin` on a token the host mints
+  (`loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`),
+  audited in the org.
 - Moving to a router leaves both tables behind: the cell's owner claims start from the
   router's directory, and a platform admin reissues a claim for an org whose admins should
   carry over.

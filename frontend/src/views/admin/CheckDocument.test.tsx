@@ -4,7 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditEntry } from "../../api";
 import { listDocumentAudit } from "../../api/auditDocument";
 import { ApiError } from "../../lib/errors";
-import { ADDRESS_HELP, CheckDocument, FIRST_100, NONE, NOT_YET, REFUSED, type CheckSource } from "./CheckDocument";
+import {
+  ADDRESS_HELP,
+  CheckDocument,
+  FIRST_100,
+  NONE,
+  NOT_YET,
+  REFUSED,
+  WITHHELD,
+  type CheckSource,
+} from "./CheckDocument";
 
 vi.mock("../../api/auditDocument", () => ({
   listDocumentAudit: vi.fn(async () => ({ rows: [] })),
@@ -158,6 +167,33 @@ describe("CheckDocument by address", () => {
     expect(await screen.findByText(NONE)).toBeInTheDocument();
   });
 
+  // Fails when a check whose answer left deletion rows out (`documents_withheld`) reads as
+  // no deletion recorded: a retirement's row, which the caller's labels may not admit, can
+  // be the one that answers.
+  it("says deletion rows were left out instead of no deletion", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    open();
+    await checkAddress("https://drive.google.com/file/d/1AbC/view");
+    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
+    expect(screen.queryByText(NONE)).toBeNull();
+  });
+
+  it("notes the rows left out under a verdict other rows answer", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({
+      rows: [
+        {
+          ...row("2026-12-03T14:12:00Z", "knowledge.delete", { namespace: "legal", source_uri: "docs://contract.pdf" }),
+          actor: "human:ana@acme.com",
+        },
+      ],
+      documents_withheld: true,
+    });
+    open();
+    await checkAddress("docs://contract.pdf");
+    expect(await screen.findByText(/^Deleted on .* by ana@acme\.com/)).toBeInTheDocument();
+    expect(screen.getByText(WITHHELD)).toBeInTheDocument();
+  });
+
   it("says the server can't check documents yet when it ignored the field", async () => {
     vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [removed("h1", "")], ignored_args: ["document"] });
     open();
@@ -181,6 +217,17 @@ describe("CheckDocument by address", () => {
     expect(await screen.findByText(/Zoom links can't be matched to a stored transcript\./)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Check by meeting date" }));
     expect(screen.getByLabelText("Meeting date (UTC)")).toBeInTheDocument();
+  });
+
+  // Fails when rows left out take the place of the meeting-link hint: no row names such a
+  // link, so the rows left out could not have answered it.
+  it("keeps the meeting-link hint first when deletion rows were left out", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    open();
+    await checkAddress("https://acme.zoom.us/rec/share/abc");
+    const hint = await screen.findByText(/Zoom links can't be matched to a stored transcript\./);
+    const note = screen.getByText(WITHHELD);
+    expect(hint.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -238,6 +285,16 @@ describe("CheckDocument by meeting date", () => {
     const headings = await screen.findAllByRole("heading", { level: 3 });
     expect(headings.map((h) => h.textContent)).toEqual(["Meeting at Nov 4, 2026, 15:00 UTC"]);
     expect(screen.getByText(/pass p_9f2c41d07a3e\./)).toBeInTheDocument();
+  });
+
+  it("says deletion rows were left out instead of no deletion that day", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    open();
+    await userEvent.click(screen.getByRole("button", { name: "Meeting date" }));
+    await userEvent.type(screen.getByLabelText("Meeting date (UTC)"), "2026-11-04");
+    await userEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
+    expect(screen.queryByText(/No deletion recorded/)).toBeNull();
   });
 
   it("checks the day before asking", async () => {

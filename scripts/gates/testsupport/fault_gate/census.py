@@ -442,13 +442,14 @@ MECHANISMS: tuple[Mechanism, ...] = (
         for owner, protects, tables in (
             (
                 "content-writers",
-                "a document's head, segments, vectors, chunk terms, originals and per-document"
-                " rows land once",
+                "a document's head, segments, vectors, chunk terms, pairs, originals and"
+                " per-document rows land once",
                 (
                     "heads",
                     "segments",
                     "vectors",
                     "chunk_terms",
+                    "pair_postings",
                     "document_blobs",
                     "writer_epochs",
                     "sync_entries",
@@ -581,6 +582,23 @@ MECHANISMS: tuple[Mechanism, ...] = (
         leases=("content-backup",),
         workers=("content_backups",),
         owner="content-backup-restore",
+    ),
+    # The content tier's cutover, whose case (cases.PLAN: a shard lost before its base backup
+    # verifies) lands with it.
+    Mechanism(
+        name="content tier cutover",
+        protects=(
+            "every Postgres-mode org's documents copied onto content shards and verified, and"
+            " main's tables dropped only once each shard holding copies has a verified backup"
+        ),
+        code=(
+            "server/knowledge/app/content_cutover.py",
+            "server/knowledge/app/content_cutover_run.py",
+        ),
+        tests=(),
+        cases={},
+        leases=("content-cutover",),
+        owner="content-tier-cutover",
     ),
 )
 

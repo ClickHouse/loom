@@ -38,6 +38,11 @@ or the embedder.
   `dev/clickhouse_release.sh` resolves, as CI does; another release can have different
   codecs or query behavior. Server, replica and transport behavior belongs in the
   integration suite.
+- **No network.** The hosted embedders count with the cl100k file, which a unit test
+  cannot fetch: `make cl100k` puts it in tiktoken's cache, and `make test-unit` and CI
+  fetch it first. A session started on a path under `tests/unit` without the file stops
+  before any test and says how to get it. A wider run, such as `pytest tests`, loads the
+  unit conftest after its start and fails case by case.
 - **Random order, in parallel.** CI runs the suite with `-n auto -p randomly` on one
   worker process per core and prints the seed first, so a test must pass after any other
   and beside any other. [`tests/README.md`](../../tests/README.md#rules-every-test-keeps)
@@ -355,13 +360,14 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)),
   migrates it from empty, boots the server with a numbered part's settings and runs
   `pytest tests/integration -m oldest_clickhouse`. It starts no reference extractor,
-  end-user issuer or S3 store, so a marked file needs none of them.
+  end-user issuer or S3 store, so a marked file or case needs none of them.
   `bash dev/clickhouse_release.sh oldest` prints that image; it reads the minor from
   `MIN_VERSION` in `server/core/schema/preflight.py`. Mark a file
-  `pytestmark = pytest.mark.oldest_clickhouse` when it asserts something ClickHouse
-  answers differently by release: what a projection or an index holds after a delete or
-  a merge, a statement, setting or grant an older release refuses, a plan, a measured
-  read. A file that only names a release in a comment is not marked, and a marked file
+  `pytestmark = pytest.mark.oldest_clickhouse`, or a case alone with
+  `@pytest.mark.oldest_clickhouse`, when it asserts something ClickHouse answers
+  differently by release: what a projection or an index holds after a delete or a merge,
+  a statement, setting or grant an older release refuses, a plan, a measured read. A
+  file that only names a release in a comment is not marked, and a marked file or case
   still runs in its part. To reproduce a failure, start that image with
   `LOOM_CLICKHOUSE_IMAGE` set for `dev/ci_start_clickhouse.sh`, migrate it and run the
   marked cases against a server on it. The job does not run `make schema-check`:
@@ -419,6 +425,58 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   by hand carries a connection id of its own, minted as an account's is
   (`connected_accounts._next_connection`): the reconcile's connected-account cleanup stops
   on any other.
+
+### The content tier
+
+Under the Postgres authority the `integration-postgres` job runs its servers with a
+content tier: a writer listener in each web process, which takes forwarded document writes
+([content writers](../architecture/content-writers.md)), and a pooled content shard
+([content shards](../architecture/content-shards.md)). There is no make target for it. A
+local run of the job's files starts it with the same steps, on a ClickHouse with the
+embedded Keeper of `deploy/clickhouse-config/keeper.xml`, which `compose.yaml` and
+`dev/ci_start_clickhouse.sh` mount:
+
+```bash
+make migrate
+python dev/ci_content_tier.py
+TIER="LOOM_CONTENT_WRITER_PORT=7800 LOOM_CONTENT_WRITER_PORTS=8 LOOM_CONTENT_WRITER_SECRET=$(openssl rand -hex 16)"
+env $TIER LOOM_CONTENT_BACKUP_DESTINATION=http://127.0.0.1:9/backups/dev \
+  LOOM_BACKGROUND_WORKERS=off make server &
+until curl -fsS localhost:7777/v1/health >/dev/null; do sleep 1; done
+read -r CH DB < <(python -c 'from server.settings import settings as s; print(f"{s.ch_host}:{s.ch_port}", s.ch_database)')
+python -m server.cli content shard add --warehouse dev-pooled \
+  --database "${DB}_content_1" --writer "$CH" --apply
+env $TIER LOOM_TEST_WRITER_LISTENERS=1 pytest tests/integration/test_content_tier_pg.py
+```
+
+- `dev/ci_content_tier.py` moves `loom.content_batch_logs` to ReplicatedMergeTree with two
+  replicas, the table Loom writes and one in database `loom_batch_log_replica` of the same
+  server: a server with `LOOM_CONTENT_WRITER_PORT` checks at boot that the batch log has
+  two active replicas (`batch_logs.check_replicated`) and refuses to start without them.
+  Run it before the first server starts. It swaps the tables last, so a run stopped part
+  way leaves the table as it was, and a run again finishes the move.
+- `loom content shard add` registers database `<LOOM_CH_DATABASE>_content_1` of the
+  server's ClickHouse as a pooled shard and makes its tables. The recipe reads that
+  ClickHouse from `server.settings`, as the server and the test do: the `LOOM_CH_*` values
+  of the environment, else of `.env`. A writer at another address puts the shard on
+  whichever ClickHouse answers there. Under the Postgres authority every `loom` command
+  refuses until a server's boot has recorded the authority, so it runs once a server
+  answers its health check. Run again, it changes nothing.
+- Each web process binds the first free port from `LOOM_CONTENT_WRITER_PORT` among
+  `LOOM_CONTENT_WRITER_PORTS`, on every interface whatever `LOOM_BIND_HOST` says, so the
+  secret is drawn at random for each run.
+- Give the listener settings to the server alone: a writer port lengthens the wait an org
+  deletion states, which cases in the test process check. Once a shard is registered,
+  every server boot needs `LOOM_CONTENT_BACKUP_DESTINATION`, one a test starts in its own
+  process too (`BACKUP_DESTINATION` in `tests/integration/_spawn.py`); with background
+  work off nothing is written to it.
+- `tests/integration/test_content_tier_pg.py` checks the tier: the batch log is
+  replicated, the directory lists a pooled shard with every content migration, each
+  listener refuses a probe without the secret and answers one with it, and a document the
+  test writes through its own process's content writer reads back from the shard.
+  `LOOM_TEST_WRITER_LISTENERS` is the number of server processes listening: `make server`
+  runs one, CI's servers three each. The test waits for that many, since a server answers
+  its health check before each of its web processes has booted.
 
 ### Code index upgrade and rollback
 
@@ -739,7 +797,7 @@ Each names what to run when it fails.
 | Gate                            | Where                                                                                                                  | Fails when                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Public copy                     | `tests/unit/test_public_copy.py`                                                                                       | the tree names an adjacent product, a person, an internal host or namespace, cites a paper or a design record; public pages name a competitor                                                                                                                                                                                                                                                                |
-| Doc links                       | `tests/unit/test_doc_links.py`                                                                                         | a relative link or `#anchor` in the root Markdown, `docs/`, `deploy/` or the integration READMEs does not resolve                                                                                                                                                                                                                                                                                            |
+| Doc links                       | `tests/unit/test_doc_links.py`                                                                                         | a relative link or `#anchor` in the root Markdown, `docs/`, `deploy/`, the top-level README of each integration and SDK or the skills, rules and agents under `.claude/` does not resolve, or a page under `docs/` writes a placeholder or a comparison as a bare `<`                                                                                                                                        |
 | Settings reference              | `tests/unit/test_settings_reference.py`, `settings_reference.py --check`                                               | the generated configuration reference differs from the settings sources, or a field has no row                                                                                                                                                                                                                                                                                                               |
 | Docs reference                  | `tests/unit/test_docs_reference.py`, `docs_reference.py --check` (`make lint`)                                         | a generated region under `docs/reference/` is stale, or an op or renderer has no row                                                                                                                                                                                                                                                                                                                         |
 | Stock env matches docs          | `tests/unit/test_stock_env_matches_docs.py`                                                                            | the quickstart's stated stock `.env` values drift from `.env.example`, or a documented compose command lacks `--env-file .env`                                                                                                                                                                                                                                                                               |
@@ -809,7 +867,7 @@ repository access (`permissions: contents: read`).
 | `integration-oldest`   | a ClickHouse of the oldest release Loom runs on, migrated from empty, a booted server in the posture of a numbered `integration` part, and `pytest tests/integration -m oldest_clickhouse`: the cases whose behaviour depends on the ClickHouse release                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `shard-weights`        | after the `unit`, `integration` and `integration-postgres` jobs, also when one failed, and not in a cancelled run: merges the unit and integration parts' JUnit reports into `tests/shard_weights.json` and the Postgres 18 storage parts' into `tests/shard_weights_postgres.json`, and uploads both as the `shard-weights` artifact, the seconds per test file, to commit when the parts drift apart                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability in eight parts (`LOOM_TEST_SHARD`, dealt by `tests/shard_weights_postgres.json`), each followed by the whole-database restore drills over its own database; the first part also runs the durability drills on private physical standbys. Isolation covers the auth-on gates. Every integration test that needs a Postgres runs in one of the job's pytest steps, and `tests/unit/test_storage_profile_census.py` fails when one is left out. Each job uses its own stores and keeps the 120-minute job limit ([Postgres](../operations/postgres.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `tenant-isolation`     | `tests/integration/test_cross_principal_leakage.py`, `test_read_scope_isolation.py` and `test_role_matrix.py`, whole, against a server that requires auth and has mirrored sources on, one check per mode: `tenant isolation (clickhouse)`, `(postgres-16)` and `(postgres-18)`, with integration-postgres's standby and pool caps, and `tenant isolation (chdb)` on Loom Lite (`tests/integration/_lite_server.py --auth`), on the newest chdb-core at or above Lite's floor. No other job of `ci.yml` runs the three files (the fault gate runs the first one against its deployment), and `tests/unit/test_isolation_gate_census.py` fails when one does, when a check narrows them or runs with auth off, or when a file holds a shape the census's docstring lists, a store write of its own among them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `tenant-isolation`     | `tests/integration/test_cross_principal_leakage.py`, `test_read_scope_isolation.py` and `test_role_matrix.py`, whole, against a server that requires auth and has mirrored sources on and, in the server modes, delegation on, one check per mode: `tenant isolation (clickhouse)`, `(postgres-16)` and `(postgres-18)`, with integration-postgres's standby and pool caps, and `tenant isolation (chdb)` on Loom Lite (`tests/integration/_lite_server.py --auth`), on the newest chdb-core at or above Lite's floor. No other job of `ci.yml` runs the three files (the fault gate runs the first one against its deployment), and `tests/unit/test_isolation_gate_census.py` fails when one does, when a check narrows them, runs with auth off or, in a server mode, with delegation off, or when a file holds a shape the census's docstring lists, a store write of its own among them                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `mixed-version`        | `scripts/gates/mixed_version.py`, twice: builds N-1 and N side by side on one ClickHouse. First N-1 is `HEAD~1` (on a pull request the first parent of its merge commit, the branch it targets as the merge was made; on a push the previous commit) and boots first. The second run starts N-1 on the schema N created (`--schema-from-head`). It uses `v1.5.0`, or `HEAD~1` while preparing 1.5.0 before its tag exists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `mixed-version-pg`     | `scripts/gates/mixed_version_pg.py` (`make test-mixed-version-pg`): builds N-1 (`HEAD~1`) and N side by side on one Postgres and one ClickHouse under the Postgres authority, with one publication lane between them; commits and revisions through both, the lane killed mid-send and taken over by the other build, erasures of a user and of a namespace through each, and redactions through each, then checks that the journal holds every revision a build acknowledged, that ClickHouse holds every revision and each audit row once, that neither build's census finds a row left of what `memory.set` wrote, and that each build's redaction replay after a ClickHouse restore scrubs what both builds redacted from `loom.memory` and `loom.memory_versions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `deployment-moves`     | `scripts/gates/deployment_moves.py` (`make test-deployment-moves`): the newest release seeds an empty ClickHouse of the release its chart pins and this build upgrades it; then `loom deployment move` onto another ClickHouse, Postgres beside it, and another ClickHouse and a newer Postgres major, with 3000 memories and 200000 agent events added; after each, the target serves and every seeded item reads back, and the stores moved away from refuse to serve; then team deployments are absorbed into a central one (`loom instance absorb`): two on ClickHouse, one by a pass while it serves and a last one once it stopped, the other one org at a time while it serves its other org, then a third merged in by its address under another org name (`loom instance merge`), and one on ClickHouse and Postgres into a central one of that shape; every org reads back on the unrestarted central deployment, the absorbed ones whole, and a released team deployment refuses its absorbed org. Its Loom Lite stage moves a Loom Lite deployment onto ClickHouse and Postgres in one command (`loom lite --move`), on the newest chdb-core at or above Lite's floor. Each stage is its own check: `deployment moves (ladder)`, `(lite)`, `(consolidate)` and `(consolidate-pg)` |

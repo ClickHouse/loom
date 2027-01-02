@@ -14,7 +14,7 @@ erasures a fence read name one of a set of people (`names_a_person`).
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
 first step and its end after the last; under the ClickHouse authority they read
-`loom.erasure_requests` with sequential consistency."""
+`loom.erasure_requests` with sequential consistency, as decision statements."""
 
 from __future__ import annotations
 
@@ -42,6 +42,11 @@ def _reached_user(user_id: str | None, users: bool) -> str | None:
 def namespace_tables() -> list[str]:
     """The census tables a namespace lookup reads (`census.namespace_tables`)."""
     return census.namespace_tables()
+
+
+def namespace_census() -> list[str]:
+    """The cell's ClickHouse tables the namespace scope's census counts, `loom.<table>`."""
+    return [t for t in census.census_tables("namespace") if t.startswith("loom.")]
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:

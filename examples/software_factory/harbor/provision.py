@@ -1022,11 +1022,9 @@ class Provisioner:
         schedule: list,
         fixtures: dict,
         compiler_receipt: dict,
-        *,
-        loom_schema_profile: str,
     ):
         require(self.runtime is not None, "Start the owned runtime before setup")
-        inputs_sha = digest([tasks, schedule, fixtures, compiler_receipt, loom_schema_profile])
+        inputs_sha = digest([tasks, schedule, fixtures, compiler_receipt])
         completed = self.output / "setup.json"
         marker = self.output / "prepare-started.json"
         if completed.exists():
@@ -1130,8 +1128,9 @@ class Provisioner:
             if slot["memory_enabled"]:
                 validate_history_certificate(validation, slot, bindings[str(slot["order"])])
         from .mcp_qualification import qualified_catalog, qualify
+        from .native_environment import plugin_mode
 
-        mcp_receipts, standard_catalog = {}, None
+        mcp_receipts = {}
         for slot in schedule:
             if slot["mode"] == "baseline":
                 continue
@@ -1146,26 +1145,12 @@ class Provisioner:
                 self.runtime["loom_url"],
                 token,
                 binding,
-                schema_profile=loom_schema_profile,
+                remote=remote_identity(tasks[slot["task_id"]]),
+                mode=plugin_mode(slot),
             )
-            if loom_schema_profile == "compact" and standard_catalog is None:
-                standard_catalog = qualify(
-                    self.http,
-                    self.runtime["loom_url"],
-                    token,
-                    binding,
-                    schema_profile="standard",
-                )
-        loom_mcp = qualified_catalog(loom_schema_profile, mcp_receipts, standard_catalog)
+        loom_mcp = qualified_catalog(mcp_receipts)
         qualification_file = self.output / "mcp-qualification.json"
-        save(
-            qualification_file,
-            {
-                "schema_profile": loom_schema_profile,
-                "attempts": mcp_receipts,
-                "standard_control": standard_catalog,
-            },
-        )
+        save(qualification_file, {"schema_profile": "plugin", "attempts": mcp_receipts})
         result = {
             "schema_version": 1,
             "runtime": self.runtime,

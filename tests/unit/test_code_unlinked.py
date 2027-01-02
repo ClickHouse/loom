@@ -42,9 +42,9 @@ def _memory(key: str, text: str, *, tags: list[str], files: list[str] | None = N
 
 
 def _link(memory: dict, name: str, state: str, cns: str = "code-a") -> dict:
-    """A link made from `memory`, stored under the name its row lives in."""
+    """A link made from `memory`, stored under the name its row lives in with its writer."""
     return {
-        "namespace": memory["namespace"],
+        **{c: memory[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key")},
         "mid": memory["mid"],
         "code_namespace": cns,
         "qualified_name": name,
@@ -222,6 +222,20 @@ async def test_a_shadow_rows_links_and_pass_are_read_under_the_shadows_name(
     assert asked == {shadow: [linked["mid"], unlinked["mid"]], "ns": [plain["mid"]]}
 
 
+async def test_a_kept_versions_links_are_not_the_shared_rows(world: _World) -> None:
+    """A person's kept version in the derived shadow holds the shared row's id and
+    inputs, and its links are read under the shadow's name, where another served row
+    lives. They are the kept version's own: the shared row reads unlinked whether they
+    are stored or not."""
+    shared = _memory("shared", "`Reader.seek` rewinds.", tags=["repo:a"])
+    beside = _memory("beside", "`Reader.close` flushes.", tags=["repo:a"])
+    beside["namespace"] = "ns~derived"
+    world.memories = [shared, beside]
+    alone = await world.causes()
+    world.links = [_link(shared | {"namespace": "ns~derived"}, "Reader.seek", "fresh")]
+    assert await world.causes() == alone == {"name_unresolved": ["shared", "beside"]}
+
+
 async def test_an_untagged_row_of_a_code_namespaces_shadow_names_no_repository(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -318,7 +332,18 @@ async def test_link_states_are_the_live_links_of_the_memories_asked_for() -> Non
         (_id(1), "code-a", "fresh", "h1"),
         (_id(2), "code-a", "missing", "h2"),
     ]
-    assert set(got[0]) == {"mid", "code_namespace", "qualified_name", "state", "inputs_hash"}
+    assert set(got[0]) == {
+        "namespace",
+        "agent",
+        "user_id",
+        "session_id",
+        "memory_key",
+        "mid",
+        "code_namespace",
+        "qualified_name",
+        "state",
+        "inputs_hash",
+    }
     # each memory's links under the name its row lives in
     both = await store.link_states("o", ["ns", "other"], ids, ch=_links_ch())
     assert sorted(a["mid"] for a in both) == [_id(1), _id(2), _id(4)]

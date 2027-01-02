@@ -16,6 +16,7 @@ from server.memory.domain.decision_filters import DecisionFilter, people_origin_
 from server.memory.domain.fact_scope import same_repository_sql
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchQuery, TypeNames
+from server.memory.domain.seq_ref import position_asked, window_bounds
 from server.memory.domain.temporal_sql import served_status_sql
 
 # A row whose excerpt holds one of the query's words of scripts written without spaces,
@@ -148,7 +149,8 @@ def reads_whole_namespace(q: Any) -> bool:
 
 def label_of(q: SearchQuery) -> LabelScope:
     """What `q` may read of its namespace: the request's label scope, which
-    `retrieval.label.labelled` loads where a search starts. While a loader is installed, a
+    `retrieval.label.labelled` loads where a search starts. While a loader answers
+    `label_scope.scope` (`label_scope.scoped`: one installed, or a `judged_as` binding), a
     query that skipped the load is refused, so no leg reads past the request's lapsed
     removals. Without one (unit tests, the CLI) it reads the namespace's plain filter, as
     `label_scope.scope` answers there. A scope loaded for another namespace is refused
@@ -157,7 +159,7 @@ def label_of(q: SearchQuery) -> LabelScope:
         if q.label.targets != (q.namespace,):
             raise RuntimeError("a memory search leg read a label scope of another namespace")
         return q.label
-    if label_scope.installed():
+    if label_scope.scoped():
         raise RuntimeError("a memory search leg read a query whose label scope was not loaded")
     return label_scope.every_row(q.namespace)
 
@@ -225,17 +227,25 @@ def user_session_bounds(
     return bounds
 
 
+def run_bound(run_id: str | None, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The run condition of a read over a table of memory rows that stores the run a row
+    was written under (`alias.` on the column; "" for none), its value bound in `params`
+    as `run_id`. None names every run. The run is no column of a row's identity, and
+    versions of one row can store different runs: the term tests the version a statement
+    reads, and is not among the terms the fact leg's head set takes (`identity_tests`)."""
+    if run_id is None:
+        return []
+    col = f"{alias}." if alias else ""
+    params["run_id"] = run_id
+    return [f"{col}run_id = {{run_id:String}}"]
+
+
 def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
     """The read's user, session and run bounds over a table of memory rows (`alias.` on
     each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
     `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
     them, bound a read with these, so a row outside the read decides nothing."""
-    bounds = identity_bounds(q, params, alias)
-    if q.run_id is not None:
-        col = f"{alias}." if alias else ""
-        bounds.append(f"{col}run_id = {{run_id:String}}")
-        params["run_id"] = q.run_id
-    return bounds
+    return identity_bounds(q, params, alias) + run_bound(q.run_id, params, alias)
 
 
 # The fact leg's tests of a row's agent and vector model, columns of its identity
@@ -286,6 +296,62 @@ def hard_category_where(q: Any, params: dict[str, Any], alias: str = "e") -> lis
         "    )"
         ")"
     ]
+
+
+def _window_of(q: Any) -> int:
+    raw = getattr(q, "seq_window", None)
+    if raw is None:
+        raw = getattr(q, "window", None)
+    return 1 if raw is None else int(raw)
+
+
+def seq_predicates(q: Any, params: dict[str, Any]) -> list[str]:
+    """Position predicates on a memory row, empty when the search names none.
+
+    `near_seq` also keeps the row in the user, session, run and source of a
+    live row stored at that position, so two runs that both number from 1
+    do not share a neighbourhood.
+    """
+    if not position_asked(q):
+        return []
+    terms = ["seq IS NOT NULL"]
+    if getattr(q, "seq", None) is not None:
+        params["seq"] = int(q.seq)
+        terms.append("seq = {seq:Int64}")
+    if getattr(q, "seq_from", None) is not None:
+        params["seq_from"] = int(q.seq_from)
+        terms.append("seq >= {seq_from:Int64}")
+    if getattr(q, "seq_to", None) is not None:
+        params["seq_to"] = int(q.seq_to)
+        terms.append("seq <= {seq_to:Int64}")
+    if getattr(q, "near_seq", None) is not None:
+        window = _window_of(q)
+        params["near_seq"] = int(q.near_seq)
+        params["near_lo"], params["near_hi"] = window_bounds(int(q.near_seq), window)
+        terms.append("seq BETWEEN {near_lo:Int64} AND {near_hi:Int64}")
+        terms.append(
+            "(user_id, session_id, run_id, source_resource_id) IN ("
+            "SELECT user_id, session_id, run_id, source_resource_id "
+            "FROM loom.memory FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND tombstoned_at IS NULL AND seq = {near_seq:Int64})"
+        )
+    return terms
+
+
+def seq_filter_sql(q: SearchQuery, params: dict[str, Any]) -> str | None:
+    """A semi-join that keeps embedding rows whose head is at the asked position."""
+    terms = seq_predicates(q, params)
+    if not terms:
+        return None
+    where = " AND ".join(
+        ["org = {org:String}", "namespace = {ns:String}", "tombstoned_at IS NULL", *terms]
+    )
+    return (
+        "(e.agent, e.user_id, e.session_id, e.memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key "
+        f"FROM loom.memory FINAL WHERE {where})"
+    )
 
 
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
@@ -356,6 +422,19 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     where += hard_tag_where(q, params)
     where += decision_filter_where(q.decision_filter, label_of(q), params)
     where += read_bounds(q, params)
+    if (held := seq_filter_sql(q, params)) is not None:
+        where.append(held)
     where += entity_type_where(q.entity_names, params)
     where += hard_category_where(q, params)
-    return where, params
+    # An open row keeps the user bound. A row that names readers is served to those
+    # principals, including one stored under another user. A read with no user bound
+    # still leaves a restricted row out.
+    from server.memory.domain.memory_readers import caller_principals, widen_user_term
+
+    return widen_user_term(
+        where,
+        params,
+        caller_principals(q.user_id),
+        user_term="e.user_id = {user_id:String}",
+        column="e.readers",
+    ), params

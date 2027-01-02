@@ -9,14 +9,20 @@ A failure goes back to `pending` with `attempts+1`, claimed again after a
 backoff (15 s, 1, 5, then 30 minutes), until `max_attempts`, then `failed`
 with `last_error` for `memory.extraction_status` to show. A model provider or
 gateway that cannot be reached (no connection, a timeout, 502/503/504) spends
-no attempt: the row waits the same backoff. On a deployment whose
-`LOOM_LLM_PROVIDER` is `local`, a read timeout from that model server, and a
-replay cancelled mid-way (the pass deadline, a shutdown), spend one: the
-machine is too slow for that row, and a long capture would otherwise be
-claimed again forever. A held call (the org switched off, the enqueuer's
-identity refused, asked to wait or unread) or an org found with no room for a
-memory before the model call marks the row `held` until the hold ends, no
-attempt spent.
+no attempt: the row waits the same backoff. The bulk write embeds after the model call, so a
+replay that could not reach a provider, or that its org's embedding route held, makes the
+pass probe the embedder that replay embeds with: the deployment's, or the org's route,
+through the route's own choice (with its fallback on, a route that does not serve is probed
+through the deployment's embedder). While this process's probe of it goes unanswered, or the
+route does not serve, the replays it serves go back the same way with no model call, and
+each pass probes it once before the first of them. A wait for a probe holds no namespace
+slot: an outage of one embedder neither holds nor delays a namespace another serves. On a
+deployment whose `LOOM_LLM_PROVIDER` is `local`, a read timeout from that model server, and
+a replay cancelled mid-way (the pass deadline, a shutdown), spend one: the machine is too
+slow for that row, and a long capture would otherwise be claimed again forever. A held call
+(the org switched off, the enqueuer's identity refused, asked to wait or unread) or an org
+found with no room for a memory before the model call marks the row `held` until the hold
+ends, no attempt spent.
 
 On by default: `defer` is opt-in per call, so an enabled worker with an
 empty queue costs one indexed SELECT per interval and no LLM call. Turning
@@ -34,16 +40,27 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Any
+from functools import partial
+from typing import Any, Final
 
 import httpx
 
 from server.clients._retry import last_failure
 from server.core import jobs, org_quota, org_registry, pg, pg_lease
-from server.core.errors import ErasureUnfinished, QuotaExceededError, caller_text
+from server.core.errors import (
+    EmbeddingRouteHeld,
+    ErasureUnfinished,
+    ProviderUnavailableError,
+    QuotaExceededError,
+    caller_text,
+)
+from server.embedding import get_embedder
+from server.embedding._provider import TokenEncoderUnavailable
+from server.embedding.outage import send_probe
+from server.llm import customer, embedding_route
 from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
@@ -89,7 +106,7 @@ class ExtractionQueueResult:
     # found with no room for a memory before the model call.
     skipped: int = 0
     # Claimed rows put back with no attempt spent: the model provider or gateway
-    # could not be reached.
+    # could not be reached, or the embedder left the pass's probe unanswered.
     unreachable: int = 0
     # Requests dropped on their last day before the queue's TTL, still waiting.
     expired: int = 0
@@ -104,6 +121,19 @@ class ExtractionQueueResult:
     @property
     def done_count(self) -> int:
         return len(self.done)
+
+    def add_done(self, row: dict[str, Any], written: int) -> None:
+        """A replay of `row` that ended done, having written `written` memories."""
+        self.done.append(
+            {
+                "org": row.get("org"),
+                "namespace": row.get("namespace"),
+                "queue_id": row.get("queue_id"),
+                "messages": int(row.get("message_count") or 0),
+                "written": written,
+            }
+        )
+        self.written_memories += written
 
 
 def _payload_text(row: dict[str, Any], key: str) -> str:
@@ -143,6 +173,159 @@ _UNREACHABLE = (
 )
 
 
+# The embedder a replay embeds with: the deployment's, or its org's embedding route at one
+# generation, keyed `(org, role, generation)` as the route's breaker is.
+Lane = tuple[str, str, int]
+DEPLOYMENT: Final[Lane] = ("", "", 0)
+# What a lane's probe that went unanswered ended on.
+Unanswered = ProviderUnavailableError | EmbeddingRouteHeld
+
+# The lanes whose last probe in this process went unanswered, each with its failure; an
+# answer removes the lane. Kept across passes in this process only: each process learns of
+# an outage itself.
+_down: dict[Lane, Unanswered] = {}
+
+
+def _scope(row: dict[str, Any]) -> tuple[str, str]:
+    """`row`'s org and namespace."""
+    return str(row.get("org") or ""), str(row.get("namespace") or "")
+
+
+async def _lane(row: dict[str, Any]) -> Lane:
+    """The lane `row`'s replay embeds in: its org's route when that carries its namespace,
+    else the deployment's."""
+    route = await embedding_route.lane_of(*_scope(row))
+    return DEPLOYMENT if route is None else (route.org, route.role, route.generation)
+
+
+def _named(lane: Lane) -> str:
+    return (
+        "the deployment's embedder"
+        if lane == DEPLOYMENT
+        else f"the embedding route of org {lane[0]}"
+    )
+
+
+async def _forget_changed_routes() -> None:
+    """Drops each route lane whose route changed or was removed since its probe went
+    unanswered: no replay embeds in it any more. Keeps them all while the routes are
+    unread."""
+    for lane in [lane for lane in _down if lane != DEPLOYMENT]:
+        org, role, generation = lane
+        try:
+            route = await embedding_route.route_of(org, role)
+        except customer.SwitchUnread:
+            return
+        if route is None or route.generation != generation:
+            del _down[lane]
+
+
+async def _probe(lane: Lane, row: dict[str, Any]) -> Unanswered | None:
+    """Sends one probe of `lane` as the deployment's own call, billed to no row; the failure
+    it ended on when it went unanswered, else None. A route's lane is probed through the
+    choice `row`'s bulk write makes, so the probe raises what that write would:
+    EmbeddingRouteHeld while the route does not serve with its fallback off, the deployment
+    embedder's failure when its fallback sends the call there. A probe that raises anything
+    else (a refused key, any other hold, an embedder this process cannot build) counts as
+    answered: the replays meet that refusal as they do with no probe."""
+    embeds_in = (
+        embedding_route.deployment_own()
+        if lane == DEPLOYMENT
+        else embedding_route.storing(*_scope(row))
+    )
+    try:
+        with customer.system(), embeds_in, cost_accumulator.isolated_op():
+            await send_probe(get_embedder())
+    except (ProviderUnavailableError, EmbeddingRouteHeld) as e:
+        _down[lane] = e
+        log.warning(
+            "extraction_queue: %s left a probe unanswered (%s); replays that embed with it "
+            "wait with no model call until one is answered",
+            _named(lane),
+            e,
+        )
+        return e
+    except Exception as e:  # noqa: BLE001 — a refusal is an answer, which each replay meets itself
+        log.info(
+            "extraction_queue: the probe of %s raised %s, taken as an answer",
+            _named(lane),
+            type(e).__name__,
+        )
+    else:
+        # Every lane counts its texts with the deployment embedder's count, and a loaded
+        # cl100k encoding stays loaded, so no lane is down on cl100k any more.
+        for down in [k for k, e in _down.items() if isinstance(e, TokenEncoderUnavailable)]:
+            del _down[down]
+    _down.pop(lane, None)
+    return None
+
+
+class _PassProbe:
+    """One pass's probes, at most one a lane: sent before the pass's first replay in a lane
+    this process holds down, else once a replay in it found a provider unreachable or was
+    held by its route. While any lane is down on cl100k, every lane is probed before its
+    first replay: a route's call counts its texts with the deployment embedder's count too.
+    A replay in a lane whose probe runs waits for its answer, without a namespace slot."""
+
+    def __init__(self) -> None:
+        self._sent: dict[Lane, asyncio.Task[Unanswered | None]] = {}
+
+    def _send(self, lane: Lane, row: dict[str, Any]) -> asyncio.Task[Unanswered | None]:
+        if lane not in self._sent:
+            self._sent[lane] = asyncio.create_task(_probe(lane, row))
+        return self._sent[lane]
+
+    async def _waits_on(self, row: dict[str, Any]) -> asyncio.Task[Unanswered | None] | None:
+        """The probe whose answer decides `row`'s replay, sent now, as `row`'s, if not yet;
+        None when no probe does. That is its lane's probe when the lane is down or probed in
+        this pass, or while any lane is down on cl100k (see the class)."""
+        # Nothing holds a row while no lane is down and the pass sent no probe.
+        if not _down and not self._sent:
+            return None
+        lane = await _lane(row)
+        cl100k = any(isinstance(e, TokenEncoderUnavailable) for e in _down.values())
+        if lane in _down or lane in self._sent or cl100k:
+            return self._send(lane, row)
+        return None
+
+    @asynccontextmanager
+    async def slot(
+        self, row: dict[str, Any], sem: asyncio.Semaphore
+    ) -> AsyncIterator[Unanswered | None]:
+        """Holds one of `sem`'s namespace slots for `row`'s replay, and gives the failure
+        that sends the row back with no model call, else None. The probe is looked up once
+        the slot is taken, so a probe sent while the row queued for the slot holds it too; a
+        row whose probe still runs gives the slot back while it waits, so a namespace
+        waiting for its embedder's probe holds no slot a namespace another embedder serves
+        could use."""
+        while True:
+            async with sem:
+                sent = await self._waits_on(row)
+                if sent is None or sent.done():
+                    yield None if sent is None else sent.result()
+                    return
+            # Shielded: a group cancelled while it waits (its job lost) leaves it to the others.
+            await asyncio.shield(sent)
+
+    async def after_failure(self, row: dict[str, Any], error: BaseException) -> None:
+        """Once `row`'s replay found a provider unreachable or was held by its route, sends
+        its lane's probe if not sent yet, and does not wait: the lane's later replays wait
+        for the answer. Not for a route's hold on a row in the deployment's lane (its
+        namespace unread, or its write mixed): that embedder's probe cannot tell of it."""
+        lane = await _lane(row)
+        if lane != DEPLOYMENT or not isinstance(error, EmbeddingRouteHeld):
+            self._send(lane, row)
+
+    async def settled(self) -> None:
+        """Waits for every probe the pass sent, so the next pass knows each answer."""
+        await asyncio.gather(*self._sent.values())
+
+    def cancel(self) -> None:
+        """At the pass's end: a probe still running had every wait on it cancelled."""
+        for sent in self._sent.values():
+            sent.cancel()
+
+
 def _local_provider() -> bool:
     from server.settings import settings
 
@@ -172,7 +355,11 @@ def unreachable(e: BaseException) -> bool:
     no attempt. A request it cannot make at all (a bad scheme) is not this, and
     neither is a model server on the operator's machine that ran out its read
     timeout: it answered too slowly for this row, which a retry does not change. A
-    ProviderUnavailableError is judged by the failure the client's retries ended on."""
+    ProviderUnavailableError is judged by the failure the client's retries ended on,
+    except a cl100k encoding that did not load, which is an embedder that does not
+    answer whatever the load failed on."""
+    if isinstance(e, TokenEncoderUnavailable):
+        return True
     e = last_failure(e)
     if _local_server_timeout(e):
         return False
@@ -223,6 +410,13 @@ class _NoRoom(QuotaExceededError):
     """QUOTA_EXCEEDED before the model call: the row is held with no attempt spent. A
     refusal after it (the extraction found more facts than the org has room for) spends
     an attempt like any other failure."""
+
+
+# What holds a replay with no attempt spent: switched off after the claim, the switch
+# unread, the enqueuer's identity refused, asked to wait or unread, or its org with no room
+# for a memory. Not `HOLDS`: a request naming no customer never will, so it spends its
+# attempts.
+_HELD: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOLDS, _NoRoom)
 
 
 async def _replay(row: dict[str, Any]) -> int:
@@ -279,11 +473,82 @@ async def _run_job(
         result.left += 1
 
 
+async def _put_back(
+    row: dict[str, Any], held: Unanswered, result: ExtractionQueueResult, ch: Any
+) -> None:
+    """A row its lane's probe holds, sent back with no model call as its bulk write's
+    failure after that call would send it: `held` for the route's wait, else `pending`."""
+    if isinstance(held, EmbeddingRouteHeld):
+        await q.mark_held(row, reason=caller_text(held), seconds=hold_seconds(held), ch=ch)
+        result.skipped += 1
+    else:
+        await q.mark_unreachable(row, error=caller_text(held), ch=ch)
+        result.unreachable += 1
+
+
+async def _mark_failed(
+    row: dict[str, Any],
+    e: Exception,
+    *,
+    max_attempts: int,
+    result: ExtractionQueueResult,
+    probe: _PassProbe,
+    ch: Any,
+) -> None:
+    """A replay that raised `e`, neither a hold nor a cancel: back to `pending` with no
+    attempt spent when a provider could not be reached, which sends its lane's probe, else
+    with its attempt spent."""
+    if unreachable(e):
+        log.warning(
+            "extraction_queue: the model provider could not be reached for %s/%s "
+            "queue_id=%s (%s: %s); no attempt spent",
+            row.get("org"),
+            row.get("namespace"),
+            row.get("queue_id"),
+            type(e).__name__,
+            e,
+        )
+        await q.mark_unreachable(row, error=caller_text(e), ch=ch)
+        result.unreachable += 1
+        await probe.after_failure(row, e)
+        return
+    log.error(
+        "extraction_queue replay failed for %s/%s queue_id=%s",
+        row.get("org"),
+        row.get("namespace"),
+        row.get("queue_id"),
+        exc_info=e,
+    )
+    # last_error reaches memory.extraction_status readers: the error's kind, or a Loom
+    # error's code and message. The text is in the log above.
+    status = await q.mark_error(row, error=caller_text(e), max_attempts=max_attempts, ch=ch)
+    result.failures.append(f"{row.get('queue_id')}: {status}")
+
+
 async def _spend_cancelled(row: dict[str, Any], max_attempts: int, ch: Any) -> None:
     """A cancelled replay's attempt spent. A job an erasure or another claim took meanwhile
     is left to them, and the cancel goes on."""
     with suppress(jobs.JobLost):
         await q.mark_error(row, error="cancelled", max_attempts=max_attempts, ch=ch)
+
+
+async def _drop_switched_off(
+    cfg: ExtractionQueueConfig, ch: Any, result: ExtractionQueueResult
+) -> frozenset[str]:
+    """The switched-off orgs. Their requests stay pending until the org is switched back
+    on, or until they have waited LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS since it was switched
+    off, when they are dropped here."""
+    from server.settings import settings
+
+    off = await customer.switched_off_orgs()
+    result.dropped = await q.drop_waiting(
+        off,
+        older_than_days=settings.model_calls_off_max_wait_days,
+        ch=ch,
+        org_filter=cfg.org_filter,
+        namespace_filter=cfg.namespace_filter,
+    )
+    return off
 
 
 async def _expire(cfg: ExtractionQueueConfig, ch: Any, result: ExtractionQueueResult) -> None:
@@ -295,6 +560,18 @@ async def _expire(cfg: ExtractionQueueConfig, ch: Any, result: ExtractionQueueRe
     )
     if pg.enabled():
         result.swept = await q.sweep_jobs()
+
+
+def _raise_failed_group(
+    groups: dict[tuple[str, str], list[dict[str, Any]]], outcomes: list[Any]
+) -> None:
+    """Logs each group whose replays raised, and raises the first such error."""
+    errors = [o for o in outcomes if isinstance(o, BaseException)]
+    for (org, ns), o in zip(groups, outcomes, strict=True):
+        if isinstance(o, Exception):
+            log.error("extraction_queue group %s/%s failed", org, ns, exc_info=o)
+    if errors:
+        raise errors[0]
 
 
 def _outcome(claimed: int, result: ExtractionQueueResult) -> dict[str, Any]:
@@ -319,18 +596,16 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
     """One pass; the supervisor calls it with no config, which reads the
     `extraction_queue_*` settings at pass time."""
     from server.core.ch import get_client
-    from server.llm import customer
 
     cfg = cfg or _config_from_settings()
     result = ExtractionQueueResult()
     ch = get_client()
-    # What holds a replay with no attempt spent: switched off after the claim, the
-    # switch unread, the enqueuer's identity refused, asked to wait or unread, or its org
-    # with no room for a memory. Not `HOLDS`: a request naming no customer never will,
-    # so it spends its attempts.
-    held: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOLDS, _NoRoom)
+    probe = _PassProbe()
 
-    async def _replay_one(row: dict[str, Any]) -> None:
+    async def _replay_one(row: dict[str, Any], held: Unanswered | None) -> None:
+        if held is not None:
+            await _put_back(row, held, result, ch)
+            return
         try:
             written = await _replay(row)
         except asyncio.CancelledError:
@@ -340,98 +615,58 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
             if _local_provider():
                 await asyncio.shield(_spend_cancelled(row, cfg.max_attempts, ch))
             raise
-        except held as e:
+        except _HELD as e:
             # Held until the org is back on, the switch or identity is read, the
             # gateway's hold is over or a count shows room; the other rows, and other
             # identities', go on.
             await q.mark_held(row, reason=caller_text(e), seconds=hold_seconds(e), ch=ch)
             result.skipped += 1
+            if isinstance(e, EmbeddingRouteHeld):
+                await probe.after_failure(row, e)
             return
-        except Exception as e:
-            if unreachable(e):
-                log.warning(
-                    "extraction_queue: the model provider could not be reached for %s/%s "
-                    "queue_id=%s (%s: %s); no attempt spent",
-                    row.get("org"),
-                    row.get("namespace"),
-                    row.get("queue_id"),
-                    type(e).__name__,
-                    e,
-                )
-                await q.mark_unreachable(row, error=caller_text(e), ch=ch)
-                result.unreachable += 1
-                return
-            log.exception(
-                "extraction_queue replay failed for %s/%s queue_id=%s",
-                row.get("org"),
-                row.get("namespace"),
-                row.get("queue_id"),
+        except Exception as e:  # noqa: BLE001 — a failed replay is recorded on its row, not raised
+            await _mark_failed(
+                row, e, max_attempts=cfg.max_attempts, result=result, probe=probe, ch=ch
             )
-            # last_error reaches memory.extraction_status readers: the error's kind,
-            # or a Loom error's code and message. The text is in the log above.
-            status = await q.mark_error(
-                row, error=caller_text(e), max_attempts=cfg.max_attempts, ch=ch
-            )
-            result.failures.append(f"{row.get('queue_id')}: {status}")
             return
         await q.mark_done(row, written=written, ch=ch)
-        result.done.append(
-            {
-                "org": row.get("org"),
-                "namespace": row.get("namespace"),
-                "queue_id": row.get("queue_id"),
-                "messages": int(row.get("message_count") or 0),
-                "written": written,
-            }
-        )
-        result.written_memories += written
+        result.add_done(row, written)
 
     sem = asyncio.Semaphore(max(1, int(cfg.namespace_concurrency)))
 
     async def _replay_group(group: list[dict[str, Any]], refused: list[str]) -> None:
-        # Serial inside the namespace: the linking dependency runs this way.
-        async with sem:
-            # A refused row stays running under its claim's lease: due again once the
-            # org is active.
-            for row in org_registry.taken(group, refused, lambda r: str(r.get("org") or "")):
-                # The next replay with the same system prompts can start more than
-                # five minutes later.
+        # Serial inside the namespace: the linking dependency runs this way. A refused row
+        # stays running under its claim's lease: due again once the org is active.
+        for row in org_registry.taken(group, refused, lambda r: str(r.get("org") or "")):
+            # Waits for the probe of the row's embedder, if one runs, without the slot.
+            async with probe.slot(row, sem) as held:
+                replay = partial(_replay_one, held=held)
+                # The next replay with the same system prompts can start more than five
+                # minutes later.
                 with _billed_to(row), cache_ttl(cfg.prompt_cache_ttl):
                     await (
-                        _run_job(row, _replay_one, result, cfg.lease_seconds)
+                        _run_job(row, replay, result, cfg.lease_seconds)
                         if pg.enabled()
-                        else _replay_one(row)
+                        else replay(row)
                     )
 
     with record_pass("extraction_queue") as rec:
-        # A switched-off org's requests stay pending until it is switched back
-        # on, or until they have waited LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS
-        # since the org was switched off.
-        off = await customer.switched_off_orgs()
-        from server.settings import settings
-
-        result.dropped = await q.drop_waiting(
-            off,
-            older_than_days=settings.model_calls_off_max_wait_days,
-            ch=ch,
-            org_filter=cfg.org_filter,
-            namespace_filter=cfg.namespace_filter,
-        )
+        await _forget_changed_routes()
+        off = await _drop_switched_off(cfg, ch, result)
         rows, refused = await _claim(cfg, ch, off)
         groups = order_within_namespace(rows)
         # A group can still raise (its mark_done / mark_error insert failing).
         # Wait for every group before failing the pass: a bare gather raises on
         # the first error and leaves the other namespaces replaying outside
         # the pass, into the next one, with their errors never retrieved.
-        outcomes = await asyncio.gather(
-            *(_replay_group(g, refused) for g in groups.values()), return_exceptions=True
-        )
-        errors = [o for o in outcomes if isinstance(o, BaseException)]
-        for (org, ns), o in zip(groups, outcomes, strict=True):
-            if isinstance(o, Exception):
-                log.error("extraction_queue group %s/%s failed", org, ns, exc_info=o)
-        if errors:
-            raise errors[0]
+        try:
+            outcomes = await asyncio.gather(
+                *(_replay_group(g, refused) for g in groups.values()), return_exceptions=True
+            )
+            await probe.settled()
+        finally:
+            probe.cancel()
+        _raise_failed_group(groups, outcomes)
         await _expire(cfg, ch, result)
         rec.outcome = _outcome(len(rows), result)
 

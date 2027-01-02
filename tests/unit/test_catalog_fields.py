@@ -15,16 +15,18 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
-from server.knowledge.app import catalog_probe, catalog_stats
+from server.knowledge.app import catalog_probe, catalog_stats, catalog_tags
 from server.knowledge.domain import catalog_card as card
 from server.knowledge.domain.catalog_card import CardExample, examples_json, parse_examples
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG, NS = "acme", "support"
 NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
 SRC = KnowledgeSource(org=ORG, namespace=NS, name="tickets", kind="mcp", source_id="s_1")
 EXAMPLES = examples_json([CardExample(query="incidents by severity", fields=["severity"])])
+_COPY_FIELDS = catalog_store.copy_fields  # the store's read, before a world replaces it
 
 # ---- what an example's fields are, and which are missing ----
 
@@ -222,3 +224,51 @@ def test_a_failed_read_is_logged_and_the_listing_stands(
     world.record()
     assert world.written == []
     assert "card fields: not read after a complete listing: BACKEND_UNAVAILABLE" in caplog.text
+
+
+def _copy(uri: str, tags: list[str], **over: Any) -> dict[str, Any]:
+    """A live copy of SRC in its home, as its sync writes it."""
+    owner = catalog_tags.source_owner(SRC)
+    assert owner is not None
+    namespace, tag = owner.copies
+    row = {
+        "org": ORG,
+        "namespace": namespace,
+        "source_uri": f"tickets://{uri}",
+        "content": uri,
+        "tags": [tag, *tags],
+        "version": 1,
+        "actor": owner.actor,
+    }
+    return row | over
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_copy_a_removal_may_hide_gives_the_fields_row_no_field(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The fields row is kept once per source and served to every reader of its namespace,
+    as the card's missing fields and its probe's flag. Fails when a copy under a removal
+    entry, which a reader who lacks the entry is not served, is the only copy that carries
+    a field an example needs and the read counts it: the world with that copy then keeps
+    the field, and its card no longer shows it missing, where the world without it does."""
+    needed = card.named_fields(parse_examples(EXAMPLES))
+    answers = []
+    for hidden in (False, True):
+        ch = KeptCH(tmp_path / ("hidden" if hidden else "plain"), ddl("documents"))
+        rows = [_copy("1", ["label:bug"])]
+        if hidden:
+            rows.append(_copy("2", ["severity:high"], reach_removed=["ops#1:everyone"]))
+        asyncio.run(ch.insert("loom.documents", rows))
+
+        async def copy_fields(
+            org: str, namespace: str, *, tag: str, actor: str, ch: KeptCH = ch
+        ) -> list[str]:
+            return await _COPY_FIELDS(org, namespace, tag=tag, actor=actor, ch=ch)
+
+        monkeypatch.setattr(catalog_store, "copy_fields", copy_fields)
+        world.written = []
+        assert world.record()
+        seen = world.seen()
+        answers.append((seen, card.missing(needed, seen)))
+    assert answers == [(["label"], ["severity"])] * 2

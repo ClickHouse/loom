@@ -487,26 +487,29 @@ export interface ConsolidateOffer {
   role: "viewer";
   /** The people named in `losing_reach` it keeps reading. */
   keeps: number;
-  opens: { namespace: string; name: string; items: number }[];
+  /** `items` is null where your labels may hide a copy in the source's namespace. */
+  opens: { namespace: string; name: string; items: number | null }[];
   opens_truncated: boolean;
   renewal: GrantRenewalPreview;
 }
 
-/** One retiring registration in a consolidation's answer. */
+/** One retiring registration in a consolidation's answer. Its counts are null when the
+ *  answer's `counts_withheld` is true. */
 export interface ConsolidateRetiring {
   namespace: string;
   name: string;
-  items: number;
-  shared: number;
-  only_here: number;
+  items: number | null;
+  shared: number | null;
+  only_here: number | null;
   only_here_named: string[];
-  only_here_named_truncated: boolean;
-  labelled_rows: number;
-  labelled_rows_truncated: boolean;
+  only_here_named_truncated: boolean | null;
+  labelled_rows: number | null;
+  labelled_rows_truncated: boolean | null;
   decisions: number;
   decisions_kept: number;
   extendable: boolean;
-  outcome: "retire" | "extend" | "keep";
+  /** Null when the counts are withheld and `extend` or `keep_reason` leaves it to them. */
+  outcome: "retire" | "extend" | "keep" | null;
   done: boolean;
 }
 
@@ -522,10 +525,28 @@ export interface ConsolidateAnswer {
   /** A dry run: how many people lose reach, named or not. */
   losing_reach_count: number;
   offers: ConsolidateOffer[];
+  /** '' when `counts_withheld`, whose confirm is refused, except under `read_per_item`
+   *  with neither `extend` nor `keep_reason` sent: that confirm retires every registration
+   *  named without counting, unless a registration read per item retires into a survivor
+   *  read collection-wide. */
   preview_sha256: string;
+  /** A registration the consolidation counts is read per item (`read_per_item`), your
+   *  labels may hide a copy in a namespace it counts, or Loom could not judge them: no
+   *  count is answered, no admin confirms while Loom cannot judge the labels, and where
+   *  the labels decide only an admin whose labels hide no copy there confirms it. */
+  counts_withheld: boolean;
+  /** The counts are withheld because a registration is read per item: with a hash the
+   *  confirm retires the registrations without counts, and without one they are finished
+   *  by hand. Absent from an older server. */
+  read_per_item?: boolean;
   /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
    *  check a namespace for the caller lists none of its sources under an offer and notes
-   *  `identity: source_opens_unverified`. */
+   *  `identity: source_opens_unverified`; one whose counts are withheld because your labels
+   *  could not be read notes `knowledge.source.consolidate: label_scope_unread`, and
+   *  because the org holds more removal entries than the server reads
+   *  `knowledge.source.consolidate: label_removals_past_bound`; an offer whose sources'
+   *  item counts went unjudged because your labels could not be read notes
+   *  `knowledge.source.consolidate: opens_label_scope_unread`. */
   degraded?: string[];
 }
 
@@ -755,8 +776,9 @@ export interface SetRulesResult {
   previews: RulePreview[];
   /** A dry run's counts when an added rule deletes stored items; null otherwise. */
   would_delete: WouldDelete | null;
-  /** Items a removed rule excluded that the store still lists, read again at the next sync. */
-  returns_now: number;
+  /** Items a removed rule excluded that the store still lists, read again at the next sync;
+   *  null when the caller's labels may hide a document of the namespace. */
+  returns_now: number | null;
   returns_now_exact: boolean;
   pending_changes: PendingChange[];
   /** What a removal or a cancel did, as a sentence. */

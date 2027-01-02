@@ -55,8 +55,8 @@ from server.core import (
     pg,
     pg_generations,
 )
-from server.core.errors import BackendUnavailableError, ErasureRunningError
-from server.core.listed_names import NAME_NOT_SHOWN, quoted_scope
+from server.core.errors import BackendUnavailableError, ErasureRunningError, NamespaceRestoring
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
 from server.core.ttl_cache import TtlCache
@@ -103,18 +103,6 @@ class NamespaceNotPlaced(RuntimeError):
     its first generation: only a bug causes it."""
 
 
-class NamespaceRestoring(BackendUnavailableError):
-    """503 `namespace_restoring`: a writer's namespace is being restored. Retry once the
-    restore ends."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "this namespace is being restored: retry once the restore ends",
-            reason="namespace_restoring",
-            retry_after_s=30,
-        )
-
-
 @dataclass(frozen=True)
 class ShardRange:
     """Writer buckets `first` to `last` of a namespace, held by `shard`."""
@@ -155,6 +143,16 @@ class Entry:
     def shard_ids(self) -> tuple[int, ...]:
         return tuple(dict.fromkeys(r.shard for r in self.shards))
 
+    def placed_like(self, other: Entry) -> bool:
+        """Whether `other` has this row's ids, bucket count, shard entries and generation:
+        a flip, a renumbering, a change of bucket count and a restore each change one."""
+        return (self.ns_id, self.writer_buckets, self.shards, self.generation) == (
+            other.ns_id,
+            other.writer_buckets,
+            other.shards,
+            other.generation,
+        )
+
     def buckets_on(self, shard: int) -> list[int]:
         """The writer buckets whose documents `shard` holds."""
         return [b for r in self.shards if r.shard == shard for b in range(r.first, r.last + 1)]
@@ -194,13 +192,16 @@ class Warehouse:
     process reads. A single-service warehouse names one endpoint in both: that service
     merges and takes every search. `cloud_service` is the ClickHouse Cloud service whose
     backups hold the warehouse's storage, '' for a warehouse whose shards Loom backs up
-    (docs/architecture/content-shards.md#backups)."""
+    (docs/architecture/content-shards.md#backups). `writer_replicas` is the least replicas
+    the writer service keeps (under autoscaling, its minimum replicas), which the compaction
+    pass waits for (docs/architecture/content-shards.md#with-a-writer-replica-down)."""
 
     name: str
     writer: str
     search: str
     search_replicas: tuple[int, int] = (1, 1)
     cloud_service: str = ""
+    writer_replicas: int = 1
 
 
 @dataclass(frozen=True)
@@ -359,19 +360,33 @@ def _ranges(value: Any) -> tuple[ShardRange, ...]:
 # -- routing to a shard -------------------------------------------------------------------
 
 
-def _endpoint(name: str) -> tuple[str, int] | None:
+def _parsed_endpoint(name: str) -> tuple[str, int] | None:
+    """`name` as (host, port), or None when it is not `host:port`."""
     host, sep, port = name.rpartition(":")
     if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
         return None
     return host, int(port)
 
 
-def _route(shard: Shard, endpoint: str) -> tuple[str, int, str]:
-    found = _endpoint(endpoint)
+def _host_port(endpoint: str) -> tuple[str, int]:
+    """`endpoint` as (host, port). BackendUnavailableError for one that is not `host:port`,
+    which only a registry row edited by hand holds (`check_warehouse`): a statement routed
+    there fails as one sent to a service that does not answer does, but the error's cause, a
+    ShardRefused, tells a step that waits for such a service (`ch_errors.shard_cause`) that
+    this one will not answer later either."""
+    found = _parsed_endpoint(endpoint)
     if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    host, port = found
-    return host, port, shard.database
+        raise BackendUnavailableError(
+            "a content warehouse service has no host:port endpoint"
+        ) from ShardRefused(
+            f"the registry names service endpoint {quoted_name(endpoint)}, which "
+            "register_warehouse refuses: it is not host:port"
+        )
+    return found
+
+
+def _route(shard: Shard, endpoint: str) -> tuple[str, int, str]:
+    return (*_host_port(endpoint), shard.database)
 
 
 def writer_route(shard: Shard, warehouse: Warehouse) -> tuple[str, int, str]:
@@ -398,10 +413,7 @@ async def warehouse_client(name: str, database: str = "default") -> ch.ContentSh
     """The client of `database` on warehouse `name`'s writer service: a restore's reach to
     a service before it names a shard, to restore a database into it or drop one."""
     warehouse = await get_warehouse(name)
-    found = _endpoint(warehouse.writer)
-    if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    return await ch.content_shard_client(*found, database)
+    return await ch.content_shard_client(*_host_port(warehouse.writer), database)
 
 
 async def service_clients(warehouse: Warehouse) -> list[ch.ContentShardClient]:
@@ -413,10 +425,7 @@ async def service_clients(warehouse: Warehouse) -> list[ch.ContentShardClient]:
 
 async def endpoint_client(endpoint: str) -> ch.ContentShardClient:
     """A client of the service at `endpoint` (`host:port`) on its `default` database."""
-    found = _endpoint(endpoint)
-    if found is None:
-        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-    return await ch.content_shard_client(*found, "default")
+    return await ch.content_shard_client(*_host_port(endpoint), "default")
 
 
 async def search_client(shard_id: int) -> ch.ContentShardClient:
@@ -472,7 +481,7 @@ def check_warehouse(
     `host:port`, or search replicas not at least 1 with the most no fewer."""
     if not name:
         raise ShardRefused("a warehouse needs a name")
-    if not (_endpoint(writer) and _endpoint(search)):
+    if not (_parsed_endpoint(writer) and _parsed_endpoint(search)):
         raise ShardRefused("a warehouse service's endpoint is host:port")
     least, most = search_replicas
     if not 1 <= least <= most:
@@ -508,6 +517,22 @@ async def register_warehouse(
     )
     await w.bump("", REGISTRY_KIND)
     return Warehouse(name, writer, search, (least, most), cloud_service)
+
+
+async def set_writer_replicas(w: Writing, name: str, replicas: int) -> None:
+    """Record that registered warehouse `name`'s writer service keeps at least `replicas`
+    replicas. ShardRefused for fewer than 1 or a warehouse not registered."""
+    if replicas < 1:
+        raise ShardRefused("a writer service runs at least 1 replica")
+    found = await w.conn.fetchval(
+        "UPDATE loom.content_warehouses SET writer_replicas = $2 WHERE warehouse = $1 "
+        "RETURNING warehouse",
+        name,
+        replicas,
+    )
+    if found is None:
+        raise ShardRefused(f"warehouse {name} is not registered")
+    await w.bump("", REGISTRY_KIND)
 
 
 def check_shard(
@@ -601,7 +626,9 @@ async def register_shard(
 
 
 _SHARD_COLUMNS = "shard, kind, org, warehouse, database, state, target_bytes"
-_WAREHOUSE_COLUMNS = "warehouse, services, search_replicas_min, search_replicas_max, cloud_service"
+_WAREHOUSE_COLUMNS = (
+    "warehouse, services, search_replicas_min, search_replicas_max, cloud_service, writer_replicas"
+)
 
 
 def _shard(row: Mapping[str, Any]) -> Shard:
@@ -881,14 +908,9 @@ async def set_state(
 
 
 def _same_place(row: Mapping[str, Any], entry: Entry, state: str) -> bool:
-    """Whether the locked `row` still has `entry`'s ids, bucket count, shard entries and
-    generation, in `state`."""
-    return (
-        str(row["state"]) == state
-        and (int(row["ns_id"]), int(row["writer_buckets"]), int(row["generation"]))
-        == (entry.ns_id, entry.writer_buckets, entry.generation)
-        and _ranges(row["shard"]) == entry.shards
-    )
+    """Whether the locked `row` is still placed like `entry` (`Entry.placed_like`), in
+    `state`."""
+    return str(row["state"]) == state and _entry(entry.org, entry.org_id, row).placed_like(entry)
 
 
 async def start_move(w: Writing, entry: Entry, target: int, first: int, last: int) -> Entry:
@@ -1778,7 +1800,12 @@ def _warehouse(row: Mapping[str, Any]) -> Warehouse:
     writer, search = row["services"]
     replicas = (int(row["search_replicas_min"]), int(row["search_replicas_max"]))
     return Warehouse(
-        str(row["warehouse"]), str(writer), str(search), replicas, str(row["cloud_service"])
+        str(row["warehouse"]),
+        str(writer),
+        str(search),
+        replicas,
+        str(row["cloud_service"]),
+        int(row["writer_replicas"]),
     )
 
 

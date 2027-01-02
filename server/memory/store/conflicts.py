@@ -22,18 +22,20 @@ Under the Postgres authority the allowlist is Postgres's, read and written by ke
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import ch_params, label_scope, pg, pg_registry
+from server.core import ch_params, label_scope, pg, pg_registry, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
+from server.memory.domain.conflict_page import ROW_ORDER
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_conflict_allowlist, pg_memory
@@ -43,6 +45,9 @@ from server.memory.store.rows import CAPTURE_ORIGIN_SQL, version_over
 if TYPE_CHECKING:
     from server.memory.store.rows import MemoryRow
 
+# A page's order within a version, the rest of `loom.memory`'s sort key after `org`.
+_ROW_ORDER_SQL = ", ".join(ROW_ORDER)
+
 
 async def list_conflicted(
     org: str,
@@ -50,22 +55,28 @@ async def list_conflicted(
     *,
     scope: ReadFilters,
     before_version: int | None = None,
+    after: tuple[str, ...] | None = None,
     limit: int = 100,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
-    scope admits, newest first and of one version the namespace's own first, each with
-    the class it stores (`source_class`) and the `namespace` it is stored in, a labelled
-    row's derived shadow, where a person's kept version shares the shared row's identity
-    and id. `before_version` cursor for pagination.
+    scope admits, newest first and within a version in the order of the rest of the
+    table's sort key (`conflict_page.ROW_ORDER`, the namespace last), so the order
+    is total. Each row carries the class it stores (`source_class`) and the `namespace` it
+    is stored in, a labelled row's derived shadow, where a person's kept version shares the
+    shared row's identity and id. The page starts below `before_version`, or, with `after`
+    (a position in `ROW_ORDER`), after that row among the rows of `before_version`.
 
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
     located version the fetch did not return (merged away under a newer version of its
-    key, or erased, between the two statements); a stored empty value is `''`."""
+    key, or erased, between the two statements); a stored empty value is `''`. The locate
+    scans the namespace by its names, so it holds the request's store figures back by its
+    scope (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory"),
@@ -73,8 +84,17 @@ async def list_conflicted(
         "tombstoned_at IS NULL",
     ]
     if before_version is not None:
-        where.append("version < {bv:UInt64}")
         params["bv"] = before_version
+        if after is None:
+            where.append("version < {bv:UInt64}")
+        else:
+            names = [f"after_{column}" for column in ROW_ORDER]
+            params.update(zip(names, after, strict=True))
+            bound = ", ".join(f"{{{name}:String}}" for name in names)
+            where.append(
+                "(version < {bv:UInt64} OR (version = {bv:UInt64} AND "
+                f"({_ROW_ORDER_SQL}) > ({bound})))"
+            )
     where.extend(scope_where(scope, params))
     # Locate, then fetch. `status = 'conflicted'` is not in the sort key, so
     # under FINAL a statement that selects `value` reads every value in the
@@ -89,7 +109,7 @@ async def list_conflicted(
                source_class, {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
-        ORDER BY version DESC, namespace
+        ORDER BY version DESC, {_ROW_ORDER_SQL}
         LIMIT {{limit:UInt32}}
         """,
         params=params,
@@ -156,18 +176,28 @@ async def list_conflicted(
 async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
-    the namespace's label scope admits: every id given, with no statement, while neither
-    scope leaves a row of the namespace out. A `conflict_with` names no row of a derived
+    """The ids among `memory_ids` held under a key inside `scope` whose newest version of
+    the id the namespace's label scope admits: every id given, with no statement, while
+    neither scope leaves a row of the namespace out. Each key that holds an id is judged
+    alone, as `reads.statuses_by_ids` judges it: a namespace restored into itself under
+    another agent holds an id under two keys, and a version the label scope leaves out
+    under one hides no version it admits under the other. No deleted flag is tested: a
+    tombstone the label scope admits keeps its id, under one key or two, where a read by
+    id serves only an undeleted version. An id whose row a write of the same key replaced
+    under another id is judged by its own last version until a merge replaces that row, as
+    `reads.statuses_by_ids` answers with it. A `conflict_with` names no row of a derived
     shadow: a flag reads and writes its rows by their namespace and flags none stored in a
     shadow (`conflicts.mark_peers_conflicted`), so the label scope leaves out such an id
     only by a removal the request does not hold (`LabelScope.narrows`). A row's
     `conflict_with` has no cap, so the ids are bound a slice at a time; no id, no
-    statement."""
+    statement. An id is no prefix of the sort key, so the read scans the namespace by its
+    names and holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`), whether or not a statement goes out."""
     ids = set(memory_ids)
     if not ids:
         return set()
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     if not (scope.narrowed or label.narrows):
         return ids
     params: dict[str, Any] = {"org": org, "ids": sorted(ids)}
@@ -177,7 +207,7 @@ async def ids_in_scope(
         FROM loom.memory
         PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
-        GROUP BY namespace, memory_id
+        GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id
         HAVING /*label*/
         """,
         label_scope.without_requested(label),
@@ -209,10 +239,14 @@ async def count_review(
     (row, peer) of a conflicted row is grouped under its unordered pair, and a conflicted
     row with no link keeps a group of its own (`LEFT ARRAY JOIN`): a group of two rows is
     a pair both name, and each conflicted row in no such pair is one conflict more. The
-    proposals, which have no links, share one group that counts them."""
+    proposals, which have no links, share one group that counts them. The count scans the
+    namespace by its names, so it holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     proposed = "status = 'proposed'"
     if visible_to is not None:
         proposed += f" AND {VISIBLE_PROPOSAL_SQL}"
@@ -270,13 +304,16 @@ async def count_conflict_backlog(
     read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
     Only the rows the namespace's label scope admits count; a mark joins to such a row.
     The scope is `label` when given (`mentor.brief`'s, resolved for the reach its caller's
-    profile is counted under), else the request's.
+    profile is counted under), else the request's. The count scans the namespace by its
+    names, so it holds the request's store figures back by that scope
+    (`request_work.withhold_store_parts_under`).
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     if label is None:
         label = await label_scope.scope(org, [namespace])
     label = label_scope.without_requested(label)
+    await request_work.withhold_store_parts_under(org, label)
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
     key = label_scope.key_sql(label, params, table="loom.memory")
     scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
@@ -357,10 +394,14 @@ async def conflicted_keys(
 ) -> list[str]:
     """The conflicted memory keys of the namespace, inside its label scope: one FINAL read
     of the key columns for the cards' conflict chips. The row listing reads the value
-    column too (49.5 MB for 2.3 kB of answer on a namespace of large values)."""
+    column too (49.5 MB for 2.3 kB of answer on a namespace of large values). The read
+    scans the namespace by its names, so it holds the request's store figures back by its
+    scope (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT memory_key
@@ -405,11 +446,15 @@ async def lookup_target(
     name sorts first, as the read by id answers that tie (`reads._row_by_id`).
 
     Used by `conflicts.propose_revision`. A resolve reads the authority's head
-    instead (`conflicts_ops._sides`): its answer decides a retirement.
+    instead (`conflicts_ops._sides`): its answer decides a retirement. An id is no prefix
+    of the sort key, so the read scans the namespace by its names and holds the request's
+    store figures back by its scope (`request_work.withhold_store_parts_under`).
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
-    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     r = await ch.query_one(
         f"""
         SELECT memory_id, conflict_with, status
@@ -434,7 +479,11 @@ async def revision_rows(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The target first, then its visible peers, newest first."""
+    """The target first, then its visible peers, newest first. The request's store
+    figures are held back by its scope (`request_work.withhold_store_parts_under`) before
+    the first read, under either authority, as `lookup_target` holds them for its scan."""
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
         heads = await pg_memory.revision_heads(
             org, namespace, memory_id, peer_id=peer_id, scope=scope
@@ -448,7 +497,7 @@ async def revision_rows(
     peers = [p for p in target.conflict_with if not peer_id or p == peer_id]
     wanted, ids = ch_params.one_of("memory_id", [memory_id, *peers], "ids", of="UUID")
     params: dict[str, Any] = {"org": org, "target": memory_id, **ids}
-    names = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     in_scope = scope_and(scope, params)
     return await ch.query_all(
         f"""
@@ -918,3 +967,231 @@ async def _allowlisted(
             {"org": org, "ns": namespace, "keys": keys},
             "keys",
         )
+
+
+def _flag(value: Any) -> int:
+    if isinstance(value, str):
+        return int(value.lower() in {"1", "true", "t"})
+    return int(bool(value))
+
+
+def _text_value(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    return json.dumps(value, default=str)
+
+
+def _predecessor_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A superseded head as the dict `_peer_of` reads, plus status and superseded_by."""
+    out = dict(row)
+    out["memory_id"] = str(out.get("memory_id") or "")
+    out["superseded_by"] = str(out.get("superseded_by") or "")
+    out["status"] = str(out.get("status") or "")
+    out["value"] = _text_value(out.get("value"))
+    out["pinned"] = _flag(out.get("pinned"))
+    out["dist"] = 0.0
+    return out
+
+
+async def _pg_predecessors(
+    org: str, namespace: str, successor_ids: list[str]
+) -> list[dict[str, Any]]:
+    """Superseded heads in Postgres whose `superseded_by` is one of `successor_ids`."""
+    found = await pg.fetch(
+        """
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_id::text AS memory_id, row
+        FROM loom.memory_current
+        WHERE org = $1 AND namespace = $2
+          AND (row->>'tombstoned_at') IS NULL
+          AND row->>'status' = 'superseded'
+          AND row->>'superseded_by' = ANY($3::text[])
+        LIMIT 8
+        """,
+        org,
+        namespace,
+        successor_ids,
+    )
+    rows: list[dict[str, Any]] = []
+    for record in found:
+        stored = record["row"]
+        if isinstance(stored, str):
+            stored = json.loads(stored)
+        stored = stored or {}
+        rows.append(
+            _predecessor_row(
+                {
+                    "memory_id": record["memory_id"],
+                    "memory_key": record["memory_key"],
+                    "namespace": record["namespace"],
+                    "agent": record["agent"],
+                    "user_id": record["user_id"],
+                    "session_id": record["session_id"],
+                    "value": stored.get("value"),
+                    "status": stored.get("status"),
+                    "superseded_by": stored.get("superseded_by"),
+                    "source_class": stored.get("source_class") or "",
+                    "pinned": stored.get("pinned"),
+                    "valid_at": stored.get("valid_at"),
+                    "scope_tags": stored.get("tags") or [],
+                }
+            )
+        )
+    return rows
+
+
+async def superseded_predecessors(
+    org: str,
+    namespace: str,
+    successor_ids: list[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Rows retired behind `successor_ids` in this namespace, at most 8.
+
+    An undo reads these to restore the previous value of a subject. A read that
+    decides that restore, so it is sequential and on the decision path.
+    """
+    ids = [str(i) for i in successor_ids if i]
+    if not ids:
+        return []
+    if pg.enabled():
+        with sequential_reads(), decision_reads():
+            return await _pg_predecessors(org, namespace, ids)
+    client = ch or _default_client()
+    with sequential_reads(), decision_reads():
+        found = await client.query_all(
+            """
+            SELECT memory_id, memory_key, value, namespace, agent, user_id, session_id,
+                   status, superseded_by, source_class, pinned, valid_at
+            FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND status = 'superseded'
+              AND superseded_by IN {ids:Array(String)}
+            LIMIT 8
+            """,
+            params={"org": org, "ns": namespace, "ids": ids},
+        )
+    return [_predecessor_row(row) for row in found]
+
+
+def _like_needle(text: str) -> str:
+    """`text` as a LIKE pattern that matches itself, not `%` or `_` in it."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+async def superseded_matching_value(
+    org: str,
+    namespace: str,
+    value: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The newest superseded rows in this namespace whose text contains `value`, at most 8.
+
+    An undo that names the value and not the subject (`it is osaka again`) reads these
+    instead of the history behind whichever neighbors embed nearest. The caller keeps
+    the row whose value is actually that one.
+    """
+    needle = value.strip()
+    if not needle:
+        return []
+    if pg.enabled():
+        with sequential_reads(), decision_reads():
+            return await _pg_matching_value(org, namespace, needle)
+    client = ch or _default_client()
+    with sequential_reads(), decision_reads():
+        found = await client.query_all(
+            """
+            SELECT memory_id, memory_key, value, namespace, agent, user_id, session_id,
+                   status, superseded_by, source_class, pinned, valid_at
+            FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND status = 'superseded'
+              AND positionCaseInsensitive(value, {needle:String}) > 0
+            ORDER BY version DESC
+            LIMIT 8
+            """,
+            params={"org": org, "ns": namespace, "needle": needle},
+        )
+    return [_predecessor_row(row) for row in found]
+
+
+async def _pg_matching_value(org: str, namespace: str, needle: str) -> list[dict[str, Any]]:
+    found = await pg.fetch(
+        """
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_id::text AS memory_id, row
+        FROM loom.memory_current
+        WHERE org = $1 AND namespace = $2
+          AND (row->>'tombstoned_at') IS NULL
+          AND row->>'status' = 'superseded'
+          AND row->>'value' ILIKE $3 ESCAPE '\\'
+        ORDER BY version DESC
+        LIMIT 8
+        """,
+        org,
+        namespace,
+        f"%{_like_needle(needle)}%",
+    )
+    return [_predecessor_row(_pg_head(record)) for record in found]
+
+
+def _pg_head(record: Any) -> dict[str, Any]:
+    stored = record["row"]
+    if isinstance(stored, str):
+        stored = json.loads(stored)
+    stored = stored or {}
+    return {
+        "memory_id": record["memory_id"],
+        "memory_key": record["memory_key"],
+        "namespace": record["namespace"],
+        "agent": record["agent"],
+        "user_id": record["user_id"],
+        "session_id": record["session_id"],
+        "value": stored.get("value"),
+        "status": stored.get("status"),
+        "superseded_by": stored.get("superseded_by"),
+        "source_class": stored.get("source_class") or "",
+        "pinned": stored.get("pinned"),
+        "valid_at": stored.get("valid_at"),
+        "scope_tags": stored.get("tags") or [],
+    }
+
+
+async def memory_head(
+    org: str, namespace: str, memory_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The head of `memory_id` in this namespace, including one already superseded."""
+    if not memory_id:
+        return None
+    if pg.enabled():
+        with sequential_reads(), decision_reads():
+            found = await pg.fetch(
+                """
+                SELECT namespace, agent, user_id, session_id, memory_key,
+                       memory_id::text AS memory_id, row
+                FROM loom.memory_current
+                WHERE org = $1 AND namespace = $2 AND memory_id = $3::uuid
+                  AND (row->>'tombstoned_at') IS NULL
+                LIMIT 1
+                """,
+                org,
+                namespace,
+                memory_id,
+            )
+        return _predecessor_row(_pg_head(found[0])) if found else None
+    client = ch or _default_client()
+    with sequential_reads(), decision_reads():
+        found = await client.query_all(
+            """
+            SELECT memory_id, memory_key, value, namespace, agent, user_id, session_id,
+                   status, superseded_by, source_class, pinned, valid_at, tombstoned_at
+            FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND memory_id = {mid:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace, "mid": memory_id},
+        )
+    return _predecessor_row(found[0]) if found else None

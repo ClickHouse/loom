@@ -1,7 +1,8 @@
 """What knowledge.inspect reports of living documents: the namespace's anchors and open
 marks, each repository the caller reads that its documents describe (check state, open
 code marks and a 30-day trend across the namespaces the caller reads), and the anchors
-and open marks of the documents it lists.
+and open marks of the documents it lists. Every count of anchors, marks and mark events
+takes only those the caller's label scope serves, as a `repo` list serves them.
 
 Both totals take the repositories the namespace's live parse records are scoped to, read
 once for both. The anchor totals count every one, since they name none; a repository the
@@ -37,8 +38,10 @@ _OP = "knowledge.inspect"  # the op unread rules are noted under
 
 
 async def anchor_totals(org: str, namespace: str, repo_ids: Sequence[str]) -> AnchorTotals:
-    """The namespace's live anchors by state and channel, in every repository of its
-    scope (`repo_ids`) and in none, and its open marks by cause and state."""
+    """The live anchors by state and channel of the namespace's live documents the
+    caller's label scope serves (`document_anchors.totals`), in every repository of its
+    scope (`repo_ids`) and in none, and the open marks by cause and state that scope
+    serves of it (`document_marks.namespace_states`)."""
     names = repo_display_names(org)
     trunks = {names[rid] for rid in repo_ids if rid in names} | {""}
     rows, states = await asyncio.gather(
@@ -69,7 +72,8 @@ async def repositories(
     """Each repository the caller reads of the namespace's scope (`repo_ids`), by name,
     with its check state, its open code marks and their last `TREND_DAYS` UTC days
     (ending `today`) across the namespaces the caller reads (`namespaces`, which the
-    report's flag precision shares)."""
+    report's flag precision shares), counting only the marks and events its label scope
+    serves."""
     page = await marks_read.marks_for(org, [], repos=repo_ids)
     views = marks_read.page_checks(page, [], repo_ids)  # a reader's only: no document names one
     return await bounded_gather(
@@ -80,9 +84,13 @@ async def repositories(
 async def _repository(
     org: str, view: CheckView, today: date, namespaces: marks_read.MarkNamespaces
 ) -> RepoAnchorTotals:
-    """The open code marks of the namespaces the caller reads that hold one in the
-    repository, and the trend over those and the ones a mark opened or closed in during
-    the days, so marks that all closed still show the days they closed."""
+    """The open code marks the caller's label scope serves of the namespaces the caller
+    reads that hold one in the repository (`document_marks.repo_open_count`), and the
+    trend over the events it serves of the ones a mark opened or closed in during the
+    days (`document_marks.daily_events`), so marks that all closed still show the days
+    they closed. A mark or event of a document hidden from the caller counts nowhere,
+    and a namespace holding only such marks or events takes no place of either list's
+    cap (`marks_read.MarkNamespaces`)."""
     repo_id = view.repo_id
     first = today - timedelta(days=TREND_DAYS - 1)
     # over the flag precision's days, which hold the trend's: the report's document check

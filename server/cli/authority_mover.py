@@ -2666,9 +2666,7 @@ async def _set_hosts(ch: Any, cluster: str, user: str, hosts: Hosts) -> None:
     """Give `user` the host lists `hosts` on every server, which must each take it."""
     sql = hosts_statement(user, hosts, cluster)
     with _answered(f"`{sql}`"):
-        await ch.execute(
-            sql, settings={"distributed_ddl_output_mode": "throw"} if cluster else None
-        )
+        await ch.execute(sql)
 
 
 # The whole row: a copy that a pass of an earlier build bound has no fence columns yet, and

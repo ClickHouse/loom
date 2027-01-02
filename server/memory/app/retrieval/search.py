@@ -17,7 +17,6 @@ from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import pool_has_room, stops_when_cut
 from server.core.hashing import hash_text
 from server.core.label_scope import LabelScope
-from server.core.naming import is_shadow
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.chunks import _search_memory_chunks
@@ -108,34 +107,31 @@ async def _fold_reinforcement_into_rows(
     q: SearchQuery,
     rows: list[dict[str, Any]],
 ) -> int:
-    """Read loom.memory_reinforcement for the keys of the rows stored in the namespace,
-    under the names they are stored in, beside the rows' holds, and re-score them. A row of
-    the derived shadow takes no folded row (`reinforcement.takes_fold`), so no shadow name
-    is read for it. The holds name the memory each row holds, which decides the folded row
-    it takes, so the two are one read: a failure of either, or a holds read past
-    `HOLDS_WAIT_S`, cuts the other. Neither is sent unless the ClickHouse pool has a free
-    slot for each read sent, so the optional reads take no place in its queue ahead of the
-    search's own. Never raises: a replica that cannot serve the read keeps the SQL's
-    write-time base, the value an unfolded row carries."""
+    """Read loom.memory_folds for the rows' identities, each under the name the row is
+    stored in, beside the rows' holds, and re-score them: each row by the fold of the memory
+    its hold names. The holds decide the folded row each row takes, so the two are one
+    read: a failure of either, or a holds read past `HOLDS_WAIT_S`, cuts the other. Neither
+    is sent unless the ClickHouse pool has a free slot for each read sent, so the optional
+    reads take no place in its queue ahead of the search's own. Never raises: a replica
+    that cannot serve the read keeps the SQL's write-time base, the value an unfolded row
+    carries."""
     global _reinforcement_read_failures
-    from server.memory.app.reinforcement import (
-        apply_folded_reinforcement,
-        fetch_reinforcement,
-        stored_in,
-    )
+    from server.memory.app.reinforcement import apply_folded_reinforcement, fetch_reinforcement
 
-    own = [r for r in rows if not is_shadow(stored_in(r))]
-    # The fold read is sent only for rows stored in the namespace; the holds read always.
-    if not pool_has_room(2 if own else 1):
+    idents = [
+        (ns, agent, user, key)
+        for ns, agent, user, _session, key in map(hold_key, rows)
+        if ns and key
+    ]
+    # The fold read is sent only for rows that name a namespace and a key; the holds read always.
+    if not pool_has_room(2 if idents else 1):
         degradations.partial("memory.search", "reinforcement_unread", "no free ClickHouse slot")
         return 0
-    names = {stored_in(r) for r in own}
-    keys = [str(r.get("memory_key") or "") for r in own]
     try:
         label = label_of(q)  # before either read is made: a refusal leaves none unawaited
         with stops_when_cut():
             folded, holds = await gather_pair_or_cancel(
-                fetch_reinforcement(ch, org=q.org, namespaces=names, memory_keys=keys),
+                fetch_reinforcement(ch, org=q.org, idents=idents),
                 _holds_within_bound(ch, q.org, label, rows),
             )
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg
@@ -143,8 +139,8 @@ async def _fold_reinforcement_into_rows(
         _reinforcement_read_failures += 1
         if _reinforcement_read_failures <= 3 or _reinforcement_read_failures % 100 == 0:
             log.warning(
-                "memory_reinforcement or holds read failed (%d so far); rows keep the "
-                "write-time base: %s: %s",
+                "memory_folds or holds read failed (%d so far); rows keep the write-time "
+                "base: %s: %s",
                 _reinforcement_read_failures,
                 type(e).__name__,
                 str(e)[:200],
@@ -244,7 +240,7 @@ def _fact_rows_task(
         fact_rows = await _with_overlay()
         if fact_rows and fold_reinforcement:
             await _spanned(
-                "ch.query.memory_reinforcement",
+                "ch.query.memory_folds",
                 _fold_reinforcement_into_rows(ch, q, fact_rows),
             )
         return fact_rows

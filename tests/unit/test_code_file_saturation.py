@@ -5,16 +5,19 @@ diversification and before the cut; the file's best unit never moves."""
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, cast
+from unittest.mock import AsyncMock
 
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import (
+    _calls_initialism,
     _order_window,
     _same_path_in_window,
     _saturate_files,
     _saturation_skip_reason,
 )
 from server.code.domain.units import CodeUnit
+from server.code.store.index import CodeRepo
 from server.settings import settings
 
 
@@ -141,6 +144,30 @@ def test_unmatched_identifier_or_plain_word_keeps_saturation() -> None:
     )
 
 
+def test_calls_with_leading_initials_can_name_a_type_or_a_method() -> None:
+    head = [_u("transport.py", 0.04, symbol="transport::HTTPClient::TLSVersion")]
+    head[0].kind = "function"
+    for query in (
+        "I use HTTPClient(). What happens on retry?",
+        "What does client.TLSVersion() return?",
+    ):
+        assert _calls_initialism(query, head)
+    for query in (
+        "How does HTTPClient behave?",
+        "Which HTTPClient (sync or async) is used?",
+        "How many HTTPClient(s) are active?",
+        "TLSVersion(es)",
+        "TLSVersions()",
+        "TLSVersion",
+        "HTTPCLIENT()",
+    ):
+        assert not _calls_initialism(query, head)
+    head[0].symbol = "HTTPClient::TLSVersion"
+    assert _calls_initialism("What does HTTPClient() do?", head)
+    head[0].kind = "comment_block"
+    assert not _calls_initialism("What does HTTPClient() do?", head)
+
+
 class _Repo:
     """Two legs that both put three chunks of one file ahead of one other file."""
 
@@ -186,7 +213,7 @@ class _Repo:
 
     async def code_corpus_stats(
         self, org: str, ns: str, tokens: list[str]
-    ) -> tuple[dict[str, int], int]:
+    ) -> tuple[dict[str, int], int, float]:
         return {}, 100, 56.0
 
     async def lexical_search_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
@@ -206,7 +233,15 @@ def _run(**kw: Any) -> Any:
     from server.code.app.search import search
 
     return asyncio.run(
-        search(_Repo(), "o", "n", query="how are parts merged", top_k=3, bodies="none", **kw)
+        search(
+            cast(CodeRepo, _Repo()),
+            "o",
+            "n",
+            query="how are parts merged",
+            top_k=3,
+            bodies="none",
+            **kw,
+        )
     )
 
 
@@ -264,7 +299,7 @@ def test_named_symbol_query_preserves_relevance_and_cursor_order(monkeypatch: An
     repo.rows[0]["scope"] = "RouterState::register_route"
     result = asyncio.run(
         search(
-            repo,
+            cast(CodeRepo, repo),
             "o",
             "n",
             query="how does register_route handle duplicate names",
@@ -293,7 +328,15 @@ def _reranked(monkeypatch: Any, order: str, **kw: Any) -> Any:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
     monkeypatch.setattr(settings, "code_fusion_signals", False)
     return asyncio.run(
-        search(_Repo(), "o", "n", query="how are parts merged", top_k=4, bodies="none", **kw)
+        search(
+            cast(CodeRepo, _Repo()),
+            "o",
+            "n",
+            query="how are parts merged",
+            top_k=4,
+            bodies="none",
+            **kw,
+        )
     )
 
 
@@ -331,9 +374,10 @@ def _window(
     """`ranked` through the stages after the ranking, for a reranker that ordered the
     units named in `reranked`."""
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    definitions = kw.pop("definitions", [])
     st = _SearchState(
         result=CodeSearchResult(route="hybrid"),
-        work={},
+        work={"named_definitions": len(definitions)} if definitions else {},
         model="m",
         scope=None,
         constrained=False,
@@ -343,23 +387,121 @@ def _window(
         run_vector=True,
         reranked=frozenset(reranked.split()),
         history_units=kw.pop("history", []),
+        definition_rows=definitions,
     )
     window = asyncio.run(
         _order_window(
-            _Repo(),
+            cast(CodeRepo, _Repo()),
             "o",
             "n",
             st,
             ranked,
-            query="how are parts merged",
+            query=kw.pop("query", "how are parts merged"),
             top_k=top_k,
             path_prefix="",
             sort_by=kw.pop("sort_by", "score"),
             min_fan_in=0,
             exclude_unit_ids=None,
+            allow_forwarded=kw.pop("plain", False),
         )
     )
     return [u.unit_id for u in window], st
+
+
+def test_a_resolved_type_beyond_a_short_page_keeps_the_same_cursor_order(monkeypatch: Any) -> None:
+    related = AsyncMock(side_effect=lambda st, rows, *args, **kw: rows)
+    monkeypatch.setattr("server.code.app.search.window.place_related", related)
+    page = [
+        _n("a1", 1.0),
+        _n("a2", 0.95, symbol="pack::RequestBody"),
+        _n("a3", 0.90, symbol="pack::RequestBody::RequestBody"),
+        _n("b1", 0.85),
+        _n("c1", 0.80),
+    ]
+    definitions = [
+        {"chunk_id": k, "symbol_ids": [k], "kind": "class_skeleton"} for k in ("a2", "a3")
+    ]
+    for depth in (1, 2, 3, 5):
+        ids, st = _window(
+            monkeypatch,
+            page,
+            "",
+            top_k=depth,
+            definitions=definitions,
+            query="How does RequestBody handle an empty response?",
+            plain=True,
+        )
+        assert ids == ["a1", "a2", "a3", "b1", "c1"]
+        assert [u.unit_id for u in st.result.pool] == ids
+        assert st.saturation_explain == "saturation=skipped(named_symbol)"
+        related.assert_awaited_once()
+        assert related.await_args is not None
+        assert related.await_args.args[1] == page
+        related.reset_mock()
+
+
+def test_a_named_owner_keeps_its_other_methods_across_pages(monkeypatch: Any) -> None:
+    page = [
+        _n("a1", 1.0, symbol="pack::XMLReader::Read"),
+        _n("a2", 0.95, symbol="pack::XMLReader::Next"),
+        _n("b1", 0.85),
+    ]
+    page[0].kind = "function"
+    for k in (1, 2, 3):
+        ids, st = _window(
+            monkeypatch, page, "", top_k=k, query="I use XMLReader(). What does Read return?"
+        )
+        assert ids == ["a1", "a2", "b1"]
+        assert [u.unit_id for u in st.result.pool] == ids
+        assert st.saturation_explain == "saturation=skipped(named_symbol)"
+
+
+def test_a_later_owner_keeps_the_same_order_when_a_cursor_retries(monkeypatch: Any) -> None:
+    page = [
+        _n("a1", 1.0, symbol="pack::Client::Read"),
+        _n("a2", 0.95, symbol="pack::Client::Write"),
+        _n("a3", 0.90, symbol="pack::XMLReader::Read"),
+        _n("b1", 0.85, symbol="pack::Client::Retry"),
+    ]
+    for unit in page:
+        unit.kind = "function"
+    for plain in (True, False):
+        for k in (2, 4):
+            ids, st = _window(
+                monkeypatch,
+                page,
+                "",
+                top_k=k,
+                plain=plain,
+                query="I use XMLReader(). What does Read return?",
+            )
+            assert ids == ["a1", "a2", "a3", "b1"]
+            assert [u.unit_id for u in st.result.pool] == ids
+
+
+def test_a_match_without_a_resolved_definition_cannot_disable_file_decay(monkeypatch: Any) -> None:
+    page = [
+        _n("a1", 1.0),
+        _n("a2", 0.95, symbol="pack::RequestBody"),
+        _n("b1", 0.85),
+    ]
+    for definitions in (
+        [],
+        [{"chunk_id": "a2", "symbol_ids": ["x", "y"], "kind": "class_skeleton"}],
+        [{"chunk_id": "b1", "symbol_ids": ["x"], "kind": "class_skeleton"}],
+        [{"chunk_id": "other", "symbol_ids": ["x"], "kind": "class_skeleton"}],
+    ):
+        ids, st = _window(
+            monkeypatch,
+            page,
+            "",
+            top_k=1,
+            definitions=definitions,
+            query="How does RequestBody handle an empty response?",
+            plain=True,
+        )
+        assert ids == ["a1", "b1", "a2"]
+        assert "skipped" not in st.saturation_explain
 
 
 def test_the_fan_in_order_stands_up_to_the_last_reranked_unit(monkeypatch: Any) -> None:
@@ -403,3 +545,24 @@ def test_a_page_with_no_unit_after_the_reranked_ones_skips_saturation(monkeypatc
     assert ids == ["a1", "b1", "b2", "c1", "b3", "a2"]
     assert st.saturation_explain == "saturation=skipped(reranked)"
     assert "saturation_moved" not in st.work
+    _, short = _window(monkeypatch, page, "a1 a2 b1 b2 c1", top_k=5)
+    assert short.result.pool == st.result.pool[:5]
+    assert short.saturation_explain == "saturation=skipped(reranked)"
+
+
+def test_a_reranked_repeat_keeps_the_same_hits_fixed_across_a_refill(monkeypatch: Any) -> None:
+    page = [
+        _n("a1", 0.9, symbol="A::f"),
+        _n("a2", 0.85, symbol="A::f"),
+        _n("a3", 0.8),
+        _n("b1", 0.7, symbol="B::x"),
+        _n("a4", 0.6, symbol="A::f"),
+        _n("b2", 0.5, symbol="B::x"),
+    ]
+    first, short = _window(monkeypatch, page, "a1 a2", top_k=2)
+    retry, full = _window(monkeypatch, page, "a1 a2", top_k=6)
+    assert first[:2] + retry[2:] == ["a1", "a3", "b1", "a2", "b2", "a4"]
+    assert short.result.pool == full.result.pool[:3]
+    assert [u.score for u in full.result.pool] == [0.9, 0.8, 0.7, 0.85, 0.25, 0.075]
+    first_only, _ = _window(monkeypatch, page, "a1", top_k=2)
+    assert first_only == ["a1", "b1", "a3"]

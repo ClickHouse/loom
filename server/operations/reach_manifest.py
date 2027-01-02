@@ -340,6 +340,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "collection.list": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -1463,6 +1464,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "memory.grant": ("sdk_method",),
     "memory.health": (
         "sdk_method",
         "dashboard",
@@ -1601,6 +1603,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.revoke": ("sdk_method",),
     "memory.search": (
         "sdk_method",
         "sdk_example",

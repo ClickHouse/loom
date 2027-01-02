@@ -18,6 +18,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain import probation
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.search_types import SKIP_INDEX_NAMES, RowKey, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
@@ -324,10 +325,22 @@ async def _named_key(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
-    from server.memory.app.search.sql import key_match_precheck_sql
+    """The keys-only pass before the key-match arm, over the rows the arm may reach: every
+    row of the namespace, or those of a named agent (with the shared rows), a user, a
+    session and a session set."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.sql import key_match_precheck_sql, key_match_precheck_where
 
+    bound: dict[str, Any] = (
+        {"agent": AGENT, "user_id": "alice", "session_id": "s1", "session_ids": ["s1", "s2"]}
+        if c["bounded"]
+        else {}
+    )
+    read = MemorySearchInput(org=ORG, namespace=NS, query="deploy window", **bound)
     params: dict[str, Any] = {"org": ORG, "stems": _KEY_PARAMS["stems"]}
-    await ch.query_all(key_match_precheck_sql(label_scope.key_sql(label_for([NS]), params)), params)
+    names = label_scope.key_sql(label_for([NS]), params)
+    reach = key_match_precheck_where(read, params)
+    await ch.query_all(key_match_precheck_sql(names, reach), params)
 
 
 async def _replaced_facts(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -399,6 +412,9 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         probation=c["triples"],  # as memory.ask's searches read it
         session_id=None,
         session_ids=[],
+        run_id="run-1" if c["accessible"] else None,
+        agent="*",
+        user_id=None,
     )
 
 
@@ -456,6 +472,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         entity_filter=["nate"],
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        run_id="run-1" if c["user_id"] else None,
         **sessions,
     )
     await fetch_temporal_diff(
@@ -606,7 +623,20 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         if narrowed
         else (None,)
     )
-    for served, tag_filter in itertools.product((("active", "conflicted"), None), tag_filters):
+    # About a world time the set also answers before 1970, which no stored start is at or
+    # before, and past the end of a DateTime column, which every stored start is at or
+    # before, as a list's statements do.
+    worlds = (
+        (
+            datetime(2023, 11, 1, tzinfo=UTC),
+            datetime(1960, 1, 1, tzinfo=UTC),
+            datetime(2200, 1, 1, tzinfo=UTC),
+        )
+        if narrowed
+        else (datetime(2023, 11, 1, tzinfo=UTC),)
+    )
+    asked = [(("active", "conflicted"), None), *((None, world) for world in worlds)]
+    for (served, world), tag_filter in itertools.product(asked, tag_filters):
         search = past_time_search.SearchSet(
             query=past_time.ScopeQuery(
                 org=ORG,
@@ -626,10 +656,12 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         as_of = past_time_search.as_of_set(
             search,
             record_ns,
+            world=world,
             scope=scope,
             label=label_for([NS]),
             since_s=1_700_000_000,
             margin_s=60,
+            today=past_time_search.HeadsToday(1_700_000_000, 30 if narrowed else None),
         )
         sql, params = past_time_search.vector_leg(
             as_of, ORG, NS, MODEL, VEC, 60, label=label_for([NS])
@@ -717,10 +749,15 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the oldest version of each row the scope admits.
     await upstream_reads.ladder_versions_by_name(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
+    # The worklist's walk: each edge read, under a scope bound below the namespace, takes
+    # only the edges out of keys holding a row the request reads, and a window there is
+    # one statement; elsewhere a window is where it ends, then its edges.
+    await operator_edges.edges_into(ORG, NS, ["k1"], scope=scope, ch=ch)
+    await operator_edges.edge_window(ORG, NS, after="", rows=100_000, scope=scope, ch=ch)
     await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
-    await operator_edges.any_counted_edge(ORG, NS, ch=ch)
+    await operator_edges.any_counted_edge(ORG, NS, scope=scope, ch=ch)
     since = datetime(2026, 1, 1, tzinfo=UTC)
     # Whether the namespace holds kind rows, and the changes with and without their states.
     await upstream_reads.holds_state_rows(ORG, NS, scope=scope, ch=ch)
@@ -756,13 +793,12 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a list's page: the versions without their text, then the text of the ones it serves
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
     await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
-    # the versions held of the keys a run was served, the versions at or below the
-    # ones it names with the text of those alone, today's rows of those that changed,
+    # the versions held of the keys a run was served, the versions at or below each
+    # one it names with the text of those alone, today's rows of those that changed,
     # and the passages of its documents
     await past_time.ladder(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
-    await past_time.versions_naming(
-        ORG, NS, [(ids[0], 3), (ids[1], 1)], record_ns, scope=scope, ch=ch
-    )
+    named = [(ids[0], 3), (ids[1], 1), (ids[0], 5)]
+    await past_time.versions_naming(ORG, NS, named, whole=named[:2], scope=scope, ch=ch)
     await past_time.rows_today(ORG, NS, ids, scope=scope, ch=ch)
     from server.knowledge.store import past_time as documents_then
 
@@ -872,8 +908,39 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             world=world,
             ch=ch,
         )
+        # the heads of the page's keys the list names none of, those a hidden deciding
+        # version leaves out among them; narrowed, between two keys under a window
+        await past_time.heads_behind(
+            listed,
+            record_ns,
+            scope=scope,
+            after=ids[0] if c["narrowed"] else None,
+            up_to=ids[1] if c["narrowed"] else None,
+            since_s=1_700_000_000,
+            margin_s=60,
+            listed=past_time.Listed(
+                world,
+                30 if c["narrowed"] else None,
+                datetime(2023, 11, 14, tzinfo=UTC),
+                list_served_statuses(),
+                stated_dates_only=False,
+            ),
+            ch=ch,
+        )
+    # a search's heads the history holds no readable row of
+    await past_time.heads_behind(
+        listed,
+        record_ns,
+        scope=scope,
+        after=None,
+        up_to=None,
+        since_s=1_700_000_000,
+        margin_s=60,
+        ch=ch,
+    )
     # the first page again under a tag filter that names a people tag, which names no key
-    # that is `high` in any version
+    # that is `high` in any version, and the heads of the keys it leaves out for a hidden
+    # deciding version, which leave such a key out too
     people = past_time.HeadFilters(
         served=("active", "conflicted"),
         tag_filter=TagFilter(("kind:lesson", "decision:owner:k1"), "folded_any"),
@@ -889,6 +956,46 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         world=None,
         ch=ch,
     )
+    await past_time.heads_behind(
+        past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=people),
+        record_ns,
+        scope=scope,
+        after=None,
+        up_to=None,
+        since_s=1_700_000_000,
+        margin_s=60,
+        listed=past_time.Listed(
+            None,
+            None,
+            datetime(2023, 11, 14, tzinfo=UTC),
+            list_served_statuses(),
+            stated_dates_only=False,
+        ),
+        ch=ch,
+    )
+
+
+async def _credit_pick(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The row a usage credit lands on: the newest live row of a key, for a request with
+    no caller and under a caller's label condition, inside a read scope and the agent,
+    user, session, session set and run a read was bounded to."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.store import usage
+
+    scope = ReadFilters("own_session", "alice", "s1") if c["bounded"] else WHOLE_NAMESPACE
+    bounds: dict[str, Any] = (
+        {
+            "agent": AGENT,
+            "user_id": "alice",
+            "session_id": "s1",
+            "session_ids": ["s1", "s2"],
+            "run_id": "r1",
+        }
+        if c["bounded"]
+        else {"agent": None, "user_id": None, "session_id": None, "session_ids": [], "run_id": None}
+    )
+    for label in (None, _REMOVED_OUT):
+        await usage.newest_key_ids(ORG, {NS: ["k1"]}, scope=scope, label=label, ch=ch, **bounds)
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -896,10 +1003,12 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     user = "alice" if c["user_id"] else None
     vec = VEC if c["vector"] else None
-    # The session and the session set a read is bounded to, as memory.ask hands them on.
+    # The session, the session set and the run a read is bounded to, as memory.ask hands
+    # them on.
     bound: dict[str, Any] = {
         "session_id": "s1" if c["session"] else None,
         "session_ids": ["s1", "s2"] if c["session"] else [],
+        "run_id": "run-1" if c["session"] else None,
     }
     await M.find_by_content_terms(
         org=ORG,
@@ -952,6 +1061,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_embedding=vec,
         scope=c["scope"],
         agent=AGENT,
+        user_id=user,
         case_insensitive=c["vector"],
         markers=["fixed"] if c["vector"] else None,
         order="cosine" if c["vector"] else "recent",
@@ -966,6 +1076,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_embedding=vec,
         scope=c["scope"],
         agent=AGENT,
+        user_id=user,
         ch=ch,
         **bound,
     )
@@ -978,6 +1089,14 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
     with probation.holding_out(True):
         await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
+    # The keyed read of the heads that memory.ask and memory.get run after their chunk
+    # reads over the chunks of a long value: one whose writer holds a live `high` head of
+    # the key is served by neither.
+    long_value = chunk | {"memory_key": "chunk:memory.set:k1:0", "namespace": NS}
+    await M.without_chunks_under_high([long_value], org=ORG, namespace=NS, ch=ch)
+    # The same read with sequential consistency, which a chunk writer runs after its
+    # insert: it keeps the chunks only while its writer holds no `high` head of the key.
+    await M.holds_high_head(ORG, (NS, AGENT, "-", "k1"), ch=ch)
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     # A namespace restore's match of its payload rows to stored versions, and the count a
     # snapshot gives of the kept rows it leaves out.
@@ -1085,6 +1204,41 @@ _STUB_KEY = {
 }
 # A stub key from the first statement, so the selection reaches its FINAL read.
 _STUB_ROWS = rows_by_substring({"HAVING argMax(embedding_dim": [_STUB_KEY]})
+
+
+# A long value's chunk and its neighbour, as memory.get's chunk read answers them.
+_LONG_VALUE_CHUNKS = rows_by_substring(
+    {
+        "FROM loom.memory_chunks FINAL": [
+            {
+                "chunk_index": index,
+                "content": f"passage {index}",
+                "parent_memory_key": "k1",
+                "embedding_dim": 8,
+                "source_url": "memory.set:k1",
+                "namespace": NS,
+                "label_set_id": 0,
+                "reach_removed": [],
+                "agent": AGENT,
+                "user_id": "-",
+            }
+            for index in (0, 1)
+        ]
+    }
+)
+
+
+async def _chunk_get(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.get of a long value's chunk id: the chunk and its neighbours, with their
+    writer, then the heads of that writer at the key, then the parent key's classes. The
+    user_id axis bounds the chunk read to one user's rows."""
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers
+
+    read = MemoryGetInput(org=ORG, namespace=NS, agent=AGENT, memory_key="chunk:memory.set:k1:0")
+    if c["user_id"]:
+        read = read.model_copy(update={"user_id": "u1"})
+    await handlers._get_chunk_with_neighbors(read)
 
 
 async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1403,6 +1557,16 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.label_heads_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, include_tombstoned=True
     )
+    # A restore's and a capture recheck's read of every head of their ids in a shadow,
+    # deleted ones too, which locates the ids' keys through an external table of the ids
+    await M.heads_of_ids_for_write(
+        ORG,
+        NS,
+        ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+        ch=ch,
+        strong=True,
+        include_tombstoned=True,
+    )
     # and each key's live vector row, whose resolver mark a stub of the same text keeps
     await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version
@@ -1626,12 +1790,13 @@ async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The served sums of `namespace.summary` and the Flow summary."""
+    """The served sums of `namespace.worklist`, `namespace.summary` and the Flow summary,
+    one namespace's and several's."""
     from server.memory.store import served
 
     since = datetime(2026, 1, 1, tzinfo=UTC).date()
-    await served.served_sum(ORG, NS, since, ch=ch)
-    await served.served_sums(ORG, [NS], since, ch=ch)
+    await served.read_sum(ORG, NS, since, ch=ch)
+    await served.read_sums(ORG, [NS, "other"], since, ch=ch)
 
 
 async def _item_lost_at(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1781,6 +1946,21 @@ async def _unlinkable_under_postgres(
         pg_memory.linkable_ids = real  # type: ignore[assignment]
 
 
+async def _live_links_under_postgres(ch: RecordingCH, ident: tuple[str, ...]) -> None:
+    """The links of a hit's memory under Postgres, where the authority serves its id."""
+    from server.memory.store import code_links, pg_memory
+
+    async def served(org: str, idents: Any, label: Any) -> list[str]:
+        return [_REF_MID]
+
+    real = pg_memory.served_ids_at
+    pg_memory.served_ids_at = served  # type: ignore[assignment]
+    try:
+        await code_links._live_links_pg(ch, ORG, [ident])  # type: ignore[list-item]
+    finally:
+        pg_memory.served_ids_at = real  # type: ignore[assignment]
+
+
 async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import code_links
 
@@ -1804,29 +1984,50 @@ _REF_ROWS = rows_by_substring(
 
 
 async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import change_requests
 
-    # one memory's open changes, or a page of the namespace's below the one before
-    [first] = await change_requests.open_page(ORG, NS, ch=ch)
+    own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    # the namespace's open changes its caller is shown, then those below the last one read:
+    # of one user's session, or the older ones of the memories a list of one user's holds;
+    # the change a decision names, the texts of a page's changes, and one change's history
+    label = label_for([NS])
+    found = await change_requests.open_changes(ORG, NS, label=label, ch=ch)
     if c["scoped"]:
-        await change_requests.open_page(ORG, NS, memory_id=_REF_MID, ch=ch)
+        await change_requests.open_changes(ORG, NS, read=own_user, label=label, ch=ch)
+        below = found.changes[-1].place
+        await change_requests.open_changes(
+            ORG, NS, memory_ids=[_REF_MID], read=own_user, label=label, below=below, ch=ch
+        )
+        await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
+        await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], read=own_user, ch=ch)
+        await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
     else:
-        await change_requests.open_page(ORG, NS, after=first, ch=ch)
-    await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
-    await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+        await change_requests.open_changes(
+            ORG, NS, read=own_session, label=_REMOVED_OUT, below=found.changes[-1].place, ch=ch
+        )
+        await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
+        await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+        await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
+    # the labelled asks a decision move records the labels of
+    await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
-# One open change, so the page below it renders.
+# One open change, so the page below it renders: two cuts, so a range bound below, one
+# bound on both sides and one bound above render; the change waiting in each range; its
+# whole read, whose decision read carries the waiting read inside it; and what one change
+# holds, which one row answers.
 _CHANGE_ROWS = rows_by_substring(
     {
-        "HAVING asked > 0": [
+        " AS agents": [
             {
                 "mid": _REF_MID,
                 "fp": "a" * 64,
+                "last_value_sha256": "b" * 64,
                 "last_memory_key": "k",
                 "last_action": "text",
-                "value_sha256": "b" * 64,
                 "last_base_version": 1,
                 "last_base_sha256": "",
                 "last_agent": AGENT,
@@ -1838,8 +2039,19 @@ _CHANGE_ROWS = rows_by_substring(
                 "asked": 1,
                 "agents": 1,
                 "last_asked": datetime(2026, 1, 1),
+                "labels": [],
             }
         ],
+        " AS cuts": [{"cuts": [(_REF_MID, "1" * 16), (_REF_MID, "8" * 16)]}],
+        "HAVING asked > 0": [
+            {
+                "memory_id": _REF_MID,
+                "fingerprint": "a" * 64,
+                "last_asked": datetime(2026, 1, 1),
+                "keys": 1,
+            }
+        ],
+        " AS stored": [{"labels": [], "stored": 1, "mine": 0}],
     }
 )
 
@@ -1862,9 +2074,12 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await event_refs.code_namespaces_of(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     repos = ["code-a", "repo:0123456789"]
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
-    memory = (NS, AGENT, "u1", "s1", "k", _REF_MID)
+    memory = code_links.StoredAt(NS, AGENT, "u1", "s1", "k", _REF_MID)
     await code_links.heads_by_identity(ORG, [memory], scope=WHOLE_NAMESPACE, ch=ch)
-    # the heads behind a hit's code state, read by the identity
+    # the links of a hit's memory, by the ids served at its identity, and the heads behind
+    # its code state, read by the identity
+    await code_links.live_links(ORG, [memory[:5]], ch=ch)
+    await _live_links_under_postgres(ch, memory[:5])
     await code_links.served_heads(ORG, [memory[:5]], scope=WHOLE_NAMESPACE, ch=ch)
     if c["scoped"]:
         # a session-start slot narrowed to one session: its refs, its gap check, its heads,
@@ -2072,7 +2287,7 @@ def cases() -> list[Case]:
                 "decision": _DECISION_KINDS,
             },
         ),
-        Case("key_match_precheck", HS, _key_match_precheck),
+        Case("key_match_precheck", HS, _key_match_precheck, {"bounded": (False, True)}),
         Case(
             "replaced_facts",
             HS,
@@ -2174,6 +2389,7 @@ def cases() -> list[Case]:
             {"narrowed": (False, True)},
             rows=_LADDER_ROWS,
         ),
+        Case("memory_repo.credit_pick", MR, _credit_pick, {"bounded": (False, True)}),
         Case(
             "memory_repo.finders",
             MR,
@@ -2184,6 +2400,13 @@ def cases() -> list[Case]:
                 "vector": (False, True),
                 "session": (False, True),
             },
+        ),
+        Case(
+            "memory_get.chunk",
+            "server.memory.app.handlers",
+            _chunk_get,
+            {"user_id": (False, True)},
+            rows=_LONG_VALUE_CHUNKS,
         ),
         Case("memory_repo.webhooks", MR, _memory_webhooks, {}),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),

@@ -643,7 +643,8 @@ def _answer_alone(
     in `out` where the batch lists its verdict; a 4xx refusal of the write, and the one a
     dry run's pinned rejection stands for, as the batch answers it. Its `next` names the
     call options (`skipped`) and the entry fields, set off their defaults, that the write
-    alone did not apply."""
+    alone did not apply. A stored row's label columns ride it too, off the wire
+    (`_BulkSetResult._stored_label`)."""
     if isinstance(done, _BulkSetResult):
         return done
     if isinstance(done, HTTPException | LoomServerError):
@@ -666,6 +667,8 @@ def _answer_alone(
     )
     if version:
         result._set_chunks = done._set_chunks
+        if done._row:
+            result._stored_label = label_rules.label_ids(done._row)
     return result
 
 
@@ -675,6 +678,9 @@ def _stored(written: MemorySetOutput) -> tuple[int, str]:
     drew before the verdict and the id of the row merged into); a version above 0 for any
     other verdict of a dry run, which memory.set answers as 0 and an import would read as
     a key that holds the text already."""
+    if written.conflict_verdict == "reverts":
+        # The row stored is the one restored, which memory.set names.
+        return written.version, written.memory_id
     if written.conflict_verdict in NOT_LANDING:
         return 0, ""
     return (next_version() if written.dry_run else written.version), written.memory_id

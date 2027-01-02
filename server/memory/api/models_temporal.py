@@ -127,6 +127,9 @@ class MemoryBacklinksInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_key: str
     # At most this many entries in each returned list.
     limit: int = Field(default=20, ge=1, le=200)
+    # Read only `dependents_total`, every list left empty and every other count 0;
+    # default false.
+    dependents_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class _BacklinkVersion(BaseModel):
@@ -159,7 +162,8 @@ class MemoryBacklinksOutput(AudienceEcho):
     # Echo of the requested key.
     memory_key: str
     # True when the key has at least one stored version; a key whose rows you do not read
-    # answers as one nothing names, false with nothing listed or counted.
+    # answers as one nothing names, false with nothing listed or counted. False under
+    # `dependents_only`, which reads no version.
     found: bool = False
     # The key's versions, newest first, with status and write time.
     versions: list[_BacklinkVersion] = Field(default_factory=list)
@@ -256,18 +260,24 @@ class _MemoryHistoryRow(BaseModel):
     status: str = "active"
     # The stored reason of a rejected version: `memory.reject`'s, or a proposal's
     # (`proposal rejected` when its reviewer gave none). Null for a version that is not
-    # rejected or stores none, and for one whose text is not returned (redacted, `withheld`).
+    # rejected or stores none, and for one whose text is not returned: a redacted one, a
+    # `withheld` one, or one whose value the read found no row of.
     rejection_reason: Annotated[str | None, CONTENT] = None
     conflict_with: list[str] = Field(default_factory=list)
-    # The version's tags. One whose text is not returned (redacted, `withheld`), of a key
-    # with a `high` version, lists no `decision:owner:` or `decision:maker:` tag.
+    # The version's tags. One whose text is not returned (as for `rejection_reason`) lists
+    # no tag that holds `set-aside-note:`, `sensitivity:` or `attribute:`, in any case, and,
+    # of a key with a `high` version, no `decision:owner:` or `decision:maker:` tag.
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     verified_at: datetime | None = None
     verified_by: str = ""
-    # The content hash the attestation covers: a re-attestation within the same
-    # second by the same verifier differs from the one before only here.
+    # The content hash the attestation covers, where it equals this version's
+    # `content_sha256`: a re-attestation within the same second by the same verifier
+    # differs from the one before only here. '' for a version whose text is not returned
+    # (as for `rejection_reason`) and for one that carries the attestation of another text.
     verified_sha256: str = ""
     lock_mode: str = ""
+    # The lock's reason; '' for a version whose text is not returned (as for
+    # `rejection_reason`).
     lock_reason: Annotated[str, CONTENT] = ""
     lock_until: datetime | None = None
     # `refused` when the revision's text matches a deletion and is not returned.
@@ -632,7 +642,10 @@ class MemoryOutcomeRunInput(BaseModel):
 
 class MemoryOutcomeRunOutput(BaseModel):
     applied: int  # rows an event was recorded for (evidence / used / harm)
-    keys_matched: int  # distinct keys recalled under the run
+    # Distinct keys recalled under the run, at most max_keys: it leaves out keys your labels
+    # hide, keys no row holds, keys that name no memory row and keys whose trace names none
+    # of the namespace's own rows.
+    keys_matched: int
     run_id: str
 
 

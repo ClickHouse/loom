@@ -32,9 +32,12 @@ import {
   returnsAtNextSync,
   returnsNowLine,
   RULE_CHOICES,
+  RULE_COUNTS_WITHHELD,
   RULE_WORDS,
   ruleAddedToast,
+  ruleDeleteLines,
   ruleRemovalLine,
+  ruleRowTail,
   rulesErrorLine,
   rulesInOrder,
 } from "./sourceRules";
@@ -149,6 +152,37 @@ describe("the Exclusion rules section's words", () => {
     );
   });
 
+  // Fails when a rule's pending change or row whose counts the server withholds reads as
+  // 0 matched, 0 removed, or a document on legal hold.
+  it("words a rule whose counts are withheld without a count", () => {
+    const change = { id: "pc_3", cause: "rule", deletes_at: "2999-01-01T00:00:00Z", documents: null, by_type: null };
+    expect(ruleAddedToast("eng-chat", [change], "author")).toMatch(
+      /^Added the exclusion rule to eng-chat\. What it matches will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(documentRuleWhen(RULE({ removed: null }))).toBe("added on Dec 3, 2026");
+    expect(ruleRowTail(RULE({ kind: "author", removed: null }))).not.toContain("removed");
+  });
+
+  // Fails when a null tally reads as a rule that removed nothing: what it removed stays
+  // deleted whatever the count the server withheld.
+  it("says what a rule with a withheld tally removed stays deleted", () => {
+    expect(ruleRowTail(RULE({ kind: "document", removed: null }))).toBe(
+      " · added on Dec 3, 2026 by ana@acme.com · what it removed stays deleted",
+    );
+    expect(ruleRemovalLine(RULE({ removed: null }), "recording")).toBe(
+      "Removing it: new meetings with this title will be read again. What it removed stays deleted; only what it removed that Zoom still lists (last 30 days) comes back.",
+    );
+  });
+
+  // Fails when a rule that matched nothing, which waits its hour in an org with labelled
+  // documents, reads as "0 documents will be deleted".
+  it("words a rule change that matched nothing by when it takes effect", () => {
+    const change = { id: "pc_5", cause: "rule", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
+    expect(ruleAddedToast("eng-chat", [change], "author")).toMatch(
+      /^Added the exclusion rule to eng-chat\. It takes effect on .+: what it matches then is deleted\. Until then, Cancel on the source's row stops it\.$/,
+    );
+  });
+
   // Fails when rules leave number order (r_9 before r_14).
   it("orders rules by number", () => {
     expect(rulesInOrder([RULE({ rule_id: "r_14" }), RULE({ rule_id: "r_9" })]).map((r) => r.rule_id)).toEqual([
@@ -213,6 +247,9 @@ describe("the Exclusion rules section's words", () => {
     expect(returnsNowLine(1, true, "gdrive")).toBe("1 that Drive still has comes back now.");
     expect(returnsAtNextSync(1, true)).toBe("1 item these rules excluded comes back at the next sync.");
     expect(returnsAtNextSync(3, false)).toBe("At least 3 items these rules excluded come back at the next sync.");
+    // A count the server withholds: the caller's labels may hide an item a rule kept out.
+    expect(returnsNowLine(null, true, "gdrive")).toBe("What it excluded that Drive still has comes back now.");
+    expect(returnsAtNextSync(null, true)).toBe("What these rules excluded comes back at the next sync.");
   });
 
   // Fails when one message's day is worded as theirs.
@@ -306,6 +343,47 @@ describe("Exclude from its source…'s words", () => {
       stops,
       "2 other stored transcripts will be deleted for good 1 hour after you confirm.",
       "This transcript is on legal hold and will be deleted when the hold is released.",
+    ]);
+  });
+
+  // Fails when a dry run whose counts are withheld prints a count, a hold or a decision,
+  // or reads as deleting nothing.
+  it("words a withheld dry run without a count", () => {
+    const withheld = WOULD({
+      documents: null,
+      by_type: null,
+      decisions_deleted: null,
+      decisions_kept: null,
+      decisions_exact: null,
+      documents_on_hold: null,
+      unknown_time: null,
+      counts_withheld: true,
+    });
+    expect(deleteForGoodBody(withheld, false)).toBe(
+      "Loom deletes this document for good, now or once no legal hold covers it, and never reads it again. This cannot be undone.",
+    );
+    expect(seriesBody("845", withheld, false)).toEqual([
+      "Loom stops reading meeting 845 now: none of its meetings is downloaded again.",
+      "Your labels may hide documents of this namespace, so no count is shown. Its stored transcripts, including those you cannot read, will be deleted for good 1 hour after you confirm.",
+    ]);
+    expect(ruleDeleteLines(withheld, [])).toEqual([
+      "What it matches will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ]);
+    const preview: RulePreview = {
+      index: 0,
+      rule_id: "",
+      kind: "participant",
+      matches: null,
+      partial: null,
+      sample: [],
+      unchecked: null,
+      warnings: ["name_only"],
+      meeting_id: "",
+      counts_withheld: true,
+    };
+    expect(previewLines(preview, "recording", { kind: "participant", value: { speaker_name: "Ben" } })).toEqual([
+      RULE_COUNTS_WITHHELD,
+      "Matches anyone shown as 'Ben'. Use an email to match one person.",
     ]);
   });
 

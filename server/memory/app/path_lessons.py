@@ -41,6 +41,7 @@ from server.memory.domain.lemmatize import snowball_stem_tokens
 from server.memory.domain.recall import query_tokens
 from server.memory.domain.use_guidance import UseGuidance, at_code_state
 from server.memory.store import code_links
+from server.memory.store.code_links import StoredAt
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -200,16 +201,16 @@ async def paths_with_matched_links(
     ]
     if not matches:
         return set()
-    candidates = sorted({(link["namespace"], link["mid"]) for link in matches})
+    candidates = sorted({code_links.stored_at(link) for link in matches})
     heads = await code_links.path_hint_heads(org, candidates, until=until)
     current = {
-        (head["namespace"], head["mid"]): (inputs_now(org, head), code_change.clear_times(head))
+        code_links.stored_at(head): (inputs_now(org, head), code_change.clear_times(head))
         for head in heads
     }
     return {
         link["path"]
         for link in matches
-        if (now := current.get((link["namespace"], link["mid"]))) is not None
+        if (now := current.get(code_links.stored_at(link))) is not None
         and now[0] == link["inputs_hash"]
         and _vouched(code_change.standing([link], *now[1])[0]["state"])
     }
@@ -278,41 +279,42 @@ async def _confirmed_omissions(
     focused: set[str],
     timeout_s: float | None,
     source: SourceSpans | None,
-) -> set[tuple[str, str]]:
-    """Path reads miss pending links. Check only the rows being considered for omission."""
+) -> set[tuple[str, StoredAt]]:
+    """Path reads miss pending links. Check only the rows being considered for omission,
+    each (path, row) by the links made from that stored row (`code_links.stored_at`)."""
     omitted = {
-        (path, mid)
+        (path, code_links.stored_at(hit))
         for path, hit in candidates
         if path in focused
-        and (mid := str(hit.get("memory_id") or ""))
+        and hit.get("memory_id")
         and _excludes_other_symbol(hit, path, symbols[path])
     }
     if not omitted or not trunk_ns or (timeout_s is not None and timeout_s <= 0):
         return set()
     try:
         async with asyncio.timeout(timeout_s):
-            links = await code_links.for_memories(org, sorted({mid for _, mid in omitted}))
+            links = await code_links.for_memories(org, sorted({at.memory_id for _, at in omitted}))
     except Exception as error:  # noqa: BLE001 — without confirmation, keep the lessons
         logger.debug("Scope check unavailable for code lessons: %s", type(error).__name__)
         return set()
-    resolved: dict[tuple[str, str], list[str]] = defaultdict(list)
-    uncertain: set[str] = set()
+    resolved: dict[tuple[str, StoredAt], list[str]] = defaultdict(list)
+    uncertain: set[StoredAt] = set()
     for link in links:
         if link["code_namespace"] != trunk_ns:
             continue
+        at = code_links.stored_at(link)
         if not link["complete"] or not code_change.located(link):
-            uncertain.add(link["memory_id"])
+            uncertain.add(at)
         elif source is not None and not source.excludes(
             link["path"], link["checked_commit"], link["start_line"], link["end_line"]
         ):
-            uncertain.add(link["memory_id"])
+            uncertain.add(at)
         else:
-            resolved[(link["path"], link["memory_id"])].append(link["qualified_name"])
+            resolved[(link["path"], at)].append(link["qualified_name"])
     return {
-        (path, mid)
-        for path, mid in omitted
-        if mid not in uncertain
-        and _outside_scope(resolved.get((path, mid), []), path, symbols[path])
+        (path, at)
+        for path, at in omitted
+        if at not in uncertain and _outside_scope(resolved.get((path, at), []), path, symbols[path])
     }
 
 
@@ -412,7 +414,7 @@ async def lessons_for_paths(
         key = (label_scope.present(str(hit["namespace"])), str(hit["memory_key"]))
         if key in seen:
             continue
-        if (path, str(hit.get("memory_id") or "")) in omitted:
+        if hit.get("memory_id") and (path, code_links.stored_at(hit)) in omitted:
             left.add(key)
             continue
         stale = str(hit.get("memory_id")) in superseded

@@ -18,6 +18,7 @@ import server.memory.app.records as records
 import server.memory.store as memory_repo
 from server.auth import authz, reach
 from server.core import pg
+from server.core.label_scope import LabelScope
 from server.core.read_envelope import Coverage
 from server.knowledge.app import coverage_tally
 from server.memory.api.models_crud import (
@@ -290,8 +291,8 @@ def test_record_reads_answer_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
         rows = [{"rid": r.record_id, "memory_key": r.memory_key, **writer} for r in served]
         return [{**row, "status": "active"} for row in rows], {}
 
-    async def _scope(*_: Any, **__: Any) -> None:
-        return None
+    async def _scope(*_: Any, **__: Any) -> LabelScope:
+        return LabelScope(targets=("support",))
 
     async def _fence(*_: Any) -> past_time.Fence:
         return past_time.Fence()

@@ -7,9 +7,11 @@ import * as api from "../../api";
 import type { AuditEntry } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { listOntologyNames, type OntologyEntry } from "../../api/structure";
+import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
+import { WITHHELD } from "./CheckDocument";
 import { ProblemsBanner } from "../../components/ProblemsBanner";
 import { ApiError } from "../../lib/errors";
 
@@ -162,6 +164,21 @@ describe("Audit rows", () => {
     // The writes made in no run, named as the Labelled outputs tab names them.
     expect(summarize("governance.declassified", { target: "eng", run: "", reviewed: true, count: 3 })).toBe(
       "Marked the Declared complete writes of no run in eng reviewed",
+    );
+  });
+
+  // Fails when a mirrored source's exclusion row, which holds no count since its list is
+  // shown to no reader, reads as a count of documents.
+  it("counts the documents an exclusion row names, and none of a mirrored source's", () => {
+    const at = { name: "notes", excluded: 2, retired: 3 };
+    expect(summarize("knowledge.source.exclude", { ...at, add: 2, remove: 1 })).toBe(
+      "Excluded from its source: 2 documents of notes; let back in: 1 document",
+    );
+    expect(summarize("knowledge.source.exclude", { ...at, add: 0, remove: 1 })).toBe(
+      "Let back in: 1 document of notes",
+    );
+    expect(summarize("knowledge.source.exclude", { name: "private", excluded: 0 })).toBe(
+      "Exclusion list changed for private",
     );
   });
 
@@ -614,7 +631,19 @@ describe("Audit evidence pack tab", () => {
 
   it.each([
     ["an org admin", { authenticated: true, subject: "ana", org: "dev", roles: ["org_admin"] }],
-    ["auth off", { authenticated: false }],
+    // As `authOffWhoami` answers, in the org the page acts in.
+    ["auth off", { authenticated: false, org: "dev" }],
+    [
+      "a platform admin who administers the org",
+      {
+        authenticated: true,
+        subject: "ana",
+        org: "dev",
+        roles: ["platform_admin", "org_admin"],
+        reads_org: true,
+        org_reach: true,
+      },
+    ],
   ])("is shown to %s", (_, whoami) => {
     useStore.setState({ whoami: whoami as api.WhoAmI });
     render(<Audit />);
@@ -629,6 +658,35 @@ describe("Audit evidence pack tab", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "ana", org: "dev", roles } });
     render(<Audit />);
     expect(tabNames()).not.toContain("Evidence pack");
+  });
+
+  // compliance.export and the pack route take ORG_ADMIN on a token of the page's org.
+  it.each([
+    [
+      "a platform admin who administers its own org and opened another",
+      {
+        authenticated: true,
+        subject: "ana",
+        org: "ops",
+        roles: ["platform_admin", "org_admin"],
+        reads_org: true,
+        org_reach: true,
+      },
+      "dev",
+    ],
+    ["an org admin of another org", { authenticated: true, subject: "ana", org: "other", roles: ["org_admin"] }, "dev"],
+    // The page acts in org `*` for such a token.
+    ["an org admin token of org *", { authenticated: true, subject: "ana", org: "*", roles: ["org_admin"] }, "*"],
+  ])("is hidden from %s, and ?tab=evidence opens Events", async (_, whoami, org) => {
+    useStore.setState({ whoami: whoami as api.WhoAmI, identity: { org, namespace: "ns1", agent: "loom-ui" } });
+    const { unmount } = render(<Audit />);
+    expect(tabNames()).not.toContain("Evidence pack");
+    unmount();
+    window.history.replaceState(null, "", "/admin/activity?tab=evidence");
+    render(<Audit />);
+    expect(screen.getByRole("tab", { name: /Events/ })).toHaveAttribute("aria-selected", "true");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("button", { name: "Export evidence pack" })).toBeNull();
   });
 
   it("opens from ?tab=evidence", async () => {
@@ -1221,6 +1279,27 @@ describe("Audit: states under a filter", () => {
     expect(screen.getByText("Created namespace two (private)")).toBeInTheDocument();
   });
 
+  // Fails when the list reads as the namespace's whole record while the server left out
+  // deletion rows that name its documents (`documents_withheld`).
+  it("says deletion rows were left out where the first page says so", async () => {
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    render(<Audit />);
+    const note = await screen.findByText(WITHHELD);
+    expect(note.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByText("No audit events in the last 7 days.")).toBeInTheDocument();
+  });
+
+  it("an older page that says deletion rows were left out turns the note on", async () => {
+    vi.mocked(api.listAuditLog)
+      .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"one","created":true}')], next_cursor: "c1" })
+      .mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"two","created":true}')], documents_withheld: true });
+    render(<Audit />);
+    await screen.findByText("Created namespace one (private)");
+    expect(screen.queryByText(WITHHELD)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
+  });
+
   it("an empty answer that names the ignored actor filter is the empty state, not the filtered one", async () => {
     at("/admin/activity?actor=alice");
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [], ignored_args: ["actor"] });
@@ -1297,7 +1376,7 @@ describe("Audit: a row's namespace and request", () => {
         { ...row("bob", '{"namespace":"ops","created":true}'), namespace: "" },
       ],
     };
-    signIn({ roles: ["org_admin"] });
+    signIn({ roles: ["org_admin"], reads_org: true, org_reach: true });
     vi.mocked(api.listAuditLog).mockResolvedValue(answer);
     render(<Audit />);
     await screen.findByText("Created namespace team (private)");
@@ -1321,6 +1400,55 @@ describe("Audit: a row's namespace and request", () => {
     expect(screen.queryByText("team-alerts")).toBeNull();
     expect(sent()[0].fields).toEqual(FIELDS);
     expect(vi.mocked(api.listAuditLog).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns1" });
+  });
+
+  // Fails when a token the server narrows to its own namespaces (`resolve_org_scope`) reads
+  // the org's events under the org's badge, or, with no namespace picked, reads those
+  // namespaces' events with nothing to tell them apart: an org admin's token without its
+  // own reach, a platform admin in an org it opened, or a member.
+  it.each([
+    ["an org admin's token without its own reach", { roles: ["ORG_ADMIN"], reads_org: false, org_reach: false }],
+    [
+      "a platform admin who opened another org",
+      { org: "ops", roles: ["WRITER", "PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true, org_reach: true },
+    ],
+    ["a member", { roles: ["WRITER"] }],
+  ])("reads the picked namespace's events under its badge, and nothing with none picked, for %s", async (_, token) => {
+    signIn(token);
+    vi.mocked(api.listAuditLog).mockResolvedValue({ rows: [row("alice", '{"namespace":"team","created":true}')] });
+    const { container } = render(<Audit />);
+    await screen.findByText("Created namespace team (private)");
+    expect(vi.mocked(api.listAuditLog).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns1" });
+    const headers = within(screen.getByRole("table", { name: "Audit events" }))
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    expect(headers).toEqual(["Event", "By", "When"]);
+    const header = container.querySelector("[data-page-header]") as HTMLElement;
+    expect(within(header).getByText(/^namespace/)).toHaveTextContent("namespace ns1");
+    expect(within(header).queryByText(/organization/)).toBeNull();
+
+    cleanup();
+    vi.mocked(api.listAuditLog).mockClear();
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    render(<Audit />);
+    expect(await screen.findByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Audit events" })).toBeNull();
+    expect(api.listAuditLog).not.toHaveBeenCalled();
+  });
+
+  // Pins the other side: with no namespace picked a reader of the whole org reads its events.
+  it("reads an org admin's events across the org with no namespace picked", async () => {
+    signIn({ roles: ["ORG_ADMIN"], reads_org: true, org_reach: true });
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    vi.mocked(api.listAuditLog).mockResolvedValue({
+      rows: [{ ...row("alice", '{"namespace":"team","created":true}'), namespace: "team-alerts" }],
+    });
+    const { container } = render(<Audit />);
+    await screen.findByText("Created namespace team (private)");
+    expect(vi.mocked(api.listAuditLog).mock.calls[0][0]).toEqual({ org: "dev" });
+    expect(screen.queryByText(NO_NAMESPACE_PICKED)).toBeNull();
+    const header = container.querySelector("[data-page-header]") as HTMLElement;
+    expect(within(header).getByText(/organization/)).toBeInTheDocument();
   });
 
   it("Details shows the request id with a copy button, and no line without one", async () => {
@@ -1364,7 +1492,7 @@ describe("Audit: a row's namespace and request", () => {
   // Fails when a request of another namespace gets a link: the Runs page would read it in
   // the page's namespace and say it served nothing.
   it("a row of another namespace, and a row with none, show the request id and no link", async () => {
-    signIn({ roles: ["org_admin"] });
+    signIn({ roles: ["org_admin"], reads_org: true, org_reach: true });
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({
       rows: [
         {
@@ -1585,7 +1713,14 @@ describe("Audit previews and passes", () => {
     // A namespace no other case reads: the page keeps one source list per namespace.
     useStore.setState({
       identity: { org: "dev", namespace: "kinds-ns", agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"] },
+      whoami: {
+        authenticated: true,
+        subject: "ana@acme.com",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+        org_reach: true,
+      },
     });
     // Only the name and the kind are read.
     vi.mocked(listKnowledgeSources).mockResolvedValueOnce({
@@ -1795,7 +1930,7 @@ describe("Audit: a term's history", () => {
     render(<Audit />);
     await screen.findByText("Retired customer (entity type)");
     cleanup();
-    signIn({ roles: ["org_admin"] });
+    signIn({ roles: ["org_admin"], reads_org: true, org_reach: true });
     render(<Audit />);
     expect(await screen.findByText("No audit events for customer.")).toBeInTheDocument();
     expect(listOntologyNames).not.toHaveBeenCalled();

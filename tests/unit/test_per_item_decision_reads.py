@@ -75,17 +75,12 @@ def _admitting(
     binds: bool = True,
     marks: bool = False,
 ) -> list[tuple[Any, ...]]:
-    """The caller is admitted to the per-item decisions at `admitted`, by key
-    (`admitted_keys`) or in a leg (`read_leg`), under a read plan that binds a source unless
-    `binds` is false; each check's collection, mirror, keys and whether it counted. With
-    `marks` only the copies' lists are faked (`_open_keys`), so the check runs as served
-    and marks the request once it admits a decision; its count flag is then not known
-    (None)."""
+    """The caller is admitted to the per-item decisions at `admitted`, by key (`admit`) or
+    in a leg (`read_leg`), under a read plan that binds a source unless `binds` is false;
+    each check's collection, mirror, keys and whether it counted. With `marks` only the
+    copies' lists are faked (`_open_keys`), so the check runs as served and marks the
+    request once it admits a decision; its count flag is then not known (None)."""
     calls: list[tuple[Any, ...]] = []
-
-    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any) -> set[str]:
-        calls.append((collection, mirror, list(keys), False))
-        return {k for k in keys if k in admitted}
 
     async def plan(org: str, collection: str, *, counting: bool) -> object:
         return SimpleNamespace(sources={("s1", MIRROR): COLLECTION} if binds else {}, **READ)
@@ -108,7 +103,6 @@ def _admitting(
     if marks:
         monkeypatch.setattr(decision_mirror, "_open_keys", opened)
     else:
-        monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
         monkeypatch.setattr(decision_mirror, "_admitted", checked)
     return calls
 
@@ -444,7 +438,7 @@ async def test_a_failed_plan_fails_a_count_and_admits_none_to_a_read_that_serves
         await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
         await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
     if where == "plan":
-        assert await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY]) == set()
+        assert await decision_mirror.admitted_items(ORG, COLLECTION, MIRROR, [KEY]) == {}
 
 
 # A source id as a mirrored copy's address and tags carry it, and an item of that source.
@@ -1835,9 +1829,9 @@ async def test_a_per_item_decision_end_carries_its_governing_item(
     """Through the real `admit`. Fails when a link end of a per-item decision the caller is
     admitted to, which a links answer serves under the collection's name alone
     (`item_links_read._decision_end`), does not carry the item it governs from: the
-    answer that serves it notes that item as read (`item_links_read.ServedRow.copy`), or a
-    write drawn from the answer would reach people that item's list does not admit. A
-    refused one resolves nothing."""
+    answer that serves or counts its link notes that item as read
+    (`item_links_read.ServedRow.item`), or a write drawn from the answer would reach people
+    that item's list does not admit. A refused one resolves nothing."""
     from server.core import request_work
     from server.knowledge.app import source_documents
     from server.knowledge.domain.addresses import decision_address
@@ -2088,3 +2082,51 @@ async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
     assert [s[audit_label.FIELD] for s in per_item["subjects"]] == [_item_labels()] * 2
     assert ITEM_SERVED not in json.dumps(per_item["subjects"])
     assert [s[audit_label.FIELD] for s in ordinary["subjects"]] == [[]]
+
+
+@pytest.mark.parametrize("past", [False, True])
+async def test_a_label_condition_that_could_not_verify_marks_a_per_item_decision_read_by_id(
+    monkeypatch: pytest.MonkeyPatch, past: bool
+) -> None:
+    """Fails when memory.get_by_id of a per-item decision, at present or at a past time,
+    drops the mark of the label condition its read of the row or key in the mirror builds
+    when that rests on a gate read that could not verify (`namespace_labels._scope`): the
+    read runs as private work until the item's list admits the caller, the id answers as
+    one no namespace holds either way, and the request counted as answered."""
+    import server.memory.store as memory_repo
+    from server.core import request_work
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import handlers, id_namespace, past_time
+    from tests.unit._unverified_label import unverified_label_condition
+
+    unverified = unverified_label_condition(monkeypatch)
+
+    async def namespace_for_id(org: str, mid: str, **_: Any) -> None:
+        return None
+
+    async def nowhere(org: str, mid: str) -> None:
+        return None
+
+    async def collection_of_id(org: str, mid: str) -> tuple[str, str]:
+        return COLLECTION, MIRROR
+
+    async def get_by_id(mid: str, *, namespace: str, **_: Any) -> Any:
+        await unverified()
+        return SimpleNamespace(memory_type="decision", memory_key=KEY)
+
+    async def key_of_id(org: str, namespace: str, mid: str, *, live: bool) -> Any:
+        await unverified()
+        return ("decision-mining", "-", "-", KEY)
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(handlers, "_history_namespace_of_id", nowhere)
+    monkeypatch.setattr(decision_mirror, "collection_of_id", collection_of_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(past_time, "key_of_id", key_of_id)
+    _admitting(monkeypatch, set())
+    when = {"as_of": datetime(2026, 11, 1)} if past else {}
+    asked = MemoryGetByIdInput(org=ORG, memory_id="00000000-0000-0000-0000-00000000000a", **when)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        out = await handlers.handle_memory_get_by_id(asked, to_reader=True)
+    assert out.found is False and bag.answered_unverified

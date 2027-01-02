@@ -261,18 +261,19 @@ read 0 for a worker that books its spend to the memories or requests it worked o
 `loom workers status` prints the state, the counts that are not zero and the numbers of
 the pass's outcome; `--failing` also lists a worker the server answered no state for.
 
-Four fields hold text a pass wrote, which can name any org the pass ran for:
-`last_error` (the failed leg's label and the error's message), `namespace` (the last
-namespace the pass reached), and the strings of `last_outcome` and `detail`. The route
-serves them with auth off and to a caller that every org of the namespace directory,
-and on a cell every org the cell holds, admits
-([who that is on a cell](../operations/monitoring.md#worker-status)). Any other caller,
-and every token caller while the orgs or one org's decision
-cannot be read, gets each row without `last_error` and `namespace`, with `last_outcome`
-and `detail` cut to their numbers and flags; the state, `last_error_kind` (the error's
-class) and the counts are served to every caller. The error's text is in the server
-log, and the outcome's strings and the namespace are in `loom.worker_status` for an
-operator with database access
+Four fields hold text a pass wrote, which can name any org, namespace or repository the
+pass ran for: `last_error` (the failed leg's label and the error's message), `namespace`
+(the last namespace the pass reached), and the strings of `last_outcome` and `detail`.
+The route serves them with auth off and to a caller that every org of the namespace
+directory, and on a cell every org the cell holds, admits
+([who that is on a cell](../operations/monitoring.md#worker-status)) and that may read
+every namespace of those orgs: none restricted that it may not read, and none whose
+default label it does not hold. Any other caller, and every token caller while the orgs
+or one org's decision, restricted set or label state cannot be read, gets each row
+without `last_error` and `namespace`, with `last_outcome` and `detail` cut to their
+numbers and flags; the state, `last_error_kind` (the error's class) and the counts are
+served to every caller. The error's text is in the server log, and the outcome's strings
+and the namespace are in `loom.worker_status` for an operator with database access
 ([worker status](../operations/monitoring.md#worker-status)).
 
 Every finished pass, idle ones included, writes one `loom.worker_status` row.
@@ -455,6 +456,7 @@ adding its row.
 | `query_history` | Opt-in query groups become private drafts; the supervisor persists source rotation. | `LOOM_KNOWLEDGE_QUERY_HISTORY_ENABLED`; needs a server-side LLM | False | `LOOM_KNOWLEDGE_QUERY_HISTORY_INTERVAL_SECONDS` | 3600 |
 | `recalibration` | Recalibration worker — re-runs the embedder calibration probe so threshold values stay aligned if the vendor silently revises the embedder. | `LOOM_RECALIBRATION_ENABLED` | True | `LOOM_RECALIBRATION_INTERVAL_SECONDS` | 604800 |
 | `record_relabel` | The record relabel worker: under the Postgres authority, sends each record head again once whose projection carries another label than its writer's row or than the label the head stores… | always on under the Postgres memory authority |  | fixed | 60 |
+| `redacted_operand_sweep` | The redacted operand sweep: once every live process stores an operand's content hash, deletes, at each key with a redacted version, the operands stated beside redacted text or stored with no hash. | always on |  | fixed | 60 |
 | `reflection_distill` | Reflection distillation worker (default-off). | `LOOM_REFLECTION_DISTILL_ENABLED`; needs a server-side LLM | False | `LOOM_REFLECTION_DISTILL_INTERVAL_SECONDS` | 3600 |
 | `retention_backfill` | Retention backfill worker: sets every row's retention stamps from the directory before a table's TTL reads them, then lets the reconcile pass switch that table to the clause that reads them. | `LOOM_RETENTION_RECONCILE_ENABLED` | True | `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | 300 |
 | `retention_recalc` | Retention recalculation worker: the partitions holding a lowered namespace's rows recalculate the expiry their parts record. | `LOOM_RETENTION_RECONCILE_ENABLED` | True | `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | 300 |

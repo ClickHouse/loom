@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol, get_args
 
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
+from server.knowledge.domain.served_counts import LABELS_FIELD
 
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
@@ -312,13 +313,13 @@ def receipt_subject(
     late: bool | None = None,
     purged: int | None = None,
     hold_ids: Sequence[int] = (),
-    decisions_kept: int | None = None,
-    copies_reached: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The subject of every `COPIES_PURGED` row: the source, its kind, the cause and how it
     was decided, the records removed and deferred, and when no live copy was left, always;
     each of the other keys only when given, so every purge's row has one shape and an
-    unset key never reads as null. Ids, names, counts and times only."""
+    unset key never reads as null. Ids, names, counts and times only. Stored whole, and
+    read without its counts and holds by a reader who may not read every copy
+    (`uncounted_receipt`)."""
     subject: dict[str, Any] = {
         "source": source,
         "source_id": source_id,
@@ -335,8 +336,49 @@ def receipt_subject(
         "late": late,
         "purged": purged,
         "hold_ids": [int(h) for h in hold_ids],
-        "decisions_kept": decisions_kept,
-        "copies_reached": [dict(c) for c in copies_reached],
     }
     subject.update((k, v) for k, v in optional.items() if v not in ("", None, []))
     return subject
+
+
+# The keys of a `COPIES_PURGED` subject that count the source's copies.
+RECEIPT_COUNTS: Final = ("removed", "purged", "deferred")
+
+
+def uncounted_receipt(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `COPIES_PURGED` subject as a reader who may not read every copy gets it
+    (`failure_reason.caller_audit_subject`): each count it holds (`RECEIPT_COUNTS`) null,
+    and no `hold_ids`. Its source, cause, mechanism and times stay. The counts take the
+    source's copies at every home, its namespace's mirror among them, which each reader
+    reads through its own access list, and a hold named says a copy was deferred; the
+    copies are gone once the purge has counted them, so no reader with a principal, a
+    namespace admin included, can be judged to read them all."""
+    cut = {k: v for k, v in subject.items() if k != "hold_ids"}
+    cut.update((k, None) for k in RECEIPT_COUNTS if k in cut)
+    return cut
+
+
+# The event of a delete's audit row. One of a retirement page or of a released hold's
+# delete names its addresses in a list (`LISTED_ADDRESSES`: `address_hmacs`, or an earlier
+# build's `address_sha256s`), counts them and names the lapsed removal entries of the
+# namespace when it was written (`served_counts.LABELS_FIELD`, which an earlier build's
+# row lacks); a person's delete and a sync's retirement of one document name one
+# `source_uri` and count nothing.
+DELETE_EVENT: Final = "knowledge.delete"
+LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
+
+
+def lists_addresses(subject: Mapping[str, Any]) -> bool:
+    """Whether a `DELETE_EVENT` subject names its addresses in a list (`LISTED_ADDRESSES`)."""
+    return any(f in subject for f in LISTED_ADDRESSES)
+
+
+def uncounted_delete(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `DELETE_EVENT` subject as a reader not served its counts gets it
+    (`failure_reason.caller_audit_subject`): one that lists its addresses with `documents`
+    null and neither list nor the removal entries it names; any other as given."""
+    if not lists_addresses(subject):
+        return dict(subject)
+    cut = (*LISTED_ADDRESSES, LABELS_FIELD)
+    kept = {k: v for k, v in subject.items() if k not in cut}
+    return {**kept, "documents": None}

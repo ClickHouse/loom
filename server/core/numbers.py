@@ -5,7 +5,41 @@ from __future__ import annotations
 
 import math
 import struct
-from typing import Any
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Annotated, Any, Final
+
+from pydantic import AfterValidator, ValidationInfo
+from pydantic_core import PydanticCustomError
+
+# The validation context of a call's body: each transport validates the body against its
+# op's input model in it, and nothing else validates in it.
+FROM_THE_WIRE: Final[Mapping[str, bool]] = MappingProxyType({"from_the_wire": True})
+
+
+def _finite_from_the_wire(value: float, info: ValidationInfo) -> float:
+    """`value`, refused when a transport validates it in a call's body (`FROM_THE_WIRE`)
+    and it is no finite Float32 value: an infinity or a NaN, with the error pydantic gives
+    a float that `allow_inf_nan=False` refuses, or a finite number past a Float32's range
+    (`FLOAT32_MAX`). Any other validation takes it."""
+    if info.context is not FROM_THE_WIRE:
+        return value
+    if not math.isfinite(value):
+        raise PydanticCustomError("finite_number", "Input should be a finite number")
+    if abs(value) > FLOAT32_MAX:
+        raise PydanticCustomError("float32_number", "Input should be a number a Float32 holds")
+    return value
+
+
+# A number of an op's input that a handler stores as sent in a Float32 column. A call sends
+# a finite Float32 value: JSON has no token for an infinity or a NaN, and Python's parser
+# reads `NaN`, `Infinity` and a literal past a float's range (`1e999`) as one all the same;
+# a finite number past a Float32's range is one the column's insert does not take. The
+# Postgres memory authority refuses the same numbers in a memory row at its commit
+# (`pg_memory.encode_row`). The refusal is the transport's alone, not a field constraint:
+# the server builds the same input models from stored rows (a move, a revision, a
+# snapshot), and carries a row's number as the row holds it.
+WireFloat = Annotated[float, AfterValidator(_finite_from_the_wire)]
 
 
 def finite_non_negative(value: Any) -> bool:

@@ -8,6 +8,7 @@ import re
 
 import pytest
 
+from server.memory.domain.expire_reasons import ANONYMIZED_THROUGH_SQL
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
 from server.memory.store.fact_graph import _traverse_hop_sql
 from server.memory.store.fact_relations import (
@@ -28,6 +29,7 @@ from server.memory.store.graph_support import (
     followed_sql,
     support_sql,
 )
+from server.memory.store.past_time import _BOUNDS_SQL
 
 SCOPE = "org = {org:String} AND namespace = {ns:String}"
 KEY = "agent, user_id, session_id, memory_key"
@@ -75,18 +77,21 @@ def _supported_reads() -> dict[str, str]:
 def test_the_links_and_their_rows_are_each_read_once(read: str) -> None:
     # Fails when a relation read tests support by the pair links, reads the links or
     # the rows again for a second test, or reads the stored versions when no `as_of`
-    # was sent: only a past-time read asks which versions were redacted.
+    # was sent: only a past-time read asks which versions are redacted or at or below
+    # an anonymized one, in two reads of the stored versions, each gathered once: the
+    # linked keys that hold a mark (`marked`), then their versions a link names
+    # (`redacted`).
     sql = _supported_reads()[read]
     past = "past" in read
     assert sql.count("FROM loom.entity_triple_rows") == 1
     assert "loom.entity_edge_rows" not in sql and "loom.entity_triple_memories" not in sql
     assert sql.count("FROM loom.memory FINAL") == 1
-    assert sql.count("FROM loom.memory_versions") == int(past)
-    names = ("reached", "links", "backed", *(("redacted",) if past else ()))
+    assert sql.count("FROM loom.memory_versions") == 2 * int(past)
+    names = ("reached", "links", "backed", *(("marked", "redacted") if past else ()))
     for name in names:
         assert sql.count(f") AS {name}_rows,") == 1
         assert sql.count(f"arrayJoin({name}_rows)") == 1
-    assert ("redacted_rows" in sql) == past
+    assert ("redacted_rows" in sql) == ("marked_rows" in sql) == past
 
 
 def test_the_links_are_those_of_the_relations_the_read_reached() -> None:
@@ -124,25 +129,42 @@ def test_a_relation_is_held_by_a_row_that_is_not_high() -> None:
     assert "groupUniqArray(10)" not in sql and "groupUniqArrayIf(10)" not in sql
 
 
-def test_a_past_time_read_counts_no_link_of_a_redacted_version() -> None:
+def test_a_past_time_read_counts_no_link_of_a_redacted_version_or_up_to_an_anonymized_one() -> None:
     # Fails when a past-time read serves a relation on the link of a version whose
-    # text was redacted, reads the versions of rows no link names, or leaves the
-    # redaction out of the test of pairs unchanged.
+    # text was redacted, or of one at or below its key's newest version an expiry
+    # anonymized; reads that version by another aggregate than the guards of a read at
+    # another time, or over the keys of more than one identity; reads the marks of rows
+    # no link names, or holds more of a key's marks than that one version; reads the
+    # link columns of a key that holds no version with a redaction time or reason;
+    # gathers a version no link names; or reads the stored versions when the read is
+    # not at a past time.
     sql = _flat(
         support_sql(f"SELECT {TRIPLE} FROM t", TRIPLE.split(", "), fact=RELATIONS, past=True)
     )
     link = f"{KEY}, memory_id, content_sha256"
+    assert _BOUNDS_SQL.count(ANONYMIZED_THROUGH_SQL) == 1
     assert (
-        f"SELECT DISTINCT {link} FROM loom.memory_versions WHERE {SCOPE}"
-        f" AND ({KEY}) IN ( SELECT {KEY} FROM links) AND redacted_at IS NOT NULL"
+        f"SELECT {KEY}, {ANONYMIZED_THROUGH_SQL} AS anonymized_through"
+        f" FROM loom.memory_versions WHERE {SCOPE}"
+        f" AND ({KEY}) IN ( SELECT {KEY} FROM links)"
+        " AND (redacted_at IS NOT NULL OR redaction_reason != '')"
+        f" GROUP BY {KEY} ) ) AS marked_rows,"
+    ) in sql
+    assert (
+        f"SELECT DISTINCT {link} FROM loom.memory_versions AS v"
+        f" INNER JOIN marked AS m USING ({KEY}) WHERE {SCOPE}"
+        f" AND ({KEY}) IN ( SELECT {KEY} FROM marked)"
+        f" AND ({link}) IN ( SELECT {link} FROM links)"
+        " AND (v.redacted_at IS NOT NULL OR v.version <= m.anonymized_through)"
+        " ) ) AS redacted_rows,"
     ) in sql
     of_link = ", ".join(f"l.{column}" for column in link.split(", "))
     assert (
         f") AS h USING ({KEY}, memory_id) WHERE ({of_link}) NOT IN ("
         f" SELECT {link} FROM redacted) GROUP BY {TRIPLE}"
     ) in sql
-    pairs = _flat(support_sql("SELECT src, dst FROM t", ["src", "dst"], past=True))
-    assert "memory_versions" not in pairs and "redacted" not in pairs
+    now = _flat(support_sql(f"SELECT {TRIPLE} FROM t", TRIPLE.split(", "), fact=RELATIONS))
+    assert "memory_versions" not in now and "redacted" not in now
 
 
 def test_a_relation_stored_only_as_facet_edges_passes_without_a_row() -> None:

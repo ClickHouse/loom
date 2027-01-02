@@ -334,7 +334,7 @@ def test_a_missing_environment_key_is_a_warn_where_a_saved_configuration_serves_
     s = _settings(
         monkeypatch, LOOM_EMBEDDING_MODEL="text-embedding-3-large", LOOM_LLM_PROVIDER="fake"
     )
-    embeds = SavedEmbedder("gemini-embedding-001", None) if opened else None
+    embeds = SavedEmbedder("gemini-embedding-001", "gemini", None) if opened else None
     state = HealthState(
         env={},
         models_served=served,
@@ -385,6 +385,7 @@ def test_a_saved_embedder_that_cannot_embed_is_an_error_beside_the_environments(
     the fastembed package: a process loads it and refuses to start, whatever the
     environment names. That error names the saved configuration and is the only line of
     its code; the environment's own problem of another code stays a warn."""
+    from server.core.embedding_space import inferred_provider
     from server.embedding.embedder import KeysMissing, LocalExtraMissing, SavedEmbedder
 
     s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL=environment, LOOM_LLM_PROVIDER="fake")
@@ -397,7 +398,11 @@ def test_a_saved_embedder_that_cannot_embed_is_an_error_beside_the_environments(
         if lacks == "keys"
         else LocalExtraMissing()
     )
-    state = HealthState(env={}, models_served=False, saved_embedder=SavedEmbedder(model, reason))
+    state = HealthState(
+        env={},
+        models_served=False,
+        saved_embedder=SavedEmbedder(model, inferred_provider(model), reason),
+    )
     problems = collect_problems(s, state)
     found = {
         p.code: p.severity
@@ -606,7 +611,7 @@ def test_the_local_embedder_without_fastembed_stays_an_error_beside_a_builtin_lo
     )
     fastembed_installed(False)
     if state.get("saved_embedder"):
-        state = {**state, "saved_embedder": SavedEmbedder("text-embedding-3-large", None)}
+        state = {**state, "saved_embedder": SavedEmbedder("text-embedding-3-large", "openai", None)}
     refusal = s.rerank_default_refusal()  # as both graders read it from the started values
     graded = HealthState(env={}, rerank_refusal_at_boot=refusal, **state)
     p = _by_code(collect_problems(s, graded), "local_embedder_extra_missing")
@@ -1356,7 +1361,9 @@ def test_a_saved_configuration_that_saves_its_key_empty_is_named_on_health(
     body = health_client.get("/v1/health").json()
     [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
     gap = saved_embedder_gap(
-        SavedEmbedder("text-embedding-3-large", KeysMissing(("OPENAI_API_KEY",)), saved_empty=True)
+        SavedEmbedder(
+            "text-embedding-3-large", "openai", KeysMissing(("OPENAI_API_KEY",)), saved_empty=True
+        )
     )
     assert gap is not None
     assert missing["severity"] == "error" and missing["fix"] == gap[2]
@@ -1459,11 +1466,12 @@ def test_a_configuration_held_sealed_grades_the_environments_fake_as_a_warn(
     assert ("could not be read" in fake["message"]) == held
 
 
-def test_health_lists_out_of_date_gaps_as_counts_at_info(
+def test_health_lists_out_of_date_gaps_at_info_naming_no_repository(
     health_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`/v1/health` answers anyone: the gaps carry counts, never a repository or a forge
-    host, and as `info` they leave `status` alone and raise no dashboard banner."""
+    """`/v1/health` answers anyone: the gaps name no repository or forge host, and count
+    the repositories of every org for no caller but a platform admin or with auth off
+    (`counts_shown`); as `info` they leave `status` alone and raise no dashboard banner."""
     from server.memory.app import event_coverage_gaps
 
     rows = (
@@ -1497,8 +1505,8 @@ def test_health_lists_out_of_date_gaps_as_counts_at_info(
     assert body["status"] == "ok"
     assert "example.internal" not in json.dumps(gaps) and "o/r" not in json.dumps(gaps)
     assert gaps["out_of_date_checks_pr_history_off"]["message"] == (
-        "unavailable: out-of-date checks — 2 repositories whose memories name a PR or issue: "
-        "PR history is off"
+        "unavailable: out-of-date checks — one or more repositories whose memories name a PR "
+        "or issue: PR history is off"
     )
     assert gaps["out_of_date_checks_pr_history_off"]["fix"] == (
         "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true"
@@ -1776,25 +1784,57 @@ def test_health_and_its_gauge_show_the_lease_the_beat_read(
 def test_document_anchors_behind_is_a_warning_naming_where_to_look(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Repositories whose document anchors trail their indexed head are one warning, a
-    count only (health answers anyone), with the fix that names the worker's status and
-    the concurrency setting; none trailing (or not read: None) is no problem."""
+    """Repositories whose document anchors trail their indexed head are one warning, naming
+    none (health answers anyone) and counting them only where `counts_shown`, with the fix
+    that names the worker's status and the concurrency setting; none trailing (or not
+    read: None) is no problem."""
     s = _settings(monkeypatch)
     for unread in (None, 0):
         problems = collect_problems(s, HealthState(env={}, document_anchors_behind=unread))
         assert "document_anchors_behind" not in _codes(problems)
     p = _by_code(
-        collect_problems(s, HealthState(env={}, document_anchors_behind=2)),
+        collect_problems(s, HealthState(env={}, document_anchors_behind=2, counts_shown=True)),
         "document_anchors_behind",
     )
     assert (p.severity, p.source) == ("warn", "workers")
     assert p.message.startswith("The document anchors of 2 repositories have trailed")
     assert "workers.status" in p.fix and "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY" in p.fix
     one = _by_code(
-        collect_problems(s, HealthState(env={}, document_anchors_behind=1)),
+        collect_problems(s, HealthState(env={}, document_anchors_behind=1, counts_shown=True)),
         "document_anchors_behind",
     )
     assert "of 1 repository have" in one.message
+    withheld = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=2)),
+        "document_anchors_behind",
+    )
+    assert (withheld.severity, withheld.fix) == ("warn", p.fix)
+    assert withheld.message.startswith("The document anchors of one or more repositories")
+
+
+def test_audience_grants_changed_without_a_generation_count_the_repositories_only_where_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when anyone not `counts_shown` reads how many repositories of every org carry
+    audience grants that changed at the same configuration generation, or when a caller
+    shown the counts does not; none drifting is no problem."""
+    s = _settings(monkeypatch)
+    assert "code_audience_config_unversioned" not in _codes(
+        collect_problems(s, HealthState(env={}, code_audience_drift=0))
+    )
+    fix = "raise configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out"
+    tail = (
+        " differ from the stored ones at the same generation, and only what both allow is served."
+    )
+    for counts, which in ((True, "2 repositories"), (False, "one or more repositories")):
+        p = _by_code(
+            collect_problems(s, HealthState(env={}, code_audience_drift=2, counts_shown=counts)),
+            "code_audience_config_unversioned",
+        )
+        assert (p.severity, p.source, p.fix) == ("warn", "runtime", fix)
+        assert p.message == (
+            f"configuration changed without a new generation: the audience grants of {which}{tail}"
+        )
 
 
 _AUDIT_TAIL = (
@@ -1812,7 +1852,8 @@ def test_audit_rows_a_process_could_not_write_are_a_warn(
     says which write failed: under the ClickHouse authority the write of a counted
     `memory.set` receipt answered 503 with its memory stored."""
     s = _settings(monkeypatch)
-    problems = collect_problems(s, HealthState(audit_dropped={"namespace.register": 1}, env={}))
+    lost = {"namespace.register": 1}
+    problems = collect_problems(s, HealthState(audit_dropped=lost, env={}, counts_shown=True))
     assert _codes(problems).count("audit_writes_dropped") == 1
     p = _by_code(problems, "audit_writes_dropped")
     assert (p.severity, p.source) == ("warn", "runtime")
@@ -1825,6 +1866,17 @@ def test_audit_rows_a_process_could_not_write_are_a_warn(
     assert "`memory.set: audit receipt was not acknowledged`" in p.fix
     # Every caller was answered and the deployment serves: a past loss fails no health gate.
     assert derive_status(True, [p]) == "ok"
+    # During an outage the rows lost count every org's audited writes: a caller not shown
+    # the counts reads the warning without them.
+    withheld = _by_code(
+        collect_problems(s, HealthState(audit_dropped=lost, env={})), "audit_writes_dropped"
+    )
+    assert withheld.severity == "warn"
+    assert withheld.message.startswith(
+        "This process could not write audit rows since it started: each may be missing"
+    )
+    assert "namespace.register" not in withheld.message + withheld.fix
+    assert "this warning leaves out. The warning clears" in withheld.fix
 
 
 def test_no_audit_problem_before_boot_or_with_nothing_dropped(
@@ -1856,7 +1908,7 @@ def test_the_audit_problem_names_five_event_types_and_counts_them_all(
         "audit.list": 1,
         "grants.create": 5,
     }
-    problems = collect_problems(s, HealthState(audit_dropped=dropped, env={}))
+    problems = collect_problems(s, HealthState(audit_dropped=dropped, env={}, counts_shown=True))
     assert _codes(problems).count("audit_writes_dropped") == 1
     assert _by_code(problems, "audit_writes_dropped").message == (
         "This process could not write 44 audit rows since it started (memory.set 20, "
@@ -1864,7 +1916,8 @@ def test_the_audit_problem_names_five_event_types_and_counts_them_all(
     )
     tied = {"memory.set": 2, "skill.save": 3, "grants.create": 2}
     message = _by_code(
-        collect_problems(s, HealthState(audit_dropped=tied, env={})), "audit_writes_dropped"
+        collect_problems(s, HealthState(audit_dropped=tied, env={}, counts_shown=True)),
+        "audit_writes_dropped",
     ).message
     assert "7 audit rows" in message
     assert "(skill.save 3, grants.create 2, memory.set 2)" in message
@@ -1884,7 +1937,7 @@ def test_orphan_trace_roots_are_a_warn_that_names_only_their_count(
     """`/v1/health` answers anyone: the problem names a count, never a span, scope or
     tenant, and every request it counts was served, so it never degrades the status."""
     s = _settings(monkeypatch)
-    problems = collect_problems(s, HealthState(trace_orphans=3, env={}))
+    problems = collect_problems(s, HealthState(trace_orphans=3, env={}, counts_shown=True))
     assert _codes(problems).count("trace_orphans") == 1
     p = _by_code(problems, "trace_orphans")
     assert (p.severity, p.source) == ("warn", "runtime")
@@ -1900,9 +1953,19 @@ def test_orphan_trace_roots_are_a_warn_that_names_only_their_count(
         "fires on it above the chart's traceOrphansThreshold and clears an hour after the "
         "last one."
     )
-    one = _by_code(collect_problems(s, HealthState(trace_orphans=1, env={})), "trace_orphans")
+    one = _by_code(
+        collect_problems(s, HealthState(trace_orphans=1, env={}, counts_shown=True)),
+        "trace_orphans",
+    )
     assert one.message.startswith("This process exported 1 trace root in the last hour")
     assert derive_status(True, [p]) == "ok"
+    # The roots grow with the work done for every org: anyone else reads no count.
+    withheld = _by_code(collect_problems(s, HealthState(trace_orphans=3, env={})), "trace_orphans")
+    assert (withheld.severity, withheld.fix) == ("warn", p.fix)
+    assert withheld.message == (
+        "This process exported trace roots in the last hour that no request, worker pass "
+        "or registered origin opened: their spans show apart from the work that caused them."
+    )
 
 
 _EMB = "http://emb.internal:8080/v1"

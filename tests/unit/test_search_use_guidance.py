@@ -1669,6 +1669,7 @@ def test_facts_of_reads_the_trust_fields() -> None:
 @pytest.mark.asyncio
 async def test_a_meeting_decision_hit_is_guided_as_a_lead(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a search hit's guidance is decided without its decision's trust facts."""
+    from server.memory.app import decision_trust
     from server.memory.app.decision_trust import TrustFields
 
     async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
@@ -1678,13 +1679,48 @@ async def test_a_meeting_decision_hit_is_guided_as_a_lead(monkeypatch: pytest.Mo
         return {str(r["memory_id"]): TrustFields(origin="meeting") for r in rows}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
-    monkeypatch.setattr(guidance, "trust_fields", trust)
+    monkeypatch.setattr(decision_trust, "trust_fields", trust)
     hit = _hit()
     hit.memory_type = "decision"
     await guidance.attach_search_guidance(_INPUT, [hit])
     assert hit.origin == "meeting" and hit.use_guidance is not None
     assert hit.use_guidance.next_step == "validate_lead"
     assert "discussion_unconfirmed" in hit.use_guidance.reasons
+
+
+@pytest.mark.asyncio
+async def test_a_decision_hit_and_its_copy_under_another_writer_each_take_their_own_trust(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two hits whose heads hold one id under two users, as a namespace restored into
+    itself under another identity leaves them: each takes the trust fields of its own row,
+    in a call of its own. Fails when both are read in one call, which answers by id, so one
+    row's origin serves both."""
+    from server.memory.app import decision_trust
+    from server.memory.app.decision_trust import TrustFields
+
+    other = (*_KEY[:3], "v", *_KEY[4:])
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {k: _head(**_MINED, memory_id="m1") for k in (_KEY, other)}
+
+    calls: list[list[str]] = []
+
+    async def trust(org: str, rows: list[dict[str, Any]], **_: Any) -> dict[str, TrustFields]:
+        calls.append([r["user_id"] for r in rows])
+        return {
+            r["memory_id"]: TrustFields(origin="meeting" if r["user_id"] == "u" else "chat")
+            for r in rows
+        }
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(decision_trust, "trust_fields", trust)
+    hits = [_hit(), _hit(user="v")]
+    for hit in hits:
+        hit.memory_type = "decision"
+    await guidance.attach_search_guidance(_INPUT, hits)
+    assert [h.origin for h in hits] == ["meeting", "chat"]
+    assert calls == [["u"], ["v"]]
 
 
 _RECORD_PEOPLE = {

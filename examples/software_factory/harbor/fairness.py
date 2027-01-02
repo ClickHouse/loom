@@ -9,10 +9,11 @@ from pathlib import Path
 from examples.software_factory.factory.model import digest
 
 from .index import select_snapshot
+from .mcp_qualification import verify_catalog
 from .memory import validate_history_certificate
-from .native_environment import claude_code_options, mcp_settings
+from .native_environment import FACTORY_AGENT, attempt_env, claude_code_options
 from .project_guidance import agent_image, task_instruction
-from .runtime import read, verify, write
+from .runtime import read, tree_sha256, verify, write
 from .scopes import selected_scopes
 
 
@@ -24,6 +25,30 @@ def native_mcp_available(result, *, configured):
     if configured:
         return status == "connected" and tools > 0
     return status == "disabled" and tools == 0
+
+
+def plugin_treatment(result, tree, frozen, *, loaded, memory):
+    """A Loom attempt ran the frozen plugin: loaded with both Loom skills listed and, in a
+    memory arm, its SessionStart primer delivered; a baseline attempt none of it. A
+    code-only arm's primer is not checked: the plugin prints none when the MCP connection
+    already carries the code scope, and a scope line when its lookup was slower. Both
+    images were built from the same context, whose plugin tree must be the frozen one."""
+    flags = ("loom_plugin_loaded", "loom_code_skill_loaded", "loom_memory_skill_loaded")
+    if memory or not loaded:
+        flags += ("loom_primer_delivered",)
+    return (
+        all(result.get(flag) is loaded for flag in flags)
+        and tree_sha256(tree) == frozen["tree_sha256"]
+    )
+
+
+def plugin_plane(result, qualified):
+    """The Loom tools the session listed at start are all in the catalog setup qualified
+    for the attempt's plane: a code-only session that listed a memory tool ran the
+    plugin on the wrong plane. An empty list passes here; `native_mcp_available` refuses
+    a Loom session that listed no Loom tool."""
+    names = result.get("loom_tool_names")
+    return names is not None and set(names) <= set(qualified.get("tool_names") or ())
 
 
 def fairness_status(protocol):
@@ -74,6 +99,7 @@ def audit_fairness(protocol, entries, *, billing=None):
     root = Path(protocol["output_root"])
     checks, seen = [], set()
     certificate = index_certificate_matches(protocol)
+    qualified = verify_catalog(protocol)
     for entry in entries:
         order, result = entry["order"], entry["result"]
         slot = protocol["schedule"][order]
@@ -91,7 +117,7 @@ def audit_fairness(protocol, entries, *, billing=None):
         trial = Path(result["harbor_trial"])
         raw = read(trial / "result.json")
         agent = raw["config"]["agent"]
-        servers = config["environment"].get("mcp_servers", [])
+        loom = slot["mode"] != "baseline"
         build = root / "builds" / slot["task_id"] / "agent"
         baseline_guidance = build / "workspace/CLAUDE.md"
         row = {
@@ -99,7 +125,7 @@ def audit_fairness(protocol, entries, *, billing=None):
             "unique_attempt": order not in seen,
             "public_prompt": (task / "instruction.md").read_bytes()
             == task_instruction(public["problem"]).encode("utf-8"),
-            "native_solver": agent.get("name") == "claude-code" and not agent.get("import_path"),
+            "frozen_solver": agent.get("import_path") == FACTORY_AGENT and not agent.get("name"),
             "same_model": agent.get("model_name") == protocol["model_id"],
             "same_solver_options": agent.get("kwargs")
             == claude_code_options(protocol["solver"], protocol["attempt_budget_usd"]),
@@ -111,13 +137,18 @@ def audit_fairness(protocol, entries, *, billing=None):
                 and hashlib.sha256((build / "loom-guidance/CLAUDE.md").read_bytes()).hexdigest()
                 == protocol["project_guidance"]["sha256"]
             ),
-            "native_mcp_available": native_mcp_available(
-                result, configured=slot["mode"] != "baseline"
+            "native_mcp_available": native_mcp_available(result, configured=loom),
+            # The plugin brings the one Loom MCP entry; the task declares none.
+            "plugin_env": "mcp_servers" not in config["environment"]
+            and config["environment"].get("env", {}) == attempt_env(protocol, slot),
+            "plugin_treatment": plugin_treatment(
+                result,
+                build / "loom-plugin",
+                protocol["loom_plugin"],
+                loaded=loom,
+                memory=slot["memory_enabled"],
             ),
-            "mcp_treatment": servers
-            == tomllib.loads(mcp_settings(protocol, slot))
-            .get("environment", {})
-            .get("mcp_servers", []),
+            "plugin_plane": not loom or plugin_plane(result, qualified.get(str(order), {})),
             "source_certificate": certificate,
             "index_immutable": all(
                 read(root / f"live-index-{when}-{order:02d}.json") == expected

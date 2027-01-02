@@ -165,6 +165,9 @@ and any reranker that is not an LLM.
 | `demote_tags`                                                  | Sinks matching rows to the bottom without dropping them.                                                                                                           |
 | `entity_filter`                                                | Rows naming these entities.                                                                                                                                        |
 | `user_id`, `session_id`, `run_id`                              | Narrow to one end user, session or run; `-` means no filter.                                                                                                       |
+| `seq`                                                          | Keep only rows stored at this position.                                                                                                                            |
+| `seq_from`, `seq_to`                                           | Keep rows whose position is inside these inclusive bounds.                                                                                                         |
+| `near_seq`, `window`                                           | Keep rows within `window` positions (1 when omitted) of `near_seq` that share its user, session, run and source. `window` without `near_seq` is refused (422).     |
 | `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                                                  |
 | `namespace_scope`                                              | `this` (default), `all_mine` (the caller's own namespaces too, up to the fan-out cap; the rest in `namespaces_skipped`) or `taken_up` (below).                     |
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                                         |
@@ -200,27 +203,51 @@ are conditions of these legs' statements: the fact leg, the chunk leg, records, 
 digests, the current-state observation, a computed date difference and `derived_aggregate`
 each pick only rows of that user, session or set of sessions, and with no user named
 session digests, the observation and the date difference pick among the rows written for
-no user. An entity summary restates memories of every session and an entity vector names a
-memory's key, and neither stores a session to test, so a search bounded to a session or to
-a set of sessions serves no entity summary and adds no entity-vector match to a row's
-entity boost.
+no user. Under a `run_id` the observation picks among the rows written under that run, and
+`derived_aggregate`, whose values store no run, counts a value only while the memory
+behind it is a row of that run. An entity summary restates memories of every session and
+an entity vector names a memory's key, and neither stores a session to test, so a search
+bounded to a session or to a set of sessions serves no entity summary and adds no
+entity-vector match to a row's entity boost. An entity vector stores no run either: a
+search filtered to a run reads it, and its match counts only for a row the search serves
+inside the run.
 
 These reads beside the legs take the same conditions: the `recent_first` and
 `anchor_first` rows, the rows a chunk takes its parent's entity overlap, dates and classes
-from, the entities `mention_boost` weighs and a hit's `include_usage` counters. The
-`recent_first` and `anchor_first` rows are those of the session the search is bounded to,
-inside the set of sessions when it names one too; a search bounded to a set alone reads
-the rows of the set's sessions, and one bounded to neither reads the rows written for no
-session. The rows that give a chunk its parent's entity overlap, dates and classes are the
-rows of the parent key inside the read's agent, user, session and run bounds, under either
-memory authority. The entities `mention_boost` weighs are read from the rows inside the
-read's user, session, set of sessions and run and, when the search names an agent, among
-that agent's rows and the shared rows. A hit's `include_usage` counters are read from the
-rows of the read's user, session and set of sessions; the folded reinforcement they are
-compared with is kept per user, not per session. `retrieval_cost_estimate` counts the
-reads that run: no entity-vector query and no entity embedding under a session bound, and
-no graph query or triple call for a search the graph stages do not run for (one bounded to
-a user, a session, a set of sessions or a run, and a private search of one agent's rows).
+from, the session digest a chunk takes its session's date from, the entities
+`mention_boost` weighs, a hit's `include_usage` counters and the keys the key-match arm
+tests before it reads. The `recent_first` and `anchor_first` rows are those of the session
+the search is bounded to, inside the set of sessions when it names one too; a search
+bounded to a set alone reads the rows of the set's sessions, and one bounded to neither
+reads the rows written for no session. `*` as a search's `user_id` or `session_id` is a
+name to its legs, not every user or session, and such a search reads no `recent_first` or
+`anchor_first` row. The rows that give a chunk its parent's entity overlap, dates and
+classes are the rows of the parent key inside the read's agent, user, session and run
+bounds, under either memory authority. The digest that gives a chunk its session's date is
+one written under the agent a private search names and under the read's user, so a digest
+another agent or user wrote for a session of the same name dates none of the read's
+chunks. A capture stores a session's digest under the request's `user_id` and the
+[raw-turn chunks it keeps for a person](extraction.md#drawn-from-restricted-items) under
+that person, so where the two differ a search bounded to the person dates such a chunk by
+its parent. The entities `mention_boost` weighs are read from the rows inside the read's
+user, session, set of sessions and run and, when the search names an agent, among that
+agent's rows and the shared rows. A hit's `include_usage` counters are read from the rows
+of the read's user, session, set of sessions and run and, when a private search names an
+agent, from that agent's rows; the folded reinforcement they are compared with is kept per
+agent and user, not per session or run. The key-match arm first tests whether any key can
+match, over the rows of the agent it names with the shared rows and of the read's user,
+session and set of sessions: a key only another agent, user or session holds starts no
+read of the arm, and `retrieval_work.key_match_precheck_skipped`, the namespaces whose
+read the test spared, says nothing of such a key. A recall credit lands on a row the
+search could serve: the newest live row of a returned key inside the request's read scope,
+the read's user, session, set of sessions and run and, when a private search names an
+agent, among that agent's rows; a returned key that holds no such row takes none. A hit
+whose leg names no row takes its body from a row of the read's session, from a row written
+for no session in a read bounded to none, and from none under a set of sessions alone.
+`retrieval_cost_estimate` counts the reads that run: no entity-vector query and no entity
+embedding under a session bound, and no graph query or triple call for a search the graph
+stages do not run for (one bounded to a user, a session, a set of sessions or a run, and a
+private search of one agent's rows).
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
@@ -722,6 +749,17 @@ from the tags the search legs already read with each hit:
   ([labels](../../architecture/labels.md#every-rewrite-carries-them)). Under `unit` a record
   keeps the text the records leg renders from its own row, the text `full` serves: up to 12
   of its fields, with no length clip. It is not marked `body_truncated`.
+- Under `source`, a fact is served the turn of its oldest live link whose evidence row the
+  read's scope admits, with that link's span. `loom.memory_belief_sources` keeps one row
+  per namespace, key and turn, with no memory id in its key, so a later link of another
+  memory with the same key replaces a memory's link to that turn, and a later live link
+  ends a tombstone. A link is read by its latest row, the one a merge keeps, and dated by
+  it. A turn two memories of one key link in different seconds is the passage of the
+  memory of the later link alone, and a link written again in a later second than its
+  tombstone is open, merged or not. `created_at` is whole seconds and a tombstone wins a
+  tie, so a link written again in its tombstone's second is closed until a merge keeps the
+  row written last; of two live links of one second the read takes the first it meets until
+  a merge keeps the one written last.
 - Under `source`, a shared row other than a governed definition, and a record, are
   served the passage linked to their key, as a fact is; a governed definition keeps its
   whole value. A shared row's `next` there is the one the `unit` step named, which
@@ -944,24 +982,43 @@ directly behind the fact that replaced it carries `replaced_lift`, how far that 
 score is above its own.
 
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
-`loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,
-calling op), kept 180 days and read with `memory.search_trace_log`. The query text is
-stored only when the namespace consents to text capture, and a query Loom composed from
-records only when its composer knows that none of them is a rolling source's copy
-([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
-sees only its own rows, and an empty answer names its reason in `empty_reason`
-(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
-own searches are listed). A row lists only the keys whose rows, chunks, digests or summaries
-the reader's labels read now, and its `result_count` counts those alone
+`loom.search_trace_log` (keys and scores returned, the row each key came from, abstain,
+risk, latency, run id, calling op), kept 180 days and read with `memory.search_trace_log`.
+The query text is stored only when the namespace consents to text capture, and a query Loom
+composed from records only when its composer knows that none of them is a rolling source's
+copy ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A
+non-admin sees only its own rows, and an empty answer names its reason in `empty_reason`
+(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's own
+searches are listed). Each row lists only the keys whose row the reader's labels read now,
+each with the score that row took; a key it names no row for (a chunk, a digest, a summary,
+a computed figure, a hit whose row the search did not find, a row an older build logged)
+only when the reader's labels hide no row of the namespace, and then, for a key, a chunk or
+a summary, while it is still stored. Its `result_count` counts those alone
 ([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 
 ## `memory.ask`
 
-`memory.ask` retrieves as `memory.search` does (default `top_k` 15) and writes an answer,
-citing keys in `memory_keys` and sessions in `cited_sessions`. Its `results` are its
+`memory.ask` retrieves as `memory.search` does (default `top_k` 15) and writes an answer.
+A question that names a position (`step 18`, `turn 7`, `steps 40 to 44`,
+`between step 40 and step 44`, `after step 10`, `before step 10`) is retrieved with
+that position when the namespace stores any. `between` leaves out the two bounds;
+`to` and `through` include them; `after` and `before` are the one adjacent position.
+A namespace that stores no position is searched as the question is written.
+It cites keys in `memory_keys` and sessions in `cited_sessions`. Its `results` are its
 search's hits, with no `explanation` or `score_components`: `memory.search` with
-`explain: true` returns them. `source` says how it answered:
+`explain: true` returns them.
+
+`citations` is `inline` or `none`. `inline`, the default, writes each cited key in the
+answer as `[key]`. `none` leaves the answer without citation markers and returns the
+keys only in `memory_keys`.
+
+A question for one fact (who, what, when, where, or which, and a singular noun) is
+answered in one sentence that states the value. A question that asks how or why, for
+a summary, or for a list (a plural noun, or the words list, all, or every) keeps the
+longer answer.
+
+`source` says how it answered:
 
 | `source`         | Meaning                                           |
 | ---------------- | ------------------------------------------------- |
@@ -983,9 +1040,11 @@ records is answered with that fact first (per request `presupposition_rule`). Un
 ask sends `reinforce: false` or is a
 [measurement read](../observability/cost-and-usage.md#memory-usage-counters), cited keys
 get a `used_cited` usage event, so ranking follows use, and a `contradicted` consistency
-verdict gives the row it names a `contradicted` event. An ask whose knowledge read marks
-the request as reading a [mirror](../../architecture/document-sources.md#the-mirror) (it
-runs a mirror leg, or its plan could not be read) writes neither, for any row.
+verdict gives the row it names a `contradicted` event. Each lands on a row the ask could
+serve: the newest live row of the key inside the request's read scope and the agent,
+user, session and run the ask is bounded to. An ask whose knowledge read marks the
+request as reading a [mirror](../../architecture/document-sources.md#the-mirror) (it runs
+a mirror leg, or its plan could not be read) writes neither, for any row.
 
 When the retrieved memories hold a definition whose name another definition of the
 namespace also holds, the answering model is told to state each definition it is given
@@ -1084,14 +1143,17 @@ others a share. The prompt names the role of a source turn or a dated turn as `u
 `assistant` or `tool`, and as `turn` for any other role its row stores, `system`
 included; a dated turn that stores no role is named `user`.
 
-The rows and chunks an ask adds beside its searches are read under the agent, the user and
-the session its search reads under: the rows and chunks the question names outright and
-each hop of their chase, the chunks of the sessions its dates mention, the rows that
-state each option of a multiple-choice question, and bridge and facet completion. An ask
-bounded to a session (`session_id`, or `read_scope` `own_session`) adds no row or chunk of
-another session there, and a chunk it adds takes its parent's classes, and the hold of an
-unattested `external` parent, from the rows of the parent key under that agent, user and
-session.
+The rows and chunks an ask adds beside its searches are read under the agent, the user,
+the session and the run its search reads under: the rows and chunks the question names
+outright and each hop of their chase, the chunks of the sessions its dates mention, the
+rows that state each option of a multiple-choice question, and bridge and facet
+completion. An ask bounded to a session (`session_id`, or `read_scope` `own_session`) adds
+no row or chunk of another session there, one filtered to a run adds none written under
+another run, and a chunk it adds takes its parent's classes, and the hold of an
+unattested `external` parent, from the rows of the parent key under that agent, user,
+session and run. The chunks of the sessions its dates mention are dated by a session's
+digest written under the ask's agent and user, so an ask bounded to a person adds no chunk
+kept for that person by the date of a digest stored under another user.
 
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's
@@ -1156,16 +1218,18 @@ carries none of their keys, so a call that prints one runs outside the cache too
 that neither quotes nor restates a memory row (the interval between two event dates, which
 prints the dates alone, and a typed record or a session passage with no parent memory) is
 listed under its own key. A stored answer lists each hit of its window under the hit's own
-key alone, since the read that serves it compares those rows with the fresh window. So an
-answer is not stored when its window holds an entity summary, or a hit that quotes or
-names a memory under another key (a chunk with a parent memory, a digest of memories it
-names, an observation, a derived aggregate, the note on code that moved, changed or went,
-a superseded row that names the row that replaced it) while no hit of the window has that
-memory's key. A stored answer also lists each ranked row its window leaves out, under the
-row's key and the keys of the memories it quotes or names, as a cached response lists it.
-The read that serves a stored answer compares none of those rows. No answer is stored when
-one of them is a row of a namespace the ask does not read, or a labelled row its label
-scope leaves out, as for a row of the window
+key alone, since the read that serves it compares those rows with the fresh window. The
+comparison is by key and content hash, for a superseded row also by the row that replaced
+it and the day it was replaced, and it leaves out a row past its `expires_at` or
+`valid_to`, as a search does. So an answer is not stored when its window holds an entity
+summary, or a hit that quotes or names a memory under another key (a chunk with a parent
+memory, a digest of memories it names, an observation, a derived aggregate, the note on
+code that moved, changed or went, a superseded row that names the row that replaced it)
+while no hit of the window has that memory's key. A stored answer also lists each ranked
+row its window leaves out, under the row's key and the keys of the memories it quotes or
+names, as a cached response lists it. The read that serves a stored answer compares none
+of those rows. No answer is stored when one of them is a row of a namespace the ask does
+not read, or a labelled row its label scope leaves out, as for a row of the window
 ([labels](../../architecture/labels.md#reading-labelled-rows)). A `user_id` erasure and
 `memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
 namespace such a row is stored in.
@@ -1303,21 +1367,32 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   memory authority a search scores the writes the publication lanes have not sent, parked
   ones included, beside what ClickHouse holds, so it waits for none while its namespace has
   at most `LOOM_PG_SEARCH_OVERLAY_ROWS` of them; past that it waits for the publication of
-  those not parked. Once the lanes publish the row of an ordinary new memory that answered
-  at its commit, a search neither scores nor waits for it until the step after its answer
-  stores its search document ([after the
-  answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On self-managed
-  replicas a sent write that no confirm has yet seen on every replica is scored from
-  Postgres too, and counts toward that cap; the search waits for its confirm only when it
-  cannot score it ([confirmed
-  publication](../../architecture/storage-authority.md#confirmed-publication)). A write
-  ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
-  operations](../../operations/postgres.md#what-the-boot-checks)). A search reads without a
-  parked write when it has a time field, when its namespace is past that cap, or when the
-  write left no vectors to score, and names `memory.search: writes_parked` in `degraded`:
-  with no time field while the write is its key's current version, with one until ClickHouse
-  holds it. The note is the namespace's, so a search narrowed to one user or agent names
-  another's parked write too.
+  those not parked. A search whose read scope is `own_user` or `own_session` counts and
+  waits for its user's or session's writes alone, while its namespace holds fewer than 1,000
+  pending writes of a kind ([search](../../architecture/storage-authority.md#search)), with
+  three exceptions: on self-managed replicas another user's direct write still makes it
+  wait for the confirm of the namespace's sent writes, a search with a time field waits for
+  every writer's writes, and in a derived shadow it waits for its writer's own labelled
+  writes, whatever their session. A labelled write is stored in its namespace's derived
+  shadow, which the search does not score from Postgres: it waits for the publication of
+  the caller's own labelled writes there, not another writer's, and answers 503
+  `PROJECTION_BEHIND` when they are not published within `LOOM_PG_PROJECTION_WAIT_MS`
+  ([waiting for publication](../../architecture/labels.md#waiting-for-publication)). Once
+  the lanes publish the row of an ordinary new memory that answered at its commit, a search
+  neither scores nor waits for it until the step after its answer stores its search document
+  ([after the answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On
+  self-managed replicas a sent write that no confirm has yet seen on every replica is scored
+  from Postgres too, and counts toward that cap; the search waits for its confirm only when
+  it cannot score it
+  ([confirmed publication](../../architecture/storage-authority.md#confirmed-publication)).
+  A write ClickHouse kept refusing waits, parked, until an operator retries it
+  ([Postgres operations](../../operations/postgres.md#what-the-boot-checks)). A search reads
+  without a parked write when it has a time field, when its namespace is past that cap, or
+  when the write left no vectors to score, and names `memory.search: writes_parked` in
+  `degraded`: with no time field while the write is its key's current version, with one
+  until ClickHouse holds it. The note is the namespace's, so a search filtered to one user
+  or agent names another's parked write too; one whose read scope is `own_user` or
+  `own_session` names only its user's or session's, unless it has a time field.
 - **A `reviewed_only` page can be short.** The pool is widened by a fixed multiplier and
   no further, so where rows a service account attested fill it, the page holds fewer
   than `top_k` rows.

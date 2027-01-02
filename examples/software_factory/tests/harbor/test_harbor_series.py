@@ -26,7 +26,7 @@ from examples.software_factory.harbor import corrections, launch
 from examples.software_factory.harbor import corrections_report as report
 from examples.software_factory.harbor.arms import STUDY_ARMS, validate_series_schedule
 from examples.software_factory.harbor.billing import ledger_params
-from examples.software_factory.harbor.native_environment import mcp_settings, plugin_env
+from examples.software_factory.harbor.native_environment import plugin_env
 from examples.software_factory.harbor.scopes import binding_for, series_subject
 from examples.software_factory.tests.harbor.test_harbor_conventions import (
     ERR_1,
@@ -85,7 +85,6 @@ def command_options(command):
         return words[words.index(flag) + 1] if flag in words else None
 
     return {
-        "max_spend_usd": value("--max-spend-usd"),
         "repeats": int(value("--repeats")),
         "repeats_from": int(value("--repeats-from") or 0),
         "qualified_from": value("--qualified-from"),
@@ -626,7 +625,7 @@ class Plan(TestCase):
                     docker=NoDocker(),
                     evaluation="bare",
                     study="corrections",
-                    corrections={"max_spend_usd": "300"},
+                    max_spend_usd="300",
                 )
             self.assertEqual(str(caught.exception), line.format("bare"))
             self.assertFalse((root / "out-bare").exists())
@@ -708,10 +707,6 @@ class Bindings(TestCase):
             self.assertNotIn(
                 "LOOM_SESSION_END_WAIT", plugin_env(self.study.protocol, self.slot(1, arm))
             )
-
-    def test_mcp_settings_empty_for_plugin_arms(self):
-        for arm in STUDY_ARMS:
-            self.assertEqual(mcp_settings(self.study.protocol, self.slot(1, arm)), "")
 
     def test_billing_windowed_by_attempt(self):
         binding = binding_for(self.study.protocol, self.slot(1, "both"))
@@ -1192,20 +1187,13 @@ class Stops(TestCase):
             corrections.relaunch_command(done, {"repeats": 5, "evaluation": "flask"}, Path("/o"))
         )
 
-    def test_corrections_launch_records_max_spend(self):
-        options = launch.corrections_options({"max_spend_usd": "300", "repeats": 1}, None, None)
-        self.assertEqual(
-            options,
-            {"max_spend_usd": "300", "repeats": 1, "repeats_from": 0, "qualified_from": None},
-        )
-        with self.assertRaisesRegex(launch.LaunchError, "--max-spend-usd"):
-            launch.corrections_options({}, None, None)
+    def test_corrections_launch_options_and_resume_after_a_stop(self):
+        options = launch.corrections_options({"repeats": 1}, None, None)
+        self.assertEqual(options, {"repeats": 1, "repeats_from": 0, "qualified_from": None})
         with self.assertRaisesRegex(launch.LaunchError, "names --qualified-from"):
-            launch.corrections_options(
-                {"max_spend_usd": "1", "repeats": 3, "repeats_from": 1}, None, None
-            )
+            launch.corrections_options({"repeats": 3, "repeats_from": 1}, None, None)
         with self.assertRaisesRegex(launch.LaunchError, "isolates the prompt cache"):
-            launch.corrections_options({"max_spend_usd": "1"}, None, None, True)
+            launch.corrections_options({}, None, None, True)
         output = self.root / "out"
         output.mkdir()
         (output / "launch.json").write_text(
@@ -1216,7 +1204,6 @@ class Stops(TestCase):
                     "budget_usd": None,
                     "max_spend_usd": "300",
                     "pilot_task": None,
-                    "loom_schema_profile": "standard",
                 }
             )
         )
@@ -1242,7 +1229,6 @@ class Stops(TestCase):
                 descriptor={"id": "flask"},
                 pilot_task=None,
                 pilot_repeats=1,
-                loom_schema_profile=None,
                 workspace_manifest_path=None,
                 disable_prompt_caching=False,
             )
@@ -1267,13 +1253,11 @@ class Stops(TestCase):
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             code = launch.main(
-                ["run", "--output", str(self.root / "out"), "--eval", "flask"]
-                + ["--max-spend-usd", "300"]
+                ["run", "--output", str(self.root / "out"), "--eval", "flask", "--repeats", "3"]
             )
         self.assertEqual(code, 2)
         self.assertIn(
-            "--max-spend-usd, --repeats, --repeats-from and --qualified-from apply to "
-            "--study corrections",
+            "--repeats, --repeats-from and --qualified-from apply to --study corrections",
             stderr.getvalue(),
         )
         self.assertFalse((self.root / "out").exists())
@@ -1311,7 +1295,7 @@ class Stops(TestCase):
             earlier.go()
         with redirect_stdout(io.StringIO()):
             corrections.preserve(earlier.root, earlier.meter, loader=earlier.loader)
-        options = {"max_spend_usd": "200", "repeats": 2, "qualified_from": str(earlier.root)}
+        options = {"repeats": 2, "qualified_from": str(earlier.root)}
         for wrong in (0, 2):
             with self.assertRaisesRegex(launch.LaunchError, "--repeats-from must be 1"):
                 launch.corrections_options(
@@ -1394,7 +1378,6 @@ class Stops(TestCase):
                             "pilot_task": None,
                             "study": "corrections",
                             "repeats": 1,
-                            "loom_schema_profile": "standard",
                         }
                     )
                 )
@@ -2305,7 +2288,7 @@ class Prepare(TestCase):
             self.assertIn(json.dumps(plugin_image), toml)
             self.assertNotIn(no_loom_image, toml)
 
-    def test_build_plugin_image_adds_node_and_plugin(self):
+    def test_build_plugin_image_adds_the_plugin(self):
         from examples.software_factory.harbor import study
 
         plugin = self.root / "source/integrations/claude-code-plugin"
@@ -2317,7 +2300,7 @@ class Prepare(TestCase):
         with (
             mock.patch.object(study, "_inspect_image", return_value={"RepoTags": ["noloom:1"]}),
             mock.patch.object(study, "_build_runtime", return_value=built) as build,
-            mock.patch.object(corrections, "node_version", return_value="v18.19.1"),
+            mock.patch.object(study, "node_version", return_value="v18.19.1"),
         ):
             image = corrections.build_plugin_image(
                 self.root / "out", TASKS[0], "sha256:n", self.root / "source", None
@@ -2325,14 +2308,13 @@ class Prepare(TestCase):
         self.assertEqual(image, {"image": built, "node_version": "v18.19.1"})
         folder = build.call_args.args[0]
         dockerfile = (folder / "Dockerfile").read_text()
-        self.assertTrue(dockerfile.startswith("FROM noloom:1\nUSER root\n"))
-        self.assertIn("COPY loom-plugin /opt/loom-src/integrations/claude-code-plugin", dockerfile)
+        self.assertEqual(dockerfile, f"FROM noloom:1\nCOPY loom-plugin {PLUGIN_DIR}\n")
         self.assertTrue((folder / "loom-plugin/hooks/session.mjs").is_file())
         self.assertFalse((folder / "loom-plugin/tests").exists())
         with (
             mock.patch.object(study, "_inspect_image", return_value={"RepoTags": ["noloom:1"]}),
             mock.patch.object(study, "_build_runtime", return_value=built),
-            mock.patch.object(corrections, "node_version", return_value="v16.20.2"),
+            mock.patch.object(study, "node_version", return_value="v16.20.2"),
             self.assertRaisesRegex(
                 corrections.Refused, "has node v16.20.2; the plugin needs Node 18"
             ),

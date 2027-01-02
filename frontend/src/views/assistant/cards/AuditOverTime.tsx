@@ -94,7 +94,9 @@ export function AuditOverTimeSection({
         <p className="text-sm text-text-muted">
           {unread === "narrowed"
             ? "Stored counts need a token for the whole namespace."
-            : "The stored counts could not be read. Read again to retry."}
+            : unread === "withheld"
+              ? "Stored counts are not shown: your labels may hide a memory they count."
+              : "The stored counts could not be read. Read again to retry."}
         </p>
       )}
     </section>

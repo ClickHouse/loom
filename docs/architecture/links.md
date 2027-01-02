@@ -1219,7 +1219,10 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   extractor whose outputs are all keys does not run there. An extractor whose scan stops
   at the scan budget or the reads reads nothing more of the item: it is counted
   `read_in_part` once, plain and under its label, and its asserter is held, so the write
-  keeps the live links it did not state again as stored.
+  keeps the live links it did not state again as stored. A held link written under other
+  label columns than the owner head's is written again with the head's, at a new version
+  and counted nowhere, so a derive that relabels its owner leaves no held link on the
+  old ones.
 - **Keys.** A write whose stored row names the sync as its author, as the derive's
   `written_by_source` reads it (the sync's own, or a rechunk or reindex of a synced
   item's unchanged text, which `writes._author_for` leaves to the sync), keys its
@@ -1731,18 +1734,25 @@ so no bound cuts what it lists or `derived_into_more`. A key whose edge
 edge, the view's lag) still moves the next read past it. Each read returns at most the
 edges at the keys it takes of each document, which are decided before the next read runs,
 and its cursor is compared column by column. For a document with E live keys in the
-reverse table, the reads number at most 8 + ⌊(E − 12,827)/10,000⌋; each reads the rows of
-the key past the cursor, in whole granules of each part, every version and ended edge
-included, and the granules of `loom.document_links` that hold the keys it took. The
-documents that rest on a decision (`resting_documents`) are found by reads of
-`loom.document_link_targets` whose rows include documents the caller may not read. Those
-reads and the checks of what they found run as private work: 1,000 rows, then twice as
-many each time up to 10,000, each from the last document the one before took, until they
-hold 1,000 documents the caller may know of or the rows end, so a document it may not read
-takes no place among the 1,000 counted. For R documents resting on the keys, the reads
-number at most 5 + ⌊(R − 15,000)/10,000⌋; each reads the rows of the keys past the cursor,
-in whole granules of each part, every version and ended edge included. The heads and
-titles of the documents the caller may know of count as the caller's own work.
+reverse table, the reads number at most 8 + ⌊(E − 12,827)/10,000⌋. A read of one
+document reads the keys it takes and up to three granules of each part around them, every
+version and ended edge included, so its reads together read its keys once, plus up to
+three granules of each part per read; a first read of several documents reads through
+each one's keys. A read of one document runs on one thread in blocks of one granule
+(1,024 rows): by default its FINAL merge emits blocks of about 65,000 rows and its
+threads read their ranges ahead, so each read would run through every key of the
+document past the cursor. Each read also reads the granules of `loom.document_links` that
+hold the keys it took. The documents that rest on a decision (`resting_documents`) are
+found by reads of `loom.document_link_targets` whose rows include documents the caller may
+not read. Those reads and the checks of what they found run as private work: 1,000 rows,
+then twice as many each time up to 10,000, each from the last document the one before
+took, until they hold 1,000 documents the caller may know of or the rows end, so a
+document it may not read takes no place among the 1,000 counted. For R documents resting
+on the keys, the reads number at most 5 + ⌊(R − 15,000)/10,000⌋; a read of one key reads
+the rows it takes and up to three granules of each part around them, and a read of
+several keys reads every row of each past the cursor, every version and ended edge
+included. The heads and titles of the documents the caller may know of count as the
+caller's own work.
 
 Rows the reader may not read decide how far past the answer's last row these reads go,
 since a read takes a fixed number of keys or rows. So each read's checks hold what they
@@ -1894,8 +1904,9 @@ or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes,
 link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
 decision chain notes each item asserting a link it keeps that is no decision
 ([lineage links](decision-lineage.md#lineage-links)). A per-item decision's row carries
-the item it governs from (`_decision_row`), so an answer that serves it, as an end or as
-the item asserting a link, and a chain that places or counts it, note that item as read.
+the item it governs from (`_decision_row`), so an answer that serves or counts its link,
+as the link's end or as the item asserting it, and a chain that places or counts it,
+note that item as read.
 
 The finding records and decisions that own a page's rows are resolved before the owner
 check, since resolving them is that check. So are those at the ends of rows an item the

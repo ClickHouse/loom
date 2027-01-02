@@ -50,6 +50,7 @@ from typing import Any, Final
 
 from server.code.domain.spread import spread_in_order
 from server.core import label_scope, request_work
+from server.core.ch import decision_reads, sequential_reads
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app.source_corpus import LostCorpus
@@ -57,6 +58,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.named_memories import (
     MemoryTerm,
     fill_terms,
+    latest_links_sql,
     link_names,
     link_turns,
     memories_sql,
@@ -65,6 +67,7 @@ from server.memory.app.search.named_memories import (
     names_memory,
     terms_names,
 )
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.probation import turn_is_probationary
 from server.memory.domain.prompt_fence import (
     FENCE_NOTE,
@@ -222,17 +225,26 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
+_LINK_COLUMNS = (
+    "namespace, memory_key, memory_id AS link_memory, support_type, char_start, char_end,"
+    " evidence_id, tombstoned_at IS NOT NULL AS tombstoned"
+)
+# The links of the terms' keys under each name they can be stored in.
+_LINKS_OF_TERMS = """org = {org:String}
+              AND namespace IN {linked:Array(String)}
+              AND memory_key IN (
+                SELECT arrayJoin(arrayMap(m -> m.1, arrayConcat(own_memories, cited_memories)))
+              )"""
+
+
 # The link rows behind a set of memory rows. `memory_belief_sources` is a
 # ReplacingMergeTree(created_at) keyed (org, namespace, memory_key, evidence_id), with no
 # memory id in its key. A key repeats across users, agents and sessions, and a capture links
 # every row of a key it wrote or adopted to the same turns, so a later row of another memory
-# of the key replaces a memory's link to a turn. The inner query is the merge: `LIMIT 1 BY`
-# over the key after `ORDER BY created_at DESC`, on the granules the terms' keys select. The
-# memory and tombstone tests sit outside it, so a link whose latest row names another memory,
-# or is a tombstone, opens nothing, before a merge as after it, when that row's second is
-# later. `created_at` is whole seconds: a tombstone wins a tie (`tombstoned_at IS NOT NULL
-# DESC`), as in the evidence support count, and of two live rows of one second the read
-# keeps the first it meets until a merge keeps the one written last.
+# of the key replaces a memory's link to a turn. The inner query is the merge
+# (`named_memories.latest_links_sql`), on the granules the terms' keys select. The memory and
+# tombstone tests sit outside it, so a link whose latest row names another memory, or is a
+# tombstone, opens nothing, before a merge as after it, when that row's second is later.
 # The link table has no identity or label columns, so the read keeps the links of the memory
 # rows of the terms (`memory_terms`) stored under the hits' name (`ns`) whose newest version
 # the request's label condition admits, since a record can cite a memory its reader may not
@@ -269,20 +281,9 @@ def _links_sql(
                has(own_memories, (memory_key, link_memory)) AS own_key,
                has(held_memories, (memory_key, link_memory)) AS memory_held,
                support_type, char_start, char_end, toString(evidence_id) AS evidence_id
-        FROM (
-            SELECT namespace, memory_key, memory_id AS link_memory, support_type, char_start,
-                   char_end, evidence_id, tombstoned_at
-            FROM loom.memory_belief_sources
-            WHERE org = {{org:String}}
-              AND namespace IN {{linked:Array(String)}}
-              AND memory_key IN (
-                SELECT arrayJoin(arrayMap(m -> m.1, arrayConcat(own_memories, cited_memories)))
-              )
-            ORDER BY namespace, memory_key, evidence_id, created_at DESC,
-                     tombstoned_at IS NOT NULL DESC
-            LIMIT 1 BY namespace, memory_key, evidence_id
+        FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_TERMS)}
         )
-        WHERE tombstoned_at IS NULL
+        WHERE NOT tombstoned
           AND (own_key OR has(cited_memories, (memory_key, link_memory)))
 """
 
@@ -306,7 +307,7 @@ def _evidence_sql(in_scope: str) -> str:
             WHERE org = {{org:String}}
               AND namespace IN {{linked:Array(String)}}
               AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{in_scope}
-            ORDER BY namespace, evidence_id, created_at DESC
+            ORDER BY namespace, evidence_id, {TIE_TO_TOMBSTONE} DESC
             LIMIT 1 BY namespace, evidence_id
         )
         WHERE tombstoned_at IS NULL AND content != ''
@@ -508,13 +509,16 @@ async def _joined_under(
     """The links of the memories `hits` name, stored under `name`, joined to their turns
     (`join_links_to_evidence`), with the keys of the records that cite each memory
     (`memory_terms`). The links are read under the names `named_memories.link_names`
-    gives, and each link's turn under the names `named_memories.link_turns` gives it."""
+    gives, and each link's turn under the names `named_memories.link_turns` gives it. The
+    links read is sequential with the decision settings (`apart_turns.retire_links`;
+    docs/architecture/labels.md)."""
     base: dict[str, Any] = {"org": search_input.org, "linked": link_names(name)}
     in_scope = scope_and(read_scope, base)
     params = {**base, "ns": name}
     by_key, by_id, cited = memory_terms(hits, search_input, params)
     links_sql = fill_terms(_links_sql(by_key, by_id, in_scope, held_out=held_out), labels, params)
-    links = await client.query_all(links_sql, params=params)
+    with sequential_reads(), decision_reads():
+        links = await client.query_all(links_sql, params=params)
     pairs = sorted({turn for r in links if r.get("evidence_id") for turn in _turns_of(r)})
     evidence = (
         await client.query_all(_evidence_sql(in_scope), params={**base, "pairs": pairs})
@@ -553,17 +557,17 @@ async def fetch_raw_evidence(
 
     Two keyed reads a name, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(namespace, memory_key, evidence_id)` by
-    `LIMIT 1 BY`, the memory and tombstone filters outside), then the evidence rows the
-    links name (a read of `memory_evidence` by `(namespace, evidence_id)`, latest version
-    per pair, tombstone outside; the 256-row granules keep the read to the rows asked
-    for). The join is done here, and rows are ranked per memory with scoped support types
-    first and a real span before a (0,0) one, then oldest first — the order a one-statement
-    FINAL JOIN FINAL gives, so the caps below see the same rows. The row cap bounds the
-    rows that can open, those of every name together, a row of each memory in turn
-    (`spread_in_order`), so a memory of many links leaves the others a share. The character
-    caps, per memory and in total, which both count a turn as the block the turns render to
-    holds it, are applied in Python (`_bounded_turns`) so the statements stay simple and
-    the caps are exact.
+    `LIMIT 1 BY`, the memory and tombstone filters outside, at sequential consistency with
+    the decision settings), then the evidence rows the links name (a read of
+    `memory_evidence` by `(namespace, evidence_id)`, latest version per pair, tombstone
+    outside; the 256-row granules keep the read to the rows asked for). The join is done
+    here, and rows are ranked per memory with scoped support types first and a real span
+    before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN FINAL
+    gives, so the caps below see the same rows. The row cap bounds the rows that can open,
+    those of every name together, a row of each memory in turn (`spread_in_order`), so a
+    memory of many links leaves the others a share. The character caps, per memory and in
+    total, which both count a turn as the block the turns render to holds it, are applied
+    in Python (`_bounded_turns`) so the statements stay simple and the caps are exact.
     """
 
     org, namespace = search_input.org, search_input.namespace

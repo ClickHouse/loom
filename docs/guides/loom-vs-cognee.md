@@ -7,7 +7,7 @@ seo:
 
 # ClickHouse Loom vs Cognee
 
-_Updated December 30, 2026. ClickHouse makes ClickHouse Loom. Cognee's facts are from its repository and ontology guide, read on that date._
+_Updated January 1, 2027. ClickHouse makes ClickHouse Loom. Cognee's facts are from its repository and ontology guide, read on that date._
 
 Cognee turns documents, code and conversations into a knowledge graph agents can search. ClickHouse Loom is the server to run when a lesson has to stay attached to indexed code and agents share it under separate credentials.
 

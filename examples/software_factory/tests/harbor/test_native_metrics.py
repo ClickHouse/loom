@@ -129,6 +129,47 @@ class NativeMeasurements(TestCase):
             ):
                 self.assertIsNone(row[key])
 
+    def test_primer_is_the_context_a_session_start_hook_added_before_init(self):
+        # The rows Claude Code 2.1.326 writes for the plugin's SessionStart hook.
+        def hook(context, event="SessionStart"):
+            output = {"systemMessage": "Loom is on."}
+            if context is not None:
+                output["hookSpecificOutput"] = {
+                    "hookEventName": event,
+                    "additionalContext": context,
+                }
+            return {
+                "type": "system",
+                "subtype": "hook_response",
+                "hook_name": event + ":startup",
+                "hook_event": event,
+                "stdout": json.dumps(output),
+                "exit_code": 0,
+                "outcome": "success",
+            }
+
+        init = {"type": "system", "subtype": "init", "mcp_servers": []}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "agent").mkdir()
+            path = root / "agent/claude-code.txt"
+            for rows, delivered in (
+                ([init], False),
+                ([hook("# Loom code index: flask"), init], True),
+                ([hook(""), init], False),
+                ([hook(None), init], False),
+                # Without a notice the plugin prints its primer as plain text.
+                ([{**hook(None), "stdout": "# Loom code index: flask\n"}, init], True),
+                ([{**hook(None), "stdout": "\n"}, init], False),
+                ([{**hook("x"), "exit_code": 1, "outcome": "error"}, init], False),
+                ([{**hook(None), "stdout": "x", "exit_code": 2}, init], False),
+                ([hook("# Loom", event="UserPromptSubmit"), init], False),
+                ([init, hook("# Loom code index: flask")], False),
+            ):
+                with self.subTest(rows=rows):
+                    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    self.assertIs(initialization(root)["loom_primer_delivered"], delivered)
+
     def test_startup_readiness_keeps_pending_and_missing_distinct_from_disabled(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -158,6 +199,7 @@ class NativeMeasurements(TestCase):
             row = initialization(root)
             self.assertEqual(row["loom_connection_at_start"], "pending")
             self.assertEqual(row["loom_tools_advertised"], 1)
+            self.assertEqual(row["loom_tool_names"], ["loom_code_search"])
             self.assertTrue(row["loom_plugin_loaded"])
             self.assertTrue(row["loom_code_skill_loaded"])
             self.assertTrue(row["loom_memory_skill_loaded"])

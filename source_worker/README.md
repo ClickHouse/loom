@@ -867,7 +867,10 @@ no secret:
   `datetime` or `json`), `item` (the columns that hold a row's `id`, `title`, `url`,
   `status`, `updated_at` and `placement`), `max_rows` (1 to 1,000, default 100) and
   `max_result_bytes` (1,024 to 4,000,000, default 1,048,576, and at most
-  `read_limits.content_bytes`). A `POST` needs `read_post`.
+  `read_limits.content_bytes`). A `POST` needs `read_post`. Besides a read mapping's
+  results, an operation's `result` may be `feed`, which reads the answer as an RSS 2.0
+  or Atom feed and answers one row per entry
+  ([read a feed](../docs/guides/live-mapped-operations.md#read-a-feed)).
 
 A service record is an operator's record owned by `service`, bound to the live
 profile's digest, with its generation equal to the secret's version:
@@ -923,11 +926,11 @@ organizations approved.
 their digests go into the routes file: a worker build that knows no `live_ops`
 refuses to start on a configuration that holds it, and a worker whose configuration
 does not turn it on answers the route `404`, which Loom reads as `denied`. Mount a
-profile with a `credential` block or `service_headers` only once every replica runs a
-build that reads it: an earlier build refuses to start on it. Add `live_ops` to Loom's
-routes file only once every Loom server runs a build that reads it: an earlier build
-refuses to load a routes file that holds the key. Before rolling a Loom server back to
-such a build, remove the key.
+profile with a `credential` block, `service_headers` or a `feed` operation only once
+every replica runs a build that reads it: an earlier build refuses to start on it. Add
+`live_ops` to Loom's routes file only once every Loom server runs a build that reads
+it: an earlier build refuses to load a routes file that holds the key. Before rolling a
+Loom server back to such a build, remove the key.
 
 **The grant.** It is signed by the issuer key of a read grant, for the same audience
 and at most 30 seconds. Its `grant` holds `version` (1), `request_id`, `operation`
@@ -1435,12 +1438,23 @@ same key, and while Loom still runs the first copy it is asked again at doubling
 waits for 180 seconds in all. A batch Loom refuses whole for its size or its
 input is halved until the document at fault goes alone, which is then counted as
 too large or failed. An entry answered `failed` for its own document is counted
-and the rest go in the next batch; one answered `failed` with a wait goes again
-after that wait, and a second wait in the same flush, or one that would end
-after the turn stops reading, ends the turn as a rate limit does. Against a
-server that answers the op 404, or a claim that does not list the word, the turn
-sends one `knowledge.source.worker.put` a document, none after the turn's
-deadline.
+failed. Every claim lists `batch_past_refusals`, so Loom answers the rest of the
+batch past such an entry refused before the bulk write's checks. Against an
+earlier Loom, or at those checks, which end the batch there, the rest go in the
+next batch: whole after the first such entry of one send of the queue, and after
+a later one half of what its batch left, each batch answered whole letting the
+next take twice as many, so a run of such entries is not sent whole again for
+each. Loom fetches the pages a batch's documents link to by one deadline for the
+call: the first document whose fetches would end after it is answered
+`not_attempted` with every later one, and those go again in batches no larger
+than that one, each under a deadline of its own. An entry answered `failed` with
+a wait goes again after that wait, and a second wait in the same send, or one
+that would end after the turn stops reading, ends the turn as a rate limit does.
+No batch but a send's first goes after the turn stops reading, and none at all
+once a batch of the turn was answered after that: the next turn reads what was
+not sent. Against a server that answers the op 404, or a claim answer whose
+`server_features` does not list `put_batch`, the turn sends one
+`knowledge.source.worker.put` a document, none after the turn's deadline.
 
 The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key

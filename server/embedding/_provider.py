@@ -1,20 +1,31 @@
-"""Plumbing the embedding providers share: the retry policy, the input-size guard and
-the reading of a provider's length answer, the cut of an input to the limit, answer
-validation and the process-cache split of a batch."""
+"""Plumbing the embedding providers share: the cl100k count, the retry policy, the
+input-size guard and the reading of a provider's length answer, the cut of an input to the
+limit, answer validation and the process-cache split of a batch."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import hashlib
+import itertools
 import math
+import os
+import tempfile
+import time
 from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
-from typing import Any, Literal, Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import httpx
 from tenacity import AsyncRetrying
 
 from server.clients import _retry
-from server.core.errors import ProviderUnavailableError
+from server.core.errors import ProviderUnavailableError, caller_text
 from server.core.token_counter import TokenCounter, fit_text
+
+if TYPE_CHECKING:
+    import tiktoken
 
 
 class EmbedderInputTooLarge(ValueError):
@@ -49,37 +60,160 @@ def retrying(upstream: str) -> AsyncRetrying:
     return _retry.retrying(total_s=settings.embedding_retry_total_s, upstream=upstream)
 
 
-class _TokenEncoder(Protocol):
-    def encode(self, text: str) -> list[int]: ...
+class TokenEncoderUnavailable(ProviderUnavailableError):
+    """The cl100k encoding did not load: its BPE file is not where TIKTOKEN_CACHE_DIR
+    points and could not be fetched. No other count stands in for it, and nothing is sent.
+    It is answered as an embedder that does not answer: an op gets PROVIDER_UNAVAILABLE,
+    a probe (`Outage.probe`) goes unanswered, so background work holds its items with no
+    attempt spent, and a count after `RELOAD_AFTER_S` tries the file again."""
 
 
-@lru_cache(maxsize=1)
-def _encoder() -> _TokenEncoder | None:
-    try:
-        import tiktoken
+# Where tiktoken fetches the cl100k BPE file from, and the file's SHA-256, tiktoken's pin
+# and the image's (Dockerfile). tiktoken keeps the file in its cache directory under the
+# SHA-1 of the address and fetches it only when that file is missing or does not match.
+CL100K_URL: Final = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
+CL100K_FILE: Final = hashlib.sha1(CL100K_URL.encode(), usedforsecurity=False).hexdigest()
+CL100K_SHA256: Final = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+# How long a failed load is answered from memory, so counts under an encoding that cannot
+# load do not each read and fetch the file again.
+# Not a setting: the fix is the file, which a process that has it loads at once.
+RELOAD_AFTER_S: Final = 60.0
 
-        enc: _TokenEncoder = tiktoken.get_encoding("cl100k_base")
-        return enc
-    except Exception:  # noqa: BLE001 — tiktoken is optional; count approximately
+_loaded: tiktoken.Encoding | None = None
+_failed: tuple[float, str] | None = None  # when the last load failed, and why
+
+
+def cl100k_path() -> Path | None:
+    """Where tiktoken looks for the cl100k file, in its cache directory as it finds that
+    directory; None where TIKTOKEN_CACHE_DIR is set empty, or is unset and
+    DATA_GYM_CACHE_DIR is set empty, as tiktoken then keeps no file and fetches it at each
+    load."""
+    where = os.environ.get("TIKTOKEN_CACHE_DIR", os.environ.get("DATA_GYM_CACHE_DIR"))
+    if where == "":
         return None
+    return Path(where or Path(tempfile.gettempdir(), "data-gym-cache"), CL100K_FILE)
+
+
+def cl100k_cached() -> bool:
+    """Whether the cl100k file is where tiktoken looks for it and matches its pin: tiktoken
+    then loads it with no fetch."""
+    path = cl100k_path()
+    try:
+        return path is not None and hashlib.sha256(path.read_bytes()).hexdigest() == CL100K_SHA256
+    except OSError:
+        return False
+
+
+def cl100k_missing(fix: str) -> str | None:
+    """Why tiktoken would fetch the cl100k file at its next load, or None where the file is
+    cached. `fix` ends the reason for a missing or mismatched file. An empty cache
+    variable's reason carries its own fix, since no fetch can keep a file there."""
+    if cl100k_cached():
+        return None
+    if (path := cl100k_path()) is None:
+        # tiktoken reads DATA_GYM_CACHE_DIR only where TIKTOKEN_CACHE_DIR is not set.
+        name = "TIKTOKEN_CACHE_DIR" if "TIKTOKEN_CACHE_DIR" in os.environ else "DATA_GYM_CACHE_DIR"
+        return (
+            f"{name} is set empty, so tiktoken keeps no cl100k file: unset it or name a directory"
+        )
+    return f"no file matching the cl100k pin at {path}: {fix}"
+
+
+def _load() -> tiktoken.Encoding:
+    """The cl100k encoding from its file. A fetch of the file passes the outbound host check
+    first, as tiktoken's own request is not one the check sees."""
+    import tiktoken
+
+    from server.core import hosts
+    from server.settings.catalog import url_host
+
+    fix = (
+        f"put the file {CL100K_URL} in the directory TIKTOKEN_CACHE_DIR names, as "
+        f"{CL100K_FILE}, or let this process fetch it once"
+    )
+    if not cl100k_cached() and (refused := hosts.egress_check(url_host(CL100K_URL))):
+        raise TokenEncoderUnavailable(f"the cl100k encoding did not load ({refused}): {fix}")
+    try:
+        return tiktoken.get_encoding("cl100k_base")
+    except Exception as e:  # any failure to load leaves nothing to count with
+        raise TokenEncoderUnavailable(
+            f"the cl100k encoding did not load ({caller_text(e)}): {fix}"
+        ) from e
+
+
+def _encoder() -> tiktoken.Encoding:
+    """The cl100k encoding, loaded once. A failed load is answered from memory for
+    RELOAD_AFTER_S, then tried again."""
+    global _loaded, _failed
+    if _loaded is not None:
+        return _loaded
+    if _failed is not None and time.monotonic() - _failed[0] < RELOAD_AFTER_S:
+        raise TokenEncoderUnavailable(_failed[1])
+    try:
+        _loaded = _load()
+    except TokenEncoderUnavailable as e:
+        _failed = (time.monotonic(), str(e))
+        raise
+    return _loaded
+
+
+def encoder_refusal() -> TokenEncoderUnavailable | None:
+    """Why the cl100k encoding cannot load; None once it has."""
+    try:
+        _encoder()
+    except TokenEncoderUnavailable as e:
+        return e
+    return None
 
 
 def count_tokens(text: str) -> int:
-    """cl100k token count, or ~4 chars/token when tiktoken is unavailable."""
+    """`text`'s cl100k token count, special-token spellings counted as plain text, as the
+    OpenAI embeddings API counts them. TokenEncoderUnavailable when the encoding does not
+    load."""
+    return len(_encoder().encode_ordinary(text))
+
+
+@lru_cache(maxsize=1)
+def _token_chars() -> list[int]:
+    """For each cl100k token id, how many characters start in its bytes: each byte that is
+    not a UTF-8 continuation byte. A character split over two tokens counts in the first,
+    which holds its first byte."""
     enc = _encoder()
-    return len(enc.encode(text)) if enc is not None else len(text) // 4 + 1
+    chars = [0] * enc.n_vocab
+    for token in range(enc.n_vocab):
+        with contextlib.suppress(KeyError):  # ids between the ranks and the special tokens
+            chars[token] = sum(1 for b in enc.decode_single_token_bytes(token) if b & 0xC0 != 0x80)
+    return chars
+
+
+def token_ends(text: str) -> list[int]:
+    """Where each cl100k token of `text` ends, as a character offset: one encoding of the
+    text, from which a chunker places its cuts without encoding again. [] where the
+    encoding reads two of `text`'s characters as one (a surrogate pair spelled as two code
+    points), which leaves no offsets to place by."""
+    chars = _token_chars()
+    ends = list(itertools.accumulate(map(chars.__getitem__, _encoder().encode_ordinary(text))))
+    return ends if ends and ends[-1] == len(text) else []
+
+
+class Cl100kCount:
+    """The count of an embedder that counts its inputs with cl100k, and where each token of
+    an input ends (`TokenEnds`), by which a chunker places its windows. The boot and
+    `loom doctor` read `embedder.CL100K_PROVIDERS`, which a test holds to these classes."""
+
+    def count_tokens(self, text: str) -> int:
+        return count_tokens(text)
+
+    def token_ends(self, text: str) -> list[int]:
+        return token_ends(text)
 
 
 def check_size(
     text: str, limit: int, model: str, *, count: Callable[[str], int] = count_tokens
 ) -> int:
-    """Refuses `text` past `limit` tokens by `count` (EmbedderInputTooLarge, counted as
-    loom.embed.inputs_refused); returns the tokens the request budget counts for it:
-    tiktoken's count, else its UTF-8 bytes.
-
-    Without tiktoken the bytes are an upper bound on the cl100k count, because a byte-level
-    BPE token holds at least one byte, where the len/4 estimate counts Chinese, Japanese or
-    Korean text at about a quarter of its tokens."""
+    """`text`'s tokens by `count`, the count the request budget takes for it; refuses
+    `text` past `limit` of them (EmbedderInputTooLarge, counted as
+    loom.embed.inputs_refused)."""
     n = count(text)
     if n > limit:
         from server.observability.metrics import record_embed_input_refused
@@ -89,7 +223,17 @@ def check_size(
             f"input is {n} tokens; {model} max is {limit}. "
             "Chunk the text or use a model with a larger context window."
         )
-    return n if _encoder() is not None else len(text.encode())
+    return n
+
+
+async def check_sizes(
+    texts: Sequence[str], limit: int, model: str, *, count: Callable[[str], int] = count_tokens
+) -> list[int]:
+    """`check_size` of each of `texts`, on a worker thread: the exact counts of a batch
+    would hold the event loop."""
+    return await asyncio.to_thread(
+        lambda: [check_size(t, limit, model, count=count) for t in texts]
+    )
 
 
 # Who sends an input that is cut to the embedder's limit rather than refused past it.

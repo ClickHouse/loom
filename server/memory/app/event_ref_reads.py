@@ -182,29 +182,40 @@ async def _event_flags(org: str, rows: Sequence[Mapping[str, Any]]) -> dict[int,
     candidates = guidance_candidates(org, rows, ["unknown"] * len(rows))
     if not candidates:
         return {}
-    inputs_of = {mid: inputs for mid, _, _, inputs in candidates.values()}
-    memories = sorted({(ns, mid) for mid, ns, _, _ in candidates.values()})
+    # By the memory's name and id and the inputs hash of the revision read, as
+    # `guidance_code_states` reads links: the rows a guidance read serves need not carry
+    # their writer, and the refs two stored rows of one id under one name made from the
+    # same inputs say the same of the same items.
+    inputs_of: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for mid, ns, _, inputs in candidates.values():
+        inputs_of[ns, mid].add(inputs)
     refs = [
         r
-        for r in await store.cued_for_memories(org, memories)
-        if r["cue"] in CUE_CLASSES and r["inputs_hash"] == inputs_of.get(r["memory_id"])
+        for r in await store.cued_for_memories(org, sorted(inputs_of))
+        if r["cue"] in CUE_CLASSES and r["inputs_hash"] in inputs_of.get(_named(r), ())
     ]
     if not refs:
         return {}
     readable = await readable_namespaces(org, {str(r["code_namespace"]) for r in refs})
     refs = [r for r in refs if r["code_namespace"] in readable]
     items = await item_states_of(org, refs)
-    refs_of: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    refs_of: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in refs:
-        refs_of[r["memory_id"]].append(r)
+        refs_of[*_named(r), str(r["inputs_hash"])].append(r)
     flags: dict[int, EventFlag] = {}
-    for i, (mid, _, _, inputs) in candidates.items():
-        marking = [r for r in refs_of[mid] if marks(r, _item_of(items, r), rows[i], inputs)]
+    for i, (mid, ns, _, inputs) in candidates.items():
+        mine = refs_of.get((ns, mid, inputs), [])
+        marking = [r for r in mine if marks(r, _item_of(items, r), rows[i], inputs)]
         if marking:
             ref = max(marking, key=lambda r: _event_at(r, items))  # the newest event
             writer = others_writer(str(rows[i].get("actor") or ""))
             flags[i] = to_flag(ref, _item_of(items, ref), writer=writer)
     return flags
+
+
+def _named(ref: Mapping[str, Any]) -> tuple[str, str]:
+    """The namespace and memory id of `ref`."""
+    return str(ref["namespace"]), str(ref["memory_id"])
 
 
 class Marked(NamedTuple):
@@ -253,10 +264,7 @@ async def marked_memories(
 
     # Each memory's refs whose item closed after its text was written, newest event
     # first, and the memories by their newest such event. The heads decide the rest.
-    by_memory: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in refs:
-        if closed_after_write(r, _item_of(items, r)):
-            by_memory[str(r["memory_id"])].append(r)
+    by_memory = link_store.by_stored(r for r in refs if closed_after_write(r, _item_of(items, r)))
     candidates = [
         sorted(rs, key=lambda r: _event_at(r, items), reverse=True) for rs in by_memory.values()
     ]
@@ -266,13 +274,13 @@ async def marked_memories(
     for start in range(0, len(candidates), _MARKED_PAGE):
         page = candidates[start : start + _MARKED_PAGE]
         heads = await link_store.heads_by_identity(
-            org, [_memory_of(rs[0]) for rs in page], scope=scope
+            org, [link_store.stored_at(rs[0]) for rs in page], scope=scope
         )
-        head_by_id = {str(h["mid"]): h for h in heads}
+        head_at = {link_store.stored_at(h): h for h in heads}
         with derived_once():  # each head is asked for its trunk
             # `walked`: the candidates read so far, this one included
             for walked, rs in enumerate(page, start + 1):
-                head = head_by_id.get(str(rs[0]["memory_id"]))
+                head = head_at.get(link_store.stored_at(rs[0]))
                 if head is None or (where is not None and not where(head)):
                     continue
                 now = inputs_now(org, head)
@@ -283,18 +291,6 @@ async def marked_memories(
                 if len(kept) >= limit:
                     return kept, more or walked < len(candidates)
     return kept, more
-
-
-def _memory_of(ref: Mapping[str, Any]) -> link_store.LinkedMemory:
-    """The memory a ref belongs to, as `heads_by_identity` reads it."""
-    return (
-        str(ref["namespace"]),
-        str(ref["agent"]),
-        str(ref["user_id"]),
-        str(ref["session_id"]),
-        str(ref["memory_key"]),
-        str(ref["memory_id"]),
-    )
 
 
 def sample_of(m: Marked) -> EventStaleSample:
@@ -325,7 +321,7 @@ async def events_of(org: str, head: dict[str, Any]) -> list[EventRef]:
             cns = code_namespace_for(org, str(head["namespace"]), tags)
         if not cns:
             return []  # only tag rows can exist, and they are not served
-        refs = await store.refs_for_memories(org, [(str(head["namespace"]), str(head["mid"]))])
+        refs = await store.refs_for_memories(org, [link_store.stored_at(head)])
         now = memory_inputs(head, cns)
         refs = [
             r
@@ -463,6 +459,7 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
     the caller's grant on the repository could not be read: then no memory leaves the
     pack. Any other failed read raises."""
     from server.auth.authz import row_reach
+    from server.auth.fail_closed import keeping_unverified
     from server.operations.base import Role
 
     if not repo_tag:
@@ -472,7 +469,8 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
         if cfg is not None:
             # The header is the client's: an entry the caller may not read answers as a
             # repository no entry names, so neither its name nor its host is shown.
-            reach = await row_reach(org, cfg.namespace, Role.VIEWER)
+            with keeping_unverified():
+                reach = await row_reach(org, cfg.namespace, Role.VIEWER)
             if reach is None:  # never a false "not indexed" line for one who may read it
                 degradations.partial("identity", "code_links_unverified")
                 return None

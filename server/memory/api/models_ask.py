@@ -162,9 +162,10 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # what replaced it. Off (the default): retired rows leave the pool and the stale
     # sentences that restate them are masked.
     include_superseded: bool = False
-    # Precedent reuse: serve the earlier synthesized answer to
-    # this question+shape when the synthesis window is byte-identical (same
-    # keys, same content hashes) to the one it was written from; no LLM call.
+    # Precedent reuse: serve the earlier synthesized answer to this
+    # question+shape, with no LLM call, when the synthesis window is
+    # byte-identical to the one it was written from (same keys, same content
+    # hashes, and for a superseded row the same replacing row and day).
     # None = the server setting (LOOM_MEMORY_ASK_PRECEDENTS, default off);
     # False forces a fresh synthesis (benches), True opts in for this call.
     precedents: bool | None = None
@@ -202,9 +203,10 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     recount: bool | None = None
     # Input budget for the synthesis window, in estimated tokens (at the prose
     # rate). None (default) = the fixed window of memory_ask_context_memories
-    # excerpts, unchanged. When set, the ranked window is cut from the tail so
-    # the memories the synthesizer reads fit the budget; the top memory is always
-    # kept. What was seen and cut rides the output as context_tokens_est /
+    # excerpts, unchanged. When set, the ranked window is packed so the
+    # memories the synthesizer reads fit the budget; the top memory is always
+    # kept, and a later memory is kept when the lines it adds still fit. What was
+    # seen and cut rides the output as context_tokens_est /
     # context_trimmed. Every other loom reader (context.pack, memory.stack,
     # code.ask) already takes such a budget.
     token_budget: int | None = Field(default=None, ge=256, le=32000)
@@ -289,6 +291,10 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # question naming a PR/issue number. None/True = on; False turns it off
     # for this call.
     gh_items_fallback: bool | None = None
+    # Where the answer writes citation markers. "inline" (the default) rewrites
+    # each marker to [key]. "none" removes markers from the answer; the keys
+    # stay in memory_keys.
+    citations: Literal["inline", "none"] = "inline"
 
 
 class MemoryAskOutput(AudienceEcho):

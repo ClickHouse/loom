@@ -115,16 +115,18 @@ async def audit_estimate(
     row_bytes: int,
     ch: _CHClient | None = None,
 ) -> int:
-    """Bytes the audit section is expected to hold: the rows `audit.list` reads over the
-    window in the caller's scope that carry no labels, each `row_bytes` plus the mean
-    length of the subjects among them that every reader is served as stored. A row whose
-    subject names labels (`audit_label.FIELD`, the test `audit_label.served` makes) can be
-    one the caller is not served, so the estimate counts none of them; a row of `CUT_EVENTS`
-    is served, but its subject can be cut for the caller (an erasure's counts, a copy's
-    source), so it counts and its stored length adds nothing. The estimate thus depends on
-    no row and no part of a subject a caller can be refused; a section of labelled rows the
-    caller reads, or of cut subjects longer than the mean, is larger, and the stream's size
-    cap stops it."""
+    """Bytes the audit section is expected to hold: the rows `audit.list` reads over the window
+    in the caller's scope that carry no labels, each `row_bytes` plus the mean length of the
+    subjects among them that every reader is served as stored. A row whose subject names labels
+    (`audit_label.FIELD`, the test `audit_label.served` makes) can be one the caller is not
+    served, and so can a row of one document (`audit_label.PER_DOCUMENT_EVENTS`,
+    `audit_label.whole_namespaces`), so the estimate counts none of them, nor any row whose
+    subject names `audit_label.PER_ITEM_REVIEW`, which a per-item decision's review sets and
+    which, with no item entry, no caller is served; a row of `CUT_EVENTS` is served, but its
+    subject can be cut for the caller (an erasure's counts, a copy's source), so it counts and
+    its stored length adds nothing. The estimate thus depends on no row and no part of a subject
+    a caller can be refused; a section of such rows the caller reads, or of cut subjects longer
+    than the mean, is larger, and the stream's size cap stops it."""
     ch = ch or _default_client()
     found = await ch.query_one(
         "SELECT count() AS n,"
@@ -134,14 +136,18 @@ async def audit_estimate(
         " WHERE org = {org:String}"
         f"{scope_where}"
         " AND ts >= {since:DateTime64(3)} AND ts < {until:DateTime64(3)}"
-        " AND position(subject, {label_field:String}) = 0",
+        " AND position(subject, {label_field:String}) = 0"
+        " AND position(subject, {review_field:String}) = 0"
+        " AND event_type NOT IN {per_document_events:Array(String)}",
         params={
             **scope_params,
             "org": org,
             "since": window.since,
             "until": window.until,
             "label_field": audit_label.FIELD,
+            "review_field": audit_label.PER_ITEM_REVIEW,
             "cut": sorted(CUT_EVENTS),
+            "per_document_events": list(audit_label.PER_DOCUMENT_EVENTS),
         },
     )
     found = found or {}

@@ -356,6 +356,7 @@ def test_taken_up_under_an_all_mine_default_reads_no_less(
 
     assert default_scope(value="all_mine").status_code == 200
     try:
+        overrides_adopted_sync()  # the packs compared may each reach another process
         team_row = f"memory:{shared.team}/decisions/deploy-day"
 
         def settled() -> dict[str, Any] | None:

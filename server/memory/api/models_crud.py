@@ -26,6 +26,7 @@ from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass, copied_class
 from server.core.label_scope import ItemRef
 from server.core.naming import SENTINEL, present
+from server.core.numbers import WireFloat
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import NoteKind, NoteReason
 from server.knowledge.api.models_citations import Citation
@@ -40,6 +41,7 @@ from server.memory.api.models_common import (
     OlderNote,
     PastTimeItem,
     PrivateNoteOptional,
+    ReadersField,
     ReviewedVersion,
     _Identity,
     version_number,
@@ -280,6 +282,11 @@ class MemoryGetOutput(
     # `read_projection.GET_ALWAYS` (`GET_AT_ALWAYS` with a time field), or None = every
     # field. This row's own serializer first drops the fields a plain answer leaves out
     # while unset.
+    seq: int | None = Field(
+        default=None,
+        description="Position of this memory in its run, omitted when none was stored.",
+    )
+
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(
         self, handler: SerializerFunctionWrapHandler
@@ -289,6 +296,8 @@ class MemoryGetOutput(
         data: dict[str, Any] = handler(self)
         if self.canonical_key is None:
             data.pop("canonical_key", None)
+        if self.seq is None:
+            data.pop("seq", None)
         # `resolved_from` only on an answer given by another row.
         if self.resolved_from is None:
             data.pop("resolved_from", None)
@@ -706,6 +715,15 @@ class MemorySetInput(
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
+    seq: int | None = Field(
+        default=None,
+        ge=-(2**63),
+        le=2**63 - 1,
+        description=(
+            "Position of this memory in its run. Omit it to keep the stored position "
+            "on a revision, and to store none on a new row."
+        ),
+    )
     # Coarse classification axis (drives procedural memory + tag_registry
     # policy lookups). Prefer `tags` for finer-grained discrimination.
     memory_type: MemoryType = "semantic"
@@ -716,6 +734,17 @@ class MemorySetInput(
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Who may read this memory. Left out, a later version keeps the stored list.
+    readers: ReadersField = Field(
+        default=None,
+        max_length=64,
+        fail_fast=True,
+        description=(
+            "Principal ids allowed to read this memory: left out keeps the stored list, "
+            "empty keeps today's reach, and any other list replaces that reach so only "
+            "these ids can read it."
+        ),
+    )
     # Whether anyone decided it: `undecided` stores an idea nobody has settled, which a
     # search serves with that label and automatic recall leaves out. A pin decides, so
     # `undecided` with `pinned` is refused.
@@ -774,7 +803,7 @@ class MemorySetInput(
     # row's; [] clears.
     files: FileRefs | None = None
     # The writer's own confidence in the fact, 0..1 (1.0 = certain).
-    confidence: float = 1.0
+    confidence: WireFloat = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
     # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,
@@ -926,7 +955,8 @@ class MemorySetInput(
     _renamed_label: RowLabel = PrivateAttr(default=UNLABELLED)
     # Not on the wire: the row a rename writes again (memory.move's source's) is stored
     # apart, so its label alone, which the new row keeps whatever the call reads, stores the
-    # new row apart too (`write._judge_kind_again` words a held restatement's refusal so).
+    # new row apart too (`write._judge_kind_again` words a held restatement's refusal so,
+    # and `write._refuse_kind_row_apart` that of a move over a kind's row).
     _renamed_apart: bool = PrivateAttr(default=False)
     # Not on the wire: for memory.move with a `value`, the user of the row it renames, which
     # the move retires for this one: the row is stored only under that user, with the kept
@@ -1096,7 +1126,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
-    # a merge or a dry run). Chunks are a second way to find the row, not a
+    # a merge, a dry run or a writer whose agent and user hold a `high` memory
+    # of the key). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
     # Notes on terms this write used that the namespace's vocabulary does not hold as
@@ -1322,7 +1353,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # `newest_wins_contradiction`, `subject_correction` (a correction of the same subject
+    # below the conflict threshold), `subject_revert` (an undo retired the live row behind
+    # the restored one), `value_update`, `kept_in_review` (its writer kept a
     # session memory that replaces it), `decision_supersedes` (a decision.record named it
     # in `supersedes`), or `clean_up_misleading` or `clean_up_unused` (the automatic clean-up
     # expired it: nothing replaced it).
@@ -1642,11 +1675,11 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # The `namespace_version` a previous answer
     # carried. When this answer's would still be that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" reads the namespace's newest version and
-    # loads the request's label scope, and reads once more for a request that reads
-    # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
-    # kept sets in place of the namespace's newest version and is refused where a
-    # `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
+    # — a poll that learns "nothing moved" loads the request's label scope and reads
+    # the newest version among the namespace's rows it may read, and reads once more
+    # for a request that reads rows of the namespace's derived shadow. A `kept_only`
+    # poll loads the person's kept sets in place of the namespace's version and is
+    # refused where a `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
     # `deleted_only`, `origin`, `owner`, `decision_maker` or `instruction_state`
     # never answers `unchanged`: the rows it matches change with no write to the
     # namespace. A full answer reads the version twice, before its rows and after
@@ -1862,10 +1895,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # Of `total`, how many were created since UTC midnight today — the true
     # "today" count (not the truncated page count the day-group headers show).
     today: int = 0
-    # The later of the namespace's newest memory version (any agent, any status) and the
-    # newest among the rows of its derived shadow the request may read: a write stored in
-    # the derived shadow for other readers alone does not move it. A `kept_only` list's is
-    # the newest among the rows it lists. Send it back as `known_version` to learn cheaply
+    # The newest memory version (any agent, any status) among the rows of the namespace
+    # and of its derived shadow the request may read: a write to a row hidden from the
+    # request does not move it. A `kept_only` list's is the newest among the rows it
+    # lists. Send it back as `known_version` to learn cheaply
     # whether it moved. "" when there is no such version, the read did not compute it, or
     # a write landed while the rows were read.
     namespace_version: str = ""
@@ -2009,10 +2042,11 @@ class MemoryGetByIdOutput(
         without_unset_code_state(data)
         return without_unset_trust(data, self)
 
-    # False when no live row carries this id in the org, its namespace is soft-deleted or
-    # the caller cannot read it, or the caller can read more than one holding it (a
-    # restored namespace keeps the ids; use memory.get by key). With a time field: true
-    # when a version of the id's key answers (`verdict` is `value` or `redacted`).
+    # False when no live row carries this id in the org, the row is past its
+    # `expires_at`, its namespace is soft-deleted or the caller cannot read it, or the
+    # caller can read more than one holding it (use memory.get by key). A restored
+    # namespace keeps the ids. With a time field: true when a version of the id's key
+    # answers (`verdict` is `value` or `redacted`).
     found: bool
     # What the answer covers: the past-time block with a time field, else the memory read
     # and what the request's audience withheld.
@@ -2534,9 +2568,9 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    # Short justification; the audit row keeps its length alone. "person erasure" and
-    # "source removal" are refused: the scrubs of a person erasure and of a decision
-    # source's removal store them.
+    # Short justification; the audit row keeps its length alone. "person erasure",
+    # "source removal" and a reason that starts with "expired:anonymize" are refused: a
+    # person erasure's scrub, a decision source's removal and an expiry store them.
     reason: str = ""
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 

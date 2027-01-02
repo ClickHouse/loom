@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { repoIdentity } from "../lib/loom-client.mjs";
+import { removeDir } from "./hook-sandbox.mjs";
 import { hostEnv } from "./host-env.mjs";
 import { runHook, settled, wired } from "./mode-session.mjs";
 import { switchesShown } from "./shown-notices.mjs";
@@ -98,10 +99,7 @@ export async function openSession({ plugin, cwd, env = {}, sessionId, origin = "
     /** The detached processes the hooks left are done, and the server hears nothing more. */
     settled: () => settled(tmp, requests),
     // A process that never settled may still be writing.
-    close: () =>
-      cleanedUp(session.settled, () =>
-        fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
-      ),
+    close: () => cleanedUp(session.settled, () => removeDir(dir)),
   };
   return session;
 }

@@ -928,6 +928,10 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 
     subject = wait_until(audited, description="the removal's audit row")
     assert (subject["reason"], subject["documents_pending"]) == ("legal", 0)
+    # A request with no caller names the lapsed removal entries a caller's row names, read
+    # as a principal that holds none (`served_counts.counts_whole`); the code namespace
+    # holds none, so the list is empty, not null.
+    assert subject["label_hmacs"] == []
     # The address only as a hash keyed by the root secret (`removal_audit.requester_hmac`).
     assert set(subject["requester"]) == {"hmac"} and len(subject["requester"]["hmac"]) == 64
     assert "example.com" not in json.dumps(subject)
@@ -1066,7 +1070,7 @@ def test_a_mirrored_source_s_list_and_removal_for_good_reach_its_copies_in_the_m
     removed = _as(url, admin, "knowledge.source.remove", asked)
     assert removed.status_code == 200, removed.text
     out = removed.json()
-    assert (out["documents_pending"], out["documents_withheld"]) == (0, True)
+    assert (out["documents_pending"], out["documents_withheld"]) == (None, True)
     assert _live(ch_client, org, copy.mirror, [copy.uri, second]) == []
     # The mirror's removal records: a privacy record of each copy under the change, and
     # the record of the exclusion's own retirement of the first copy.

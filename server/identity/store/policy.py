@@ -14,9 +14,18 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.ch_writes import batched_insert_settings, encodable_row
+from server.core.event_source import (
+    LABEL_HASH,
+    ROW_LABELS,
+    SERVED_PARAM,
+    label_hash_sql,
+    served_labelled_sql,
+)
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.policy_rules import PolicyRule, parse_rule
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.observability import degradations
+from server.observability.store import event_reads
 
 _RULE_COLUMNS = (
     "org",
@@ -173,6 +182,17 @@ _DECISION_COLUMNS = (
 )
 
 
+# Whether a decision row carries labels, which `policy_gate._record` writes as the first
+# key of its detail, so no cut of the detail drops the key: a key nested deeper, or one the
+# cut leaves, is no test. The labels themselves; a detail the cut left unparsed yields '',
+# which no caller is served.
+_LABELLED = f"startsWith(detail, '{{\"{ROW_LABELS}\": ')"
+_DECISION_LABELS = f"JSONExtractString(detail, '{ROW_LABELS}')"
+# The note a page of decisions carries when it lists none past the decisions it judged
+# and holds fewer than it was asked for: older decisions may be left out.
+_PAST_REACH = ("policy", "decisions_left_out")
+
+
 def decision_row(
     *,
     org: str,
@@ -229,16 +249,43 @@ async def list_decisions(
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit), "dec": decision or ""}
     clause = " AND decision = {dec:String}" if decision else ""
     clause += scope_and(scope, params)
-    return await ch.query_all(
+    # A decision filed with labels (`policy_gate._record`) is listed, before the LIMIT, only
+    # to a caller the row it was reached through is served to. The page reads the newest
+    # `LABELS_MAX` decisions, judges the labels of those that carry them
+    # (`event_reads.judged_rows`), and when there are that many lists only decisions newer
+    # than the last of them (its reach), every one of which the window holds. So every
+    # labelled decision it lists was judged and the hashes fit one parameter. An unfiltered
+    # page's read stops there whatever the history holds (a LIMIT WITH TIES would read on
+    # past it); one filtered by `decision` or narrowed to a user reads until that many
+    # match, as the page read does until it fills.
+    # With `limit` at most 1,000 a page stops short of its size only when about 1,000 of
+    # those decisions carry labels the caller is not served, and says so.
+    window, params[SERVED_PARAM] = await event_reads.judged_rows(
+        org,
+        f"SELECT ts, if({_LABELLED}, {_DECISION_LABELS}, '') AS {ROW_LABELS}, "
+        f"{label_hash_sql()} AS {LABEL_HASH} FROM loom.policy_decisions "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{clause} "
+        f"ORDER BY ts DESC LIMIT {event_reads.LABELS_MAX}",
+        params,
+        ch=ch,
+    )
+    if len(window) >= event_reads.LABELS_MAX:
+        params["reach"] = window[-1]["ts"]
+        clause += " AND ts > {reach:DateTime64(3)}"
+    rows = await ch.query_all(
         f"""
         SELECT {", ".join(_DECISION_COLUMNS)}
         FROM loom.policy_decisions
         WHERE org = {{org:String}} AND namespace = {{ns:String}}{clause}
+          AND (NOT {_LABELLED} OR {served_labelled_sql(labels=_DECISION_LABELS)})
         ORDER BY ts DESC
         LIMIT {{lim:UInt32}}
         """,
         params,
     )
+    if "reach" in params and len(rows) < int(limit):
+        degradations.partial(*_PAST_REACH, f"older than the newest {event_reads.LABELS_MAX}")
+    return list(rows)
 
 
 __all__ = [

@@ -450,10 +450,41 @@ async def judge_after_answer(
             session_id=input.session_id,
             run_id=input.run_id,
         )
+        if not counted:  # before the queue write: a step cancelled in it has stored its row
+            count_write(outcome)
         if owed:
             await embed_queue.queue_written([w.memory_row], ch=ch)
-        if not counted:
-            count_write(outcome)
+
+
+async def _land_revert(w: _SetWrite, ch: Any, result: Any) -> str:
+    """Restore the superseded value and retire the live row and this stored undo text.
+
+    The row is already in. Retiring it too leaves one live value, the restored one.
+    "" when the history moved: the stored text stays.
+    """
+    from server.memory.domain.conflicts import ConflictPeer
+
+    input = w.input
+    undo = ConflictPeer(
+        memory_id=w.memory_id,
+        memory_key=input.memory_key,
+        similarity=1.0,
+        pinned=False,
+        canonical="",
+        value=w.serialized_value,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+        namespace=input.namespace,
+    )
+    version = await conflicts.apply_revert(
+        org=input.org,
+        namespace=input.namespace,
+        restore=result.restore_peer,
+        retire=[*list(result.refined_peers or []), undo],
+        ch=ch,
+    )
+    return "merged" if version is not None else ""
 
 
 async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged: str) -> str:
@@ -474,6 +505,8 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             return ""
         await _audit_verdict(w, judged, verdict="conflict", status="conflicted", peers=peers)
         return "conflicted"
+    if result.verdict == "reverts" and result.restore_peer is not None:
+        return await _land_revert(w, ch, result)
     if result.verdict == "refines" and result.refined_peers:
         follows: list[Follow] = []
         flagged: set[str] = set()
@@ -485,6 +518,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             refined_peers=result.refined_peers,
             ch=ch,
             expected_sha256=judged,
+            reason=result.refine_reason,
             follows=follows,
             flagged=flagged,
         )

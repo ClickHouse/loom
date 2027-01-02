@@ -48,7 +48,8 @@ counts cover every memory either way.
 
 With `--apply` it runs the rule: each new match is written as a proposal under the
 owner's name, for another administrator of the namespace to accept or reject. A rule
-holds at most 25 undecided proposals: a run writes up to that bound and reports the
+holds at most 25 undecided proposals that every reader of the namespace reads, and 25 of
+each label that some readers do not read: a run writes up to those bounds and reports the
 rest as `deferred`. Two callers run a rule, and the server refuses any other:
 
 - The rule's owner, signed in, for an enabled rule. The run names the revision it
@@ -151,7 +152,7 @@ _REASON_WORDS = {
     "is_a_copy": "already a copy from another namespace",
     "changed": "changed while the rule ran, the next run looks again",
     "blacklisted": "blocked by a guardrail of this namespace",
-    "held": "the key here is locked",
+    "held": "the key here is locked or pinned",
     "label_too_wide": "its copy's label would name too many namespaces",
     "derived_from_mirror": "its copy's label would name an access mirror",
     "kind_row_apart": (

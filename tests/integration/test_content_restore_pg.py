@@ -7,27 +7,30 @@ elsewhere and another cell's, but with the metering worker's hour markers, and t
 shard's database is dropped, told from every serving shard's by its UUID, and kept whole
 where its `placement` table does not read; a read of the logs ends at its bytes and reads
 only the payloads it returns, and a run stopped midway comes back the same when started
-again; one org's namespaces come back in place, its usage rows since the backup kept and its
-count of live documents exact, while another org's rows on the shard stay as they were;
-either run gives the permission feeds of the namespaces it restored a gap, and no other, and
-leaves no org list row of an org it restored on the shard it restored, but another's; a
-batch whose outcome no record names is replayed, and a user erasure that may have missed it
-ends its versions again; the queue rows the drain settled after the backup stay settled, and
-its next pass sends nothing and leaves the replaced shard out; a queue row the replay puts
-back beside a parked row under its model is deleted and the parked row kept; a namespace a
-drop took after the run read it is refused, and one whose row was deleted since is left out;
-a whole shard's restore ends each flipped move off it, and deletes what a move copied onto
-it before a flip, the move's row there or not; a move does not flip onto it while it runs,
-and after it a move whose target it replaced, unflipped or with its drop claimed, ends and
-the namespace moves again; a restore of one org on a move's target, from a backup older than
-the flip, keeps the namespace's rows there once a whole restore of the source ended the move
-before its drop's claim, and a whole restore of the target takes that backup and names the
-namespace; a set-back refuses a source that is not `active`, one that does not answer,
-naming its whole restore, or one whose whole restore started while it replayed, and the
-target's restore run again ends the move and keeps the namespace; restores of one org, or
-whole ones, on two shards whose moves cross both end, whole ones whether or not the lost
-shards answer and without what only the sources' backups held; and a restore of the source
-from a backup taken before a set-back replays the namespace from the flip."""
+again; a shard's namespaces come back several at once, and one whose step failed alone stays
+`restoring` until the run is started again; one org's namespaces come back in place, its
+usage rows since the backup kept and its count of live documents exact, while another org's
+rows on the shard stay as they were; either run gives the permission feeds of the namespaces
+it restored a gap, and no other, and leaves no org list row of an org it restored on the
+shard it restored, but another's; a batch whose outcome no record names is replayed, and a
+user erasure that may have missed it ends its versions again, or waits for a hold that names
+their document; the queue rows the drain settled after the backup stay settled, and its next
+pass sends nothing and leaves the replaced shard out; a queue row the replay puts back
+beside a parked row under its model is deleted and the parked row kept; a namespace a drop
+took after the run read it is refused, and one whose row was deleted since is left out; a
+whole shard's restore ends each flipped move off it, and each claimed move onto it whose
+namespace an erasure renumbered, and deletes what a move copied onto it before a flip, the
+move's row there or not; a move does not flip onto it while it runs, and after it a move
+whose target it replaced, unflipped or with its drop claimed, ends and the namespace moves
+again; a restore of one org on a move's target, from a backup older than the flip, keeps the
+namespace's rows there once a whole restore of the source ended the move before its drop's
+claim, and a whole restore of the target takes that backup and names the namespace; a
+set-back refuses a source that is not `active`, one that does not answer, naming its whole
+restore, or one whose whole restore started while it replayed, and the target's restore run
+again ends the move and keeps the namespace; restores of one org, or whole ones, on two
+shards whose moves cross both end, whole ones whether or not the lost shards answer and
+without what only the sources' backups held; and a restore of the source from a backup taken
+before a set-back replays the namespace from the flip."""
 
 from __future__ import annotations
 
@@ -51,6 +54,7 @@ from server.core.content_directory import Shard, ShardRefused
 from server.erasure.app import content_masking
 from server.knowledge.app import (
     content_erasure,
+    content_holds,
     content_move,
     content_recount,
     content_restore,
@@ -693,9 +697,12 @@ async def test_a_queue_row_put_back_beside_a_parked_row_under_its_model_is_delet
         await _drop(report.target)
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["free", "held"])
 async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, held: bool
 ) -> None:
+    """Held: an active hold names bob's document, so the run leaves his version as the
+    erasure's step would have, and writes the step's wait, which the release leg runs."""
     lost = shards.pooled[0]
     org = unique_org("cr-unknown")
     entry = await directory_cases.place(org, "docs", lost)
@@ -725,11 +732,12 @@ async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
     )
     await batch_logs.write(cell, unknown)
     # Bob's erasure, still running when the restore starts.
+    erasure = uuid.uuid4()
     await cell.insert(
         "loom.erasure_requests",
         [
             {
-                "id": uuid.uuid4(),
+                "id": erasure,
                 "org": org,
                 "scope_type": "user_id",
                 "scope_value": "bob",
@@ -739,6 +747,13 @@ async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
             }
         ],
     )
+    if held:
+        await pg.execute(
+            "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, placed_at, "
+            "updated_at, version, targets) VALUES ($1, 'docs', 1, 'active', now(), now(), 1, $2)",
+            org,
+            f'[["document", "{BOB}", ""]]',
+        )
 
     report = await content_restore.restore_shard(lost)
     try:
@@ -746,12 +761,33 @@ async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
         content_directory.clear()
         back = await content_directory.read_for_write(org, "docs")
         new = await content_directory.writer_client(report.target)
-        row = await new.query_one(
+        keys = {"org_id": entry.org_id, "ns_id": entry.ns_id, "doc": doc_address(BOB)}
+        head_sql = (
             "SELECT * FROM heads FINAL WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
-            " AND doc_key = {doc:FixedString(16)}",
-            {"org_id": entry.org_id, "ns_id": entry.ns_id, "doc": doc_address(BOB)},
+            " AND doc_key = {doc:FixedString(16)}"
         )
+        waits_sql = (
+            "SELECT hold, erasure, user_id, done FROM hold_waits FINAL WHERE org_id = "
+            "{org_id:UInt64} AND ns_id = {ns_id:UInt64} AND doc_key = {doc:FixedString(16)}"
+        )
+        row = await new.query_one(head_sql, keys)
         assert row is not None
+        waits = await new.query_all(waits_sql, keys)
+        if held:
+            assert (row["state"], row["head_version"]) == ("live", version)
+            assert [(w["hold"], w["erasure"], w["user_id"], w["done"]) for w in waits] == [
+                (1, erasure, "bob", 0)
+            ]
+            # Once the hold is let go, the release leg runs the wait the restore wrote.
+            await pg.execute("UPDATE loom.legal_holds SET state = 'released' WHERE org = $1", org)
+            released = content_holds.Released()
+            await content_erasure.finish_waits(released, float("inf"))
+            assert (released.waits, released.failed, released.unreadable) == (1, [], 0)
+            row = await new.query_one(head_sql, keys)
+            assert row is not None and row["state"] == "erased"
+            assert [w["done"] for w in await new.query_all(waits_sql, keys)] == [1]
+            return
+        assert waits == []
         # Above the unknown batch, at the epoch the restore gave the bucket.
         erased_at = cb.head_version(cb.epoch_of(version) + 1, 0)
         assert (row["state"], row["head_version"]) == ("erased", erased_at)
@@ -823,6 +859,60 @@ async def test_a_run_stopped_midway_comes_back_the_same_when_started_again(
         new = await content_directory.writer_client(report.target)
         assert await _rows(new, entry, tables) == served
         assert await _run_row(lost, "") == {"step": "done", "target": report.target}
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
+
+
+async def test_a_shards_namespaces_come_back_at_once_and_a_failed_one_alone_waits(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At 2 at a time, two of three namespaces replay at once; the one whose step fails
+    stays `restoring` while the others serve, and the run started again brings it back."""
+    lost = shards.pooled[0]
+    org = unique_org("cr-at-once")
+    entries = [await directory_cases.place(org, name, lost) for name in ("a", "b", "c")]
+    for e in entries:
+        assert await cw.submit(e, [_write(e, FIRST, f"{e.namespace} first notes")]) == [None]
+    await _backed_up(monkeypatch, lost)
+    for e in entries:
+        assert await cw.submit(e, [_write(e, SECOND, f"{e.namespace} second notes")]) == [None]
+    tables = ("heads", "segments", "postings", "term_df")
+    served = {e.namespace: await _rows(await _client(e), e, tables) for e in entries}
+    monkeypatch.setattr(settings, "knowledge_content_recount_now_concurrency", 2)
+    replay, spaces = content_restore._replay, content_restore.spaces_whole
+    running, most, failing = 0, 0, ["b"]
+
+    async def counted(*args: Any) -> Any:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        try:
+            await asyncio.sleep(0.2)
+            return await replay(*args)
+        finally:
+            running -= 1
+
+    async def fails_once(c: Any, entry: content_directory.Entry, *args: Any) -> None:
+        if entry.namespace in failing:
+            failing.remove(entry.namespace)
+            raise RuntimeError("stopped")
+        await spaces(c, entry, *args)
+
+    monkeypatch.setattr(content_restore, "_replay", counted)
+    monkeypatch.setattr(content_restore, "spaces_whole", fails_once)
+    with pytest.raises(RuntimeError, match="stopped"):
+        await content_restore.restore_shard(lost)
+    assert most == 2
+    assert [await _state(e) for e in entries] == ["active", "restoring", "active"]
+
+    report = await content_restore.restore_shard(lost)
+    try:
+        assert report.namespaces == 1
+        new = await content_directory.writer_client(report.target)
+        for e in entries:
+            assert await _state(e) == "active"
+            assert await _rows(new, e, tables) == served[e.namespace]
     finally:
         await cw.shut_down()
         await _drop(report.target)
@@ -1152,6 +1242,75 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
         await _drop(report.target)
 
 
+@pytest.mark.parametrize("older", [False, True], ids=["ended", "left_open"])
+async def test_a_claimed_move_an_erasure_renumbered_ends_by_a_whole_restore(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, older: bool
+) -> None:
+    """A move flipped onto the lost shard and claimed its drop, then stopped, and an erasure
+    gave its namespace a fresh id, ending the move `dropped` in that transaction. An older
+    build's erasure leaves the move open, and the transaction that sets the lost shard
+    `replaced` ends it `dropped`, as its next run would. Either way it holds the namespace
+    no longer, and neither a whole restore's dry run nor its report names it."""
+    monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
+    monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
+    org = unique_org("cr-renumbered")
+    lost, source = shards.pooled
+    entry = await directory_cases.place(org, "moved", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+
+    async def backed_up(_run: Any, _backup: str) -> str:
+        return ""
+
+    claim = content_move._claim_drop
+
+    async def claimed_then_stopped(run: Any) -> str:
+        assert await claim(run) == ""
+        raise ConnectionError("the run stopped after its claim")
+
+    monkeypatch.setattr(content_move, "_backed_up", backed_up)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_move, "_claim_drop", claimed_then_stopped)
+        with pytest.raises(ConnectionError):
+            await content_move.move(org, "moved", lost)
+    # The backup the claim waited for, taken since the flip.
+    await _backed_up(monkeypatch, lost)
+
+    if older:
+        await _erased_on_an_older_build(org, "moved")
+    else:
+        assert await content_erasure.drop_namespaces(org, ["moved"], mark=_no_mark) == 1
+    assert (await content_directory.read_for_write(org, "moved")).ns_id != entry.ns_id
+    assert await _moves(org) == {"moved": ("dropping", False) if older else ("dropped", True)}
+    assert (await content_restore.plan(lost))["moves_to_finish"] == []
+
+    report = await content_restore.restore_shard(lost)
+
+    try:
+        assert report.moves_to_finish == []
+        assert await _moves(org) == {"moved": ("dropped", True)}
+        # The ended move holds the namespace no longer: its next move starts anew.
+        assert await content_moves.open_move(org, "moved") is None
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
+
+
+async def _no_mark(_conn: Any) -> None:
+    return None
+
+
+async def _erased_on_an_older_build(org: str, namespace: str) -> None:
+    """A namespace erasure as a build without `content_moves.end_renumbered` runs it: the
+    fresh id, with the old id's flipped move left open."""
+
+    async def leaves_open(*_args: Any) -> None:
+        return None
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_moves, "end_renumbered", leaves_open)
+        assert await content_erasure.drop_namespaces(org, [namespace], mark=_no_mark) == 1
+
+
 @dataclasses.dataclass(frozen=True)
 class _Moved:
     """An org's namespace `moved` moved from shard `source` onto shard `target`, which holds
@@ -1172,8 +1331,13 @@ async def _moved_after_backups(
     hold, as the replay reads no batch logged before a backup started, and SECOND, written
     after the flip, which the batch logs hold too. A restore reads those backups. Where
     `crossed`, `kept` moves onto `source` as `moved` moves off it, both before SECOND."""
+    # A restore's fence: the directory caches' bound and the longest read. The read bound is
+    # also the deadline of every read these tests send outside a statement_timeout() scope,
+    # BACKUP and RESTORE included (`ch.statement_class`), and the clock read before a leased
+    # write there (`rmt_carry.measure_send_clock`), so it stays high enough for a loaded
+    # runner.
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
-    monkeypatch.setattr(settings, "ch_timeout_read_s", 0.2)
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 1.0)
     monkeypatch.setattr(org_lists, "_wait_s", lambda: 0.05)
     monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
     org = unique_org(prefix)

@@ -758,6 +758,9 @@ Each line:
 
 What this gives a coding agent, and where to start:
 [memory linked to code](../use-cases/memory-linked-to-code.md).
+Which clients add a file's memories on their own, which leave `memory.for_file` to the
+agent, and where a comment or a test still belongs:
+[Why not just inline comments or regression tests?](../getting-started/overview.md#why-not-just-inline-comments-or-regression-tests).
 
 A memory about code is linked to the definitions and files it names, and the links
 follow the code. The `memory_code_links` worker links each memory tagged `repo:<id>`
@@ -907,9 +910,9 @@ otherwise, as over a range that is not searched.
 The link worker starts no git for a repository whose git mirror is not on its host
 (still cloning, or `LOOM_GIT_HISTORY=none`): the repository's links stay at the commit
 they were last checked at, memories written since wait to be linked, and a pass on a host
-that has the mirror takes both up. The pass outcome names what it left alone under
-`skipped`, the linking or the recheck of that repository with the reason, the first five
-of a pass.
+that has the mirror takes both up. The pass outcome counts what it left alone under
+`skipped`, and the server log names each, the linking or the recheck of that repository
+with the reason.
 
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
 files its own pass followed, not those a `code.refresh` call followed first. It counts in
@@ -1009,8 +1012,11 @@ went, as a search does. A move does not show in any of these.
 `revise` judges a changed link once per edit, within a per-pass budget
 (`memory_code_links_revise_per_pass`). A memory labelled `high` sensitivity is never sent
 to the model. A memory a person pinned, locked (until the lock lapses) or verified, and
-one naming more code than the link cap, is only flagged. Links made for an earlier value
-of a memory (its text, files, repository or user) are ignored by every read until it is
+one naming more code than the link cap, is only flagged. A memory stored with labels takes
+its namespace's policy, and a read serves its `suggestion` beside a row the caller is
+served that holds its memory id and was linked from the same text, files, repository and
+user ([labels](../architecture/labels.md#derived-rows)). Links made for an earlier value of
+a memory (its text, files, repository or user) are ignored by every read until it is
 relinked.
 
 Links are kept against the trunk. On another branch, a lesson compares the branch's own

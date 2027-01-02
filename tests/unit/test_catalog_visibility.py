@@ -217,7 +217,7 @@ def _seen_card(
 ) -> CatalogCard:
     src = _worker(access)
     sets = frozenset({(NS, src.source_id, M_LIST)}) if admitted else frozenset()
-    seen = catalog._Seen(_stats(src), sets, viewer, viewer.namespace_admin)
+    seen = catalog._Seen(_stats(src), sets, viewer, viewer.namespace_admin, counts_withheld=False)
     return catalog._card(
         src,
         SourceCardSummary(),

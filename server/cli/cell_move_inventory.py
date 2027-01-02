@@ -13,7 +13,8 @@ Removal (`loom cell move remove`) empties the source of X's rows in every table 
 copied class, refresh targets included, whose appending refreshes fold only newer source
 rows and so never remove X's, in the `drained`, `coord` and `cache` tables, which no
 reader of X there is served, and in a graph build's staging tables (`REMOVED_STAGING`),
-which no build of X clears there again; the source keeps `kept`, `cell`, `scim` and
+which no build of X clears there again, and deletes X's decision move stamps from the
+control state of both stores (`STAMPS`); the source keeps `kept`, `cell`, `scim` and
 `registry` tables and ClickHouse's erasure ledgers (`KEPT_AT_SOURCE`) to their own expiry.
 """
 
@@ -72,6 +73,10 @@ def _all(klass: str, names: str, **kw: str) -> dict[str, Table]:
 
 _CELL = "the cell's own state: no org's rows"
 _GLOBAL = "a key the whole cell shares: no org's rows"
+# The control state's keys that name an org, its decision moves' stamps
+# (`decision_moves._keep_stamps`), which removal deletes at the source
+# (`cell_move_remove.delete_stamps`); no other feature's key names one.
+STAMPS = "the keys of X's decision move stamps, under `decision_move_stamp:<X>/`"
 
 # ---- Postgres ----------------------------------------------------------------------------
 
@@ -183,13 +188,14 @@ POSTGRES: Mapping[str, Table] = {
         "cell",
         "absorb_copies audit_keys auth_attempt_slots auth_attempts authority cell_first "
         "cell_heartbeats cell_probe cell_readers cell_self content_key_rewrites content_seal "
-        "control_state embedder_calibration governance_journal governance_journal_head "
+        "embedder_calibration governance_journal governance_journal_head "
         "governance_journal_keys instances knowledge_mirror_latch mode_step_passes "
         "oauth_signin_state offloads_backfill org_registry_state org_sync_state "
         "provider_configuration revocation_seq runtime_overrides saved_states_backfill "
         "signing_keys suites_backfill tenancy_mode threads_backfill",
         finder=_CELL,
     ),
+    "control_state": Table("coord", finder=STAMPS),
     "cell_move_units": Table("move"),
     **_all("move", "cell_move_dirty cell_move_claimed cell_move_objects", finder="the move's id"),
     "orgs": Table("registry"),
@@ -302,7 +308,6 @@ _CH_FENCED = (
     "document_parses",
     "document_removals",
     "document_rules",
-    "documents",
     "entities_hnsw",
     "entities_vector_state",
     "entity_canonical_map",
@@ -376,6 +381,7 @@ _CH_FENCED = (
     "memory_embeddings",
     "memory_event_refs",
     "memory_extraction_queue",
+    "memory_folds",
     "memory_instruction_refs",
     "memory_ivf",
     "memory_projection_failures",
@@ -484,8 +490,8 @@ CLICKHOUSE: Mapping[str, Table] = {
         f"loom.{n}": Table("fenced", rule="staged")
         for n in (
             "address_aliases chunks code_chunks code_symbols conversations document_facets "
-            "document_links memory_evidence item_links memory memory_records session_briefs "
-            "shared"
+            "document_links documents memory_evidence item_links memory memory_records "
+            "session_briefs shared"
         ).split()
     },
     **{
@@ -497,7 +503,8 @@ CLICKHOUSE: Mapping[str, Table] = {
         for n in (
             "address_alias_owners chunk_term_freq chunk_terms code_doc_stats code_symbol_ids "
             "code_symbol_names code_term_freq session_term_freq document_facet_items "
-            "document_link_targets entity_degree item_link_ends memory_code_link_queue "
+            "document_label_heads document_link_targets entity_degree item_link_ends "
+            "memory_code_link_queue "
             "memory_record_versions memory_usage_totals memory_versions "
             "session_brief_revisions shared_versions"
         ).split()
@@ -560,13 +567,13 @@ CLICKHOUSE: Mapping[str, Table] = {
         f"loom.{n}": Table("coord", finder=_GLOBAL)
         for n in (
             "cell_heartbeats",
-            "control_state",
             "instances",
             "knowledge_mirror_latch",
             "namespace_write_keys",
             "oauth_signin_state",
         )
     },
+    "loom.control_state": Table("coord", finder=STAMPS),
     "loom.scim_users": Table("scim", finder="the cell's SCIM application's people, under no org"),
     "loom.instance_transfer_orgs": Table("refused"),
     **{

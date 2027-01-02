@@ -15,7 +15,7 @@
 
 <p align="center">
   <!-- languages -->
-  English · <a href="./i18n/zh-CN/README.md">简体中文</a> · <a href="./i18n/ja/README.md">日本語</a> · <a href="./i18n/ko/README.md">한국어</a> · <a href="./i18n/pt-BR/README.md">Português (Brasil)</a> · <a href="./i18n/es/README.md">Español</a> · Русский
+  English · <a href="./i18n/zh-CN/README.md">简体中文</a> · <a href="./i18n/ja/README.md">日本語</a> · <a href="./i18n/ko/README.md">한국어</a> · <a href="./i18n/pt-BR/README.md">Português (Brasil)</a> · <a href="./i18n/es/README.md">Español</a> · Русский · हिन्दी · العربية
   <!-- /languages -->
 </p>
 
@@ -163,6 +163,14 @@ unless `LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
 [npm launcher guide](./lite/npm/README.md) ·
 [Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
 [Loom Lite architecture](./docs/architecture/loom-lite.md)
+
+Homebrew installs Python and the `loom` CLI with Lite on Apple silicon (macOS 14 or later) and Linux (x86_64 or arm64, glibc 2.28 or later).
+
+```bash
+brew tap clickhouse/loom https://github.com/ClickHouse/loom.git
+brew install clickhouse/loom/clickhouse-loom-lite
+loom lite
+```
 
 **Try in the browser (nothing installed):**
 

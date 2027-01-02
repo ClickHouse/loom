@@ -99,6 +99,7 @@ WithheldReason = Literal[
     "unplaceable",
     "recheck_unavailable",
     "screen",
+    "readers",
 ]
 TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
 HeldBackReason = Literal[
@@ -224,6 +225,7 @@ _WITHHELD_WORDS: Final = {
     "unplaceable": "outside their source's scope",
     "recheck_unavailable": "whose access could not be rechecked live",
     "screen": "held back by the outbound screen",
+    "readers": "not in the memory's reader list",
 }
 _TRIMMED_WORDS: Final = {
     "answer_first": "held back by a leading answer",
@@ -239,6 +241,7 @@ _ONE_WORDS: Final = {
     "unverified_copy": "unverified copy",
     "stale_copy": "stale copy",
     "labelled_namespace": "namespace labelled for other readers",
+    "readers": "not in the memory's reader list",
 }
 # The lead of each source note's clause; the names and their links follow.
 NOTE_WORDS: Final[dict[NoteReason, str]] = {
@@ -477,7 +480,9 @@ class SourceCoverage(_NullsLeftOut):
     lag_bound_s: int | None = Field(default=None, ge=0)
     # Documents of the source queued for its spent or paused daily mining budget: mined
     # from a later UTC day once it is spent, or after a budget of 0 is raised, none
-    # dropped. Left out when none wait, and until the server first counts them.
+    # dropped. Left out when none wait, until the server first counts them, for a source
+    # whose copies are in a mirror, for a caller whose labels may hide a document of the
+    # namespace, and when the caller's label scope cannot be read.
     mining_queued: int | None = Field(default=None, ge=1)
 
 

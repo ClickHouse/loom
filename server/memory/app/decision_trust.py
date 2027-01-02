@@ -47,6 +47,7 @@ from pydantic import BaseModel
 
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
+from server.auth.fail_closed import keeping_unverified
 from server.core import label_scope, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc
@@ -946,7 +947,8 @@ async def _bounded[T](read: Awaitable[T], timeout_s: float | None) -> T:
 
 
 async def _reads(org: str, ns: str) -> bool:
-    reach = await row_reach(org, ns, Role.VIEWER)
+    with keeping_unverified():
+        reach = await row_reach(org, ns, Role.VIEWER)
     if reach is None:
         degradations.partial("identity", "decision_source_unverified")
     return bool(reach)
@@ -1233,12 +1235,14 @@ async def trust_fields(
     """memory_id -> the trust fields of each decision among `rows` (MemoryRows, or head
     dicts with the identity tuple, `memory_id`, `memory_type` and `source_resource_id`;
     a dict without the head columns `row_facts` reads has its head read for them); other
-    rows are absent. `want` names the wire fields served (None: all, the people fields
-    among them, which are read from the decisions' records, their persons' addresses only
-    when named), and a read no wanted field needs is skipped: one that wants the people
-    fields alone reads no edge (`_people_only`). A row that waits for its shared row takes
-    the lineage and record stored under the namespace's key only as one head read finds
-    (`_shared_served`), which the lineage and records rounds share. `with_links` also
+    rows are absent. `rows` hold one stored row of each id: rows that can hold several,
+    under two names or of two writers, are read through `trust_by_row`. `want` names the
+    wire fields served (None: all, the people fields among them, which are read from the
+    decisions' records, their persons' addresses only when named), and a read no wanted
+    field needs is skipped: one that wants the people fields alone reads no edge
+    (`_people_only`). A row that waits for its shared row takes the lineage and record
+    stored under the namespace's key only as one head read finds (`_shared_served`),
+    which the lineage and records rounds share. `with_links` also
     reads the facts of the documents cited and quoted for a meeting quote's link and
     recording file count;
     `with_reviews` serves the review records themselves, with a correction's texts;
@@ -1623,17 +1627,16 @@ async def _records_round(
     `served_addresses`): one record read per namespace, side by side, then the address
     lookup, all within `timeout_s`. Each is read under the key it is stored under
     (`_stored_key`): a record is stored in its namespace, and the read runs under that
-    namespace's label scope, as `label_scope.where_stored` scopes a read at stored names. A
-    scope built for a derived shadow's own name holds none of its label sets and admits
-    every row of it. The record found at a key and writer is that writer's live row's at the
-    key, whatever its id, so a row takes it only when the record is its own: a row that
-    waits for its shared row (`_waits_for_shared`) takes it only where the head read
-    `served` awaits, beside the record reads, finds it may (`_shared_served`), and a record
-    no row takes serves no address lookup or owner check. A decision whose record was not
-    found or not taken is absent. A record read that fails, or runs past its bound, finds
-    none and names `decision_trust: people_unread` in `degraded`; an address lookup that
-    does serves no address (`decision_people: person_unread`). A per-item decision, read in
-    a mirror, serves as a name alone an owner the list of its item no longer admits
+    namespace's label scope, as `label_scope.where_stored` scopes a read at stored names.
+    The record found at a key and writer is that writer's live row's at the key, whatever
+    its id, so a row takes it only when the record is its own: a row that waits for its
+    shared row (`_waits_for_shared`) takes it only where the head read `served` awaits,
+    beside the record reads, finds it may (`_shared_served`), and a record no row takes
+    serves no address lookup or owner check. A decision whose record was not found or not
+    taken is absent. A record read that fails, or runs past its bound, finds none and names
+    `decision_trust: people_unread` in `degraded`; an address lookup that does serves no
+    address (`decision_people: person_unread`). A per-item decision, read in a mirror,
+    serves as a name alone an owner the list of its item no longer admits
     (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], list[str]]] = {}
@@ -2142,9 +2145,10 @@ async def _roles(
         return await asyncio.gather(*(row_reach(org, ns, role) for ns in homes))
 
     not_admin: list[bool | None] = [False] * len(namespaces)
-    writes, admins = await asyncio.gather(
-        reach(Role.WRITER), reach(Role.ADMIN) if admin else skipped(not_admin)
-    )
+    with keeping_unverified():
+        writes, admins = await asyncio.gather(
+            reach(Role.WRITER), reach(Role.ADMIN) if admin else skipped(not_admin)
+        )
     unread = None in writes or None in admins
     if unread:
         degradations.partial("decision_trust", "roles_unread")
@@ -2439,50 +2443,73 @@ async def apply_page_trust(
     timeout_s: float | None = None,
     serves_high_value: bool = False,
 ) -> None:
-    """Set the trust fields of each served model from its row, one `trust_fields` call
-    for the page computing only the fields the models declare (and `want` names): a page
-    that serves no quote reads no cited document. `trust_fields` answers by memory id, and
-    a person's kept version in the derived shadow shares its id with the shared row beside
-    it, so a page that serves both, each under the name it is stored in, reads them in calls
-    of their own (`_id_rounds`), side by side, each within `timeout_s`: each takes its own
-    row's fields. The model of a `high` row, which a page serves without its value
-    (`_value_withheld`), takes no people, so it keeps its own class, and no check flag
-    (`without_words`). `serves_high_value` is for the read that serves each row's value and
-    audits its read of a `high` one (memory.evidence): its model takes them all."""
+    """Set the trust fields of each served model from its row (`trust_by_row`), computing
+    only the fields the models declare (and `want` names): a page that serves no quote
+    reads no cited document. The model of a `high` row, which a page serves without its
+    value (`_value_withheld`), takes no people, so it keeps its own class, and no check
+    flag (`without_words`). `serves_high_value` is for the read that serves each row's
+    value and audits its read of a `high` one (memory.evidence): its model takes them
+    all."""
     declared = declared_trust_fields(*{type(m) for m, _r in pairs})
     want = declared if want is None else declared & want
-    rounds = _id_rounds(pairs)
+    found = await trust_by_row(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
+    for (model, row), t in zip(pairs, found, strict=True):
+        if t is not None and not serves_high_value and _value_withheld(row):
+            t = without_words(t)
+        apply_trust(model, t)
+
+
+async def trust_by_row(
+    org: str,
+    rows: Sequence[Row],
+    *,
+    with_links: bool = False,
+    want: frozenset[str] | None = None,
+    timeout_s: float | None = None,
+) -> list[TrustFields | None]:
+    """The trust fields of each of `rows`, in order, as `trust_fields` reads them: None for
+    a row that is no decision or whose fields were not read. `trust_fields` answers by
+    memory id, and one id can name several stored rows on one page: a person's kept
+    version in the derived shadow beside the shared row, and a copy a namespace restored
+    into itself under another agent holds beside its original. So `rows` are read in calls
+    that each hold one stored row of an id (`_id_rounds`), side by side, each within
+    `timeout_s`: each row takes its own fields, those a read of it alone answers, never
+    those of another writer's row or of one under the other name."""
+    rounds = _id_rounds(rows)
     found = await asyncio.gather(
         *(
-            trust_fields(org, [r for _m, r in part], want=want, timeout_s=timeout_s)
+            trust_fields(
+                org,
+                [rows[i] for i in part],
+                with_links=with_links,
+                want=want,
+                timeout_s=timeout_s,
+            )
             for part in rounds
         )
     )
+    out: list[TrustFields | None] = [None] * len(rows)
     for part, fields in zip(rounds, found, strict=True):
-        for model, row in part:
-            t = fields.get(str(_field(row, "memory_id")))
-            if t is not None and not serves_high_value and _value_withheld(row):
-                t = without_words(t)
-            apply_trust(model, t)
+        for i in part:
+            out[i] = fields.get(str(_field(rows[i], "memory_id")))
+    return out
 
 
-def _id_rounds(
-    pairs: Sequence[tuple[BaseModel, Row]],
-) -> list[list[tuple[BaseModel, Row]]]:
-    """`pairs` in rounds that each hold the rows of one stored name for a memory id, in
-    order: one round for a page whose ids are each stored under one name, a round more for
-    each further name an id is served under. Two pairs of one row (the same id and name)
-    share a round."""
-    rounds: list[list[tuple[BaseModel, Row]]] = []
-    names: list[dict[str, str]] = []  # each round's memory id -> its stored name
-    for pair in pairs:
-        mid, ns = str(_field(pair[1], "memory_id")), str(_field(pair[1], "namespace"))
-        at = next((n for n, held in enumerate(names) if held.get(mid, ns) == ns), len(rounds))
-        if at == len(rounds):
+def _id_rounds(rows: Sequence[Row]) -> list[list[int]]:
+    """The indexes of `rows` in rounds that each hold one stored row of a memory id (its
+    name, writer and key, `_key`), in order: one round for a page whose ids each name one
+    stored row, a round more for each further stored row of an id, under the other name or
+    of another writer. Two rows of one stored row share a round."""
+    rounds: list[list[int]] = []
+    held: list[dict[str, MemoryKey]] = []  # each round's memory id -> its stored row
+    for i, row in enumerate(rows):
+        mid, key = str(_field(row, "memory_id")), _key(row)
+        n = next((n for n, ids in enumerate(held) if ids.get(mid, key) == key), len(rounds))
+        if n == len(rounds):
             rounds.append([])
-            names.append({})
-        names[at][mid] = ns
-        rounds[at].append(pair)
+            held.append({})
+        held[n][mid] = key
+        rounds[n].append(i)
     return rounds
 
 
@@ -2789,6 +2816,7 @@ __all__ = [
     "source_gone_of",
     "speaking_documents",
     "took_part",
+    "trust_by_row",
     "trust_fields",
     "unread_row_origins",
     "wanted_trust_fields",

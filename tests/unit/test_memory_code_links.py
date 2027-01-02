@@ -120,8 +120,19 @@ def _ranges_rename_nothing_across_files(monkeypatch):
 
 
 def _full(link: dict[str, Any]) -> dict[str, Any]:
-    """A link row with every column: `link` over the table's defaults."""
-    return code_links.store.LINK_COLS | {"fingerprint_version": fingerprint_version()} | link
+    """A link row with every column: `link` over the table's defaults, made from the row
+    `_row` stores its memory at (its namespace, writer and key) unless `link` names
+    another."""
+    return (
+        code_links.store.LINK_COLS
+        | {
+            "fingerprint_version": fingerprint_version(),
+            "namespace": "agent-a",
+            "agent": "a",
+            "memory_key": link.get("memory_id", ""),
+        }
+        | link
+    )
 
 
 def _row(mid: str, **kw: Any) -> dict[str, Any]:
@@ -539,6 +550,63 @@ async def test_a_pass_with_no_judgement_leaves_a_changed_revise_claim_due(world)
     await _apply(budget=0)
     # the model is not asked: the edited claim waits for a pass that may judge it
     assert world.judged == [] and _cleared(world) == ["gone"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "judged"), [(code_change.REVISE, ["labelled", "plain"]), (code_change.FLAG, [])]
+)
+async def test_a_labelled_memory_is_judged_under_its_targets_policy(world, policy, judged) -> None:
+    """A labelled memory is stored in its target's derived shadow, which holds no registry
+    row, and its links carry the shadow's name: the pass rules it by the target's policy,
+    as reads do. Fails when the policy is looked up under the shadow's name, which reads
+    the default and clears the mark unjudged."""
+    world.rows.update(
+        labelled=_row("labelled", namespace=shadow_of("agent-a")), plain=_row("plain")
+    )
+    world.states.update(labelled=["changed"], plain=["changed"])
+    world.policy["agent-a"] = policy
+    result = await _apply()
+    assert world.judged == judged and result.suggested == len(judged)
+    assert _cleared(world) == ["labelled", "plain"]
+    (link,) = [r for r in world.cleared if r["memory_id"] == "labelled"]
+    # the correction lands on the labelled memory's own link, which a read serves beside
+    # that memory alone
+    want = "the fix" if judged else ""
+    assert (link["namespace"], link["suggestion"]) == (shadow_of("agent-a"), want)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_version_is_not_judged_while_the_shared_row_is_live(
+    world, monkeypatch
+) -> None:
+    """A person's kept version sits in the shadow at the shared row's identity, with its
+    memory_id. A read serves a link by that id and the inputs it was made from, so a
+    correction on the kept version's links can reach the shared row's readers: while two
+    live heads hold the id, the pass leaves it due, behind the rest, and judges neither."""
+    then = _checked_long_ago(monkeypatch)
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    kept = _row("m", namespace=shadow_of("agent-a"))
+    reads = code_links.store.for_memories
+
+    async def for_memories(org, ids):
+        rows = await reads(org, ids)
+        return rows + [a | {"namespace": kept["namespace"]} for a in rows]
+
+    async def heads(org, selected):
+        return [world.rows["m"], kept]
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    result = await _apply()
+    assert world.judged == [] and not result.suggested and not result.errors
+    assert sorted(r["namespace"] for r in world.cleared) == ["agent-a", shadow_of("agent-a")]
+    assert all(
+        (r["policy_due"], r["suggestion"]) == (1, "") and r["checked_at"] > then
+        for r in world.cleared
+    )
 
 
 def _checked_long_ago(monkeypatch) -> datetime:
@@ -2065,9 +2133,10 @@ async def test_a_repository_whose_mirror_is_not_on_this_host_is_skipped_not_fail
     monkeypatch,
 ) -> None:
     """Every step of a recheck reads the mirror. A host without one takes no lease and
-    rechecks nothing of that repository: the pass names it and why, rechecks the next,
-    and is a clean pass to the supervisor. So does the recheck `code.refresh` asks for.
-    The links stay at the head last checked, which `memory_links_behind` reads."""
+    rechecks nothing of that repository: the log names it and why, the pass's outcome
+    counts it, and the pass rechecks the next and is a clean pass to the supervisor. So
+    does the recheck `code.refresh` asks for. The links stay at the head last checked,
+    which `memory_links_behind` reads."""
     import itertools
     from contextlib import asynccontextmanager
 
@@ -2107,10 +2176,29 @@ async def test_a_repository_whose_mirror_is_not_on_this_host_is_skipped_not_fail
         pass_context.clear()
     assert ran == ["code-b"] and leased == [code_link_pass.lock_name("o", "code-b")]
     assert result.skipped == [f"recheck o/code-a: {gap}"] and not result.errors
-    assert result.as_dict()["skipped"] == result.skipped and ctx.count == 0
+    assert result.as_dict()["skipped"] == 1 and ctx.count == 0
     refreshed = await code_link_recheck.recheck_repository("o", "code-a")
     assert refreshed is not None and refreshed.skipped == result.skipped
     assert ran == ["code-b"] and len(leased) == 1
+
+
+def test_the_link_pass_outcome_counts_the_skipped_legs_and_names_none(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the outcome a link pass stores, which `workers.status` serves as the
+    worker's pass text, names a skipped repository or why it was skipped, or when the log
+    stops naming each once."""
+    result = code_link_pass.PassResult()
+    legs = ("recheck o/code-a", "link o/code-vault", "callees o/code-a")
+    with caplog.at_level(logging.INFO, logger=code_link_pass.log.name):
+        for leg in (*legs, legs[0]):
+            result.skip(leg, "no git mirror on this host")
+    outcome = result.as_dict()
+    assert outcome["skipped"] == 3
+    assert all(isinstance(v, int) for v in outcome.values())
+    assert [r.getMessage() for r in caplog.records if r.name == code_link_pass.log.name] == [
+        f"memory links: {leg} skipped: no git mirror on this host" for leg in legs
+    ]
 
 
 @pytest.mark.asyncio
@@ -2490,6 +2578,10 @@ async def test_stale_links_read_only_repositories_the_caller_may_read(monkeypatc
     assert await code_link_reads.stale_links("o", "ns", ["k"], limit=3) == [{"memory_key": "k"}]
     assert asked["states"] == ["changed", "unresolved", "missing"] and asked["keys"] == ["k"]
     assert asked["trunk"] == "" and asked["readable"] == ["code-a"] and asked["limit"] == 3
+    assert asked["counted"] is False
+    # a caller that reports the count asks the store to refuse a count it cannot carry
+    await code_link_reads.stale_links("o", "ns", ["k"], limit=3, counted=True)
+    assert asked["counted"] is True
     assert asked["tag_namespaces"] == [("repo:acme/a", "code-a"), ("repo:acme/s", "code-secret")]
     # the states asked for, under the same scope
     await code_link_reads.stale_links("o", "ns", limit=3, states=("moved",))
@@ -2637,13 +2729,14 @@ def _changed_link(**change: Any) -> dict[str, Any]:
 
 
 async def _refingerprinted(monkeypatch, row, policies, defs, has=None) -> dict[str, Any]:
-    """`row` as one re-hash pass writes it, its namespace under `policies`."""
+    """`row` as one re-hash pass writes it, its namespace under `policies`, which the
+    registry answers for the namespaces asked for."""
 
     async def stale(org, cns, version, *, after, limit):
         return [row], None
 
     async def policies_of(org, nss):
-        return policies
+        return {ns: p for ns, p in policies.items() if ns in nss}
 
     written: list[dict[str, Any]] = []
 
@@ -2680,11 +2773,19 @@ async def test_a_method_its_renamed_class_carried_stays_changed(monkeypatch) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("policies", "due"), [({"ns": "revise"}, 1), ({}, 0)])
+@pytest.mark.parametrize("namespace", ["ns", shadow_of("ns")])
 async def test_a_link_new_rules_read_changed_is_due_under_revise(
-    monkeypatch, policies, due
+    monkeypatch, policies, due, namespace
 ) -> None:
+    """A labelled memory's link carries its target's derived shadow, and is due under the
+    target's policy: the shadow holds no registry row."""
     row = _changed_link(
-        memory_id="m", version=1, state="fresh", body_hash="old", checked_hash="old"
+        memory_id="m",
+        version=1,
+        state="fresh",
+        body_hash="old",
+        checked_hash="old",
+        namespace=namespace,
     )
     link = await _refingerprinted(monkeypatch, row, policies, _differs_by_commit)
     assert (link["state"], link["policy_due"]) == ("changed", due)
@@ -2911,7 +3012,7 @@ async def test_a_search_with_no_linked_hits_reads_no_memory_heads(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_live_links_are_read_by_identity_through_the_key_index() -> None:
+async def test_live_links_read_each_identity_once_and_answer_ids_as_text() -> None:
     import uuid
 
     from server.memory.store import code_links as store
@@ -2929,9 +3030,9 @@ async def test_live_links_are_read_by_identity_through_the_key_index() -> None:
     ident = ("n", "a", "-", "-", "k")
     (row,) = await store.live_links("o", [ident, ident], ch=ch)
     assert row["memory_id"] == str(uuid.UUID(int=1))
-    ((sql, params),) = ch.sql
-    assert params["ids"] == [ident] and params["mks"] == ["k"]  # the memory_key index narrows
-    assert "FINAL WHERE tombstoned_at IS NULL" in sql
+    # the statement's text is pinned in test_code_link_reads_by_key.py
+    ((_, params),) = ch.sql
+    assert params["org"] == "o" and params["ids"] == [ident]
 
 
 # 500 identities whose keys are 211 characters long: more than one parameter carries
@@ -2941,18 +3042,15 @@ _LONG_IDENTS = [("n", "a", "-", "-", f"{n:03d}" + "k" * 208) for n in range(500)
 @pytest.mark.asyncio
 async def test_a_long_identity_list_of_links_is_read_in_slices_that_each_fit() -> None:
     """The links of a list longer than one parameter carries are read by one statement
-    text a slice at a time, the identities and the keys of each slice inside the bound on
-    a parameter, the keys those of the slice's own identities, and every identity read
-    once."""
+    text a slice at a time, the identities of each slice inside the bound on a parameter,
+    and every identity read once."""
     recorded = _Statements()
     assert await code_links.store.live_links("o", _LONG_IDENTS, ch=recorded) == []
     sent = [params for _, params in recorded.reads]
     assert len(sent) > 1
     assert len({sql for sql, _ in recorded.reads}) == 1
     for params in sent:
-        sizes = {name: len(format_bind_value(params[name]).encode()) for name in ("ids", "mks")}
-        assert max(sizes.values()) <= FIELD_BYTES, sizes
-        assert params["mks"] == sorted({i[4] for i in params["ids"]})
+        assert len(format_bind_value(params["ids"]).encode()) <= FIELD_BYTES
     assert [i for params in sent for i in params["ids"]] == _LONG_IDENTS
 
 
@@ -4283,9 +4381,9 @@ async def test_a_pending_name_resolves_by_the_files_its_memory_names(monkeypatch
     async def heads(org, ids):
         text = {"value": '"`Reader.get` returns one"', "tags": []}
         return [
-            {"mid": "m1", "files": ["src/reader.py"], **text},
-            {"mid": "m2", "files": ["src/reader.py"], **text},
-            {"mid": "m3", "files": ["tests/fake.py"], **text},
+            _row("m1", files=["src/reader.py"], **text),
+            _row("m2", files=["src/reader.py"], **text),
+            _row("m3", files=["tests/fake.py"], **text),
         ]
 
     main_thread = get_ident()
@@ -4452,6 +4550,7 @@ def _file_link_world(
             "anchored_path": path,
             "anchored_commit": "c1",
             "checked_commit": "c1",
+            "namespace": memory["namespace"],
             "memory_id": memory["mid"],
             "version": 1,
         }
@@ -4689,7 +4788,9 @@ async def test_a_file_link_is_rehashed_from_the_lines_its_memory_cites(monkeypat
     path = "src/provider.py"
     src = "from http import http_date\n\n\ndef _default(o):\n    return http_date(o)\n"
     edited = src.replace("return http_date(o)", "return http_date(o).lower()")
-    memory = _row("m1", value=json.dumps("Dates are serialized by `http_date`."), files=[path])
+    claim = json.dumps("Dates are serialized by `http_date`.")
+    # stored in "ns", whose policy the pass reads below
+    memory = _row("m1", value=claim, files=[path], namespace="ns")
     commits = {"c0": src.replace("http_date", "format"), "c1": src, "c2": edited, "c3": src}
     files, row = _file_link_world(monkeypatch, memory, commits)
     then, now = (cited_fingerprint(text.split("\n"), ["http_date"]) for text in (src, edited))
@@ -5628,6 +5729,7 @@ async def test_an_unlinkable_memory_is_never_linked_and_its_links_are_tombstoned
     held = _full(
         {
             "memory_id": "held",
+            "memory_key": memory("held")["memory_key"],
             "code_namespace": "code-r",
             "inputs_hash": code_link_reads.memory_inputs(memory("held"), "code-r"),
             "suggestion": "rewrite",

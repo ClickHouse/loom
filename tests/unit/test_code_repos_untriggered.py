@@ -146,7 +146,7 @@ async def test_switching_code_intelligence_off_clears_the_count(
 
 def test_the_problem_counts_the_entries_and_names_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_ingest_enabled", False)
-    problems = collect_problems(settings, HealthState(code_repos_untriggered=2))
+    problems = collect_problems(settings, HealthState(code_repos_untriggered=2, counts_shown=True))
     (found,) = [p for p in problems if p.code == "code_repos_untriggered"]
     assert found.message.startswith("2 configured repositories are not indexed after a push")
     assert "acme" not in found.message + found.fix and "widget" not in found.message + found.fix
@@ -154,10 +154,23 @@ def test_the_problem_counts_the_entries_and_names_none(monkeypatch: pytest.Monke
     assert derive_status(True, problems) == "degraded"
     (one,) = [
         p
-        for p in collect_problems(settings, HealthState(code_repos_untriggered=1))
+        for p in collect_problems(
+            settings, HealthState(code_repos_untriggered=1, counts_shown=True)
+        )
         if p.code == "code_repos_untriggered"
     ]
     assert one.message.startswith("1 configured repository is not indexed after a push")
+    # the entries are every org's: a caller not shown the counts reads the error without one
+    (withheld,) = [
+        p
+        for p in collect_problems(settings, HealthState(code_repos_untriggered=2))
+        if p.code == "code_repos_untriggered"
+    ]
+    assert (withheld.severity, withheld.fix) == ("error", found.fix)
+    assert withheld.message.startswith(
+        "One or more configured repositories are not indexed after a push"
+    )
+    assert "2" not in withheld.message
     # a count left from before the poller was switched on raises nothing
     monkeypatch.setattr(settings, "code_ingest_enabled", True)
     assert _problem(2) == []

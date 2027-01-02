@@ -187,7 +187,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # what each presenter's account listed for those sources, and the presenter sets of
     # the namespace's mirrors
     assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
-    assert len(out) == 212 and sum(out.values()) == 0
+    # each document's newest row as its view copies it: its address, label columns and writer
+    assert "loom.document_label_heads" in out
+    assert len(out) == 214 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -365,7 +367,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.knowledge_source_presenters" in out
     # what the user's account listed for them, and the presenter sets that name the user
     assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
-    assert len(out) == 148
+    # the rows the user wrote of each document's newest row: address and label columns
+    assert "loom.document_label_heads" in out
+    assert len(out) == 150
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
@@ -473,7 +477,7 @@ def test_verify_step_fails_closed_on_residue_and_fills_the_holder(monkeypatch) -
     monkeypatch.setattr(erasure_census, "residue_census", _census)
     holder: dict[str, Any] = {}
     with pytest.raises(saga_steps.ErasureResidueError) as ei:
-        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "ns", holder))
+        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "ns", holder, {"detail": ""}))
     assert ei.value.count == 4
     assert "memory_belief_sources" in str(ei.value) and "loom.memory'" not in str(ei.value)
     assert holder["count"] == 4 and holder["verified_at"] is not None

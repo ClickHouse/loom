@@ -16,16 +16,18 @@ again when the slice's training replaces its source; a generation waits only for
 namespaces its training's sweep re-listed, though the masking pass covers one shard before
 the training re-lists the next; a default page of keys, lists or namespaces is bound one
 form field's worth a parameter; a check deletes what a cut deletion left and counts a shard
-the org left as empty; a move never lands in an emptied list; a writer codes into the
-complete and the building generation, and into none without a set, and starts its org's
-check at most once an interval; a whole-org search reads the org's lists on the shards where
-they cover every namespace it reads, and its own lists elsewhere or when the org's read
-fails; a writer and a search look under `content_org_tree_beam` nodes of the tree, and the
-org arm asks for `knowledge_content_org_lists_min_share` of the org's rows; the masking run
-reads its versions a page at a time; a restore drops every set under the Postgres authority
-alone, and a shard's restore deletes its orgs' rows there, and its namespaces' on their
-other shards, once their sets went. tests/integration/test_org_lists_pg.py runs them on
-ClickHouse and Postgres."""
+the org left as empty, and finishes the drop of a model no namespace serves that a failed
+shard delete cut short, on every shard of the org though the model is served again
+elsewhere; a move never lands in an emptied list; a writer codes into the complete and the
+building generation, and into none without a set, and starts its org's check at most once an
+interval; a whole-org search reads the org's lists on the shards where they cover every
+namespace it reads, and its own lists elsewhere or when the org's read fails; a writer and a
+search look under `content_org_tree_beam` nodes of the tree, and the org arm asks for
+`knowledge_content_org_lists_min_share` of the org's rows; the masking run reads its
+versions a page at a time; a restore drops every set under the Postgres authority alone, and
+a shard's restore deletes its orgs' rows there, and its namespaces' on their other shards,
+once their sets went. tests/integration/test_org_lists_pg.py runs them on ClickHouse and
+Postgres."""
 
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from clickhouse_connect.driver.exceptions import OperationalError
 
 from server.cli import restore as cli_restore
 from server.core import ch, ch_params, content_directory, leases, org_registry, pg
@@ -1324,6 +1327,79 @@ async def test_a_check_deletes_what_a_cut_deletion_left_and_counts_a_shard_left_
     ]
 
 
+@pytest.mark.parametrize("served_again", [False, True])
+async def test_a_model_drop_cut_short_by_a_failed_shard_delete_is_finished_by_the_next_check(
+    monkeypatch: pytest.MonkeyPatch, served_again: bool
+) -> None:
+    """No namespace serves model 'a' any more. A shard that fails its delete cuts the drop
+    short once the generation's own and complete rows went: its other rows stay on the cell,
+    so the next check finds the model again, deletes its rows on every shard of the org and
+    then the rest. That holds when another namespace, on another shard, serves 'a' by the
+    next check: the rows left are on the first namespace's shard."""
+    # The levels of the org's rows on the cell, by (model, generation).
+    cell: dict[tuple[str, int], set[int]] = {("a", 1): {GENERATION, COMPLETE, CENTRE}}
+    entries = [_entry(NS, ("m",))]
+    done: list[tuple[Any, ...]] = []
+    failing = [True]
+
+    async def org_entries(org: str) -> list[Entry]:
+        return entries
+
+    async def read_state(org_id: int) -> OrgState:
+        own = [k for k, levels in cell.items() if GENERATION in levels]
+        return OrgState(ORG, {k: _generation(model=k[0], generation=k[1]) for k in own}, {})
+
+    async def present(org_id: int) -> set[tuple[str, int]]:
+        return set(cell)
+
+    async def writer_client(shard: int) -> Any:
+        return shard
+
+    async def org_rows_by_ns(c: Any, org_id: int, ns_ids: Any) -> dict[int, int]:
+        return {}
+
+    async def slice_rows(c: Any, org_id: int, ns_ids: Any, model: str) -> dict[int, int]:
+        return {}  # no code row under 'm': nothing trains
+
+    async def drop_levels(org: str, org_id: int, model: str, n: int, levels: Any) -> None:
+        done.append(("levels", model, n, sorted(levels)))
+        cell[(model, n)] -= set(levels)
+
+    async def drop_other(shard: int, org_id: int, model: str, keep: Any) -> None:
+        if failing[0]:
+            failing[0] = False
+            raise OperationalError("the shard did not answer")
+        done.append(("shard", shard, model, sorted(keep)))
+
+    async def drop_generation(org: str, org_id: int, model: str, n: int) -> None:
+        done.append(("generation", model, n))
+        del cell[(model, n)]
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(store, "state", read_state)
+    monkeypatch.setattr(store, "present", present)
+    monkeypatch.setattr(store, "org_rows_by_ns", org_rows_by_ns)
+    monkeypatch.setattr(store, "slice_rows", slice_rows)
+    monkeypatch.setattr(store, "drop_levels", drop_levels)
+    monkeypatch.setattr(store, "drop_other", drop_other)
+    monkeypatch.setattr(store, "drop_generation", drop_generation)
+    monkeypatch.setattr(store, "insert", Inserted())
+    monkeypatch.setattr(app, "_wait_s", lambda: 0.0)
+    with pytest.raises(OperationalError):
+        await app.check("o", ORG)
+    assert done == [("levels", "a", 1, sorted([GENERATION, COMPLETE]))]
+    assert cell == {("a", 1): {CENTRE}}
+    shards = [SHARD]
+    if served_again:
+        other = _entry(OTHER_NS, ("a",))
+        entries.append(replace(other, shards=(ShardRange(0, 0, SHARD + 1),)))
+        shards.append(SHARD + 1)
+    await app.check("o", ORG)
+    assert done[1:] == [("shard", s, "a", []) for s in shards] + [("generation", "a", 1)]
+    assert cell == {}
+
+
 async def test_a_move_never_lands_in_an_emptied_list_and_deletes_only_what_it_moved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1789,12 +1865,12 @@ def test_the_cells_rows_are_the_levels_the_state_reads() -> None:
     assert CENTRE not in store._STATE_LEVELS
 
 
-@pytest.mark.parametrize("fenced", [False, True])
-async def test_a_check_stops_once_a_move_fences_its_org(
-    monkeypatch: pytest.MonkeyPatch, fenced: bool
+@pytest.mark.parametrize("stop", ["", "fenced", "gate shut"])
+async def test_a_check_stops_once_a_move_fences_its_org_or_the_cell_gate_shuts(
+    monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
     # Both cells of a move between them reach the org's shards: only the one that serves the
-    # org checks its lists.
+    # org checks its lists, and a process whose gate is shut may not have read the fence.
     class _Lease:
         held = True
 
@@ -1810,7 +1886,64 @@ async def test_a_check_stops_once_a_move_fences_its_org(
         seen.append(held())
 
     monkeypatch.setattr(leases, "take", take)
-    monkeypatch.setattr(org_registry, "fenced", lambda org: fenced and org == "o")
+    monkeypatch.setattr(org_registry, "fenced", lambda org: stop == "fenced" and org == "o")
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: stop == "gate shut")
     monkeypatch.setattr(app, "check", check)
     await app.run("o", ORG)
-    assert seen == [not fenced]
+    assert seen == [not stop]
+
+
+async def test_a_check_stopped_before_it_begins_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The counts and a dropped model's deletes come before the first model's step.
+    async def org_entries(org: str) -> list[Entry]:
+        raise AssertionError("a stopped check reads no namespace")
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    with pytest.raises(app.Stopped):
+        await app.check("o", ORG, held=lambda: False)
+
+
+async def test_a_check_stopped_during_a_dropped_model_finishes_it_and_drops_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The check asks for a stop between models only: a move that fences the org during a
+    # model's drop lets that drop finish, and the stop lands before the next model's.
+    done: list[tuple[Any, ...]] = []
+    holding = [True]
+
+    async def org_entries(org: str) -> list[Entry]:
+        return [_entry(NS, ("m",))]
+
+    async def read_state(org_id: int) -> OrgState:
+        return OrgState(ORG, {}, {})
+
+    async def present(org_id: int) -> set[tuple[str, int]]:
+        return {("a", 1), ("b", 1)}
+
+    async def writer_client(shard: int) -> Any:
+        return CLIENT
+
+    async def org_rows_by_ns(c: Any, org_id: int, ns_ids: Any) -> dict[int, int]:
+        return {NS: 1}
+
+    async def drop_other(c: Any, org_id: int, model: str, keep: Any) -> None:
+        done.append(("shard", model))
+        holding[0] = False  # a move fences the org while the drop runs
+
+    async def drop_generation(org: str, org_id: int, model: str, n: int) -> None:
+        done.append(("generation", model, n))
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(store, "state", read_state)
+    monkeypatch.setattr(store, "present", present)
+    monkeypatch.setattr(store, "org_rows_by_ns", org_rows_by_ns)
+    monkeypatch.setattr(store, "drop_other", drop_other)
+    monkeypatch.setattr(store, "drop_generation", drop_generation)
+    monkeypatch.setattr(store, "insert", Inserted())
+    monkeypatch.setattr(app, "_wait_s", lambda: 0.0)
+    with pytest.raises(app.Stopped):
+        await app.check("o", ORG, held=lambda: holding[0])
+    assert done == [("shard", "a"), ("generation", "a", 1)]

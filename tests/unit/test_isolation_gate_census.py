@@ -7,7 +7,8 @@ ci.yml's `tenant-isolation` job runs the three, and nothing else, once per serve
 (ClickHouse, Postgres 16 and 18), and `tenant-isolation-lite` once on Loom Lite's
 embedded chDB. This census reads ci.yml and the files and fails when:
 
-- a mode has no check, a check runs with auth off, or a Postgres check runs under
+- a mode has no check, a check runs with auth off, a server mode's check runs with
+  delegation off (the delegated read case then skips), or a Postgres check runs under
   another storage authority;
 - a check's command names another file, narrows one (`-k`, `-m`, `--deselect`, `::`) or,
   on Lite, leaves out `--auth`;
@@ -90,6 +91,14 @@ def test_every_mode_is_a_check_with_auth_on() -> None:
     postgres = [step["run"] for step in servers["steps"] if step.get("if") == "matrix.postgres"]
     assert any("LOOM_STORAGE_AUTHORITY=postgres" in run for run in postgres)
     assert jobs[LITE]["name"] == "tenant isolation (chdb)"
+
+
+def test_every_server_mode_runs_with_delegation_on() -> None:
+    # A server with delegation off refuses every delegation token: the leakage file's
+    # delegated read case skips there.
+    servers = _jobs()[SERVERS]
+    assert servers["env"]["LOOM_AUTH_DELEGATION_ENABLED"] == "true"
+    assert "LOOM_AUTH_DELEGATION_ENABLED" not in str(servers["steps"])
 
 
 def test_each_check_runs_every_file_whole_and_nothing_else() -> None:

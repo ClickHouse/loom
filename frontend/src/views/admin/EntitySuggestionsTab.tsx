@@ -58,8 +58,8 @@ const SHOWN = 5;
 const ALL_KINDS = "*";
 // The `degraded` notes of a page whose example read, and of a dry run whose read of the
 // mentions, ran out of time.
-const EXAMPLES_UNREAD = "identity: mention_examples_unread";
-const MENTIONS_UNREAD = "identity: mention_preview_unread";
+const EXAMPLE_UNREAD_NOTE = "identity: mention_examples_unread";
+const PREVIEW_UNREAD_NOTE = "identity: mention_preview_unread";
 
 const STATES: { value: SuggestionState; label: string }[] = [
   { value: "open", label: "Open" },
@@ -116,21 +116,33 @@ export function evidenceLine(p: SuggestedPair): string {
   return parts.join("; ");
 }
 
-const targets = (r: ReResolved["before"]) => (r.targets.length ? r.targets.join(", ") : "unresolved");
+type Resolved = ReResolved["before"];
 
-/** A re-resolved mention in words: the item, then what it resolves to now and after. */
-export const movedLine = (r: ReResolved) => `${r.namespace}: ${r.item}: ${targets(r.before)} → ${targets(r.after)}`;
+const targets = (r: Resolved) => (r.targets.length ? r.targets.join(", ") : "unresolved");
+
+const withRule = (r: Resolved) => (r.rule ? `${targets(r)} (${r.rule})` : targets(r));
+
+const sameTargets = (a: Resolved, b: Resolved) =>
+  a.targets.length === b.targets.length && a.targets.every((t, i) => t === b.targets[i]);
+
+/** A re-resolved mention in words: the item, then what it resolves to now and after. When
+ *  both name the same targets, each names its rule too, so a change of rule alone shows. */
+export const movedLine = (r: ReResolved) => {
+  const shown = sameTargets(r.before, r.after) ? withRule : targets;
+  return `${r.namespace}: ${r.item}: ${shown(r.before)} → ${shown(r.after)}`;
+};
 
 const pairKey = (p: SuggestedPair) => `${p.kind}/${p.left}/${p.right}`;
 
 /** The pairs of a page whose example read ran out of time: the page does not say which
  *  end's read it left, so each of its name-only ends with no example says it was not read. */
-const unreadOn = (page: SuggestionsAnswer) => (page.degraded?.includes(EXAMPLES_UNREAD) ? page.pairs.map(pairKey) : []);
+const unreadOn = (page: SuggestionsAnswer) =>
+  page.degraded?.includes(EXAMPLE_UNREAD_NOTE) ? page.pairs.map(pairKey) : [];
 
 /** How many mentions a decision resolves differently, in words, or that they could not be
  *  read in time. A repeat of a decision in force reads none and answers no count either. */
 export function previewLine(a: DecideAnswer): string {
-  if (a.re_resolved_total == null && a.degraded?.includes(MENTIONS_UNREAD)) return PREVIEW_UNREAD;
+  if (a.re_resolved_total == null && a.degraded?.includes(PREVIEW_UNREAD_NOTE)) return PREVIEW_UNREAD;
   const n = a.re_resolved_total ?? 0;
   const more = a.re_resolved_capped ? " or more" : "";
   return `${n}${more} mention${n === 1 && !more ? "" : "s"} you can read resolve${n === 1 && !more ? "s" : ""} differently.`;

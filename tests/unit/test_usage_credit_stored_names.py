@@ -93,7 +93,7 @@ def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[KeptCH]:
         ddl("memory_usage_events"),
         ddl("memory_usage_totals"),
         view("memory_usage_totals_mv"),
-        ddl("memory_reinforcement"),
+        ddl("memory_folds"),
     )
     db.create(SHARED, KEPT_COPY)
     yield db
@@ -153,7 +153,15 @@ async def _counts(db: KeptCH, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
         source="fact", memory_key="k", governed=None, namespace=NS, row_namespace=stored
     )
     asked = SimpleNamespace(
-        include_usage=True, org=ORG, namespace=NS, user_id=None, session_id=None
+        include_usage=True,
+        org=ORG,
+        namespace=NS,
+        scope="namespace",
+        agent="",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        run_id=None,
     )
     await payload._fill_hit_usage([hit], asked)
     return {name: getattr(hit, name) for name in ("used_count", "harm_count", "evidence_count")}
@@ -349,7 +357,7 @@ async def test_a_credit_under_the_namespaces_name_counts_for_no_row_of_its_shado
         ddl("memory_usage_events"),
         ddl("memory_usage_totals"),
         view("memory_usage_totals_mv"),
-        ddl("memory_reinforcement"),
+        ddl("memory_folds"),
         ddl("memory_served_daily"),
     )
     db.create(SHARED, _memory_row(SHADOW, "-", X, SHARED_SET, "d" * 64, "labelled"))

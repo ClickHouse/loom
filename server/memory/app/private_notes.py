@@ -27,6 +27,7 @@ from server.auth import reach as audience
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
 from server.auth.delegation import ceiling_role, is_primary
+from server.auth.fail_closed import unkept_in_private_work
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
@@ -37,7 +38,7 @@ from server.auth.personal_namespace import (
     personal_candidates,
 )
 from server.auth.sharing import PERSONAL_ALIAS
-from server.core import label_scope, request_work
+from server.core import label_scope, org_admins, request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import (
@@ -258,7 +259,12 @@ async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, st
         # A token that does not reach the home reads the same before and after there is one.
         reached = _reaches_new_home(auth, Role.VIEWER, org, person)
     else:
-        reached = home != team and await allowed(auth, Role.VIEWER, org, home)
+        # Not kept through private work, nor by a block that keeps its checks' marks there:
+        # whether the person has a home is not the token's to learn, and an unverified
+        # check reads as a home the token does not reach.
+        reached = home != team and await unkept_in_private_work(
+            allowed(auth, Role.VIEWER, org, home)
+        )
     return (person, home) if reached else None
 
 
@@ -428,8 +434,9 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
     """Why the caller `auth` can keep no private note in `org` (a key of `_REFUSED`) though
     every server is `ready`, '' when it can, and the person's home, '' where none is known. A
     person who has none gets one with their first note: `provision` makes it, and without it
-    the token is judged on the home they would be given. An operator in another org has no
-    home there and is given none."""
+    the token is judged on the home they would be given, which an absorb that brings the org
+    keeps from being made (`absorb`). An operator in another org has no home there and is
+    given none."""
     if not settings.auth_actually_required():
         return "no_sign_in", ""
     person = person_behind(auth, org)
@@ -441,6 +448,9 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
     if home is None:
         if provision:
             return "no_home", ""
+        # The first note's home waits for an absorb that brings the org (`_home_or_new`).
+        if await org_admins.absorb_brings(org):
+            return "absorb", ""
         return ("" if _reaches_new_home(auth, Role.WRITER, org, person) else "no_reach_yet"), ""
     return ("" if await allowed(auth, Role.WRITER, org, home) else "no_reach"), home
 

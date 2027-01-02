@@ -211,6 +211,15 @@
           "memory_key": {
             "type": "string"
           },
+          "seq": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Position of this memory in its run."
+          },
           "memory_type": {
             "default": "semantic",
             "type": "string"
@@ -246,6 +255,14 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "readers": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array",
+            "description": "Principal ids allowed to read this memory: left out keeps the stored list, empty keeps today's reach"
           },
           "stage": {
             "description": "`undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided.",

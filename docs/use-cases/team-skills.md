@@ -21,7 +21,7 @@ A save names the revision it was made from (`--expected-revision`, or 0 when the
 
 Writers approve another person's draft with `skill.review`. Once an administrator has approved the revision, the author can publish it with `skill.review`. An administrator publishes directly with `skill.decide` (`loom skill publish`), subject to the namespace's review rule. Where `review_policy` is `independent`, a contributor to the draft cannot publish it. Where it is `off`, the default, a contributor who is signed in as themselves can publish, and the answer says `self_published: true`. Direct publication with `skill.decide` refuses a service account's token. `skill.review` is for signed-in people. [Review a draft](../features/skills.md#review-a-draft).
 
-`loom skill publish` without `--apply` sends the decision as a dry run and writes nothing. Publish takes the revision and the SHA-256 of the text you read. The server publishes only when the revision still holds those files. Publishing a revision that is not the latest answers HTTP 409. The decision serves the latest revision to every reader. The revision that was served before becomes superseded.
+`loom skill publish` without `--apply` sends the decision as a dry run and writes nothing. Publish takes the revision and the SHA-256 of the text you read. The server publishes only when the revision still holds those files. A reviewer restores an earlier published revision by naming it, its content hash and why, and readers are served that revision. A revision that was never published, and is not the latest, answers HTTP 409. The revision that was served before becomes superseded.
 
 `skill.review` and `skill.decide` are HTTP only. They are not MCP tools.
 
@@ -49,7 +49,7 @@ A coding-agent plugin ships its own copies of some built-in skills. The server c
 
 ## Current limits
 
-To serve an earlier revision again, save its text as a new revision and publish that. Publish serves only the latest revision. Deleting the published revision archives the skill: nothing is served, and no older revision is served in its place.
+Deleting the published revision archives the skill: nothing is served, and no older revision is served in its place. A reviewer restores an earlier published revision with `loom skill publish`, naming that revision, its content hash and why. A revision that was never published is saved as a new draft and reviewed. [Restore an earlier revision](../features/skills.md#restore-an-earlier-revision).
 
 A regression suite names memory keys, key prefixes and document addresses. It does not name a skill, so a change to a skill is the review on the draft, not a suite result. [Regression suites](../features/regression-suites.md).
 

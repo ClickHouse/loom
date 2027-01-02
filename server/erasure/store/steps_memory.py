@@ -26,6 +26,7 @@ from typing import Any, Final, NamedTuple
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import leases, object_store, pg
+from server.core.audit_label import unread_labels_sql
 from server.core.background import gather_or_cancel
 from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
@@ -33,9 +34,11 @@ from server.core.ch_params import (
     chunks,
     chunks_multi,
     fits,
+    none_of,
     one_of_by_statement,
     pair_widths,
     rendered_width,
+    spelled,
 )
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -58,6 +61,7 @@ from server.erasure.domain.scopes import (
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import memory_names
 from server.erasure.store import steps_held as held_steps
+from server.erasure.store import steps_labels as label_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
@@ -116,6 +120,7 @@ from server.erasure.store.scope_reads import (
 )
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_ROWS, TERMS
 from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.domain.label_heads import TABLE as LABEL_HEADS_TABLE
 from server.knowledge.domain.owed_originals import (
     INGESTION_SHAS,
     JOB_SHAS,
@@ -287,13 +292,20 @@ ARGS_SCRUB_KEYS: tuple[str, ...] = tuple(
     sorted(_ARGS_NAMES | {RESULT_PREFIX + name for name in _ARGS_NAMES})
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
-# What a row pointed at: the memory_key column and the listed entries of the args map,
-# rewritten in place. An empty one stays empty, so "none" stays distinguishable from
-# "rewritten". The map keeps its keys and every entry the list does not name.
+# The labels a ledger row carries once an erasure took what they named (`row_labels`, the
+# entry of the row its call was filed through: a per-item decision's key, or a label entry
+# that can name a person): an entry no reader is served, never an empty value, which would
+# serve the row to every reader.
+_UNREAD_LABELS = unread_labels_sql()
+# What a row pointed at: the memory_key column, the listed entries of the args map and the
+# row's labels, rewritten in place. An empty one stays empty, so "none" stays
+# distinguishable from "rewritten". The map keeps its keys and every entry the list does
+# not name.
 _EVENT_REFS_SCRUB = (
     f"memory_key = if(memory_key = '', '', '{ERASED}'), "
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "
-    f"'{ERASED}', v)), args)"
+    f"'{ERASED}', v)), args), "
+    f"row_labels = if(row_labels = '', '', {_UNREAD_LABELS})"
 )
 # The entries that hold a user by value, on the request side and the result side.
 _ARGS_USER = frozenset({"subject", "read_user_id"})
@@ -311,21 +323,38 @@ _FORMS_AS_STORED = (
 # An entry `(k, v)` of a row's `args` that names the user: its value is a spelling that
 # names the user and nobody else (`naming`), alone or after `user:`, as stored.
 _ENTRY_NAMES_USER = f"k IN ({_ARGS_USER_IN}) AND has({_FORMS_AS_STORED}, lowerUTF8(v))"
+# A row's labels that name the user: a string of their JSON is such a spelling, in any
+# letter case. Labels an erasure already rewrote are not taken again.
+_LABELS_NAME_USER = (
+    f"row_labels != '' AND row_labels != {_UNREAD_LABELS} AND arrayExists(f -> "
+    f"position(lowerUTF8(row_labels), concat('\"', f, '\"')) > 0, {EVENT_USER_FORMS})"
+)
+# A row an erasure of a build that knows no labels scrubbed: a column it rewrote to
+# `<erased>` beside labels it left, a decision's key or an entry that can name the person
+# (a rolling upgrade's older build). Every user or person erasure takes such rows again
+# and rewrites their labels alone; the rest of each was scrubbed then.
+_LABELS_LEFT = (
+    f"row_labels != '' AND row_labels != {_UNREAD_LABELS} AND (user_id = '{ERASED}' "
+    f"OR subject = '{ERASED}' OR audience = '{ERASED}' OR impersonated_by = '{ERASED}')"
+)
 # The user's own call (by `user_id`, as the end user `user:<user_id>`, or by a subject
 # that names them), a call answered to them, or a call their token carried.
 _USER_BY_COLUMN = (
     f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {EVENT_AUDIENCE_USER} "
     f"OR {EVENT_SUBJECT_USER} OR {EVENT_CARRIED_BY_USER})"
 )
-# A user erasure's ledger rows: those, and a call of another caller with an entry that
-# names the user.
+# A user erasure's ledger rows: those, a call of another caller with an entry or labels
+# that name the user, and the rows of the org an older build's erasure left labels on.
 _USER_EVENTS = (
     f"org = {{org:String}} AND ({_USER_BY_COLUMN} "
-    f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args))"
+    f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args) OR {_LABELS_NAME_USER} "
+    f"OR {_LABELS_LEFT})"
 )
-# The user erasure's. A row a column selects loses what it pointed at; a row selected by
-# an entry alone loses the entries that name the user and the digest of its arguments,
-# and keeps its caller's `user_id` and `subject`, its `memory_key` and every other entry.
+# The user erasure's. A row a column selects loses what it pointed at, its labels too; a
+# row selected by an entry or its labels alone loses the entries that name the user, the
+# digest of its arguments and labels that name the user, and keeps its caller's `user_id`
+# and `subject`, its `memory_key` and every other entry. A row an older build's erasure
+# left labels on loses them, and the digest it lost then.
 _USER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
     f"'{ERASED}', user_id), "
@@ -334,7 +363,9 @@ _USER_EVENTS_SCRUB = (
     f"OR ({_ENTRY_NAMES_USER}) OR k = '_sha256') AND v != '', '{ERASED}', v)), args), "
     f"subject = if(subject = {{p:String}} OR {EVENT_SUBJECT_USER}, '{ERASED}', subject), "
     f"impersonated_by = if({EVENT_CARRIED_BY_USER}, '{ERASED}', impersonated_by), "
-    f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience)"
+    f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience), "
+    f"row_labels = if(row_labels != '' AND ({_USER_BY_COLUMN} OR {_LABELS_NAME_USER} "
+    f"OR {_LABELS_LEFT}), {_UNREAD_LABELS}, row_labels)"
 )
 
 
@@ -404,17 +435,17 @@ async def scrub_events_by_user(
 # mirrors, and name no other Loom user (`SPEAKER_EVENT_SQL`). The rows stay for cost, as
 # a user's do.
 SPEAKER_EVENTS = f"org = {{org:String}} AND {NS_IN} AND {SPEAKER_EVENT_SQL}"
+# The rows the person erasure scrubs: those, and the rows in the same namespaces an older
+# build's erasure left labels on, whose columns and entries that scrub already rewrote.
+_SPEAKER_SCRUBBED = f"org = {{org:String}} AND {NS_IN} AND ({SPEAKER_EVENT_SQL} OR {_LABELS_LEFT})"
 # The person's rows of the hourly spend rollup in those namespaces.
-SPEAKER_SPEND = (
-    f"org = {{org:String}} AND {NS_IN} AND scope = 'u'"
-    " AND lowerUTF8(user_id) IN {sp:Array(String)}"
-)
+SPEAKER_SPEND = f"org = {{org:String}} AND {NS_IN} AND scope = 'u' AND {spelled('user_id', 'sp')}"
 # Each identity column that names the person, and what the row pointed at. A column that
 # names someone else keeps its value: a matched row names no Loom user, but it may name a
 # bot or the trusted caller. A `subject` names the person bare or as their end-user token's
 # `user:<s>`, as `SPEAKER_EVENT_SQL` matches it.
 _SPEAKER_EVENTS_SCRUB = (
-    f"UPDATE user_id = if(lowerUTF8(user_id) IN {{sp:Array(String)}}, '{ERASED}', user_id), "
+    f"UPDATE user_id = if({spelled('user_id', 'sp')}, '{ERASED}', user_id), "
     f"{_EVENT_REFS_SCRUB}, "
     f"subject = if(has({SPEAKER_NAMES}, lowerUTF8(subject)), '{ERASED}', subject), "
     f"audience = if(has({SPEAKER_NAMES}, lowerUTF8(audience)), '{ERASED}', audience)"
@@ -429,9 +460,10 @@ async def scrub_speaker_events(
     ch: _CHClient | None = None,
 ) -> int:
     """`scrub_events_by_user`'s scrub over the rows `SPEAKER_EVENTS` takes: the `user_id`,
-    `subject` and `audience` that name the person and what each row pointed at, then the
-    person's rows of the hourly spend rollup in `namespaces`. No spelling or no namespace:
-    no statement."""
+    `subject` and `audience` that name the person and what each row pointed at, with the
+    labels an older build's erasure left in those namespaces (`_SPEAKER_SCRUBBED`), then
+    the person's rows of the hourly spend rollup in `namespaces`. No spelling or no
+    namespace: no statement."""
     if not spellings or not namespaces:
         return 0
     ch = ch or _default_client()
@@ -440,9 +472,9 @@ async def scrub_speaker_events(
     for table in EVENT_TABLES:
         total += await count_then_mutate(
             table,
-            count_where=SPEAKER_EVENTS,
+            count_where=_SPEAKER_SCRUBBED,
             mutation=_SPEAKER_EVENTS_SCRUB,
-            mutation_where=SPEAKER_EVENTS,
+            mutation_where=_SPEAKER_SCRUBBED,
             params=params,
             final=False,
             ch=ch,
@@ -1449,6 +1481,26 @@ async def delete_memory_reinforcement_by_namespace(
     )
 
 
+async def delete_memory_folds_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete the namespace's folded rows, one per memory. ReplacingMergeTree keyed on
+    identity, memory_key and memory_id with no soft-delete column, so erasure is an ALTER
+    DELETE."""
+    return await count_then_mutate(
+        "loom.memory_folds",
+        count_where="org = {org:String} AND namespace = {ns:String}",
+        mutation="DELETE",
+        mutation_where="org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": namespace},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_procedure_runs_by_namespace(
     org: str,
     namespace: str | Sequence[str],
@@ -1908,14 +1960,19 @@ async def _delete_suggestion_versions(
     return n
 
 
-# Change requests: a row is one session's request, or one decision on them, so each version
-# of a row names the same memory and asker, and the rows go by predicate.
+# Change requests: a row is the asks of one session or run, or of a principal whose asks
+# name neither or come past the bound on asks, or one decision on them. Each version of a
+# row names the same memory and carries the session it came from in `asked_session`, so
+# the rows go by predicate; an older version of a principal's row from another session,
+# outside the scope, can be read again once the newest is deleted.
 async def delete_change_requests_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Hard-delete the requests on the user's memories and those the user made, then write
-    `<erased>` for the user where they decided a request on another's memory: the decision
-    stays, so what they rejected is not filed again. Returns rows reached."""
+    """Hard-delete the requests on the user's memories, those the user made and those whose
+    asker's label holds the user's person entry, whose text may hold what a bot read for
+    them, then write `<erased>` for the user where they decided a request on another's
+    memory: the decision stays, so what they rejected is not filed again. Returns rows
+    reached."""
     params = {"uid": user_id, "spellings": list(spellings)}
     n = await delete_scoped(
         CHANGE_REQUESTS_TABLE, org=org, scope_where=CHANGE_REQUEST_PERSON, params=params, ch=ch
@@ -2558,6 +2615,24 @@ async def delete_memory_reinforcement_by_user(
     )
 
 
+async def delete_memory_folds_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete a user's folded rows across namespaces, a shadow's included."""
+    return await count_then_mutate(
+        "loom.memory_folds",
+        count_where="org = {org:String} AND user_id = {uid:String}",
+        mutation="DELETE",
+        mutation_where="org = {org:String} AND user_id = {uid:String}",
+        params={"org": org, "uid": user_id},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_documents_by_namespace(
     org: str,
     namespace: str | Sequence[str],
@@ -2571,6 +2646,27 @@ async def delete_documents_by_namespace(
         mutation="DELETE",
         mutation_where=ORG_NS,
         params={"org": org, "ns": namespace},
+        ch=ch,
+    )
+
+
+async def delete_label_heads_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the label head of each of the namespace's documents
+    (`loom.document_label_heads`), every row its view wrote, after the documents step:
+    a step of its own (`document_label_heads.delete`), so a saga that completed without it
+    names no such step (`loom erasure-re-verify --completed-since`)."""
+    return await count_then_mutate(
+        LABEL_HEADS_TABLE,
+        count_where=ORG_NS,
+        mutation="DELETE",
+        mutation_where=ORG_NS,
+        params={"org": org, "ns": namespace},
+        final=False,
         ch=ch,
     )
 
@@ -2632,6 +2728,258 @@ async def delete_documents_by_user(
         final=False,  # every version the user wrote, the replaced ones too
         ch=ch,
     )
+
+
+async def delete_label_heads_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the label head rows the user wrote (`loom.document_label_heads`), in any
+    namespace of the org: the user saga's `document_label_heads.delete`, after the
+    documents step. A document whose newest row was the user's is then judged by another
+    writer's older head row while the table holds it unmerged, and has no head once a
+    merge has dropped that row, until its next write: none of its held values is listed
+    or counted then where the caller's labels hide rows of the namespace. The supersede
+    before the documents' delete updates their rows in place, which no view sees: that
+    older head row keeps no `superseded_at`, which the label term does not read."""
+    return await count_then_mutate(
+        LABEL_HEADS_TABLE,
+        count_where=ORG_UID,
+        mutation="DELETE",
+        mutation_where=ORG_UID,
+        params={"org": org, "uid": user_id},
+        final=False,  # every row the view wrote, the older ones too
+        ch=ch,
+    )
+
+
+# The scope of a saga as the label heads and documents both hold it: a namespace saga's
+# namespaces, or a user saga's own rows; with `reach`, the rows of its one namespace a
+# label reach reached and its plan admits, by the step's own filter of them.
+def _heads_scope(
+    scope_type: str, scope: str | Sequence[str], reach: pg_steps.LabelReach | None = None
+) -> tuple[str, dict[str, Any]]:
+    if reach is not None:
+        (namespace,) = [scope] if isinstance(scope, str) else scope
+        return label_steps.reached_where(namespace, reach.sets, reach.entries, reach.admitted)
+    if scope_type == "namespace":
+        names = [scope] if isinstance(scope, str) else list(scope)
+        return "namespace IN {ns:Array(String)}", {"ns": names}
+    return "user_id = {uid:String}", {"uid": str(scope)}
+
+
+# The scope's label head rows whose document holds a row at that version in
+# `loom.documents`: a document written since the erasure, or one a legal hold keeps.
+def _heads_kept(where: str) -> str:
+    return (
+        "(namespace, source_uri, version) IN (SELECT namespace, source_uri, version "
+        f"FROM loom.documents WHERE org = {{org:String}} AND {where})"
+    )
+
+
+_HEAD_KEY: Final = "cityHash64(namespace, source_uri, version)"
+# The most rows that stay one delete of the rows an erasure left binds, a UInt64 key each:
+# well inside what a statement's URL carries (`ch_params.URL_PARAM_BYTES`).
+LABEL_HEADS_KEPT_MAX: Final = 10_000  # not a setting: keys one statement carries
+# Past it, the keys of the rows left one page of the scope at a time.
+LABEL_HEADS_LEFT_PAGE: Final = 10_000  # not a setting: keys one statement carries
+
+
+# The scope's label head rows stamped (`ingested_at`) by the census of the saga that may
+# have left them: a head the erasure left copies a row written before its census.
+_BY_CENSUS: Final = "ingested_at <= {cut:DateTime}"
+
+
+async def label_heads_left(
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    before: datetime,
+    reach: pg_steps.LabelReach | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many of the scope's label head rows stamped at or before `before`, the census
+    of the saga, have no row of their document at that version in `loom.documents`: what
+    an erasure run by a build with no `document_label_heads.delete` step left (a release
+    of held documents after the census: `label_heads_left_at`). A document written after
+    the census keeps its head, whatever became of its row. With `reach`, of the scope's
+    one namespace only the heads of the rows a label reach reached and its plan admits
+    there, as the step takes them (`steps_labels.reached_where`): what such a build's
+    label reach left in a namespace it reached, and no more. Read as a decision,
+    sequentially consistent, which matters only for a row stamped before the census that
+    landed late: a replica behind it would count its head, and the delete would take it."""
+    client = ch or _default_client()
+    where, params = _heads_scope(scope_type, scope, reach)
+    with sequential_reads(), decision_reads():
+        row = await client.query_one(
+            f"SELECT count() AS n FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
+            f"AND {where} AND {_BY_CENSUS} AND NOT {_heads_kept(where)}",
+            params={"org": org, **params, "cut": before},
+        )
+    return int((row or {}).get("n") or 0)
+
+
+async def delete_label_heads_left(
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    before: datetime,
+    reach: pg_steps.LabelReach | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the scope's label head rows `label_heads_left` counts, with `reach` those of
+    the rows a label reach reached and its plan admits alone. Every statement keeps to the
+    heads stamped at or before `before`, the saga's census, so a document written after
+    it keeps its head, whatever a read saw of it. One delete binds the keys of those heads
+    that stay (`_heads_kept`), usually few, and holds none of the rows it deletes; past
+    `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are read in key order and
+    deleted a page at a time, each page after the last key of the one before, so the reads
+    end whatever a delete takes. Both reads take the legal hold filter the run is under
+    (`beside_holds`), as the delete does: a run of a held scope's pages lists only the
+    rows it may delete, and under one page's filter the rows that stay are that page's
+    alone. Every statement is a decision, its reads sequentially consistent. The one
+    delete takes the head of a row stamped before the census that lands between its read
+    of the rows that stay and the delete, as a publication the Postgres authority makes
+    late: that row has no head until its next write, which keeps its held values out. A
+    page's delete takes only the keys its read found left. The rows deleted."""
+    client = ch or _default_client()
+    where, params = _heads_scope(scope_type, scope, reach)
+    params = {**params, "cut": before}
+    bound = f"{where} AND {_BY_CENSUS}"
+    held, held_params = doc_filter_sql(LABEL_HEADS_TABLE)
+    scoped = {"org": org, **params, **held_params}
+    with sequential_reads(), decision_reads():
+        kept = await client.query_all(
+            f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
+            f"WHERE org = {{org:String}} AND {bound} AND {_heads_kept(where)}{held} "
+            "LIMIT {n:UInt32}",
+            params={**scoped, "n": LABEL_HEADS_KEPT_MAX + 1},
+        )
+        if len(kept) <= LABEL_HEADS_KEPT_MAX:
+            keys = sorted(int(r["k"]) for r in kept)
+            term, bind = none_of(_HEAD_KEY, keys, "kept", of="UInt64")
+            return await delete_scoped(
+                LABEL_HEADS_TABLE,
+                org=org,
+                scope_where=f"{bound} AND {term}",
+                params={**params, **bind},
+                ch=client,
+            )
+        deleted, past = 0, ""
+        paged: dict[str, Any] = {**scoped, "n": LABEL_HEADS_LEFT_PAGE}
+        while True:
+            page = await client.query_all(
+                f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
+                f"WHERE org = {{org:String}} AND {bound} AND NOT {_heads_kept(where)}"
+                f"{held}{past} ORDER BY k LIMIT {{n:UInt32}}",
+                params=paged,
+            )
+            if not page:
+                return deleted
+            keys = [int(r["k"]) for r in page]
+            deleted += await delete_scoped(
+                LABEL_HEADS_TABLE,
+                org=org,
+                scope_where=f"{bound} AND {_HEAD_KEY} IN {{keys:Array(UInt64)}}",
+                params={**params, "keys": keys},
+                ch=client,
+            )
+            if len(page) < LABEL_HEADS_LEFT_PAGE:
+                return deleted
+            past = f" AND {_HEAD_KEY} > {{after:UInt64}}"
+            paged["after"] = keys[-1]
+
+
+def _heads_at(user_id: str | None) -> str:
+    """The namespace's label head rows at `{uris}`, the user's alone for `user_id`."""
+    return "namespace = {ns:String} AND source_uri IN {uris:Array(String)}" + (
+        " AND user_id = {uid:String}" if user_id else ""
+    )
+
+
+def _head_gone(user_id: str | None) -> str:
+    """A label head row at `{uris}` whose document holds no row at that version, of the
+    user's alone for `user_id`: another writer's row at the same version keeps the
+    other writer's head, not the user's."""
+    return (
+        "(source_uri, version) NOT IN (SELECT source_uri, version FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)}"
+        + (" AND user_id = {uid:String}" if user_id else "")
+        + ")"
+    )
+
+
+async def label_heads_left_at(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    user_id: str | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many label head rows of the namespace's documents at `source_uris` (the
+    user's alone, for `user_id`) have no row of their document at that version in
+    `loom.documents`: what a release of held documents by a build with no
+    `document_label_heads.delete` step left. Read as a decision, sequentially
+    consistent, as `label_heads_left`."""
+    client = ch or _default_client()
+    n = 0
+    for part in chunks(sorted(set(source_uris))):
+        params = {"org": org, "ns": namespace, "uris": part}
+        if user_id:
+            params["uid"] = user_id
+        with sequential_reads(), decision_reads():
+            row = await client.query_one(
+                f"SELECT count() AS n FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
+                f"AND {_heads_at(user_id)} AND {_head_gone(user_id)}",
+                params=params,
+            )
+        n += int((row or {}).get("n") or 0)
+    return n
+
+
+async def delete_label_heads_left_at(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    user_id: str | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the rows `label_heads_left_at` counts: for each part of `source_uris` one
+    parameter carries, the keys of its rows left are read and bound, so no delete holds
+    a subquery, which a replicated table refuses. The read takes the legal hold filter
+    the run is under (`beside_holds`), as the delete does. Every statement is a
+    decision, its reads sequentially consistent. The rows deleted."""
+    client = ch or _default_client()
+    held, held_params = doc_filter_sql(LABEL_HEADS_TABLE)
+    deleted = 0
+    for part in chunks(sorted(set(source_uris))):
+        params: dict[str, Any] = {"ns": namespace, "uris": part}
+        if user_id:
+            params["uid"] = user_id
+        with sequential_reads(), decision_reads():
+            rows = await client.query_all(
+                "SELECT DISTINCT cityHash64(source_uri, version) AS k "
+                f"FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
+                f"AND {_heads_at(user_id)} AND {_head_gone(user_id)}{held}",
+                params={"org": org, **params, **held_params},
+            )
+            for keys in chunks(sorted(int(r["k"]) for r in rows)):
+                deleted += await delete_scoped(
+                    LABEL_HEADS_TABLE,
+                    org=org,
+                    scope_where=f"{_heads_at(user_id)} "
+                    "AND cityHash64(source_uri, version) IN {keys:Array(UInt64)}",
+                    params={**params, "keys": keys},
+                    ch=client,
+                )
+    return deleted
 
 
 _Original = tuple[str, str]  # (namespace, sha)

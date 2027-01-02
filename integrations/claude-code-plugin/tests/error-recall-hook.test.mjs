@@ -14,7 +14,7 @@ import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { readLog } from "../lib/session-log.mjs";
 import { addShown, clearShown, shown } from "../lib/shown-records.mjs";
 import { cleanedUp } from "./hook-session.mjs";
-import { UNHURRIED } from "./hook-sandbox.mjs";
+import { removeDir, UNHURRIED } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
 import { settled } from "./mode-session.mjs";
@@ -67,8 +67,7 @@ async function fixture(t, response = pack(), switches = {}) {
       async () => {
         server.closeAllConnections();
         await new Promise((resolve) => server.close(resolve));
-        // Node 22's rmSync does not try a busy directory again.
-        await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        await removeDir(tmp);
       },
     ),
   );

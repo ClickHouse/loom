@@ -22,10 +22,11 @@ from server.erasure.domain.scopes import ERASED
 from server.memory.domain.excerpt import clipped_sql
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS, STRUCTURED_TYPES
+from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL as _TRANSCRIPT_ROW
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, hold_serving_none
 
 _TRACKER_TAG_RE = "(^|[^a-z])(test|tests|flaky|ci|regression|crash|failure|failing)([^a-z]|$)"
 _KEY_ID_RE = r"\d{2,}$"
@@ -167,6 +168,10 @@ class ProfileReads:
             "advisory": int(limits["advisory"]),
             "clip": int(limits["clip"]),
             "episodic_chars": int(limits["episodic_chars"]),
+            # A profile is kept for every caller of its reach and read on past the caller
+            # that started it, so its counts take no ledger row filed through a row some
+            # caller may not read (`event_reads.MASKED_EVENTS`).
+            **hold_serving_none(),
         }
 
     def _label(self) -> LabelScope:
@@ -495,11 +500,18 @@ class ProfileReads:
         return int(r.get("n") or 0)
 
     async def active_records(self) -> int:
-        names = label_scope.namespaces_sql(self._label(), self.params)
-        # FINAL: the condition applies to each record's newest version.
+        """The namespace's active records the caller's label scope reads: after FINAL, so the
+        condition applies to each record's newest version, and each judged by its writer's
+        memory row at the key too (`writer_hidden`, every row under the scope's names, read
+        only while the scope leaves rows of the namespace out), as the reads that serve a
+        record judge it."""
+        scope = self._label()
+        names = label_scope.namespaces_sql(scope, self.params)
+        hidden = writer_hidden(scope, self.params, keyed=False)
         r = await self._one(
             "SELECT count() AS n FROM loom.memory_records FINAL "
             f"WHERE org = {{org:String}} AND {names} AND status = 'active'"
+            + (f" AND {hidden}" if hidden else "")
         )
         return int(r.get("n") or 0)
 
@@ -554,6 +566,7 @@ async def top_writers(
         GROUP BY agent ORDER BY n DESC LIMIT {{lim:UInt32}}
         """,
         params={
+            **hold_serving_none(),
             "org": org,
             "ns": namespace,
             "win": int(window_seconds),
@@ -591,6 +604,7 @@ async def hints_shown(
             LIMIT {{cap:UInt32}}
             """,
             params={
+                **hold_serving_none(),
                 "org": org,
                 "ns": namespace,
                 "agent": agent,
@@ -627,6 +641,7 @@ async def last_calls(
             GROUP BY session_id, operation
             """,
             params={
+                **hold_serving_none(),
                 "org": org,
                 "ns": namespace,
                 "agent": agent,
@@ -680,6 +695,7 @@ async def call_evidence(
         WHERE {_SCOPE} AND agent = {{agent:String}} AND {_WIN}
         """,
         params={
+            **hold_serving_none(),
             "org": org,
             "ns": namespace,
             "agent": agent,
@@ -765,6 +781,7 @@ async def reported_keys(
         "agent": agent,
         "win": int(window_seconds),
         "inspectors": list(INSPECTOR_CONSUMERS),
+        **hold_serving_none(),
     }
     label = _resolved(scope)
     names = label_scope.namespaces_sql(label, params, table="loom.memory")

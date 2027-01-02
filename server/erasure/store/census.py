@@ -74,6 +74,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    LABEL_SET_USER,
     LISTING_PRESENTER,
     MINING_NS_EQ,
     MIRROR_NS_EQ,
@@ -142,7 +143,7 @@ from server.erasure.store.steps_item_links import (
     LINK_USER,
     SPELLED,
 )
-from server.erasure.store.steps_labels import LABEL_SET_USER, REQUEST_USER, REQUEST_USER_BRANCHES
+from server.erasure.store.steps_labels import REQUEST_USER, REQUEST_USER_BRANCHES
 from server.erasure.store.steps_memory import (
     CONTENT_TERM_STATS_TABLE,
     PRINCIPAL_TABLES,
@@ -190,6 +191,13 @@ _OBJECT_OWNER = "documents.tombstone"
 # The same for the parts of the scope's compiler-tier uploads kept there.
 PART_RESIDUE = "objects.code_scip_parts"
 _PART_OWNER = "code_index.purge"
+# The prefix of a namespace scope's census keys of the rows other namespaces hold that an
+# erasure of one of its label names reaches and its plan admits, each followed by its table
+# (`label_reach.residue`), and the step that erases them: a row stored after the step read
+# what the name reaches, by a write that computed its label before the name's new
+# incarnation, or carries such a label as stored.
+REACHED_RESIDUE = "label_reached:"
+_REACHED_OWNER = "label_reached.erase"
 
 # A user scope's count of the memory versions of any writer that name the user as the
 # principal of an act on the memory (`steps_memory.count_principals`), by census key
@@ -480,8 +488,9 @@ _CENSUS: tuple[Substrate, ...] = (
         session_step="link_suggestions.delete",
     ),
     # A request holds the text and the reason an agent sent for a memory: erased with the
-    # memory's user, the asker and either session. The user scope also counts the decisions
-    # the user made, until the step replaces their name in them.
+    # memory's user, the asker, a person its asker's label names (a bot read for them) and
+    # either session. The user scope also counts the decisions the user made, until the
+    # step replaces their name in them.
     Substrate(
         "loom.memory_change_requests",
         f"({CHANGE_REQUEST_PERSON} OR {CHANGE_REQUEST_DECIDED})",
@@ -557,13 +566,15 @@ _CENSUS: tuple[Substrate, ...] = (
         "records.tombstone",
     ),
     Substrate("loom.derived_facts", UID, "derived_facts.delete", "derived_facts.delete"),
-    # The usage fold's side table (keyed by identity + memory_key).
+    # The usage fold's side tables: the one an older build folds into (keyed by identity +
+    # memory_key) and the one this build folds into, one row per memory.
     Substrate(
         "loom.memory_reinforcement",
         UID,
         "memory_reinforcement.delete",
         "memory_reinforcement.delete",
     ),
+    Substrate("loom.memory_folds", UID, "memory_folds.delete", "memory_folds.delete"),
     # The three derived tables reach the user scope through the keys of the window they
     # quote (cache, precedents) or the entities only the user's memories or summaries of
     # them linked (communities) — parent-key predicates, as for the graph links. Read at
@@ -1230,6 +1241,15 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.rewrite",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
+    # Each document's newest row as its view copies it: the address, the label columns and
+    # the writer, no text. A user's rows are those they wrote, an older one a merge has not
+    # dropped yet included. Its own step, so a saga that completed without it is found.
+    Substrate(
+        "loom.document_label_heads",
+        UID,
+        "document_label_heads.delete",
+        "document_label_heads.delete",
+    ),
     # Lineage edges of mined decisions: quotes are document text, and `speaker` and
     # `speaker_keys` the outcome quote's speaker label and person keys. Every row of the
     # scope counts. In the user scope the edges holding text of the user's documents count:
@@ -1359,8 +1379,9 @@ _CENSUS: tuple[Substrate, ...] = (
         ns_pred=LABEL_NS,
     ),
     # Agents' held edits of documents: the text, the change note and the author, decider
-    # and token creator. A user's drafts go whole, every version at once. Counted with
-    # sequential consistency.
+    # and token creator, and the label of the author's reads (the head columns: removal
+    # entries and a run id, which name no person). A user's drafts go whole, every
+    # version at once. Counted with sequential consistency.
     Substrate(
         "loom.document_drafts",
         DRAFT_PERSON,
@@ -1498,16 +1519,18 @@ _CENSUS: tuple[Substrate, ...] = (
 # this module's cell census (docs/architecture/content-shards.md). A namespace's rows leave
 # with its shards' drop of the namespace (`content.drop`), which the masking pass finishes;
 # a user's versions are deleted by key by the masking pass (`content.mask`,
-# `CONTENT_MASKS`). A user's rows of a table keyed by version are those of the user's heads,
-# read within the org's range of them, since tenants share a shard: postings, vectors and
-# vector codes carry no identity, and a read of segments names the versions it reads, as its
-# key leads with them. Term counts, centres and access bitmaps hold no document, so no user
-# count finds one in them. A posting names its document by the first 8 bytes of the key
-# (`content_postings.doc_key8`), so postings are read by the user's heads' keys cut to them.
+# `CONTENT_MASKS`), their postings and pairs by its daily step (`content.daily_mask`,
+# `CONTENT_DAILY_MASKS`). A user's rows of a table keyed by version are those of the user's
+# heads, read within the org's range of them, since tenants share a shard: postings, pairs,
+# vectors and vector codes carry no identity, and a read of segments names the versions it
+# reads, as its key leads with them. Term counts, centres and access bitmaps hold no
+# document, so no user count finds one in them. A posting or a pair names its document by
+# the first 8 bytes of the key (`content_postings.doc_key8`), so both are read by the user's
+# heads' keys cut to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
-CONTENT_COMPACT = "content.compact"
+CONTENT_DAILY_MASK = "content.daily_mask"
 _OF_USER_HEADS = (
     "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key, "
     f"content_version FROM heads WHERE org_id = {{org_id:UInt64}} AND {UID})"
@@ -1576,7 +1599,13 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
         _content_row(t, _OF_USER_HEADS)
         for t in ("segments", "vectors", "vector_codes", "vector_codes_org")
     ),
-    _content_row("postings", _OF_USER_HEADS_KEY8),
+    dataclasses.replace(
+        _content_row("postings", _OF_USER_HEADS_KEY8), user_step=CONTENT_DAILY_MASK
+    ),
+    # Each chunk's kept-term pairs, keyed as its postings are.
+    dataclasses.replace(
+        _content_row("pair_postings", _OF_USER_HEADS_KEY8), user_step=CONTENT_DAILY_MASK
+    ),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
     # Sealed originals, whose rows every upload of the same bytes shares, so no user
@@ -1593,9 +1622,10 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     # count under an id no namespace takes again.
     dataclasses.replace(_content_row("placement", None), not_residue="state = 'dropped'"),
     *(_content_row(t, None) for t in ("metering", "writer_epochs", "pass_marks", "pass_sets")),
-    # The documents a user erasure skipped under a legal hold, by the erased user's id: the
-    # compaction pass deletes a wait's rows once its done row is past `DONE_KEPT_DAYS`.
-    dataclasses.replace(_content_row("hold_waits", UID), user_step=CONTENT_COMPACT),
+    # The documents a user erasure skipped under a legal hold, by the erased user's id: a
+    # wait's rows go once its done row is past `DONE_KEPT_DAYS`, as often as the daily step
+    # runs, by the compaction pass with reclaim on and by the masking pass with it off.
+    dataclasses.replace(_content_row("hold_waits", UID), user_step=CONTENT_DAILY_MASK),
     *(_moved_row(s) for s in _CENSUS if s.table.removeprefix("loom.") in CONTENT_MOVED),
 )
 
@@ -1630,27 +1660,26 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 # version keeps its heads and segments for history reads, and a deleted one its vectors and
 # per-document rows for `knowledge.restore`. A deleted version keeps its org list rows too:
 # the org lists' sums lose a version's members before the delete that takes them, and a
-# restore landing between the two would leave them short. A table with no entry loses a
-# namespace's rows only with the namespace's drop; `sync_entries` is one until a head names
-# its entry.
+# restore landing between the two would leave them short. A table with no entry here or in
+# `CONTENT_DAILY_MASKS` loses a namespace's rows only with the namespace's drop;
+# `sync_entries` is one until a head names its entry.
 _GONE = ("erased", "withdrawn")
 _ENDED = ("superseded", "deleted", *_GONE)
 CONTENT_MASKS: dict[str, tuple[str, ...]] = {
     "content.heads": ("head",),
     "content.segments": _GONE,
     **dict.fromkeys(("content.vectors", "content.vector_codes_org"), ("superseded", *_GONE)),
-    **dict.fromkeys(
-        (
-            "content.vector_codes",
-            "content.chunk_terms",
-            "content.postings",
-            "content.embed_queue",
-        ),
-        _ENDED,
-    ),
+    **dict.fromkeys(("content.vector_codes", "content.chunk_terms", "content.embed_queue"), _ENDED),
     "content.held_keys": _GONE,
     **{f"content.{t}": _GONE for t in CONTENT_MOVED},
 }
+# What the masking pass's daily step deletes, of the versions the hourly runs staged and
+# handed over, just before the compaction rewrites the tables' parts: an hourly delete would
+# rewrite every posting part each hour, and the head check keeps an ended version's postings
+# and pairs from every read meanwhile.
+CONTENT_DAILY_MASKS: dict[str, tuple[str, ...]] = dict.fromkeys(
+    ("content.postings", "content.pair_postings"), _ENDED
+)
 
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
@@ -1674,7 +1703,19 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       rows, as it keeps the events. A row's
 #                                       `call_tag`, a random id the server
 #                                       mints for the call, names no one and
-#                                       stays, as the request id does.
+#                                       stays, as the request id does. A row's
+#                                       `row_labels`, the entry of the row its
+#                                       call was filed through (a per-item
+#                                       decision's key, a label entry that can
+#                                       name a person), is rewritten on the
+#                                       user's rows and where it names the
+#                                       user, to an entry no reader is served;
+#                                       so is that of a row an older build's
+#                                       erasure scrubbed and left labelled,
+#                                       one with `<erased>` in a column that
+#                                       names a caller, anywhere in the org
+#                                       (`steps_memory._LABELS_LEFT`), which
+#                                       the step's count takes too.
 #   subject_last_seen.delete         — the newest-call rows of the subjects
 #                                       that name the user: an identifier and a
 #                                       time, no memory content.
@@ -1724,8 +1765,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Writes each erased namespace's new incarnation (loom.namespace_incarnations, which
     # holds no memory content); erases no table.
     "namespace_incarnations.bump": (),
-    # Erases a label namespace's reached rows in other namespaces, whose own census rows
-    # count them; the residue census counts the scope only.
+    # Erases a label namespace's reached rows in other namespaces, outside the scope: the
+    # namespace census counts those its plan admits under `REACHED_RESIDUE` keys, and a row
+    # the plan leaves stays outside it.
     "label_reached.erase": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
@@ -2060,7 +2102,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.control_state": (
         "Versioned control state of a feature, one JSON value per key (`<feature>:<subject>`): "
         "names and ids of what the feature controls, holding no memory or source content; the "
-        "owning feature deletes its subject's key."
+        "owning feature deletes its subject's key, and an org's deletion the keys that name "
+        "the org (`org_scope.delete_control_state`)."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
@@ -2194,7 +2237,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "and namespace (`removal_audit.address_hmac`), not by the address or an unkeyed "
         "hash a reader could confirm a guessed address against; a sync's retirement of one "
         "document (`source_sync.retire`) names the address in `source_uri`, as a person's "
-        "delete does. The read of a "
+        "delete does. The read or review of a "
         "per-item decision names the item it was read through by its mirror and a hash of "
         "its address keyed by the root secret, never the address, which can hold an "
         "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
@@ -2202,7 +2245,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "to a reader the decision is served to. A row keeps no `source_resource_id` that "
         "cites a document (`audit_label.stored_subject`), and a write's row whose label "
         "carries per-item items no document reference of its `derived_from` "
-        "(`labels.audited_refs`): a citation can name a per-item item by its address."
+        "(`labels.audited_refs`): a citation can name a per-item item by its address. A "
+        "source removal's, a retention change's and an exclusion rule's row names the lapsed "
+        "removal entries its counts were decided under by a truncated hash keyed by the "
+        "root secret and bound to the row's org and namespace (`served_counts.label_hmac`), "
+        "never the entries, which name namespaces."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
@@ -2281,8 +2328,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.embedder_calibration": "similarity thresholds per embedder model; no content.",
     "loom.usage_acted_credits": "hashes of credited write/read pairs; no text; 3-day TTL.",
     "loom.policy_decisions": (
-        "request-level policy verdicts: rule ids, error codes, latency; no memory text; "
-        "90-day TTL ages the identity columns out."
+        "request-level policy verdicts: rule ids, error codes, latency, and the label entry "
+        "of the row a call was filed through, without its key; no memory text; a 90-day "
+        "TTL ages the rows out."
     ),
     # -- namespace registry and configuration ---------------------------------
     "loom.signing_keys": "sealed token signing keys; no subject data.",
@@ -2846,7 +2894,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     steps are count-first and idempotent, so re-running one over a clean
     table costs a single count(). `residue` is the ledger's per-table map
     (`parse_residue`); `OBJECT_RESIDUE` re-opens `documents.tombstone`, `PART_RESIDUE`
-    `code_index.purge`, and other keys the registry does not know are ignored:
+    `code_index.purge`, a `REACHED_RESIDUE` key `label_reached.erase`, and other keys the
+    registry does not know are ignored:
     `NONCURRENT_RESIDUE` among them, since no step can delete a noncurrent version (a
     lifecycle rule the operator adds expires it)."""
     hot = {t for t, n in parse_residue(residue).items() if n > 0}
@@ -2857,6 +2906,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     reopen = {_OBJECT_OWNER} if OBJECT_RESIDUE in hot else set()
     if PART_RESIDUE in hot:
         reopen.add(_PART_OWNER)
+    if any(t.startswith(REACHED_RESIDUE) for t in hot):
+        reopen.add(_REACHED_OWNER)
     # A pre-copy's rows, counted only while it exists (`authority_copy.residue`).
     if hot & set(authority_copy.residue_tables()):
         reopen.add("authority_copy.forget")

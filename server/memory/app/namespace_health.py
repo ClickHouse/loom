@@ -11,7 +11,12 @@ samples), stored for the deployment (`stored_advice`) and cached per (org, names
 age, while one process's background audit replaces it), and rendered as one compact block
 that `context.pack` places after the profile section when the namespace is unhealthy. A
 healthy namespace renders nothing. A pack narrowed to one user or session has no block: the
-checks count every user's rows and calls.
+checks count every user's rows and calls. Every reader of the namespace is shown the one
+answer, so its memory reads count in the label scope of no principal
+(`namespace_labels.unattended_loader`), the rows every reader reads: none that carries a
+removal entry whose rule lapsed, none of the derived shadow, and while the removals cannot
+be read none that carries an entry. The call ledger's rows are every reader's, and the row
+of a call that touched a labelled row names no key.
 
 The audit's own SQL runs; nothing is duplicated here. A failed refresh keeps
 the answer it was to replace until that answer is twice the TTL old; a failure
@@ -29,6 +34,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.auth import namespace_labels
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
 from server.core.single_flight import SingleFlight
@@ -62,9 +69,10 @@ HEALTH_SEVERITIES: tuple[str, ...] = ("critical", "warning")
 # The pack block: one line per finding, hard-capped in characters.
 RENDER_CHARS = 400
 _TAIL = "Run `namespace.audit` for samples; `loom-optimize` reworks it with redirects."
-# The health in `loom.stored_advice`. Raise the number when a body's fields or checks change
-# or a check's rule version does; a test pins the shape and the versions to it.
-KIND = "namespace_health/1"
+# The health in `loom.stored_advice`. Raise the number when a body's fields or checks change,
+# a check's rule version does, or the rows the checks count do; a test pins the shape and
+# the versions to it.
+KIND = "namespace_health/2"
 
 
 @dataclass(frozen=True)
@@ -128,16 +136,20 @@ def _health(body: dict[str, Any], computed_at: datetime) -> NamespaceHealth:
 
 
 async def _compute(org: str, namespace: str, window_seconds: int) -> stored_advice.Computed:
-    """The audit's critical and warning findings, as the stored body: always whole, as a
-    check that could not run raises `_Unanswered`."""
+    """The audit's critical and warning findings, as the stored body: a check that could
+    not run raises `_Unanswered`. Counted in the label scope of no principal, the rows every
+    reader of the namespace reads, since each of them is shown the same body. While that
+    scope could not read the removals it leaves out every row that carries one, so the body
+    is not whole: it serves this process and is not stored for the others."""
     from server.identity.api.models_namespace_catalog import NamespaceAuditInput
     from server.identity.app import namespace_audit as na
 
     inp = NamespaceAuditInput(
         org=org, namespace=namespace, window_seconds=int(window_seconds), sample_limit=0
     )
-    audit = await na.new_audit(inp)
-    await na.run_checks(audit, HEALTH_CHECKS, summary_steps=HEALTH_SUMMARY_STEPS)
+    with label_scope.judged_as(namespace_labels.unattended_loader()):
+        audit = await na.new_audit(inp)
+        await na.run_checks(audit, HEALTH_CHECKS, summary_steps=HEALTH_SUMMARY_STEPS)
     if audit.rules.skipped:
         # A check that could not run leaves the answer unknown; a "healthy" built from zero
         # counts would be stored for an hour and be wrong.
@@ -153,7 +165,7 @@ async def _compute(org: str, namespace: str, window_seconds: int) -> stored_advi
         for f in audit.findings
         if f.severity in HEALTH_SEVERITIES
     ]
-    return {"findings": [asdict(f) for f in findings]}, True
+    return {"findings": [asdict(f) for f in findings]}, not audit.label.removals_unverified
 
 
 async def namespace_health(

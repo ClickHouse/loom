@@ -2,15 +2,19 @@
 with no stores: what a run refuses against the registry, a run that names a registered shard
 registering nothing, a new warehouse registered first, the shard's tables made on the writer
 service before the shard is registered, the command's argument refusals, and the shard
-clients a command reached closed before its loop ends. And of every `loom content` command:
-its `--help` prints its help text, and the status help opens with a sentence the CLI
-reference prints whole, with a word for each field a status prints.
+clients a command reached closed before its loop ends, each whatever another's close does
+and even under a cut already due, and nothing awaited when there is none; `loom content
+warehouse set` writing a warehouse's writer replicas on `--apply` alone. And of every `loom
+content` command: its `--help` prints its help text, and the status help opens with a
+sentence the CLI reference prints whole, with a word for each field a status prints.
 tests/integration/test_content_directory_pg.py registers a shard on Postgres and ClickHouse."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import dataclasses
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, cast
@@ -25,6 +29,7 @@ from server.core.schema import content_migrate
 from server.core.sentence_cut import first_sentence
 from server.knowledge.app import content_capacity, content_shard_add
 from server.settings import settings
+from tests.unit._client_close import ClientClose
 
 WRITER = "w-writer.internal:9440"
 SEARCH = "w-search.internal:9440"
@@ -231,6 +236,57 @@ def test_the_commands_refuse_outside_the_postgres_authority(
     assert capsys.readouterr().err.count("only under the Postgres authority") == 2
 
 
+def _warehouse_set(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    content_cli._add_content_parser(parser.add_subparsers())
+    return parser.parse_args(["content", "warehouse", "set", "--warehouse", "pool", *argv])
+
+
+def test_warehouse_set_records_the_writer_replicas_on_apply_and_prints_them_on_a_dry_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run writes, `--apply` does not, or the count recorded before is not
+    printed."""
+    written: list[tuple[str, int]] = []
+
+    async def set_writer_replicas(w: Any, name: str, replicas: int) -> None:
+        written.append((name, replicas))
+
+    @asynccontextmanager
+    async def writing() -> AsyncIterator[str]:
+        yield "w"
+
+    def run_connected(run: Any, **_kw: Any) -> int:
+        return asyncio.run(run(None))
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "set_writer_replicas", set_writer_replicas)
+    monkeypatch.setattr(content_cli, "run_connected", run_connected)
+    dry = _warehouse_set("--writer-replicas", "2")
+    assert dry.func(dry) == 0 and written == []
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == {"warehouse": "pool", "writer_replicas": 2, "was": 1}
+    applied = _warehouse_set("--writer-replicas", "2", "--apply")
+    assert applied.func(applied) == 0 and written == [("pool", 2)]
+    # A warehouse not registered is refused before anything is written.
+    unknown = _warehouse_set("--writer-replicas", "2", "--apply")
+    unknown.warehouse = "elsewhere"
+    assert unknown.func(unknown) == 1 and written == [("pool", 2)]
+    assert "warehouse elsewhere is not registered" in capsys.readouterr().err
+
+
+def test_warehouse_set_refuses_no_replica_and_the_clickhouse_authority(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    none = _warehouse_set("--writer-replicas", "0")
+    assert none.func(none) == 2 and "--writer-replicas is 1 or more" in capsys.readouterr().err
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    args = _warehouse_set("--writer-replicas", "2")
+    assert args.func(args) == 2
+    assert "only under the Postgres authority" in capsys.readouterr().err
+
+
 def _content_parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="loom")
     content_cli._add_content_parser(root.add_subparsers())
@@ -310,25 +366,69 @@ async def test_a_command_closes_the_shard_clients_it_reached(
     its loop ends, and the cell's client even when closing them fails."""
     from server.cli import _ch
 
-    closed: list[str] = []
-
-    class _Client:
-        def __init__(self, name: str, fails: bool = False) -> None:
-            self.name, self.fails, self.connected = name, fails, True
-
-        async def disconnect(self) -> None:
-            closed.append(self.name)
-            if self.fails:
-                raise OSError("closing failed")
-
+    events: list[str] = []
     monkeypatch.setattr(pg, "close_pool", AsyncMock())
-    monkeypatch.setattr(
-        ch, "_content_shards", {("w", 1, "a"): _Client("a"), ("w", 1, "b"): _Client("b")}
-    )
-    await _ch.disconnect(cast(Any, _Client("cell")))
-    assert (closed, ch._content_shards) == (["a", "b", "cell"], {})
-    closed.clear()
-    monkeypatch.setattr(ch, "_content_shards", {("w", 1, "a"): _Client("a", fails=True)})
+    shards = {("w", 1, "a"): ClientClose("a", events), ("w", 1, "b"): ClientClose("b", events)}
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    await _ch.disconnect(cast(Any, ClientClose("cell", events)))
+    closed_all = ["start a", "end a", "start b", "end b", "start cell", "end cell"]
+    assert (events, ch._content_shards) == (closed_all, {})
+    events.clear()
+    monkeypatch.setattr(ch, "_content_shards", {("w", 1, "a"): ClientClose("a", events, "fails")})
     with pytest.raises(OSError):
-        await _ch.disconnect(cast(Any, _Client("cell")))
-    assert closed == ["a", "cell"]
+        await _ch.disconnect(cast(Any, ClientClose("cell", events)))
+    assert events == ["start a", "start cell", "end cell"]
+
+
+async def test_a_shard_client_close_that_fails_leaves_none_of_the_others_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    shards = {
+        ("w", 1, "a"): ClientClose("a", events, "fails"),
+        ("w", 1, "b"): ClientClose("b", events),
+    }
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    with pytest.raises(OSError, match="closing failed"):
+        await ch.disconnect_content_shard_clients()
+    assert (events, ch._content_shards) == (["start a", "start b", "end b"], {})
+
+
+async def test_a_cut_of_the_shard_clients_close_cuts_each_close_it_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    shards = {
+        ("w", 1, "a"): ClientClose("a", events, "hangs"),
+        ("w", 1, "b"): ClientClose("b", events),
+    }
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            await ch.disconnect_content_shard_clients()
+    assert events == ["start a", "start b", "end b", "cut a"]
+
+
+async def test_a_cut_already_due_still_starts_every_shard_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cut due before the close first waits still starts each close, and cuts it at its
+    own wait, where a driver's cancelled close closes its connections."""
+    events: list[str] = []
+    shards = {
+        ("w", 1, "a"): ClientClose("a", events, "hangs"),
+        ("w", 1, "b"): ClientClose("b", events, "hangs"),
+    }
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0):
+            await ch.disconnect_content_shard_clients()
+    assert (events, ch._content_shards) == (["start a", "start b", "cut a", "cut b"], {})
+
+
+async def test_no_shard_client_costs_no_loop_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ClickHouse-only and chDB hold no shard client: the close ends on its first step."""
+    monkeypatch.setattr(ch, "_content_shards", {})
+    closing = ch.disconnect_content_shard_clients()
+    with pytest.raises(StopIteration):
+        closing.send(None)

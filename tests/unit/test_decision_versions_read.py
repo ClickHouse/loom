@@ -175,6 +175,25 @@ def test_a_version_names_the_class_its_record_stores() -> None:
     ]
 
 
+def test_a_version_carries_the_hash_of_each_form_a_row_states_it_in() -> None:
+    """A row states a version decided or proposed (the stage rides the row's tag, not the
+    record), so each version carries the content hash of both forms, whichever form its
+    memory versions hold, and a version a removal stripped, which states nothing, carries
+    none. Fails when a version carries the form its row states alone, which a purge of
+    the rows stating it under another name then misses in the other form."""
+    stripped = _record("r0", "", at=T0 - timedelta(hours=1))
+    held = [stripped, _record("r1", "Use the queue", status="active")]
+    out = key_versions(EXTRACTOR_AGENT, held, [], [Version(100, _sha("Use the queue"))], {})
+    forms = {
+        sha256_value(memory_value(_payload("Use the queue"), proposed=p)) for p in (False, True)
+    }
+    assert [(v.version_id, v.statement_hashes) for v in out] == [
+        ("r0", frozenset()),
+        ("r1", frozenset(forms)),
+    ]
+    assert len(forms) == 2 and sha256_value(out[1].statement) in forms
+
+
 def test_memory_versions_are_those_written_with_a_record_or_stating_it() -> None:
     a, b = _sha("Use cron"), _sha("Use the queue")
     history = [

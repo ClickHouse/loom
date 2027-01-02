@@ -140,7 +140,7 @@ def _live(head: Any, now: datetime) -> bool:
 
 def _held(ladder: dict[str, list[LadderVersion]], key: str) -> list[Held]:
     """The versions the memory history holds of `key`, as `resolve` takes them."""
-    return [Held(v.key_id[:3], v.version, v.sha256) for v in ladder.get(key, [])]
+    return [Held(v.key_id[:3], v.version, v.sha256, v.readable) for v in ladder.get(key, [])]
 
 
 def _ladder_matches(
@@ -155,9 +155,11 @@ def _ladder_matches(
     of shared copies holds of the key (`resolve`), by key, with the lowest version
     listed of each key a list of which is cut (`floors`); the identity each item's
     `now` is judged under (that of its newest matched revision, else the one identity
-    that holds the key); the (identity, version) pairs to read; and those read for
-    the guards of their key alone: the newest version of a key no revision matched,
-    so its `now` is judged over the key's versions, as a read by key judges it."""
+    that holds a version of the key the caller may read); the (identity, version) pairs
+    to read; and those read for the guards of their key alone: the newest version the
+    caller may read of a key no revision matched, so its `now` is judged over the key's
+    versions, as a read by key judges it. A version the caller may not read is neither
+    a holder nor that newest version, as where it was never written."""
     resolved: dict[str, list[Resolved]] = {}
     identity: dict[str, KeyId] = {}
     asked: list[tuple[KeyId, int]] = []
@@ -169,12 +171,13 @@ def _ladder_matches(
         matches = [resolve(revision, held, copies, floor) for revision in item.revisions]
         resolved[item.key] = matches
         found = [(*m.held.identity, item.key) for m in matches if m.held is not None]
-        holders = {h.identity for h in held}
+        readable = [h for h in held if h.readable]
+        holders = {h.identity for h in readable}
         if found:
             identity[item.key] = found[0]
         elif len(holders) == 1 and not any(m.shared for m in matches):
             identity[item.key] = (*next(iter(holders)), item.key)
-            guards.append((identity[item.key], max(h.version for h in held)))
+            guards.append((identity[item.key], max(h.version for h in readable)))
         asked += [((*m.held.identity, item.key), m.held.version) for m in matches if m.held]
     return resolved, identity, asked, guards
 
@@ -236,20 +239,21 @@ def _ended_by(
 ) -> list[int]:
     """When each version of the ladder above `row`, the version a receipt matched under the
     identity `key_id`, that ends it counts from (`LadderVersion.at`), as a read at another
-    time dates it (`past_time._dated`): under its own name any version, and under another
-    name whose head the check serves (`serving`) one a read by key takes over it
-    (`takes_over`). A version there the caller may not read, a delete, or one of an
-    unserved status above a served one does not end it. A judged retirement ends it when
-    it took effect, after its stamp, and one that a newer version of its name overtook
-    before then (`overtaken`) ends nothing: a name's list holds its newest versions, so
-    every version above one it lists."""
+    time dates it (`past_time.judge`, `past_time._dated`): under its own name any version
+    the caller may read, and under another name whose head the check serves (`serving`)
+    one a read by key takes over it (`takes_over`). A version there the caller may not
+    read, a delete, or one of an unserved status above a served one does not end it. A
+    judged retirement ends it when it took effect, after its stamp, and one that a newer
+    version of its name the caller may read overtook before then (`overtaken`) ends
+    nothing, where one it may not read overtakes nothing, as in a namespace without it: a
+    name's list holds its newest versions, so every version above one it lists."""
     of_key = [v for v in held if v.key_id == key_id]
     return [
         v.at
         for v in of_key
         if v.version > row.version
         and (
-            v.namespace == row.namespace
+            (v.namespace == row.namespace and v.readable)
             or (
                 v.namespace in serving
                 and takes_over(
@@ -258,7 +262,11 @@ def _ended_by(
                 and not overtaken(
                     v.version,
                     v.at,
-                    ((o.version, o.at) for o in of_key if o.namespace == v.namespace),
+                    (
+                        (o.version, o.at)
+                        for o in of_key
+                        if o.namespace == v.namespace and o.readable
+                    ),
                 )
             )
         )
@@ -340,16 +348,17 @@ def _item_revisions(
 
 def _item_now(
     holder: KeyId | None, read: VersionsRead, now: datetime
-) -> tuple[RunRelianceNow, bool]:
-    """What today's read serves under `holder`, and whether the key is labelled high."""
+) -> tuple[RunRelianceNow, bool, str]:
+    """What today's read serves under `holder`, whether the key is labelled high, and the
+    name of the head it serves ("" where it serves none)."""
     from server.memory.app.past_time import served_head
 
     answers = [a for (k, _), a in read.answers.items() if k == holder]
     picked = None if holder is None else served_head(read.heads.get(holder, {}), now)
-    head = None if picked is None else picked[1]
     hidden = any(a.dropped or a.verdict == "not_retained" for a in answers)
-    if head is None or hidden or not _live(head, now):
-        return RunRelianceNow(), False
+    if picked is None or hidden or not _live(picked[1], now):
+        return RunRelianceNow(), False, ""
+    name, head = picked
     high = any(a.high for a in answers)
     today = RunRelianceNow(
         found=True,
@@ -357,22 +366,27 @@ def _item_now(
         recorded_at=bound_time(head.version),
         withheld="high" if high else "",
     )
-    return today, high
+    return today, high, name
 
 
 async def _todays_values(
-    org: str, namespace: str, changed: Sequence[KeyId], content: Content
+    org: str, namespace: str, changed: Sequence[tuple[str, KeyId]], content: Content
 ) -> None:
-    """Today's text of the items that changed, each read under the identity its head
-    was judged under: one statement, whatever the identities."""
+    """Today's text of the items that changed, each a name and the identity its head was
+    judged under: the history's row of that head, at the version `now` names under that
+    name (`past_time.rows_at`), so the text is the version's whatever is stored over it,
+    in one statement, whatever the identities."""
     from server.memory.app import past_time
 
-    for key_id, row in (await past_time.rows_today(org, namespace, changed)).items():
+    asked = [
+        (name, key_id, int(content.now[(MEMORY, key_id[3])].version)) for name, key_id in changed
+    ]
+    for (_, key_id, _), row in (await past_time.rows_at(org, namespace, asked)).items():
         item_id = (MEMORY, key_id[3])
         was = content.now[item_id]
         if row.sensitivity == "high":
             content.now[item_id] = was.model_copy(update={"withheld": "high"})
-        elif str(row.version) == was.version:
+        else:
             content.now[item_id] = was.model_copy(update={"value": row.value})
 
 
@@ -420,8 +434,9 @@ async def _memory(
     )
     content.retention_days = read.window.days if read.window else None
     now = utc_now()
-    # The items whose text changed since, each under the identity its head is read under.
-    changed: list[KeyId] = []
+    # The items whose text changed since, each under the name and identity its head is
+    # read under.
+    changed: list[tuple[str, KeyId]] = []
     for item in items:
         matches = resolved[item.key]
         newest_since = _item_revisions(
@@ -433,10 +448,10 @@ async def _memory(
             content.now[(MEMORY, item.key)] = _shared_now(item.key, shared)
             continue
         holder = identity.get(item.key)
-        today, high = _item_now(holder, read, now)
+        today, high, name = _item_now(holder, read, now)
         content.now[(MEMORY, item.key)] = today
         if holder is not None and today.found and newest_since == "changed" and not high:
-            changed.append(holder)
+            changed.append((name, holder))
     await _todays_values(org, namespace, changed, content)
 
 
@@ -621,15 +636,21 @@ def reliance_coverage(
     kept: bool,
     truncated: bool,
     content: Content | None,
+    unread: bool = False,
 ) -> Coverage:
     """The block of a `run.reliance` answer: receipts at `identified`, and every reason
     the list may be incomplete. `kept` is false when the namespace holds no receipt as
-    old as the run's start: its receipts may never have been kept. An answer with no
-    served item, or with reported items the record does not hold, lists `not_recorded`,
-    so it is never complete. With `content`, the kinds read and what they left out."""
+    old as the run's start: its receipts may never have been kept. `unread` when the
+    memory items, documents and skills and the report's keys were not judged against the
+    caller's labels and none is listed: a gap of the receipts (`access_unchecked`;
+    `degraded` names `stored_keys_unread`). An answer with no served item, or with reported
+    items the record does not hold, lists `not_recorded`, so it is never complete. With
+    `content`, the kinds read and what they left out."""
     gaps: list[Gap] = []
     if not kept:
         gaps.append(Gap(kind="receipts", reason="before_retained_history"))
+    if unread:
+        gaps.append(Gap(kind="receipts", reason="access_unchecked"))
     reported_alone = unrecorded(items)
     if reported_alone:
         gaps.append(Gap(kind="receipts", reason="not_recorded", count=reported_alone))
@@ -669,18 +690,31 @@ def reliance_coverage(
         gaps=gaps,
         todays=todays,
         retention_days=None if content is None else content.retention_days,
-        gap_phrases={"not_recorded": "a read left no receipt, or its revision is not retained"},
+        gap_phrases={
+            "not_recorded": "a read left no receipt, or its revision is not retained",
+            "access_unchecked": "memory, document and skill items are left out, as they "
+            "could not be checked against access",
+        },
     )
 
 
-def served_runs_coverage(namespace: str, *, cut: bool) -> Coverage:
-    """The block of a `run.list` by served item: receipts at `identified`, and `cut`
-    when the item's receipts name more runs than the list keeps."""
+def served_runs_coverage(namespace: str, *, cut: bool, unchecked: bool) -> Coverage:
+    """The block of a `run.list` by served item: receipts at `identified`, `cut` when the
+    item's receipts name more runs than the list keeps, and `access_unchecked` when
+    whether the caller is served the item was not judged, so no receipt was read and no
+    run is listed."""
+    gaps = [Gap(kind="receipts", reason="cut")] if cut else []
+    if unchecked:
+        gaps.append(Gap(kind="receipts", reason="access_unchecked"))
     return build_coverage(
         _now_instants(),
         namespace=namespace,
         kinds=[_RECEIPTS],
-        gaps=[Gap(kind="receipts", reason="cut")] if cut else [],
+        gaps=gaps,
         todays=["access"],
         retention_days=None,
+        gap_phrases={
+            "access_unchecked": "the runs that read the item are left out, as it could not "
+            "be checked against access"
+        },
     )

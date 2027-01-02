@@ -57,6 +57,10 @@ Unit = Literal["ms", "cpu_s", "ratio", "docs_per_hour", "days"]
 # Not a setting: past this share of its class's bound a deployment raises the incident
 # that names the next class run. The class alert rule pins the same figure.
 NEAR_SHARE: Final = 0.8
+# The detail's opening with no class declared.
+NONE_ADMITTED: Final = (
+    "no capacity class admitted: published SLOs read not_admitted until a class run admits one"
+)
 # The order a tie between two shares goes in.
 BOUND_KINDS: Final[tuple[BoundKind, ...]] = ("vectors", "documents", "namespaces")
 
@@ -344,10 +348,7 @@ def _and(kinds: tuple[BoundKind, ...]) -> str:
 def detail(j: Judgement) -> str:
     """One line: the class and the observed size against each of its bounds."""
     if j.admitted is None or j.share is None or j.bound_used is None:
-        return (
-            "no capacity class admitted: published SLOs read not_admitted until a class run "
-            "admits one; " + next_run(j)
-        )
+        return f"{NONE_ADMITTED}; {next_run(j)}"
     others = "".join(
         f"; {kind} {j.observed.of(kind):,} of {bound:,}"
         for kind, bound in IN_FORCE[j.admitted].items()
@@ -357,6 +358,14 @@ def detail(j: Judgement) -> str:
         f"{j.admitted} admitted; bound used: {j.bound_used} {j.bound:,}; observed "
         f"{j.observed.of(j.bound_used):,} ({percent(j.share)}%){others}"
     )
+
+
+def uncounted_detail(j: Judgement) -> str:
+    """`detail` with no figure of the deployment's size: the class, and past `NEAR_SHARE`
+    the `warning` the readiness reason gives any caller."""
+    if j.admitted is None:
+        return NONE_ADMITTED
+    return f"{j.admitted} admitted; {warning(j) or f'at most {percent(NEAR_SHARE)}% of each bound'}"
 
 
 def warning(j: Judgement) -> str:
@@ -404,4 +413,24 @@ def summary(j: Judgement) -> dict[str, object]:
             for c in BOUNDS.values()
         ],
         "slos": marks(j),
+    }
+
+
+def uncounted_summary(j: Judgement) -> dict[str, object]:
+    """`summary` with no figure of the deployment's size, which counts every org's rows: no
+    count or share, and the bound used and the next class only past `NEAR_SHARE`, where the
+    readiness reason (`incident_text`) names them to any caller. The classes' bounds and
+    the SLO marks, which read the class and the state alone, stay."""
+    past = warns(j)
+    return {
+        **summary(j),
+        "share": None,
+        "vectors": None,
+        "documents": None,
+        "namespaces": None,
+        "bound_used": j.bound_used if past else None,
+        "bound": j.bound if past else None,
+        "next_class": j.next_class if past else None,
+        "next_built": j.next_built if past else None,
+        "next_run": next_run(j) if past else "",
     }

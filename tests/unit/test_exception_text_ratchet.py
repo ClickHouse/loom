@@ -120,10 +120,17 @@ BASELINE = {
     "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
+    # _encoder keeps TokenEncoderUnavailable's text, Loom-written: the outbound check's
+    # refusal or the load error's kind (`caller_text`), and the fix.
+    "server/embedding/_provider.py": 1,
     # RouteFailure.why in a job lane's ProviderUnavailableError, as embedding_route_verify's.
     "server/embedding/routed.py": 1,
     "server/erasure/api/erasure.py": 1,
     "server/erasure/app/backends.py": 1,
+    # mask_postings' LateStep: the failed daily step's own error under the type its two
+    # passes test for. Its text goes where that error's does: their log and the pass's
+    # failure note, bounded as any pass's, which `workers.status` shows a platform admin.
+    "server/erasure/app/content_masking.py": 1,
     "server/erasure/app/handlers.py": 1,
     "server/erasure/domain/scopes.py": 1,
     "server/erasure/workers/recovery.py": 1,
@@ -164,7 +171,8 @@ BASELINE = {
     "server/insights/app/admin_routes.py": 2,
     # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
     "server/insights/app/ops.py": 1,
-    "server/insights/app/provider_validation.py": 3,
+    # One is TokenEncoderUnavailable's Loom-written text (`_provider._encoder`).
+    "server/insights/app/provider_validation.py": 4,
     "server/insights/store/deploy_delta.py": 1,
     # token_for's cleanup compares a failed refresh's text with GRANT_REFUSED, a string
     # check: the text goes nowhere.
@@ -173,11 +181,13 @@ BASELINE = {
     # client's CloudApiError, which holds of an answer its HTTP status or the error's class:
     # Loom-written, for the boot and `loom doctor`.
     "server/knowledge/app/content_backups.py": 2,
-    # Why a replaced shard's database was not read or removed, why its placement table was
-    # not read, and why a set-back did not read a move's source shard: a store's error text
-    # in the report or the refusal `loom content restore` prints and in the finding `loom
-    # doctor` prints, each to the operator who ran it; no op answers it.
-    "server/knowledge/app/content_restore.py": 3,
+    # Why a replaced shard's database was not read or removed, and why its placement table
+    # was not read: a store's error text in the report `loom content restore` prints and in
+    # the finding `loom doctor` prints, each to the operator who ran it; no op answers it.
+    # One more site, uncounted, formats the cause `ch_errors.shard_cause(e)` returns: why a
+    # set-back did not read a move's source shard, in the refusal `loom content restore`
+    # prints to the operator who ran it.
+    "server/knowledge/app/content_restore.py": 2,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,

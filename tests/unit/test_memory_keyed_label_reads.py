@@ -42,6 +42,8 @@ ENTRY = "finance#0:default_label"
 HIDING = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
 TESTS = "NOT hasAny(reach_removed, {ls_u0:Array(String)})"
 NAMES = "namespace IN {lk_n:Array(String)}"
+# How a read of ids without FINAL groups their versions: one group a key that holds the id.
+BY_KEY = "GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id"
 MID = "00000000-0000-0000-0000-000000000001"
 
 
@@ -239,6 +241,34 @@ async def test_the_statuses_pick_one_entry_an_id_after_the_label_test(
     )
 
 
+async def test_a_status_or_version_read_by_id_judges_each_key_that_holds_the_id() -> None:
+    """Fails when a status or version read by id groups an id's versions by the name
+    alone: the newest version under any key of the name then answers, so an id a restore
+    left live under another key reads deleted once the key it was first written under is
+    deleted."""
+    ch = RecordingCH(strict=False)
+    await memory_reads.statuses_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    await memory_reads.versions_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    assert len(ch.calls) == 2
+    for statement in ch.calls:
+        assert f" {BY_KEY} HAVING " in " ".join(statement.sql.split())
+
+
+async def test_the_scope_check_of_conflict_peers_judges_each_key_that_holds_the_id(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the scope check of a conflict's peers groups an id's versions by the
+    name alone: the label condition then tests the id's newest version under any key of
+    the name, so a peer a restore left under another key is reported as hidden once the
+    scope leaves out the newest version of the key it was first written under."""
+    ch = RecordingCH(strict=False)
+    await conflicts_repo.ids_in_scope(ch, ORG, NS, [MID], WHOLE_NAMESPACE)
+    (statement,) = ch.calls
+    grouped, having = " ".join(statement.sql.split()).split(" HAVING ", 1)
+    assert grouped.endswith(f" {BY_KEY}")
+    assert "argMax(reach_removed, version) AS reach_removed" in grouped and TESTS in having
+
+
 async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -323,11 +353,13 @@ async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_c
     calls: list[str] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
+        # The target's read binds its scope, which reads no shadow: it answers no shadow head.
         calls.append(sql)
         return [
             {"namespace": h["namespace"], "memory_id": MID, "deleted_at": None}
             | {"head_status": "active", "redacted": False}
             for h in heads
+            if len(calls) == 1 or h["namespace"] == NS
         ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -340,13 +372,15 @@ async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_c
 
 
 @pytest.mark.parametrize("unheld", [{}, {"other": (ENTRY,)}], ids=["plain", "narrowed"])
-async def test_an_id_resolution_serves_no_shadow_head(
+async def test_an_id_resolution_names_a_readable_shadow_head_as_stored(
     unheld: dict[str, tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the id resolution behind a read by id resolves an id to a shadow whose
-    label set its target's scope may read, in an org that holds a removal the caller
-    lacks or in one that holds none: an org-wide read serves no shadow row, so the answer
-    must not hang on an unrelated removal."""
+    """Fails when the store behind a read by id leaves out, or names by its target, the
+    head of an id in a shadow whose label set its target's scope may read, in an org that
+    holds a removal the caller lacks or in one that holds none: the store names the shadow
+    as stored, and the id resolution counts it as its target's
+    (`id_namespace.namespace_for_id`), so the answer must not hang on an unrelated
+    removal."""
     shadow = naming.shadow_of(NS)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -362,7 +396,38 @@ async def test_an_id_resolution_serves_no_shadow_head(
         for ns in (NS, shadow)
     ]
     ch = RecordingCH().on("argMax(memory_id", heads)
-    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+    # The shadow's head is read under its target's scope, which reads its label set.
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS, shadow]
+
+
+async def test_an_id_resolution_names_the_holders_whose_head_carries_a_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the store behind a read by id, asked which holders' heads carry a removal
+    entry, leaves out a target's head that carries one the caller holds, or names one that
+    carries none or a shadow's: such a head's row carries a label entry
+    (`audit_label.label_of`), which the ledger row of a read by id that fails before the
+    read noted it must stand for (`id_namespace.namespace_for_id`). The store learns it from
+    the column the lookup reads for a caller whose org-wide scope leaves a row out."""
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"other": (ENTRY,)}, shadows={shadow: (5,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    heads = [
+        {"namespace": ns, "id": MID, "deleted_at": None, "head_status": "active"}
+        | {"redacted": False, "reach_removed": removed, "label_set_id": label_set}
+        for ns, removed, label_set in (
+            (NS, ["held#0:x"], 0),
+            ("plain", [], 0),
+            (shadow, ["held#0:x"], 5),
+        )
+    ]
+    ch = RecordingCH().on("argMax(memory_id", heads)
+    found: set[str] = set()
+    names = await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch, removed=found)
+    assert names == sorted([NS, "plain", shadow]) and found == {NS}
 
 
 async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
@@ -425,7 +490,7 @@ async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entri
 
     monkeypatch.setattr(label_scope, "_loader", load)
     ch = RecordingCH().on("argMax(memory_id", named)
-    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [shadow]
     head["input_namespaces"] = [held, "other#1"]
     head["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == []
@@ -494,7 +559,7 @@ async def test_the_postgres_search_reads_of_the_heads_bind_the_condition(
     every: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
     parent = RowKey(NS, "bot", "-", "-", "k")
     await pg_memory.parent_heads(ORG, NS, [parent], ["k"], agent=None, run_id=None, **every)
-    await pg_memory.usage_rows(ORG, [NS], ["k"], **every)
+    await pg_memory.usage_rows(ORG, [NS], ["k"], agent=None, run_id=None, **every)
     assert len(calls) == 5
     for sql, args in calls:
         assert "?|" in sql and [ENTRY] in args and [NS] in args, sql
@@ -555,7 +620,7 @@ async def test_a_conflict_names_no_peer_the_scope_hides_under_the_whole_namespac
         "memory_key": "k",
     }
     ch = RecordingCH().on("FROM loom.memory FINAL", [located])
-    ch.on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch.on(BY_KEY, [{"mid": readable}])
     (row,) = await conflicts_repo.list_conflicted(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     named = [readable] if hides else [hidden, readable]
     assert (row["conflict_with"], row["conflict_with_hidden"]) == (named, hides)
@@ -579,7 +644,7 @@ async def test_a_proposal_names_no_conflicting_peer_the_scope_hides_under_the_wh
 
     monkeypatch.setattr(label_scope, "_loader", load)
     page = [MemoryProposal(memory_key="k", memory_id=MID, conflict_with=[hidden, readable])]
-    ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch = RecordingCH().on(BY_KEY, [{"mid": readable}])
     await proposals_ops._keep_visible_conflicts(ch, ORG, NS, page, WHOLE_NAMESPACE)
     assert page[0].conflict_with == ([readable] if hides else [hidden, readable])
     assert [TESTS in c.sql for c in ch.calls] == ([True] if hides else [])
@@ -843,6 +908,7 @@ async def test_a_gap_revision_the_scope_hides_joins_no_verdict(
         user_id="-",
         write_scope=EVERYWHERE_KEY,
         deadline=1234.5,
+        label=await pg_admission.peer_scope(ORG, NS, 0),
     )
     assert out is not None and [r["memory_key"] for r in out[1]] == ["shown"]
     assert hiding == [(ORG, (NS,))]
@@ -1078,13 +1144,16 @@ async def test_a_sets_chunks_carry_its_label_and_stand_over_a_hidden_head(
     """Fails when a set's chunks lack its row's label columns, which a read of the chunks
     alone applies, or when the writer's check that the key's head still serves reads
     through the caller's label scope: the head the set wrote above would read as absent,
-    and the set would retire the chunks it just wrote."""
+    and the set would retire the chunks it just wrote. The check's second read, of its
+    writer's `high` heads of the key under any session, finds none here."""
     from server.memory.app import set_chunks
 
     head = _hidden_head(memory_type="semantic")
     ch = RecordingCH(strict=False).on(
         "FROM loom.memory FINAL",
-        lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
+        lambda sql, _p: (
+            [] if "hasAny(reach_removed" in sql or "sensitivity = 'high'" in sql else [head]
+        ),
     )
 
     class Embedder:
@@ -1109,6 +1178,10 @@ async def test_a_sets_chunks_carry_its_label_and_stand_over_a_hidden_head(
     assert written == len(rows) > 0
     assert all((r["reach_removed"], r["label_set_id"]) == ([ENTRY], 0) for r in rows)
     assert hiding == []
+    # Both reads of the check name the namespace alone, with no label condition.
+    heads = [c for c in ch.calls if "FROM loom.memory FINAL" in c.sql]
+    assert len(heads) == 2 and not any("hasAny(reach_removed" in c.sql for c in heads)
+    assert heads[1].params["writers"] == [(NS, "bot", "-", "k")]
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
@@ -1128,7 +1201,10 @@ async def test_a_hidden_heads_lock_pin_and_writer_guard_no_set(
     token = member_writes._member_write.set(True)
     try:
         for value in ("old", "new"):
-            assert await _guard_existing_row(None, _set_input(value), "") == (False, None)
+            assert await _guard_existing_row(None, _set_input(value), "", label=None) == (
+                False,
+                None,
+            )
     finally:
         member_writes._member_write.reset(token)
 

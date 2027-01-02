@@ -226,12 +226,25 @@ class Reader:
         return self._scopes[target]
 
     async def _labels_admit(self, row: store.Selected | store.Head) -> bool:
+        """Whether the caller's label scope of the row's target admits `row`, judged by its
+        label set, its entries (a capped shadow's sets are judged by them) and its
+        removals. A memory row, listed or a declared write's head, is judged with its writer
+        on the memory rows' terms, so the caller reads a row it wrote under a set it reads
+        on its own rows alone (`LabelScope.own_only`), and no version an open publication
+        request lets in, as the cited memories' heads are read
+        (`labelled_list._memory_heads`); a document names no writer."""
         scope = await self.scope(naming.target_of(row.namespace))
         cols = {
             "namespace": row.namespace,
             "label_set_id": row.label_set_id,
+            "input_namespaces": row.input_namespaces,
             "reach_removed": row.reach_removed,
         }
+        if row.table == "loom.memory":
+            cols["actor"] = row.writer
+            return label_scope.admits(
+                cols, label_scope.without_requested(scope), table="loom.memory"
+            )
         return label_scope.admits(cols, scope)
 
     async def served(self, rows: Iterable[store.Selected | store.Head]) -> None:
@@ -483,15 +496,14 @@ async def handle_governance_declassify(
     where the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     refuse_bots()
     org, target = input.org, input.namespace
+    # The selection reads the target's and its shadow's rows whatever the caller is served,
+    # and the rows it passes over count in its figures: decide by the org before any read.
     await request_work.withhold_store_parts_in(org)
     if input.reviewed:
         return await _reviewed(input)
     if input.filter is not None and names_people(input.filter.tags):
         # A read that names a person reports no store figures.
         request_work.withhold_store_parts()
-    # The selection reads the target's and its shadow's rows whatever the caller is served,
-    # and the rows it passes over count in its figures: decide by the org first.
-    await request_work.withhold_store_parts_in(org)
     drop, lapsed = await _drop_set(input)
     if not drop:
         # A lapsed filter with no role to drop on answers as an empty selection: the answer
@@ -689,13 +701,22 @@ async def _rewrite(
         )
     actor = writer_actor() or ""
     for _, label in planned:
-        # A set this process stored already is not written again (`record_write`).
-        await labels.record_write(org, target, label, actor=actor)
+        # A set this process stored already is not written again (`record_write`). The
+        # rows keep every entry but the dropped ones as stored, an earlier incarnation's
+        # too, which no reader holds.
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
     for row, label in planned:
         moved = not label.entries and naming.is_shadow(row.namespace)
         await declassify_places.place(
             org, target, row, label, functools.partial(written.append, _Written(row, moved))
         )
+
+
+def drop_items_label(row: MemoryRow) -> label_rules.LabelSet:
+    """The label `drop_items` stores `row` with: the row's label, written by a person, as a
+    disclosure stores it, with the row's run (`label_rules.disclosed_by_person`)."""
+    entries, removed = label_rules.row_label(row)
+    return label_rules.disclosed_by_person(entries, removed, derived_from_run=row.derived_from_run)
 
 
 async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.LabelSet | None:
@@ -720,16 +741,7 @@ async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.Label
         written_at=row.updated_at or row.created_at,
         first_written_at=row.created_at,
     )
-    entries, removed = label_rules.declassified(
-        selected.input_namespaces, selected.reach_removed, (), drop_items=True
-    )
-    label = label_rules.LabelSet(
-        entries=entries,
-        reach_removed=removed,
-        writer_rule="person",
-        writer_kind="person",
-        derived_from_run=selected.run,
-    )
+    label = drop_items_label(row)
     await labels.record_write(org, target, label, actor=writer_actor() or "")
     landed: list[bool] = []
     moved = await declassify_places.place(org, target, selected, label, lambda: landed.append(True))

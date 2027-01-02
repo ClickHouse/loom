@@ -92,11 +92,17 @@ def external_encoded(row: DocSetRow) -> tuple[int, bytes]:
 
 
 async def resolve(
-    org: str, namespace: str, specs: Mapping[str, DocSetSpec], *, form: DocSetForm
+    org: str,
+    namespace: str,
+    specs: Mapping[str, DocSetSpec],
+    *,
+    form: DocSetForm,
+    tested: frozenset[str],
 ) -> Sets:
     """Resolve `specs` (from `checked`) under the caller's reach in `form`: each set's own
     fields are checked first, so a refusal comes before any document is read. Each
-    member is encoded once, as it is kept."""
+    member is encoded once, as it is kept. A set named in `tested` (`Report.tested`)
+    reports `tested`."""
     fields = await doc_set_resolve.check(org, namespace, specs)
     share = domain.set_byte_share(len(specs))
     cap = int(settings.insights_doc_set_max_documents)
@@ -114,7 +120,7 @@ async def resolve(
         timeout_s=float(settings.insights_doc_set_resolve_timeout_s),
     )
     slots = domain.slots(specs)
-    reports = [_report(name, out, form) for name, out in resolved.sets.items()]
+    reports = [_report(name, out, form, name in tested) for name, out in resolved.sets.items()]
     tables = {slots[name]: out for name, out in resolved.sets.items()}
     if form == "parameter":
         params = {domain.table(name): list(out.rows.values()) for name, out in tables.items()}
@@ -123,7 +129,9 @@ async def resolve(
     return Sets(reports, (), None, _external_tables(tables), resolved.coverage())
 
 
-def _report(name: str, out: doc_set_resolve.Collected, form: DocSetForm) -> DocSetReport:
+def _report(
+    name: str, out: doc_set_resolve.Collected, form: DocSetForm, tested: bool
+) -> DocSetReport:
     cut: DocSetCut | None = None
     if out.cut_off:
         cut = DocSetCut(reason="deadline")
@@ -136,6 +144,7 @@ def _report(name: str, out: doc_set_resolve.Collected, form: DocSetForm) -> DocS
         form=form,
         truncated=cut is not None,
         cut=cut,
+        tested=tested,
         resolve_ms=out.ms,
     )
 

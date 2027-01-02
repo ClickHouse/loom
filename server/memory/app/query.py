@@ -182,10 +182,12 @@ async def handle_memory_list(
     decisions (`_ledger_keys`): the list op is the widest read a token can make. With
     `code_states` each entry of today's list carries the state of the code it is linked
     to. Under Postgres it reads once ClickHouse holds every memory row the namespace
-    committed (503 PROJECTION_BEHIND past the wait): a write answers at
-    its commit, and the caller's own write is listed. With a time field the list is read
-    from the version history (`past_time_list`), which waits there as every read of
-    another time does (`past_time.read_scope`). A decision filter lists decisions only
+    committed that the caller's label scope admits, and every one the caller committed in
+    its derived shadow where it reads a label set (503 PROJECTION_BEHIND past the wait;
+    `pg_validation.admit`'s `scope`): a write answers at its commit, and the caller's own
+    write is listed, a labelled one too. With a time field the list is read from the
+    version history (`past_time_list`), which waits there as every read of another time
+    does (`past_time.read_scope`). A decision filter lists decisions only
     (`decision_filters.decisions_only`), and is refused at another time. A list that names
     a person, by a person filter or by a tag filter that names a people tag, withholds its
     store parts (`request_work.withhold_store_parts`), today and at another time."""
@@ -208,7 +210,12 @@ async def handle_memory_list(
         out = await past_time_list.list_at(input, *at)
     else:
         decision_filter = await decision_filters.resolve_filters(input.org, input)
-        await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+        await pg_validation.admit(
+            input.org,
+            [input.namespace],
+            owed=pg_memory.MEMORY_ROW,
+            scope=await pg_validation.caller_scope(input.org, [input.namespace]),
+        )
         # A kept list's reads check the items of the person's kept sets alone.
         kept = frozenset[int]()
         if input.kept_only:
@@ -277,20 +284,24 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 
 
 # A listing's (total, today) counts, keyed by its read scope, its label scope, its filters
-# and the two versions its change watermark is the later of (`_Watermark`: the namespace's
-# newest and the newest among the shadow rows the request reads), and by the newest version
-# of the namespace's whole derived shadow for a listing that counts rows of it
-# (`_shadow_version`): a write stored in the shadow for other readers, which can still take
-# a row out of the listing, moves the last, and a grant change the label scope. A change
-# that moves none of them leaves an entry served for the rest of its UTC day, the key's
-# last part, or until the bound drops it: a write stored under a version below the one of
-# the three it would move (a write draws its version before its insert), and a delete that
-# writes no version (an erasure, the retention window).
+# and the two versions its change watermark is the later of (`_Watermark`: the newest among
+# the namespace's rows and among the shadow rows the request reads), so no write to a row
+# hidden from the request moves the key. A write the request reads moves a version, and a
+# grant change the label scope. A change that moves none of them leaves an entry served
+# for the rest of its UTC day, the key's last part, or until the bound drops it: a write
+# stored under a version below the one it would move (a write draws its version before its
+# insert), a delete that writes no version (an erasure, the retention window), and a
+# revision that adds an entry the request does not hold, which takes the row out of the
+# listing and stores a version the request does not read. The last leaves the total and,
+# for a row created that UTC day, today one high for each such row until a write the
+# request reads moves a version, ClickHouse's merge of the row moves one (when the row's
+# earlier version was the newest the request read), the label scope changes or the UTC day
+# ends.
 # The total a list counts again under a scope serving every per-item row its caller's check
 # admits (`_counts_noting_left_out`) is an entry too, under that scope's label scope and
 # the request's own two versions: a per-item row the request leaves out is a shadow row it
-# does not read, so one stored under a version below the whole shadow's newest moves no
-# part of that key, and the count of the rows left out stays short for the rest of the day.
+# does not read, so a write to one moves no part of that key, and the count of the rows
+# left out stays off until a write the request reads, or for the rest of the day.
 # The scopes and the filters are one digest in the key, so a key does not follow the filters
 # and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
@@ -483,12 +494,13 @@ def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | No
 
 
 class _Watermark(NamedTuple):
-    """The two versions a list's change watermark is the later of: the namespace's newest
-    (`own`, 0 for a kept list, which lists no row of the namespace itself) and the newest
-    among the shadow rows the request reads (`readable_shadow`, 0 for a request that reads
-    none; `reads.readable_shadow_version`). The watermark hides the earlier of the two, so
-    the check after a list's rows and the key of its counts (`_list_counts_cache`) take
-    the pair."""
+    """The two versions a list's change watermark is the later of: the newest among the
+    namespace's rows the request reads (`own`, 0 for a kept list, which lists no row of the
+    namespace itself; `reads.namespace_version`) and the newest among the shadow rows the
+    request reads (`readable_shadow`, 0 for a request that reads none;
+    `reads.readable_shadow_version`). The watermark hides the earlier of the two, so the
+    check after a list's rows and the key of its counts (`_list_counts_cache`) take the
+    pair."""
 
     own: int
     readable_shadow: int
@@ -499,15 +511,18 @@ class _Watermark(NamedTuple):
         return max(self.own, self.readable_shadow)
 
 
-async def _change_watermark(input: MemoryListInput) -> _Watermark:
-    """The two versions a list's change watermark is the later of. The watermark is the
-    namespace's newest version or, when that is later, the newest among the rows of its
-    derived shadow the request reads (`reads.readable_shadow_version`): a write stored in
-    the shadow alone, a labelled or kept row of a key the namespace does not hold or a
-    disclosure in place, moves it for the readers of that write and for no one else. A
-    kept list's rows are the person's kept rows of the shadow, so its watermark is the
-    newest version among those (`kept_count.kept_list_sets`, raising as it does). For a
-    request that reads no row of the shadow it is the namespace's newest version, one
+async def _change_watermark(input: MemoryListInput, scope: ReadFilters) -> _Watermark:
+    """The two versions a list's change watermark is the later of, inside the request's
+    read scope `scope`. The watermark is the newest version among the namespace's rows the
+    request reads (`reads.namespace_version`) or, when that is later, the newest among the
+    rows of its derived shadow the request reads (`reads.readable_shadow_version`): a write
+    stored in the shadow alone, a labelled or kept row of a key the namespace does not hold
+    or a disclosure in place, moves it for the readers of that write and for no one else,
+    and a write to a row the request's removals hide, or to another user's or session's
+    row its read scope leaves out, moves it for no reader the row is hidden from. A kept
+    list's rows are the person's kept rows of the shadow, so its watermark is the newest
+    version among those (`kept_count.kept_list_sets`, raising as it does). For a request
+    that reads no row of the shadow it is the namespace's newest version it reads, one
     read. 0 with no version to name."""
     import server.memory.store as memory_repo
     from server.memory.app import kept_count
@@ -519,14 +534,17 @@ async def _change_watermark(input: MemoryListInput) -> _Watermark:
         if not kept:
             return _Watermark(0, 0)
     label = await label_scope.scope(input.org, [input.namespace])
-    # Both statements read every row at the names, a hidden one too.
+    # Both statements read the rows at the names, hidden ones among them, and judge each after.
     await request_work.withhold_store_parts_under(input.org, label)
     if not input.kept_only:
-        own = await memory_repo.namespace_version(input.org, input.namespace)
+        own = await memory_repo.namespace_version(
+            input.org, input.namespace, label=label, scope=scope
+        )
     if not label_scope.reads_shadows(label, [input.namespace], table="loom.memory"):
         return _Watermark(own, 0)
     return _Watermark(
-        own, await memory_repo.readable_shadow_version(input.org, label, kept_sets=kept)
+        own,
+        await memory_repo.readable_shadow_version(input.org, label, kept_sets=kept, scope=scope),
     )
 
 
@@ -593,7 +611,7 @@ async def _handle_memory_list(
     # page, the total and the today-count under FINAL. As a decimal string: the value is
     # above 2^53 and a JavaScript client rounds a number that large (the watermark would
     # never match).
-    mark = await _change_watermark(input)
+    mark = await _change_watermark(input, scope)
     namespace_version = str(mark.served) if mark.served else ""
     known = input.known_version
     if (
@@ -633,7 +651,7 @@ async def _handle_memory_list(
     # moves either, the earlier one too (a shadow row stored below the namespace's newest
     # version, or a namespace row below the readable shadow's), may be in the page or not,
     # so no version is served then (a pager reads it as moved).
-    if namespace_version and not count_only and await _change_watermark(input) != mark:
+    if namespace_version and not count_only and await _change_watermark(input, scope) != mark:
         mark, namespace_version = _Watermark(0, 0), ""
     rows, truncated, rows_read, per_item, mirror_cursor = await _list_page(input, rows, leg)
     # A row whose located version was gone before its preview was read is left out, after
@@ -721,7 +739,7 @@ async def _handle_memory_list(
     await _page_trust(input, pairs)
     await mark_protected(input.org, pairs)
     if code_states:
-        set_states(out.entries, await read_states("memory.list", input.org, rows))
+        set_states(pairs, await read_states("memory.list", input.org, rows))
     if input.deleted_only:  # after the link read, whose shape this one's budget covers
         await mark_restore_refused(
             input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
@@ -753,12 +771,19 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
     rows its label scopes leave out (`per_item_scope.counting_rows`): under `own` and
     `none` the rows themselves (`rows_left_out`), not the documents they carry
     (`per_item_scope.counting_listed_rows`)."""
+    from server.memory.app.memory_readers import reset_withheld, stamp_coverage, withheld_in_scope
+
+    reset_withheld()
     with per_item_scope.counting_rows(), per_item_scope.counting_listed_rows():
         out = await _list_op(input)
     if out.coverage is None:
         out.coverage = _list_coverage(out)
         if (team := private_notes.team_part(out)) is not out:
             team.coverage = _list_coverage(team)
+    held = await withheld_in_scope(
+        input.org, input.namespace, input.agent, input.user_id, input.session_id
+    )
+    out.coverage = stamp_coverage(out.coverage, held)
     return out
 
 
@@ -929,7 +954,6 @@ async def _list_counts(
         hashlib.blake2b(repr(filters).encode(), digest_size=16).hexdigest(),
         mark.own,
         mark.readable_shadow,
-        await _shadow_version(input, label) if remembered else 0,
         _today_start.date().isoformat(),
     )
     cached = _list_counts_cache.get(count_key) if remembered else None
@@ -962,25 +986,6 @@ async def _list_counts(
         if remembered:
             _list_counts_cache.put(count_key, (total, today))
     return total, today
-
-
-async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope) -> int:
-    """The newest version of the namespace's whole derived shadow, for a list that counts
-    rows of it under `label`: those of a set the request reads, the caller's own kept rows
-    among them. A write stored in the shadow that the request may not read leaves its
-    change watermark as it was (`_change_watermark`) and can still change its counts: a
-    revision that adds an entry the request does not hold takes the row out of its list.
-    So the counts are remembered under both. 0 for a list that reads no row of the shadow,
-    which no such write changes. The read takes every version of the shadow, those of the
-    sets the request does not read too, so the request holds its store figures back under
-    `label` first (`request_work.withhold_store_parts_under`)."""
-    import server.memory.store as memory_repo
-
-    shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
-    if not shadows:
-        return 0
-    await request_work.withhold_store_parts_under(input.org, label)
-    return await memory_repo.namespace_version(input.org, shadows[0])
 
 
 def _list_filters(
@@ -1438,9 +1443,9 @@ async def _list_by_score(
         _score_filters(where, bound, input, tag_filter, served, ids, decision_filter, label)
         return where
 
-    # `ns` stays bound for the usage fold's join, whose table holds no label column. The
-    # caller's own per-item rows, under own or of a set a collection limit refuses, are
-    # listed, as by recency.
+    # `ns` stays bound for the usage fold's join, whose table holds no label column and
+    # joins each listed row by its name, identity and memory id. The caller's own per-item
+    # rows, under own or of a set a collection limit refuses, are listed, as by recency.
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
     where = where_under(label, names, params)
     # Wider pool so per-type quota trimming has rows to choose from.
@@ -1514,8 +1519,8 @@ def _score_identity(
     (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
     0 rows for every namespace-wide caller. The fold's table has no session column, so its
     join is narrowed by the writer's predicates alone. The kept rows sit in the derived
-    shadow, whose rows the join gives no folded score (`usage_counters.folded_join`): they
-    are ordered by their own rows' counts."""
+    shadow, and each is ordered by its own memory's folded score there
+    (`usage_counters.folded_join`), never by the shared row's."""
     scope = request_scope()
     writer = user_where(scope, params)
     statement = list(writer)
@@ -1528,7 +1533,19 @@ def _score_identity(
     if input.user_id != "*":
         own_kept = own_kept_read(per_item_scope.current().own_kept, label, input.namespace)
         writer.append("user_id = {uid:String}")
-        statement.append(user_sql(input.user_id, input.namespace, own_kept, params))
+        from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+        statement.append(
+            reach_sql(
+                user_sql(input.user_id, input.namespace, own_kept, params),
+                params,
+                caller_principals(input.user_id),
+            )
+        )
+    else:
+        from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+        statement.append(reach_sql(None, params, caller_principals(input.user_id)))
     if input.session_id != "*":
         sessions.append("session_id = {sid:String}")
         params["sid"] = input.session_id
@@ -1581,7 +1598,7 @@ async def _score_entries(
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     await mark_protected(input.org, pairs)
     if code_states:
-        set_states(entries, await read_states("memory.list", input.org, rows))
+        set_states(pairs, await read_states("memory.list", input.org, rows))
     return entries
 
 
@@ -2011,6 +2028,37 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         rows = await memory_repo.overlay_usage_totals_many(rows)
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, rows)
     successors = await shown_successors(input.org, input.namespace, rows)
+    rows, held_readers = _without_other_readers(rows, input.user_id)
+    return await _bulk_answers(input, rows, keep, canonical, successors, parent_of, held_readers)
+
+
+def _without_other_readers(
+    rows: list[MemoryRow], user_id: str | None
+) -> tuple[list[MemoryRow], int]:
+    """The rows `user_id` may read, and how many a reader list held back."""
+    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+
+    principals = caller_principals(user_id)
+    admitted: list[MemoryRow] = []
+    held = 0
+    for row in rows:
+        if blocks(readers_of(row), principals):
+            held += 1
+            continue
+        admitted.append(row)
+    return admitted, held
+
+
+async def _bulk_answers(
+    input: MemoryBulkGetInput,
+    rows: list[MemoryRow],
+    keep: Any,
+    canonical: dict[str, str],
+    successors: dict[str, str],
+    parent_of: dict[str, str],
+    held_readers: int,
+) -> MemoryBulkGetOutput:
+    """The bulk answer for rows the caller may read. A key a reader list held back is missing."""
     # Same answer as memory.get, so a bulk reader (the OKF exporter, the dashboard preload)
     # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
     # conflict verdict is left to memory.get.
@@ -2074,9 +2122,16 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         note_row(r)
     if wants_states(input.fields):
         states = await read_states("memory.bulk_get", input.org, list(answered.values()))
-        set_states(results.values(), states)
+        # each answer takes the state of the row it serves, its own or its parent's
+        served_by = {k: fetched[k if k in fetched else parent_of[k]][0] for k in results}
+        set_states([(out, served_by[k]) for k, out in results.items()], states)
     missing = [k for k in input.memory_keys if k not in results]
-    return MemoryBulkGetOutput(results=results, missing=missing)
+    coverage = None
+    if held_readers:
+        from server.memory.app.memory_readers import stamp_coverage
+
+        coverage = stamp_coverage(None, held_readers)
+    return MemoryBulkGetOutput(results=results, missing=missing, coverage=coverage)
 
 
 async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOutput:

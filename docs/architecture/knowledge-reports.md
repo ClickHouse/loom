@@ -109,15 +109,19 @@ and a missing id give the same answer, the same statements and the same figures.
 holds for `get` (and `run.revision_runs`, which reads a report by its rule), the related
 reports a `get` lists, the related reports a submit or an update names,
 `knowledge.reports.evidence`, a `report:` reference of a correction
-([corrections](corrections.md)) and a report a suite case's origin names
-([regression suites](regression-suites.md)). A maintainer reads every report, so their
-reads stay counted. A reporter who is no maintainer loses the figures of the reads of
-reports alone: their own report's and those of the reports it relates. The role check
-does not depend on any report and stays counted, as does the rest of the request. A read
-of one report takes the label scope before the read, counted. Under ClickHouse
-`latest_many` and `reporters` take the scope inside the read, so where the request has
-not taken it before, its build is private work too; a check of it that cannot be
-verified still marks the answer the server's (`fail_closed.noting_unverified_private`).
+([corrections](corrections.md)) and a report a suite case's origin names ([regression
+suites](regression-suites.md)). A maintainer reads every report, so their reads stay
+counted, with two exceptions. `knowledge.reports.evidence` answers the reporter alone, so
+its read of the report is private work for every caller. The reports the cases of a
+`knowledge.suites.get` answer name are read in one statement, private work unless the
+caller administers every namespace it reads. A reporter who is no maintainer loses the
+figures of the reads of reports alone: their own report's and those of the reports it
+relates. The role check does not depend on any report and stays counted, as does the rest
+of the request. A read that serves one report (`served_report`) takes the label scope
+before the read, counted. Under ClickHouse `latest_many` and `reporters` take the scope
+inside the read, so where the request has not taken it before, its build is private work
+too; a check of it that cannot be verified still marks the answer the server's
+(`fail_closed.noting_unverified_private`).
 
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
@@ -288,10 +292,10 @@ admin of the report's namespace may not read, so a hit of another namespace, a h
 mirrored copy and a hit whose key the namespace no longer holds are left out. Nothing
 counts them: the answer is the one a report with fewer hits gives. Both checks run on
 every such read of a report with hits. Under the Postgres memory authority the memory
-check starts once ClickHouse holds every revision the namespace committed
-(`published_reads`). A check that fails fails the read, never serving the hits
-unchecked. A hit's key is an identifier, as `target_key` is, and the read serves no text
-of the item. The list's rows carry no search.
+check starts once ClickHouse holds every revision the namespace committed that the
+reader's label scope admits (`published_reads`). A check that fails fails the read, never
+serving the hits unchecked. A hit's key is an identifier, as `target_key` is, and the
+read serves no text of the item. The list's rows carry no search.
 
 A mirrored copy's access list can change with each revision its source publishes, and no
 copy keeps the list of an earlier revision, so reading the copy now does not prove the
@@ -598,12 +602,18 @@ in one of two ways:
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot
 read. A mirrored copy answers so too: it is removed where its source is held, and no
-admin of the namespace removes it, so the dashboard offers no request on one. A document
-whose turn map names no author, and a memory that is not a decision from a meeting or a
-chat, are refused 422 with `reason` `not_discussion`. `remove_what` is `item` (keep the
-meeting, thread or page out of Loom) or `my_words` (remove the requester's words from
-it), and `note` holds up to 2,000 characters for the admins. A token that names no person
-cannot file one while auth is required.
+admin of the namespace removes it, so the dashboard offers no request on one. A link is
+resolved under the caller's label scope, the request's store figures held back first
+(`sources.document_address` with `scope`): a form whose newest row carries a removal
+entry the caller does not hold holds nothing, and so does one whose document a labelled
+write moved into the derived shadow under a set the caller does not read, so a message
+link whose thread the caller cannot read names its channel-day, as when no thread is
+stored, and the request is filed about the day, with the same reads, or answers 404. A
+document whose turn map names no author, and a memory that is not a decision from a
+meeting or a chat, are refused 422 with `reason` `not_discussion`. `remove_what` is
+`item` (keep the meeting, thread or page out of Loom) or `my_words` (remove the
+requester's words from it), and `note` holds up to 2,000 characters for the admins. A
+token that names no person cannot file one while auth is required.
 
 The report's id hashes the org, the namespace, the requester, the target and
 `remove_what`, and not the note: the same person asking the same thing about the same

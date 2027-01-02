@@ -1,9 +1,9 @@
 // One catalogue card as the server answered it: its headline in words, a failed
 // registration's state, its items (the first ten, Show all, a mirrored item by name), the
 // summary line that names it, its contract's link pattern, its probe for an admin and a
-// viewer, the withheld description, the admin block's spend, rate and lint, which show
-// only when the answer carries them, and what its mode advice's Apply sends for the
-// card's source.
+// viewer, the withheld description and document count, the admin block's spend, rate and
+// lint, which show only when the answer carries them, and what its mode advice's Apply
+// sends for the card's source.
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogCard, CatalogItem, KnowledgeCatalogOutput, ModeMove } from "../api/catalog";
@@ -13,7 +13,7 @@ import { rateWords } from "../lib/knowledgeSources";
 import { linkPatternLine } from "../lib/sourceContract";
 import { badgeState } from "../test/badgeState";
 import { act, cleanup, render, screen, within } from "../test/rtl";
-import { CatalogueCard, DESCRIPTION_WITHHELD } from "./CatalogueCard";
+import { CatalogueCard, DESCRIPTION_WITHHELD, DOCUMENTS_WITHHELD } from "./CatalogueCard";
 
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
@@ -187,6 +187,19 @@ describe("CatalogueCard", () => {
     expect(show({ ...RUNBOOKS, description: null, card_lint: [refusing] })).toHaveTextContent(DESCRIPTION_WITHHELD);
     cleanup();
     expect(show({ ...VIEWER.sources[0], description: null })).not.toHaveTextContent(DESCRIPTION_WITHHELD);
+  });
+
+  // Fails when a card whose count is withheld from the caller shows a dash, as for copies
+  // not counted yet, rather than saying it is withheld, or a counted card, or one whose
+  // copies were not counted yet, says so.
+  it("says a withheld document count is withheld", () => {
+    expect(show({ ...RUNBOOKS, documents: null, counts_withheld: true })).toHaveTextContent(DOCUMENTS_WITHHELD);
+    cleanup();
+    expect(show(RUNBOOKS)).not.toHaveTextContent(DOCUMENTS_WITHHELD);
+    cleanup();
+    const row = within(show({ ...RUNBOOKS, documents: null })).getByText("Documents").nextElementSibling;
+    expect(row).toHaveTextContent("—");
+    expect(row).not.toHaveTextContent(DOCUMENTS_WITHHELD);
   });
 
   // Fails when the spend or rate shows without the answer carrying it, the rate reads in

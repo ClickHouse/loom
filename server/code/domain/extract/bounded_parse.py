@@ -148,7 +148,9 @@ def _grammar(language: Any) -> str:
         raise _not_ran(
             LookupError("tree_sitter is loaded from outside the interpreter's site-packages")
         )
-    for grammar in _LOADERS:
+    # The parser usually loaded its own grammar already. Try those modules
+    # first so a cold lookup need not import every other installed language.
+    for grammar in sorted(_LOADERS, key=lambda g: g.partition(":")[0] not in sys.modules):
         try:
             loaded = parse_child.language(grammar)
         except Exception:  # noqa: BLE001 — a grammar that does not load matches none
@@ -161,6 +163,31 @@ def _grammar(language: Any) -> str:
                 )
             return grammar
     raise LookupError(f"no grammar in bounded_parse._LOADERS loads {language!r}")
+
+
+def cold() -> bool:
+    """A scheduling hint only. A busy parser needs no help starting its child."""
+    return sys.platform != "win32" and _idle is None and not _LOCK.locked()
+
+
+def start_if_cold() -> bool:
+    """Start the shared child during source I/O, returning whether we launched it."""
+    global _idle
+    if sys.platform == "win32" or not _LOCK.acquire(blocking=False):
+        return False
+    try:
+        wait = LOCK_WAIT.get()
+        if _idle is not None or (wait and time.monotonic() >= wait.deadline):
+            return False
+        child = _start()
+        if wait and time.monotonic() >= wait.deadline:
+            child.kill()
+            _close(child)
+            return False
+        _idle = child
+        return True
+    finally:
+        _LOCK.release()
 
 
 def _check_in_child(grammar: str, source: bytes, budget: float, memory: int) -> None:

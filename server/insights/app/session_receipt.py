@@ -8,15 +8,18 @@ namespace the caller administers or has a row of its own in. A session the calle
 nothing of answers as one that does not exist, never with a 403 that confirms it.
 
 The cost and the reads are read side by side, each inside what is left of the op's latency
-budget, and one that fails or is late leaves the other. The whole receipt is cached for 30 s
-per caller, reach, label scope, session and window: a later page checks the reach again and
-is cut from it."""
+budget, and one that fails or is late leaves the other; the cut past the namespaces served
+is counted beside them, and one that fails marks no cut. The whole receipt is cached for
+30 s per caller, reach, label scope, session and window: a later page checks the reach again
+and is cut from it."""
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -32,7 +35,8 @@ from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.datetimes import utc_now
-from server.core.errors import ValidationError
+from server.core.errors import LoomServerError, ValidationError
+from server.core.event_source import SERVED_PARAM
 from server.core.naming import ANONYMOUS_IDS
 from server.core.session_sql import SessionRows
 from server.core.ttl_cache import TtlCache
@@ -50,6 +54,7 @@ from server.memory.domain.session_memory import Serving
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 from server.observability.otel import set_session_attributes
+from server.observability.store import event_reads
 from server.settings import settings
 from server.tasks.app.coding_sessions import runs_of_session, states_of_runs
 from server.tasks.app.run import run_sessions
@@ -57,6 +62,7 @@ from server.tasks.domain.repo_ref import run_repo_name
 from server.tasks.domain.session_runs import SessionRun
 
 OP = "session.receipt"
+log = logging.getLogger(__name__)
 # not a setting: the least a half is given when the budget is nearly spent
 _MIN_HALF_S = 0.5
 # The furthest back a session is read, as `since_hours` bounds it.
@@ -83,6 +89,9 @@ class _Reads:
     served: list[Serving]
     cut: bool
     reads: list[receipt.MemoryRead] | None  # None when only the cost was asked for
+    # The error of a wait for publication that failed, whose namespaces' servings were
+    # left out (`session_memory.Servings.withheld`).
+    withheld: Exception | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +108,9 @@ class _Halves:
     reads: _Reads | None
     states: Sequence[Mapping[str, Any]]  # of the session's runs; none when unread
     failed: Exception | None  # the error of the half that is None
+    # Whether the memories the caller is served came from more namespaces than one read
+    # lists (`session_memory.served_past_cap`); False when unread.
+    past_cap: bool
 
 
 async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOutput:
@@ -138,7 +150,10 @@ async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOu
 async def _whole(
     input: SessionReceiptInput, until: datetime, started: float
 ) -> SessionReceiptOutput:
-    """The receipt with every read, for the caller as it stands now."""
+    """The receipt with every read, for the caller as it stands now. Its ledger reads test
+    each row of the session's window for labels, so the request's store figures are held
+    back before any read (`event_reads.judging`)."""
+    event_reads.judging()
     org = input.org
     sid = input.session_id or await _session_of(org, input.run_id)
     if not sid:
@@ -149,16 +164,26 @@ async def _whole(
     asked = until - timedelta(hours=input.since_hours)
     since = max(until - _LONGEST, min(asked, began - _HOUR) if began else asked)
     run_ids = tuple(sorted({run.run_id for run in runs}))
-    called, (served, served_cut), own = await gather_or_cancel(
-        *_found(org, sid, run_ids, since, until)
-    )
+    called, served, own = await gather_or_cancel(*_found(org, sid, run_ids, since, until))
     calls = called[: store.NAMESPACES_MAX]
-    names = {*(c.namespace for c in calls), *served, *(run.namespace for run in runs)}
-    reach = await session_reach(org, names)
+    named = {*(c.namespace for c in calls), *(run.namespace for run in runs)}
+    reach = await session_reach(org, {*named, *served})
     if not reach.readable:
         if reach.unverified:
             note_answered_unverified()  # an outage of the grants is no missing session
         return _nothing(input)
+    rows = SessionRows(
+        org=org,
+        session_id=sid,
+        runs=run_ids,
+        namespaces=reach.readable,
+        admin=reach.admin,
+        own_subjects=tuple(own.subjects),
+        since=since,
+        until=until,
+    )
+    # The labels of the session's ledger rows the caller is served, which the answer turns on.
+    labels = await store.served_labels(rows)
     key = (
         org,
         label_actor(),
@@ -171,19 +196,10 @@ async def _whole(
         since,
         until,
         *sorted(set(input.include)),
+        names_digest(map(str, labels[SERVED_PARAM])),
     )
     if (hit := _RECEIPTS.get(key)) is not None:
         return SessionReceiptOutput.model_validate_json(hit)
-    rows = SessionRows(
-        org=org,
-        session_id=sid,
-        runs=run_ids,
-        namespaces=reach.readable,
-        admin=reach.admin,
-        own_subjects=tuple(own.subjects),
-        since=since,
-        until=until,
-    )
     # A connection's run of the caller's own, or of a namespace it administers: the
     # background work it caused names that run and no session.
     connections = {
@@ -193,14 +209,19 @@ async def _whole(
         for run, subject in c.connections
         if c.namespace in reach.admin or subject in own.subjects
     }
+    cut = runs_cut or len(called) > store.NAMESPACES_MAX
     whole = await _receipt(
         input,
         rows,
+        labels,
         [run for run in runs if run.namespace in reach.readable],
         sorted(connections),
+        named=named,
         own_actors=own.actors,
         widened=since < asked,
-        cut=runs_cut or served_cut or len(called) > store.NAMESPACES_MAX,
+        cut=cut,
+        # Runs or calls already cut: no count of the namespaces served changes the answer.
+        found=() if cut else served,
         unverified=reach.unverified,
     )
     if degradations.keepable():
@@ -232,24 +253,46 @@ async def _session_of(org: str, run_id: str) -> str:
 async def _receipt(
     input: SessionReceiptInput,
     rows: SessionRows,
+    labels: Mapping[str, list[int]],
     runs: Sequence[SessionRun],
     connections: Sequence[str],
     *,
+    named: AbstractSet[str],
     own_actors: Sequence[str],
     widened: bool,
     cut: bool,
+    found: Sequence[str],
     unverified: bool,
 ) -> SessionReceiptOutput:
-    halves = await _halves(rows, runs, connections, steps="reads" in input.include)
+    """The receipt of `rows`. A namespace the caller administers shows the session where
+    the session's calls, turns or runs lie in it (`named`, the namespaces its calls and
+    runs name, and those the cost half read), or it was served a memory there that the
+    caller is served (the judged servings): a receipt of a memory hidden from the caller
+    shows nothing, and a session seen only through such receipts answers as one that does
+    not exist. Where nothing shows while a half failed, or while a failed wait for
+    publication withheld servings, that error is raised instead. `found` are the
+    namespaces the session was served from, unchecked (`session_memory.served_namespaces`),
+    for the cut past them; `cut` is the cut of its runs and calls."""
+    halves = await _halves(
+        rows, labels, runs, connections, steps="reads" in input.include, found=found
+    )
     cost, reads = halves.cost, halves.reads
     ledger, turns = (cost.ledger, cost.turns) if cost else ([], [])
     served = reads.served if reads else []
     requests = [s for s in ledger if s.part == "request"]
-    shown = {*rows.admin, *(s.namespace for s in requests), *(s.namespace for s in served)}
+    worked = {*named, *(s.namespace for s in ledger), *(t.namespace for t in turns)}
+    shown = {
+        *(ns for ns in rows.admin if ns in worked),
+        *(s.namespace for s in requests),
+        *(s.namespace for s in served),
+    }
     if not shown:
-        # The half that failed may hold rows of the caller's own.
+        # The half that failed, or the servings a failed wait left out, may hold rows the
+        # caller is shown.
         if halves.failed is not None:
             raise halves.failed
+        if reads is not None and reads.withheld is not None:
+            raise reads.withheld
         if unverified:
             note_answered_unverified()  # an outage of the grants is no missing session
         return _nothing(input)
@@ -297,26 +340,34 @@ async def _receipt(
         coverage=ReceiptCoverage(
             receipts_on=settings.read_receipts_enabled,
             kept_since=kept_since if began is not None and began < kept_since else None,
-            truncated=cut or (reads is not None and reads.cut),
+            truncated=cut or halves.past_cap or (reads is not None and reads.cut),
             starts_before=starts_before,
         ),
     )
 
 
 async def _halves(
-    rows: SessionRows, runs: Sequence[SessionRun], connections: Sequence[str], *, steps: bool
+    rows: SessionRows,
+    labels: Mapping[str, list[int]],
+    runs: Sequence[SessionRun],
+    connections: Sequence[str],
+    *,
+    steps: bool,
+    found: Sequence[str],
 ) -> _Halves:
-    """The cost and the reads, and the live state of `runs`. One that fails or runs out of
-    time is noted and left out; the first half's error is raised when neither half came. Both
-    halves are read whichever was asked for, since each tells where the caller has rows of
-    its own."""
+    """The cost and the reads, the live state of `runs`, and whether the memories the
+    caller is served came from more namespaces than `found` lists. One that fails or runs
+    out of time is noted and left out, a cut that is unread marking none; the first half's
+    error is raised when neither half came. Both halves are read whichever was asked for,
+    since each tells where the caller has rows of its own."""
     left_s = request_time_left_s(OP)
     bound = nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_HALF_S, left_s))
     with bound, stops_when_cut():
-        cost, reads, states = await gather_or_cancel(
-            _tried(_cost(rows, connections), "cost_unread"),
-            _tried(_reads(rows, steps=steps), "reads_unread"),
+        cost, reads, states, past_cap = await gather_or_cancel(
+            _tried(_cost(rows, labels, connections), "cost_unread"),
+            _tried(_reads(rows, labels, steps=steps), "reads_unread"),
             _tried(states_of_runs(rows.org, runs), "runs_unread"),
+            _tried(session_memory.served_past_cap(rows, found), "cut_unread"),
         )
     failed = [half for half in (cost, reads) if isinstance(half, Exception)]
     if len(failed) == 2:
@@ -326,37 +377,43 @@ async def _halves(
         reads=reads if isinstance(reads, _Reads) else None,
         states=states if isinstance(states, list) else [],
         failed=failed[0] if failed else None,
+        past_cap=past_cap is True,
     )
 
 
 async def _tried[T](read: Awaitable[T], effect: str) -> T | Exception:
     try:
         return await read
-    except Exception as e:  # noqa: BLE001 — the other reads still answer
+    except Exception as e:  # the other reads still answer
+        if not isinstance(e, LoomServerError):
+            # A program's own error: the answer degrades and the traceback is kept.
+            log.error("%s: %s failed", OP, effect, exc_info=e)
         degradations.partial("session", effect, e)
         return e
 
 
-async def _cost(rows: SessionRows, connections: Sequence[str]) -> _Cost:
+async def _cost(
+    rows: SessionRows, labels: Mapping[str, list[int]], connections: Sequence[str]
+) -> _Cost:
     async def ledger() -> list[receipt.LedgerSum]:
-        shared = await store.shared_connections(rows, connections) if connections else []
-        return await store.ledger_cost(rows, connections, shared)
+        shared = await store.shared_connections(rows, connections, labels) if connections else []
+        return await store.ledger_cost(rows, connections, shared, labels)
 
     parts: tuple[Awaitable[Any], ...] = (ledger(), store.turn_cost(rows))
     return _Cost(*await gather_or_cancel(*parts))
 
 
-async def _reads(rows: SessionRows, *, steps: bool) -> _Reads:
-    served, cut = await session_memory.servings(rows)
+async def _reads(rows: SessionRows, labels: Mapping[str, list[int]], *, steps: bool) -> _Reads:
+    served, cut, withheld = await session_memory.servings(rows)
     if not steps:
-        return _Reads(served, cut, None)
+        return _Reads(served, cut, None, withheld)
     asked = [s.request_id for s in served if s.request_id]
     parts: tuple[Awaitable[Any], ...] = (
         session_memory.memory_steps(rows, served),
-        store.call_facts(rows, asked),
+        store.call_facts(rows, asked, labels),
     )
     now, facts = await gather_or_cancel(*parts)
-    return _Reads(served, cut, receipt.reads_of(now, facts))
+    return _Reads(served, cut, receipt.reads_of(now, facts), withheld)
 
 
 def _nothing(input: SessionReceiptInput) -> SessionReceiptOutput:

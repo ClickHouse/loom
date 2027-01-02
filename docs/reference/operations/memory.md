@@ -252,7 +252,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
-| `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
+| `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape, with no LLM call, when the synthesis window is byte-identical to the one it was written from (same keys, same content hashes, and for a superseded row the same… |
 | `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache for the synthesis-path calls, except a call whose prompt holds a raw session turn, a source passage (`bodies: "source"`), `recent_messages` or a run's notes, and the consistency judge of an ask that sent one. |
 | `depth` | `Literal['auto', 'excerpt', 'raw']` | `'auto'` | Reading depth. "excerpt" answers from fact excerpts only (the default behaviour). "raw" also opens the source turns behind the most relevant facts (one selection call, a bounded evidence read, one more synthesis) on every call. "auto"… |
 | `deep_select` | `Literal['llm', 'top'] \| None` | `None` | How the raw read chooses what to open: "llm" (one selection call over the pool) or "top" (the top-ranked memories, no LLM — a deterministic descent from the ranked facts to their source turns). |
@@ -276,6 +276,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recent_messages` | `list[_RecentMessage]` | *(computed)* | The turns the question sits in, supplied by the caller and never stored — rendered as a RECENT TURNS block above the evidence so "and what did she say about that?" resolves against the turn above it. |
 | `observation_date` | `str` | `''` | The question's own date (ISO yyyy-mm-dd), as memory.search takes it: "two months ago" resolves against it, for retrieval's date anchors and for the synthesizer's note. |
 | `gh_items_fallback` | `bool \| None` | `None` | Answer from loom's GitHub-items index when retrieval abstains on a question naming a PR/issue number. |
+| `citations` | `Literal['inline', 'none']` | `'inline'` | Where the answer writes citation markers. "inline" (the default) rewrites each marker to [key]. "none" removes markers from the answer; the keys stay in memory_keys. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -418,6 +419,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory whose inbound references are read. |
 | `limit` | `int` | `20` | At most this many entries in each returned list. |
+| `dependents_only` | `bool` | `False` | Read only `dependents_total`, every list left empty and every other count 0; default false. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -619,7 +621,8 @@ What agents ask a person to change on the namespace's pinned and protected memor
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `cards` | `list[ChangeRequestCard]` |  |
-| `total` | `int` | The cards waiting whose memory the caller may read. |
+| `total` | `int` | The cards waiting whose memory the caller may read, up to 1,000. |
+| `truncated` | `bool` | True when more than 1,000 cards wait: the list holds the newest 1,000. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
 
 ## `memory.changes`
@@ -1478,6 +1481,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `redacted_at` | `datetime \| None` | When the version's content was removed; set with `verdict: "redacted"`. |
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
+| `seq` | `int \| None` | Position of this memory in its run, omitted when none was stored. |
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
 | `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
@@ -1619,7 +1623,7 @@ Fetch a memory by its UUID (not memory_key).
 | `redacted_at` | `datetime \| None` | When the version's content was removed; set with `verdict: "redacted"`. |
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
-| `found` | `bool` | False when no live row carries this id in the org, its namespace is soft-deleted or the caller cannot read it, or the caller can read more than one holding it (a restored namespace keeps the ids; use memory.get by key). |
+| `found` | `bool` | False when no live row carries this id in the org, the row is past its `expires_at`, its namespace is soft-deleted or the caller cannot read it, or the caller can read more than one holding it (use memory.get by key). |
 | `coverage` | `Coverage \| None` | What the answer covers: the past-time block with a time field, else the memory read and what the request's audience withheld. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
 | `review_text` | `DecisionReviewText \| None` | With include_review_text, the active record's text when the row still states it and the caller may correct it. |
@@ -1671,6 +1675,30 @@ Fetch a memory by its UUID (not memory_key).
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `entity_types` | `dict[str, str] \| None` | With with_entity_types: entity -> type for each of the row's entities that has one (the entities memory.get serves), as on memory.get; {} for a 'high' row answered without its value, whose entity names are withheld with it; null when the… |
+
+## `memory.grant`
+
+One memory, by key, or every live memory carrying `tag`.
+
+`POST /v1/memory.grant` · MCP `loom_memory_grant` · role `writer` · idempotent · audited · stable
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `memory_key` | `str \| None` | `None` |  |
+| `tag` | `str \| None` | `None` |  |
+| `principal` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `updated` | `int` |  |
+| `readers` | `list[str]` |  |
+| `memory_keys` | `list[str]` |  |
 
 ## `memory.health`
 
@@ -2124,7 +2152,7 @@ List memory keys under this identity, optionally filtered.
 | `next_mirror_cursor` | `str \| None` | With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the namespace's per-item decisions in from, beside its `offset`. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
-| `namespace_version` | `str` | The later of the namespace's newest memory version (any agent, any status) and the newest among the rows of its derived shadow the request may read: a write stored in the derived shadow for other readers alone does not move it. |
+| `namespace_version` | `str` | The newest memory version (any agent, any status) among the rows of the namespace and of its derived shadow the request may read: a write to a row hidden from the request does not move it. |
 | `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
@@ -2280,7 +2308,7 @@ Apply one outcome to many recalled memories in a single call — the bulk form o
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `applied` | `int` | rows an event was recorded for (evidence / used / harm) |
-| `keys_matched` | `int` | distinct keys recalled under the run |
+| `keys_matched` | `int` | Distinct keys recalled under the run, at most max_keys: it leaves out keys your labels hide, keys no row holds, keys that name no memory row and keys whose trace names none of the namespace's own rows. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 
 ## `memory.outline`
@@ -2366,9 +2394,11 @@ WHAT: Save a standing fact and protect it.
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
+| `seq` | `int \| None` | `None` | Position of this memory in its run. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
+| `readers` | `list[str] \| None` | `None` | Principal ids allowed to read this memory: left out keeps the stored list, empty keeps today's reach, and any other list replaces that reach so only these ids can read it. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. |
 | `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
@@ -2426,7 +2456,7 @@ WHAT: Save a standing fact and protect it.
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
-| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge, a dry run or a writer whose agent and user hold a `high` memory of the key). |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 | `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
 | `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
@@ -2783,7 +2813,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | The id every version of the memory shares; `version` picks the historical row. |
 | `version` | `int \| str` | required | The target row's version, from memory.set or memory.history. |
-| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure" and "source removal" are refused: the scrubs of a person erasure and of a decision source's removal store them. |
+| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure", "source removal" and a reason that starts with "expired:anonymize" are refused: a person erasure's scrub, a decision source's removal and an expiry store them. |
 | `redacted_by` | `str` | `''` | actor for the audit row (caller-supplied) |
 
 | Output field | Type | Meaning |
@@ -2920,6 +2950,30 @@ Reverse an automatic retirement or a withdrawal when no refusal blocks the value
 | `redacted` | `bool` | True when the deleted row's text was redacted: there is nothing to bring back. |
 | `from_status` | `str` | What the row was restored FROM: "tombstoned" (a tombstone with no refusal, such as an expiry, a decision retired with its document, a conflict drop, a duplicate resolve or a withdrawal) or "superseded" (an automatic retirement reversed). |
 
+## `memory.revoke`
+
+One memory, by key, or every live memory carrying `tag`.
+
+`POST /v1/memory.revoke` · MCP `loom_memory_revoke` · role `writer` · idempotent · audited · stable
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `memory_key` | `str \| None` | `None` |  |
+| `tag` | `str \| None` | `None` |  |
+| `principal` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `updated` | `int` |  |
+| `readers` | `list[str]` |  |
+| `memory_keys` | `list[str]` |  |
+
 ## `memory.search`
 
 Search the namespace's memories.
@@ -2955,6 +3009,11 @@ Search the namespace's memories.
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
 | `run_id` | `str \| None` | `None` | only rows written under this run; unset or "-" reads every run |
+| `seq` | `int \| None` | `None` | Keep only rows stored at this position. |
+| `seq_from` | `int \| None` | `None` | Keep rows whose position is at least this. |
+| `seq_to` | `int \| None` | `None` | Keep rows whose position is at most this. |
+| `near_seq` | `int \| None` | `None` | Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. |
+| `window` | `int \| None` | `None` | Positions either side of `near_seq` to keep; 1 when omitted. |
 | `session_id` | `str \| None` | `None` | Filter by session_id. |
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
@@ -3112,6 +3171,11 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
 | `run_id` | `str \| None` | `None` | only rows written under this run; unset or "-" reads every run |
+| `seq` | `int \| None` | `None` | Keep only rows stored at this position. |
+| `seq_from` | `int \| None` | `None` | Keep rows whose position is at least this. |
+| `seq_to` | `int \| None` | `None` | Keep rows whose position is at most this. |
+| `near_seq` | `int \| None` | `None` | Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. |
+| `window` | `int \| None` | `None` | Positions either side of `near_seq` to keep; 1 when omitted. |
 | `session_id` | `str \| None` | `None` | Filter by session_id. |
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
@@ -3233,9 +3297,11 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
+| `seq` | `int \| None` | `None` | Position of this memory in its run. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
+| `readers` | `list[str] \| None` | `None` | Principal ids allowed to read this memory: left out keeps the stored list, empty keeps today's reach, and any other list replaces that reach so only these ids can read it. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. |
 | `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
@@ -3300,7 +3366,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
-| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge, a dry run or a writer whose agent and user hold a `high` memory of the key). |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 | `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
 | `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
