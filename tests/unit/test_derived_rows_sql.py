@@ -2,7 +2,8 @@
 clickhouse-local: the unredacted versions of many memories and the revisions of many
 documents below their bounds, a page at a time (or their numbers alone), the census of
 an erased key bound to the version that ended its judged head, the wait rows of held
-derived documents, counted and named, the rows whose label set carries one of the
+derived documents, counted and named, and main's rows of the documents a content shard
+waited on, read by the shard's keys, the rows whose label set carries one of the
 person's items, and what each read of the documents built from the items and of the
 memory edges into them reads.
 
@@ -24,7 +25,9 @@ from typing import Any
 import pytest
 
 from server.erasure.store import derived_rows, hold_waits
+from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.document_links import target_key
+from server.knowledge.store import legal_holds as holds_store
 from server.memory.domain.lineage import MemoryKey
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, rows_read, run, view
 
@@ -239,6 +242,53 @@ async def test_the_wait_rows_of_derived_documents_are_counted_and_named_by_erasu
         ch=ch,  # type: ignore[arg-type]
     )
     assert every == [("wiki", "wiki://acme/a"), ("wiki", "wiki://acme/g")]
+
+
+async def test_the_rows_a_content_shards_waits_are_compared_with_are_read_by_their_keys(
+    tmp_path: Path,
+) -> None:
+    """Main's rows of the documents a content shard waited on are read by the shard's keys
+    of their addresses, any scope and state, at their latest version, and a hold's view
+    reads the waiting ones alone; a done row of a
+    document whose shard wait still waits is left out of the derived counts, in its own
+    namespace alone."""
+    ch = KeptCH(tmp_path, ddl("erasure_hold_waits"), _WAITS)
+    a, f, d = (doc_address(f"wiki://acme/{n}") for n in "afd")
+    rows = await hold_waits.wait_states(
+        ORG,
+        [ERASURE, OTHER],
+        ["wiki"],
+        {a, f, d, doc_address("zoom://acme/planning")},
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert sorted(rows) == [
+        (ERASURE, "wiki", "wiki://acme/a", True),
+        (ERASURE, "wiki", "wiki://acme/f", False),
+        (OTHER, "wiki", "wiki://acme/d", True),
+    ]
+    waiting = await holds_store.waiting_addresses(
+        ORG,
+        [ERASURE, OTHER],
+        ["wiki"],
+        {a, f, d},
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert waiting == {("wiki", ERASURE, "wiki://acme/a"), ("wiki", OTHER, "wiki://acme/d")}
+    groups = await hold_waits.derived_wait_counts(
+        ORG,
+        [ERASURE],
+        kept="kept",
+        per_item="per_item:",
+        held_apart=[("wiki", f), ("eng", doc_address("wiki://acme/b"))],
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [
+        (g["namespace"], bool(g["done"]), bool(g["kept"]), g["per_item"], g["n"]) for g in groups
+    ] == [
+        ("wiki", False, False, "", 2),
+        ("wiki", False, False, "per_item:mirror-x", 1),
+        ("wiki", True, True, "", 1),
+    ]
 
 
 def _labelled(org: str, key: MemoryKey, version: int, label_set_id: int) -> str:

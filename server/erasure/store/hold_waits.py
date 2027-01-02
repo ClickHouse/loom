@@ -7,7 +7,7 @@ values."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
@@ -30,6 +30,8 @@ COLS: Final = (
 )
 INSERT_BATCH: Final = 1_000  # not a setting: rows a write sends at once
 WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discovery read answers
+# A row's address as its content shard keys it (`content_seal.doc_address`), in hex.
+DOC_KEY_SQL: Final = "hex(substring(SHA256(source_uri), 1, 16))"
 
 
 # The scope types of a person erasure's derived documents a hold kept: one it erases
@@ -298,20 +300,72 @@ async def hold_counts(
     return _texts(rows)
 
 
+async def wait_states(
+    org: str,
+    erasure_ids: Sequence[str],
+    namespaces: Sequence[str],
+    doc_keys: Collection[bytes],
+    *,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, str, bool]]:
+    """(erasure_id, namespace, source_uri, waiting) of each row of the erasures in
+    `namespaces`, any scope and state, whose address's content shard key is one of
+    `doc_keys` (`content_seal.doc_address`): the documents whose shard waits the erasure's
+    hold fields leave to these rows (`hold_waits.shard_waits`), one row a document."""
+    if not erasure_ids or not namespaces or not doc_keys:
+        return []
+    with sequential_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT erasure_id, namespace, source_uri, state = 'waiting' AS waiting "
+            f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace IN {namespaces:Array(String)} AND erasure_id IN {ids:Array(UUID)} "
+            f"AND {DOC_KEY_SQL} IN {{keys:Array(String)}}",
+            {
+                "org": org,
+                "ids": sorted(set(erasure_ids)),
+                "namespaces": sorted(set(namespaces)),
+                "keys": sorted({k.hex().upper() for k in doc_keys}),
+            },
+            "keys",
+        )
+    return [
+        (str(r["erasure_id"]), str(r["namespace"]), str(r["source_uri"]), bool(r["waiting"]))
+        for r in rows
+    ]
+
+
 async def derived_wait_counts(
     org: str,
     erasure_ids: Sequence[str],
     *,
     kept: str,
     per_item: str,
+    held_apart: Collection[tuple[str, bytes]] = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """How many rows of these person erasures' derived documents a hold kept from being
     erased whole (`speaker_derived`), any state, fall in each group of erasure, namespace,
     `done`, whether their decision keys hold `kept`, and `per_item`, the first of them
-    that starts with `per_item` ('' for none): one row a group, never one a document."""
+    that starts with `per_item` ('' for none): one row a group, never one a document. A
+    done row of (namespace, content shard key) of `held_apart`, a document whose shard
+    wait still waits, is left to that wait."""
     if not erasure_ids:
         return []
+    apart = ""
+    params: dict[str, Any] = {
+        "org": org,
+        "ids": sorted(set(erasure_ids)),
+        "erase": DERIVED_ERASE,
+        "kept": kept,
+        "per_item": per_item,
+    }
+    if held_apart:
+        apart = (
+            f" AND NOT (state = 'done' AND (namespace, {DOC_KEY_SQL})"
+            " IN {apart:Array(Tuple(String, String))})"
+        )
+        params["apart"] = sorted({(ns, k.hex().upper()) for ns, k in held_apart})
     with sequential_reads():
         rows = await query_all_sliced(
             _ch(ch),
@@ -319,16 +373,10 @@ async def derived_wait_counts(
             " has(decision_keys, {kept:String}) AS kept,"
             " arrayFirst(k -> startsWith(k, {per_item:String}), decision_keys) AS per_item,"
             f" count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}}"
-            " AND erasure_id IN {ids:Array(UUID)} AND scope_type = {erase:String}"
+            f" AND erasure_id IN {{ids:Array(UUID)}} AND scope_type = {{erase:String}}{apart}"
             " GROUP BY erasure_id, namespace, done, kept, per_item"
             " ORDER BY erasure_id, namespace, done, kept, per_item",
-            {
-                "org": org,
-                "ids": sorted(set(erasure_ids)),
-                "erase": DERIVED_ERASE,
-                "kept": kept,
-                "per_item": per_item,
-            },
+            params,
             "ids",
         )
     return _texts([dict(r) for r in rows])

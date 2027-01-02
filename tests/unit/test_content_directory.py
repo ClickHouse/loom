@@ -1393,6 +1393,10 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_holds.py", "apply_rule"): "writer",
     ("server/knowledge/app/content_holds.py", "_rule_on_source_copy"): "writer",
     ("server/knowledge/app/content_holds.py", "erasures_waiting"): "writer",
+    # The waits a status counts beside main's rows, one row a document, and those released.
+    ("server/knowledge/app/content_holds.py", "erasure_waits"): "writer",
+    ("server/knowledge/app/content_holds.py", "holds_waiting"): "writer",
+    ("server/knowledge/app/content_holds.py", "released"): "writer",
     ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
     ("server/knowledge/app/content_search.py", "held_on"): "search",
     ("server/knowledge/store/shard_segments.py", "_held"): "search",
@@ -1408,6 +1412,11 @@ CALLER_ROLES = {
     # written again keeps.
     ("server/knowledge/app/content_speaker.py", "waited"): "writer",
     ("server/knowledge/app/content_speaker.py", "_decision_keys"): "writer",
+    # A preview's key probe, a deleted head's time and the documents built from the person's
+    # items.
+    ("server/knowledge/app/content_speaker.py", "names_any"): "writer",
+    ("server/knowledge/app/content_speaker.py", "_deleted_at"): "writer",
+    ("server/knowledge/app/content_speaker.py", "documents_from"): "writer",
     ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
     ("server/knowledge/app/content_move.py", "_check_target"): "writer",
     # The placement rows of each shard the namespace spans, which the flip moves to the

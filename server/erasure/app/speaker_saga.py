@@ -2197,32 +2197,64 @@ ShardPicks = dict[str, dict[str, dict[str, ShardPick]]]
 _READ_AT_RELEASE: Final = frozenset({ADDED_ERASE, ADDED_BELOW})
 
 
-async def shard_documents(org: str, ns: str, uris: Sequence[str]) -> dict[str, ShardDocument]:
-    """Under the Postgres authority, each of `uris` a content shard of `ns` holds, loaded
-    (`content_speaker.load`): what a person erasure's reads take, beside main's copies, of a
-    document main holds no row of. {} under ClickHouse alone and for a namespace on none."""
+# A head main holds: its revision, and whether it is deleted.
+MainHead = tuple[int, bool]
+# The key of a recorded judgement's value that holds the judgement of the document's copy
+# on a content shard whose head moved on from main's (`moved_on`): the shard's writes follow
+# it, main's copy keeping main's.
+SHARD_COPY: Final = "shard"
+
+
+def moved_on(d: ShardDocument, main: MainHead) -> bool:
+    """Whether the head of `d`, a content shard's copy of a document main holds, is not
+    main's head `main`: written on the shard since the copy, or ended on one side. While
+    every shard write follows main's, the two agree and main's copy is judged for both."""
+    head = d.head
+    return head is not None and (head.revision, head.state == "deleted") != main
+
+
+async def shard_documents(
+    org: str, ns: str, uris: Sequence[str], main: Mapping[str, MainHead]
+) -> dict[str, ShardDocument]:
+    """Under the Postgres authority, each of `uris` whose copy on a content shard of `ns` a
+    person erasure judges on that copy, loaded (`content_speaker.load`): one main holds no
+    head of, and one whose shard head moved on from main's (`moved_on`; `main`, address ->
+    main's head). {} under ClickHouse alone and for a namespace on none."""
     if not pg.enabled() or not uris:
         return {}
     from server.knowledge.app import content_speaker  # Postgres mode only
 
     entries = await content_speaker.placed(org, [ns])
-    return await content_speaker.load(entries[0], uris) if entries else {}
+    if not entries:
+        return {}
+    wanted = [u for u in uris if u not in main]
+    if on_main := [u for u in uris if u in main]:
+        heads = await content_speaker.heads(entries[0], on_main)
+        wanted += [u for u, d in heads.items() if moved_on(d, main[u])]
+    return await content_speaker.load(entries[0], wanted) if wanted else {}
 
 
 async def derived_heads(
     org: str, ns: str, uris: Sequence[str]
-) -> tuple[dict[str, speaker_documents.DocumentRow], set[str]]:
-    """The head of each document of `uris` a person erasure judges a derived row by
-    (`speaker_documents.derived_heads`), and under the Postgres authority, of those main
-    holds no row of, the one a content shard of `ns` holds (`shard_documents`): (the heads
-    by address, the addresses read on a shard)."""
+) -> tuple[dict[str, speaker_documents.DocumentRow], dict[str, speaker_documents.DocumentRow]]:
+    """The heads of `uris` a person erasure judges a derived row by: main's
+    (`speaker_documents.derived_heads`), and under the Postgres authority a content shard's
+    of each one main holds no head of or whose shard head moved on (`shard_documents`)."""
     found = await speaker_documents.derived_heads(org, ns, uris)
-    shard = {
-        u: d.row
-        for u, d in (await shard_documents(org, ns, [u for u in uris if u not in found])).items()
-        if d.row is not None
-    }
-    return found | shard, set(shard)
+    if not pg.enabled():
+        return found, {}
+    main = {u: (r.revision, r.superseded_at is not None) for u, r in found.items()}
+    shard = await shard_documents(org, ns, uris, main)
+    return found, {u: d.row for u, d in shard.items() if d.row is not None}
+
+
+async def shard_heads(
+    org: str, ns: str, uris: Sequence[str]
+) -> dict[str, speaker_documents.DocumentRow]:
+    """The head of each of `uris` a content shard of `ns` holds, as main would hold it:
+    what a person erasure judges a shard's copy by on its own."""
+    shard = await shard_documents(org, ns, uris, {})
+    return {u: d.row for u, d in shard.items() if d.row is not None}
 
 
 def _shard_keys(run: SpeakerRun) -> tuple[str, ...]:
@@ -2361,7 +2393,11 @@ async def _rewrite_shard_page(
                 rewrites.append((d.loaded, planned, ends))
                 records.append((SHARD_DOCUMENT, ns, uri, _shard_record(d, ends, p)))
                 continue
-            ends = d.ends(keep=d.head.content_version)
+            # Refused: its head keeps her words, so the receipt counts nothing of it, as on
+            # the cell, and the census finds it again.
+            ended += d.ends(keep=d.head.content_version)
+            kept.add(uri)
+            continue
         if _head_kept(d, ends):
             kept.add(uri)
         ended += ends
@@ -3441,7 +3477,8 @@ async def _count_shard_page(
     main counts one, a deleted document ended with every version as a deleted one purged,
     and the versions ended below a head or of a document with none as a copy purged. One
     main recorded `already_removed`, a listed document that main holds no copy of, is
-    counted so in place of that. Answers how many."""
+    counted so in place of that, or, when a hold keeps it on the shards, as the wait the
+    hold fields count (`hold_waits.shard_waits`). Answers how many."""
     from server.knowledge.app import content_speaker  # Postgres mode only
 
     entries = await content_speaker.placed(run.org, [ns])
@@ -3451,11 +3488,13 @@ async def _count_shard_page(
     on_main: set[str] = set()
     for kind in ("document", "deleted", "erased"):
         on_main.update(await run.values(kind, ns, page))
-    todo = [u for u in page if u not in on_main]
-    todo = sorted(set(todo) - await content_speaker.waited(entries[0], run.erasure_id, todo))
+    shard_only = [u for u in page if u not in on_main]
+    gone_on_main = await run.values("already_removed", ns, shard_only)
+    held = await content_speaker.waited(entries[0], run.erasure_id, shard_only)
+    out["already_removed"] -= len(held & set(gone_on_main))
+    todo = sorted(set(shard_only) - held)
     rewrites = [u for u in todo if recorded[u].get("action") == "rewrite"]
     docs = await content_speaker.heads(entries[0], rewrites)
-    gone_on_main = await run.values("already_removed", ns, todo)
     n = 0
     for uri in todo:
         v = recorded[uri]

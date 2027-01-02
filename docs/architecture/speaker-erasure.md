@@ -889,20 +889,36 @@ but its `erased` head ([the masking pass](content-shards.md#the-masking-pass)). 
 counts each document the step still changes (`content.heads`), which reopens
 `speaker.rewrite`.
 
-The preview reads the shards of each namespace it searches that has a directory row. On its
-shards S1m is one key read for the HMACs of the person's speaker keys
-(`content_speaker.names_any`). After main's documents, a block lists those whose turn maps
-name the person at any version (`content_speaker.found`) and that main holds no row of, live
-and deleted, with the passages their turn maps select and the holds that name them read on
-the shard, within the same bounds as main's; past the bounds an address counts in
-`documents_more` unread. `speaker.rewrite` records each document it changes on a shard
-before its writes (`shard_document`): a rewrite with the revision it was planned over, the
-turns it removes and whether it rewrites the title, or the versions it ended.
+The preview reads the org's directory rows once, and the shards of each namespace it
+searches that has one. On its shards S1m is one key read for the HMACs of the person's
+speaker keys (`content_speaker.names_any`), keyed once for the preview. After main's
+documents, a block lists those on the shard whose turn maps name the person at any version
+(`content_speaker.found`) and whose shard copy the erasure judges (below), live and deleted,
+with the passages their turn maps select and the holds that name them read on the shard,
+within the same bounds as main's. It reads their heads first: past the bound of each state
+an address counts in `documents_more` unloaded. A document whose shard head moved on from
+main's is left out of main's page and listed from the shard.
+
+Between the switch to the shards and the cutover's last step, main still holds the old copy
+of a document the shards have written since. An erasure judges a document by main's copy
+while main holds a head of it, and by its shard's copy where main holds none or where the
+shard's head moved on from main's (`speaker_saga.moved_on`: another revision, or deleted on
+one side alone). It then judges both: main's copy keeps main's decision, and the shard's is
+recorded beside it (`speaker_saga.SHARD_COPY`), which the shard's writes follow.
+
+`speaker.rewrite` records each document it changes on a shard before its writes
+(`shard_document`): a rewrite with the revision it was planned over, the turns it removes
+and whether it rewrites the title, or the versions it ended. A rewrite that would leak a
+removed turn records nothing: its head keeps the person's words, as on the cell.
 `speaker.purge_versions` counts those records beside main's: a rewrite once its head is past
 the revision recorded, a deleted document ended whole as a deleted document purged, and
 versions ended below a head as copies purged. An address main's records name is counted by
-main's, and one a wait of the erasure keeps by its release. The preview and the steps refuse
-`namespace_restoring` while a namespace they read is being restored.
+main's, and one a wait of the erasure keeps by its release; a listed one main found no copy
+of is counted as the shard's change or as that wait, not as already removed. The preview and
+the steps refuse `namespace_restoring` while a namespace they read is being restored. The
+preview's derived search reads the documents built from the person's items in every
+namespace of the org, and the erasure judges only the derived rows its preview recorded, so
+a preview refuses while any namespace of the org is being restored, rather than miss one.
 
 A scope stored without `shard_keys` is refused `preview_stale` once a namespace of it is on
 a shard, unless a restore replays a completed erasure, which reads the listed documents
@@ -924,11 +940,11 @@ nothing and stays counted. A wait written again keeps the decision keys its row 
 a shard wait of the erasure waits, the erasure counts as waiting on its holds
 (`hold_waits.erasures_waiting`), so its removal requests stay held, as for a wait on the
 cell. `erasure.status`, `erasure.list` and the hold's waiting erasures count a shard's waits
-as they count the cell's ([legal holds on content
-shards](legal-holds.md#holds-on-content-shards)). Once no hold names the document, the
-shard's release leg ([erasure on content shards](content-shards.md#erasure)) first purges
-the decisions the document's versions led to, found as the cell's release finds them, with
-the keys the wait records: those the cutover carried from the cell's wait, and those an
+as they count the cell's, a document once where main holds a row of it too ([legal holds on
+content shards](legal-holds.md#holds-on-content-shards)). Once no hold names the document,
+the shard's release leg ([erasure on content shards](content-shards.md#erasure)) first
+purges the decisions the document's versions led to, found as the cell's release finds them,
+with the keys the wait records: those the cutover carried from the cell's wait, and those an
 earlier pass noted on the wait, through the writer, before its purge, so a purge left
 unconfirmed is tried again by key once main's rows are gone, a restore between them
 included. It then judges the document by the erasure's entry, as the cell's release judges
@@ -958,15 +974,21 @@ the head, a version written during the hold among them. `speaker.added` rewrites
 person's own items in a namespace the preview did not search as the rewrite does
 (`rewrite_shard_documents`). Each step's census counts the documents it still changes that
 are not left to a hold, as the rewrite's census leaves them (`derived:content.heads`,
-`added:content.heads`), which reopens it. A document main holds no row of is judged by its
-shard's copy: `speaker.derived` finds the documents built from the person's items by the
+`added:content.heads`), which reopens it. A document whose shard copy the erasure judges is
+judged there: `speaker.derived` finds the documents built from the person's items by the
 `derived_from` edges a shard keeps (`content_speaker.documents_from`) and judges each on its
 head and the versions below it there, and `speaker.added` judges a document the preview
-added by its shard's head and the holds that name it there; main's writes leave such a
-document alone. A derived document a hold keeps on a shard is recorded `held`, and the
-receipt's derived fields count its wait as they count the cell's, without naming it: the
-wait keeps its document key, not its address. [The cutover
-copy](content-shards.md#the-cutover-copy) carries the cell's waits of every speaker scope.
+added by its shard's head and the holds that name it there; main's writes leave a document
+main holds no head of alone. A derived document a hold keeps on a shard is recorded `held`,
+and the receipt's derived fields count its wait as they count the cell's, without naming it:
+the wait keeps its document key, not its address. They count a document once: by main's row
+where main holds one, but as waiting while main's row is done and the shard's wait still
+waits, since main's rows are written done once the shards hold their waits. The added
+receipt counts the release of a held added document main holds no wait row of once every
+wait of it on its shard is done. A shard's wait carries no mark of a derived document its
+release kept (revised during its hold), so the receipt counts such a document erased once
+its release ran. [The cutover copy](content-shards.md#the-cutover-copy) carries the cell's
+waits of every speaker scope.
 
 ### One run at a time
 

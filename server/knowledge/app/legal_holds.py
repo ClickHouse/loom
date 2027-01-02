@@ -77,6 +77,7 @@ from server.knowledge.api.models_legal_holds import (
 from server.knowledge.api.models_legal_holds import Hold as HoldOut
 from server.knowledge.app import field_masking
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.legal_holds import (
     HOLD_TARGETS_MIGRATION,
     LEASE_TTL_S,
@@ -1059,13 +1060,27 @@ async def waiting_by_hold(
 
 async def _shard_waiting(org: str, namespaces: Sequence[str]) -> list[tuple[str, int, str, int]]:
     """Under the Postgres authority, (namespace, hold number, erasure id, documents) of the
-    waits still waiting on the content shards of `namespaces` (`content_holds.waiting_by_hold`);
-    none under ClickHouse alone."""
+    waits still waiting on the content shards of `namespaces` (`content_holds.holds_waiting`),
+    but those of a document main holds a waiting row of for the same erasure, which counts
+    it; none under ClickHouse alone. One row a waiting document on each side."""
     if not pg.enabled():
         return []
     from server.knowledge.app import content_holds  # Postgres mode only
 
-    return await content_holds.waiting_by_hold(org, namespaces)
+    found = await content_holds.holds_waiting(org, namespaces)
+    if not found:
+        return []
+    rows = await store.waiting_addresses(
+        org,
+        sorted({eid for _ns, _h, eid, _k in found}),
+        sorted({ns for ns, *_ in found}),
+        {k for *_, k in found},
+    )
+    on_main = {(ns, eid, doc_address(uri)) for ns, eid, uri in rows}
+    counts = Counter(
+        (ns, hold, eid) for ns, hold, eid, doc_key in found if (ns, eid, doc_key) not in on_main
+    )
+    return [(ns, hold, eid, n) for (ns, hold, eid), n in sorted(counts.items())]
 
 
 async def assert_namespace_not_held(org: str, namespace: str, *, removal: str) -> None:

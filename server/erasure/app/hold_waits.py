@@ -16,9 +16,9 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from server.auth import authz, machines
 from server.auth import context as auth_context
@@ -48,6 +48,7 @@ from server.erasure.store.mutations import (
 )
 from server.knowledge.app import legal_holds
 from server.knowledge.app.removal_audit import address_hmac
+from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.legal_holds import (
     HeldSet,
     HoldsUnreadable,
@@ -59,9 +60,6 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import audit
 from server.operations.base import Role
 from server.workers import pass_context
-
-if TYPE_CHECKING:
-    from server.knowledge.app.content_holds import WaitCount
 
 log = logging.getLogger(__name__)
 
@@ -400,7 +398,7 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
         return await _withheld(org, erasures, auth)
     ids = [e for e, _, _ in erasures]
     counts = await store.hold_counts(org, ids)
-    shard = await _shard_counts(org, ids)
+    shard = await shard_waits(org, ids, derived=False)
     namespaces = {target_of(str(r["namespace"])) for r in counts} | {w.namespace for w in shard}
     for _, scope_type, scope_value in erasures:
         namespaces.update(_scope_namespaces(scope_type, scope_value))
@@ -464,19 +462,74 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     return out
 
 
-async def _shard_counts(org: str, erasure_ids: Sequence[str]) -> list[WaitCount]:
+@dataclass(frozen=True)
+class ShardWaits:
+    """`documents` documents of the content namespace `namespace` the erasure `erasure_id`
+    waited on on its shards and that main's waits do not count: still waiting, on rows
+    naming the holds `holds`, or done; `skipped` of them held by no row of main's, which
+    count in what the erasure skipped; and by shard key those of them main's row counts
+    done while the shard's wait still waits (`settled`), which a count of main's released
+    documents leaves to this one."""
+
+    namespace: str
+    erasure_id: str
+    waiting: bool
+    holds: tuple[int, ...]
+    documents: int
+    skipped: int
+    settled: tuple[bytes, ...] = ()
+
+
+@dataclass
+class _ShardGroup:
+    """One group of `shard_waits` as it is counted."""
+
+    documents: int = 0
+    skipped: int = 0
+    settled: list[bytes] = field(default_factory=list)
+
+
+async def shard_waits(org: str, erasure_ids: Sequence[str], *, derived: bool) -> list[ShardWaits]:
     """Under the Postgres authority, the documents the erasures waited on in the org's
-    namespaces on content shards (`content_holds.wait_counts`), which a shard's own waits
-    record, derived documents apart; none under ClickHouse alone."""
+    namespaces on content shards (`content_holds.erasure_waits`), derived ones apart, by
+    namespace, erasure, state and holds; none under ClickHouse alone. A document main
+    holds a row of for the same erasure is counted by that row, and adds nothing to what
+    the erasure skipped; but while its shard wait still waits and main's row is done, as
+    main's rows are written once the shards hold their waits or main's release ran, its
+    copy on the shard is still held: it counts as waiting here, and is `settled`. One row
+    a waited document on each side."""
     if not pg.enabled() or not erasure_ids:
         return []
     from server.knowledge.app import content_holds  # Postgres mode only
 
-    return await content_holds.wait_counts(org, erasure_ids, derived=False)
+    found = await content_holds.erasure_waits(org, erasure_ids, derived=derived)
+    if not found:
+        return []
+    rows = await store.wait_states(
+        org,
+        sorted({w.erasure_id for w in found}),
+        sorted({w.namespace for w in found}),
+        {w.doc_key for w in found},
+    )
+    on_main = {(eid, ns, doc_address(uri)): waiting for eid, ns, uri, waiting in rows}
+    groups: dict[tuple[str, str, bool, tuple[int, ...]], _ShardGroup] = defaultdict(_ShardGroup)
+    for w in found:
+        main_waits = on_main.get((w.erasure_id, w.namespace, w.doc_key))
+        if main_waits is None or (w.waiting and not main_waits):
+            group = groups[(w.namespace, w.erasure_id, w.waiting, w.holds)]
+            group.documents += 1
+            if main_waits is None:
+                group.skipped += 1
+            else:
+                group.settled.append(w.doc_key)
+    return [
+        ShardWaits(ns, eid, waiting, holds, g.documents, g.skipped, tuple(sorted(g.settled)))
+        for (ns, eid, waiting, holds), g in sorted(groups.items())
+    ]
 
 
 def _count_shard_waits(
-    shard: Sequence[WaitCount],
+    shard: Sequence[ShardWaits],
     sets: Mapping[str, HeldSet | None],
     skipped: dict[str, int],
     waits: dict[tuple[str, int | None, str], list[int]],
@@ -485,7 +538,7 @@ def _count_shard_waits(
     still waiting to `waits` under the hold that keeps them (`_shard_keeper`), with no
     turns."""
     for c in shard:
-        skipped[c.erasure_id] += c.documents
+        skipped[c.erasure_id] += c.skipped
         if c.waiting:
             keeper = _shard_keeper(c.holds, sets.get(c.namespace))
             waits[(c.erasure_id, keeper, c.namespace)][0] += c.documents
@@ -498,9 +551,7 @@ def _shard_keeper(holds: Sequence[int], held: HeldSet | None) -> int | None:
     finishes on its next pass. A shard's wait names its hold, so none is read one by one."""
     if held is None:
         return min(holds) if holds else None
-    active = {
-        n for kept in (held.sources, held.docs, held.repos) for ns in kept.values() for n in ns
-    }
+    active = held.numbers()
     return min((h for h in holds if h in active), default=None)
 
 

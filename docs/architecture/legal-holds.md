@@ -1367,16 +1367,21 @@ skips a held document the same way, with the same rows on the shard
 ([restore](content-shards.md#restore)). The erasure reports `completed` while such a row
 still waits. The hold fields of its status (`held_skipped`, `waiting_on_holds`) count the
 documents a shard's waits keep beside the cell's `erasure_hold_waits`
-(`content_holds.wait_counts`), each under the lowest active hold its rows name and with no
+(`hold_waits.shard_waits`), each under the lowest active hold its rows name and with no
 turns, and a speaker erasure's derived documents apart, in its receipt's derived fields, as
-on the cell. The hold's waiting erasures (`legal_holds.waiting_by_hold`) count, for each
-erasure, the documents whose shard waits name that hold, of every scope, with no reference:
-a shard's wait keeps none. A removal request also reads the shards: while a shard wait of an
-erasure's, but a derived document's, waits, the erasure counts as waiting on its holds
-(`hold_waits.erasures_waiting`) and its removal requests stay held, as for a wait on the
-cell. **The masking and compaction passes** read no holds, and work on a held namespace, or
-one whose holds cannot be read, as on any other: a version whose newest head is `erased` or
-`withdrawn` is never held, and a superseded or deleted version keeps its segments.
+on the cell. A document main holds a row of for the same erasure, which a cutover leaves on
+both until its last step writes main's rows done, is counted once, by main's row: its
+shard's wait counts only while it waits and main's row is done, and then adds nothing to
+`held_skipped`. The hold's waiting erasures (`legal_holds.waiting_by_hold`) count, for each
+erasure, the documents whose shard waits name that hold, of every scope, but one main still
+waits on, with no reference: a shard's wait keeps none. Main's rows are read by the shard
+keys of the documents the shards found, one row a document on each side. A removal request
+also reads the shards: while a shard wait of an erasure's, but a derived document's, waits,
+the erasure counts as waiting on its holds (`hold_waits.erasures_waiting`) and its removal
+requests stay held, as for a wait on the cell. **The masking and compaction passes** read no
+holds, and work on a held namespace, or one whose holds cannot be read, as on any other: a
+version whose newest head is `erased` or `withdrawn` is never held, and a superseded or
+deleted version keeps its segments.
 
 **The release leg** (`content_holds.release_holds`, run by the source governance worker)
 takes, each pass, up to `content_hold_release_page` holds with a key and no active record,

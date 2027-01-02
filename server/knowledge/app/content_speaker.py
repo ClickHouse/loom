@@ -22,6 +22,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from server.core import content_directory, pg
@@ -66,6 +67,7 @@ from server.knowledge.store.pg_documents import HeadMoved, decode_row
 
 # Documents one key read finds on a shard.
 FOUND_PAGE = 1_000  # not a setting: as the saga's reads past the preview
+VERSIONS_READ = 20  # not a setting: versions one read of their texts takes, as a saga page
 
 # The states whose version no erasure ends again: an ended one, and one whose batch did not
 # land, which the masking pass takes.
@@ -288,18 +290,20 @@ async def load_keys(entry: Entry, doc_keys: Collection[bytes]) -> dict[str, Shar
             continue
         row = _document_row(entry, uri, d.head, versions[uri], lists.get(uri, ""))
         if d.head.state == "deleted":
-            at_ = deleted.get((d.head.doc_key, d.head.content_version))
-            row = row.model_copy(update={"superseded_at": at_ or naive_utc_now()})
+            deleted_time = deleted.get((d.head.doc_key, d.head.content_version))
+            row = row.model_copy(update={"superseded_at": deleted_time or naive_utc_now()})
         out[uri] = replace(d, loaded=speaker_documents.loaded_doc(row, maps.get(uri)), row=row)
     return out
 
 
-async def _deleted_at(entry: Entry, heads: Sequence[StoredHead]) -> dict[tuple[bytes, int], Any]:
+async def _deleted_at(
+    entry: Entry, heads: Sequence[StoredHead]
+) -> dict[tuple[bytes, int], datetime]:
     """When each of the deleted `heads` was deleted, by (doc_key, content_version)."""
     by_shard: dict[int, list[tuple[bytes, int]]] = defaultdict(list)
     for h in heads:
         by_shard[entry.shard_of(h.doc_key)].append((h.doc_key, h.content_version))
-    found: dict[tuple[bytes, int], Any] = {}
+    found: dict[tuple[bytes, int], datetime] = {}
     for shard_id, versions in sorted(by_shard.items()):
         c = await content_directory.writer_client(shard_id)
         found |= await shard_speaker.deleted_at(c, entry.org_id, entry.ns_id, versions)
@@ -386,21 +390,17 @@ async def _turn_maps(
 
 
 async def documents_from(
-    org: str, items: Sequence[tuple[str, str]]
+    org: str, items: Sequence[tuple[str, str]], entries: Sequence[Entry]
 ) -> list[tuple[str, str, str, str]]:
-    """(namespace, address, item namespace, item address) of each document of `org`'s
-    namespaces on content shards with a live `derived_from` edge naming one of `items`
-    ((namespace, address) of the person's items): every document built from an item there,
-    as `derived_rows.documents_from` finds those of main. An edge whose key matches no item
-    (a collision) names nothing. One key read a shard, FOUND_PAGE rows a statement."""
+    """(namespace, address, item namespace, item address) of each document of the
+    namespaces of `entries` (directory rows of `org`'s) with a live `derived_from` edge on
+    its content shards naming one of `items` ((namespace, address) of the person's items):
+    every document built from an item there, as `derived_rows.documents_from` finds those
+    of main. An edge whose key matches no item (a collision) names nothing. One key read a
+    shard, FOUND_PAGE rows a statement."""
     keyed = {(ns, target_key(org, ns, uri)): (ns, uri) for ns, uri in items}
-    entries = await placed(org) if keyed else []
     found: set[tuple[str, str, str, str]] = set()
-    by_shard: dict[int, list[Entry]] = defaultdict(list)
-    for e in entries:
-        for shard_id in e.shard_ids():
-            by_shard[shard_id].append(e)
-    for shard_id, on in sorted(by_shard.items()):
+    for shard_id, on in content_directory.on_shards(entries if keyed else ()).items():
         c = await content_directory.writer_client(shard_id)
         names = {e.ns_id: e.namespace for e in on}
         owned = content_directory.owned_keys(on, shard_id)
@@ -418,27 +418,27 @@ async def revisions_below(
 ) -> AsyncIterator[list[tuple[str, int, tuple[str, str]]]]:
     """Each version of the documents of `below` (address -> the revision it is read below)
     that no erasure ended, (address, revision, (title, text)), by address and then oldest
-    first, one version of each document a read: what a derived document its writer deleted,
-    or a kept one's scrub, is judged by, as `derived_rows.revisions_below` reads main's. An
+    first, VERSIONS_READ versions a read: what a derived document its writer deleted, or a
+    kept one's scrub, is judged by, as `derived_rows.revisions_below` reads main's. An
     address the caller drops from `below` between pages is read no further, and a version
     whose text no longer opens is left out."""
     docs = await heads(entry, sorted(below))
-    todo = {
-        uri: [h for h in d.open_versions() if h.revision < below[uri]]
-        for uri, d in docs.items()
+    todo = [
+        (uri, h)
+        for uri, d in sorted(docs.items())
         if uri in below
-    }
-    while todo := {u: hs for u, hs in todo.items() if hs and u in below}:
-        at = {u: (hs.pop(0).content_version, False) for u, hs in todo.items()}
-        read = await shard_segments.versions_at(entry.org, entry.namespace, at)
-        page = []
-        for uri, (version, _) in sorted(at.items()):
-            if (v := read.get(uri)) is None:
-                continue
-            h = next(h for h in docs[uri].heads if h.content_version == version)
-            page.append(
-                (uri, h.revision, (str(h.row.get("title") or ""), segments.join(v.segments)))
-            )
+        for h in d.open_versions()
+        if h.revision < below[uri]
+    ]
+    while todo := [(uri, h) for uri, h in todo if uri in below]:
+        part, todo = todo[:VERSIONS_READ], todo[VERSIONS_READ:]
+        at = [(uri, h.content_version) for uri, h in part]
+        read = await shard_segments.versions_of(entry.org, entry.namespace, at)
+        page = [
+            (uri, h.revision, (str(h.row.get("title") or ""), segments.join(v.segments)))
+            for uri, h in part
+            if (v := read.get((uri, h.content_version))) is not None
+        ]
         if page:
             yield page
 

@@ -311,6 +311,15 @@ class HeldSet:
     def empty(self) -> bool:
         return not self.sources and not self.docs and not self.repos
 
+    def numbers(self) -> frozenset[int]:
+        """The number of every hold the set names a target of."""
+        return frozenset(
+            n
+            for kept in (self.sources, self.docs, self.repos)
+            for holds in kept.values()
+            for n in holds
+        )
+
     def source_tags(self) -> list[str]:
         return sorted(source_tag(n) for n in self.sources)
 

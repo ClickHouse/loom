@@ -1003,6 +1003,39 @@ async def waiting_erasure_counts(
     ]
 
 
+async def waiting_addresses(
+    org: str,
+    erasure_ids: Sequence[str],
+    namespaces: Sequence[str],
+    doc_keys: Collection[bytes],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str, str]]:
+    """(namespace, erasure_id, source_uri) of each waiting row of the erasures in
+    `namespaces` whose address's content shard key is one of `doc_keys`
+    (`content_seal.doc_address`): the documents a hold's view counts by these rows, whose
+    shard waits it leaves out. One row a document."""
+    if not erasure_ids or not namespaces or not doc_keys:
+        return set()
+    with sequential_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT namespace, toString(erasure_id) AS eid, source_uri "
+            "FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} "
+            "AND namespace IN {namespaces:Array(String)} AND erasure_id IN {ids:Array(UUID)} "
+            "AND state = 'waiting' "
+            "AND hex(substring(SHA256(source_uri), 1, 16)) IN {keys:Array(String)}",
+            {
+                "org": org,
+                "ids": sorted(set(erasure_ids)),
+                "namespaces": sorted(set(namespaces)),
+                "keys": sorted({k.hex().upper() for k in doc_keys}),
+            },
+            "keys",
+        )
+    return {(str(r["namespace"]), str(r["eid"]), str(r["source_uri"])) for r in rows}
+
+
 async def waiting_erasure_of(
     org: str, namespaces: Sequence[str], uris: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:

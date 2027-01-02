@@ -101,7 +101,7 @@ from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.sensitivity import reads_high
 
 if TYPE_CHECKING:
-    from server.knowledge.app.content_holds import WaitCount
+    from server.core.content_directory import Entry
 
 log = logging.getLogger(__name__)
 
@@ -289,6 +289,10 @@ class PreviewFinder:
     # document linked to one is hidden (`_past_bound`), and the answer says it is cut to a
     # requester who sees the line's count.
     cut: set[str] = field(default_factory=set)
+    # Under the Postgres authority, the directory rows of the org's namespaces on content
+    # shards, read once a preview: the documents built there from the person's items
+    # (`_links`).
+    shard_entries: Sequence[Entry] = ()
 
     async def page(self, runs: Mapping[str, set[tuple[str, ...]]], listed: Iterable[str]) -> None:
         """The rows built from the page's listed items (`listed`), each judged against
@@ -373,9 +377,12 @@ class PreviewFinder:
         """The documents whose `derived_from` names one of the items of `hashes`, the
         person's listed items or their copies behind a mirror line, under the Postgres
         authority those on content shards too (`_links`): their heads read a `saga.PAGE` at
-        a time (`saga.derived_heads`), each judged before the next page's texts are read."""
+        a time (`saga.derived_heads`), a shard's in place of main's where it moved on, each
+        judged before the next page's texts are read."""
         by_doc: dict[tuple[str, str], set[Source]] = defaultdict(set)
-        for ns, uri, item_ns, item_uri in await _links(self.org, sorted(hashes)):
+        for ns, uri, item_ns, item_uri in await _links(
+            self.org, sorted(hashes), self.shard_entries
+        ):
             by_doc[(ns, uri)].add((item_ns, item_uri))
         by_ns: dict[str, list[str]] = defaultdict(list)
         for ns, uri in by_doc:
@@ -385,9 +392,9 @@ class PreviewFinder:
             deleted: dict[str, int] = {}  # address -> its head revision, read below it
             on_shard: set[str] = set()
             for i in range(0, len(uris), saga.PAGE):
-                heads, shard = await saga.derived_heads(self.org, ns, uris[i : i + saga.PAGE])
-                on_shard |= shard
-                for uri, head in heads.items():
+                main, shard = await saga.derived_heads(self.org, ns, uris[i : i + saga.PAGE])
+                on_shard |= set(shard)
+                for uri, head in (main | shard).items():
                     row = _Found(
                         kind="document",
                         namespace=ns,
@@ -462,19 +469,22 @@ class PreviewFinder:
             found.merge(row)
 
 
-async def _links(org: str, items: Sequence[Source]) -> list[tuple[str, str, str, str]]:
+async def _links(
+    org: str, items: Sequence[Source], entries: Sequence[Entry]
+) -> list[tuple[str, str, str, str]]:
     """(namespace, address, item namespace, item address) of every document built from one
-    of `items` (`derived_rows.documents_from`), and under the Postgres authority of every
-    one on a content shard of the org's namespaces (`content_speaker.documents_from`)."""
+    of `items` (`derived_rows.documents_from`), and of every one on the content shards of
+    the namespaces of `entries`, which only the Postgres authority has
+    (`content_speaker.documents_from`)."""
     found = [
         (link.namespace, link.source_uri, link.item_namespace, link.item_uri)
         for link in await derived_rows.documents_from(org, items)
     ]
-    if not pg.enabled() or not items:
+    if not entries or not items:
         return found
     from server.knowledge.app import content_speaker  # Postgres mode only
 
-    return sorted({*found, *await content_speaker.documents_from(org, items)})
+    return sorted({*found, *await content_speaker.documents_from(org, items, entries)})
 
 
 async def _revisions_below(
@@ -990,30 +1000,58 @@ class _Judge:
         return self.test(texts, self.runs[p.key] or frozenset()) is not None
 
     async def documents(self, rows: Sequence[_Pending]) -> dict[str, dict[str, Any]]:
-        """Each document's decision, by record key. One of the person's own listed
-        documents is kept: the rewrite takes their words from it. A deleted one is judged
-        on its revisions too, and a kept one in reach loses those that meet the test. The
-        heads are read and judged `saga.PAGE` at a time; of one the revisions below decide,
-        only its revision, label set and whether it is deleted are kept."""
+        """Each document's decision, by record key (`_documents`). Under the Postgres
+        authority one in reach whose content shard's head moved on from main's is judged
+        again on the shard's copy, that decision recorded beside main's
+        (`saga.SHARD_COPY`) for the shard's writes."""
+        out, moved = await self._documents(rows, shard_only=False)
+        if moved and self.reach:
+            apart = [p for p in rows if out[p.key].get("uri") in moved]
+            for key, value in (await self._documents(apart, shard_only=True))[0].items():
+                out[key][saga.SHARD_COPY] = value
+        return out
+
+    async def _heads(
+        self, uris: Sequence[str], *, shard_only: bool
+    ) -> tuple[dict[str, docs.DocumentRow], set[str], set[str]]:
+        """The heads a page of `_documents` judges, those of them read on a content shard,
+        and the documents whose shard head moved on from main's: main's, and a shard's of
+        one main holds no head of; with `shard_only` a shard's alone."""
+        if shard_only:
+            read = await saga.shard_heads(self.run.org, self.ns, uris)
+            return read, set(read), set()
+        main, copies = await saga.derived_heads(self.run.org, self.ns, uris)
+        return copies | main, set(copies) - set(main), set(copies) & set(main)
+
+    async def _documents(
+        self, rows: Sequence[_Pending], *, shard_only: bool
+    ) -> tuple[dict[str, dict[str, Any]], set[str]]:
+        """Each document's decision, by record key, judged on main's copy and on a content
+        shard's for one main holds no head of, or with `shard_only` on the shard's copy
+        alone; and the documents whose shard head moved on from main's. One of the
+        person's own listed documents is kept: the rewrite takes their words from it. A
+        deleted one is judged on its revisions too, and a kept one in reach loses those
+        that meet the test. The heads are read and judged `saga.PAGE` at a time; of one the
+        revisions below decide, only its revision, label set and whether it is deleted are
+        kept."""
         run, ns = self.run, self.ns
-        uris = {p.key: derived_rows.parse_key(p.key)[1][1] for p in rows}
-        wanted = sorted(set(uris.values()))
+        by_uri = _by_address(rows)
+        wanted = sorted(by_uri)
         own = (
             set(await run.values(speaker_items.PREVIEW_DOC, ns, wanted))
             if ns in run.scope.namespaces and wanted
             else set()
         )
-        by_uri: dict[str, list[_Pending]] = defaultdict(list)
-        for p in rows:
-            by_uri[uris[p.key]].append(p)
         out: dict[str, dict[str, Any]] = {}
         below: dict[str, _Pending] = {}  # judged on the revisions below its head
         heads: dict[str, tuple[int, int]] = {}  # its head's revision and label set
         deleted: set[str] = set()
         on_shard: set[str] = set()  # read on a content shard: its step ends it there alone
+        moved: set[str] = set()  # main's copy judged here, the shard's apart
         for i in range(0, len(wanted), saga.PAGE):
             chunk = wanted[i : i + saga.PAGE]
-            read, shard = await saga.derived_heads(run.org, ns, chunk)
+            read, shard, apart = await self._heads(chunk, shard_only=shard_only)
+            moved |= apart
             on_shard |= shard
             for uri, p in ((u, p) for u in chunk for p in by_uri[u]):
                 head = read.get(uri)
@@ -1065,7 +1103,7 @@ class _Judge:
                 }
             else:
                 value["action"] = "keep"
-        return out
+        return out, moved
 
     async def memories(self, rows: Sequence[_Pending]) -> dict[str, dict[str, Any]]:
         """Each memory's or shadow row's decision, by record key, judged on its value
@@ -1328,13 +1366,23 @@ async def _apply_documents(
     return changed, moved, left
 
 
+def _by_address(rows: Sequence[_Pending]) -> dict[str, list[_Pending]]:
+    """Each document address of `rows`' record keys -> its rows."""
+    by_uri: dict[str, list[_Pending]] = defaultdict(list)
+    for p in rows:
+        by_uri[derived_rows.parse_key(p.key)[1][1]].append(p)
+    return by_uri
+
+
 def _shard_picks(rows: Iterable[Item]) -> saga.ShardPicks:
     """What each recorded erase and scrub of a document ends of its copy on a content shard,
     by wait scope: an erase the versions up to the revision judged, a scrub those at the
-    revisions it deletes, the head kept."""
+    revisions it deletes, the head kept. A copy judged apart follows that decision
+    (`saga.SHARD_COPY`)."""
     out: saga.ShardPicks = {DERIVED_ERASE: {}, DERIVED_SCRUB: {}}
     for _k, ns, _key, value in rows:
         v = loads(value)
+        v = v.get(saga.SHARD_COPY) or v
         uri = str(v.get("uri") or "")
         if v.get("kind") != "document":
             continue
@@ -1643,13 +1691,20 @@ async def status_fields(
     A per-item document is neither named nor counted in a derived figure: its release
     counts on its mirror line alone (`PER_ITEM_KEY`), whatever the caller administers,
     since only a platform admin is answered the lines. A done wait row outlives the
-    receipt (`DONE_KEPT_DAYS`). Under the Postgres authority a content shard's derived
-    waits count too (`_shard_waits`), unnamed: such a wait keeps a document key, not its
-    address. It records no mirror line, so a per-item document there counts on none."""
+    receipt (`DONE_KEPT_DAYS`). Under the Postgres authority a content shard's waits of
+    documents erased whole count too, but where main's rows count the document
+    (`hold_waits.shard_waits`), unnamed: such a wait keeps a document key, not its address.
+    One main's row counts done while its shard's wait still waits counts as waiting, and
+    not as erased. A shard's wait records no mirror line, so a per-item document there
+    counts on none."""
+    shard = await hold_waits.shard_waits(org, sorted(counts), derived=True)
     groups = await waits_store.derived_wait_counts(
-        org, sorted(counts), kept=KEPT_KEY, per_item=PER_ITEM_KEY
+        org,
+        sorted(counts),
+        kept=KEPT_KEY,
+        per_item=PER_ITEM_KEY,
+        held_apart=[(w.namespace, k) for w in shard for k in w.settled],
     )
-    shard = await _shard_waits(org, sorted(counts))
     waiting: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     released: dict[str, int] = defaultdict(int)
     lines: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -1662,7 +1717,7 @@ async def status_fields(
                 continue
             if w.waiting:
                 waiting[w.erasure_id][w.namespace] += w.documents
-            elif w.scope_type == DERIVED_ERASE:  # a scrub's release keeps the head
+            else:
                 released[w.erasure_id] += w.documents
         for g in groups:
             eid, ns, n = str(g["erasure_id"]), str(g["namespace"]), int(g["n"])
@@ -1693,17 +1748,6 @@ async def status_fields(
         )
         for eid, c in counts.items()
     }
-
-
-async def _shard_waits(org: str, erasure_ids: Sequence[str]) -> list[WaitCount]:
-    """Under the Postgres authority, the derived documents the erasures waited on in the
-    org's namespaces on content shards (`content_holds.wait_counts`); none under ClickHouse
-    alone."""
-    if not pg.enabled() or not erasure_ids:
-        return []
-    from server.knowledge.app import content_holds  # Postgres mode only
-
-    return await content_holds.wait_counts(org, erasure_ids, derived=True)
 
 
 # ============================================================

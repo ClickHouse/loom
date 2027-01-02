@@ -268,6 +268,16 @@ def owned_keys(entries: Iterable[Entry], shard: int) -> dict[int, tuple[int, int
     return {e.ns_id: found for e in entries if (found := e.owned(shard)) is not None}
 
 
+def on_shards(entries: Iterable[Entry]) -> dict[int, list[Entry]]:
+    """Each shard of `entries`, in shard id order -> those of them with a shard entry on it:
+    what a read of every namespace's rows sends to each shard, with `owned_keys`."""
+    out: dict[int, list[Entry]] = {}
+    for e in entries:
+        for shard_id in e.shard_ids():
+            out.setdefault(shard_id, []).append(e)
+    return dict(sorted(out.items()))
+
+
 def merged(ranges: Iterable[ShardRange]) -> tuple[ShardRange, ...]:
     """`ranges` with each run of neighbours on one shard joined into one entry."""
     out: list[ShardRange] = []

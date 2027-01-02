@@ -14,7 +14,8 @@ added steps pick end, a held document's at the release, a deleted head kept belo
 documents only the shard holds, the preview lists the meeting with its passage, the notes
 built from it and the document added from the identifier search; the steps rewrite or end
 each, judged on the shard's copies; the receipt counts what the rewrite changed there; and a
-held one counts in the erasure's status and the hold's waiting erasures until its release."""
+held one counts in the erasure's status and the hold's waiting erasures until its release,
+once where main waits on it too, and a held added one in the receipt once its release ran."""
 
 from __future__ import annotations
 
@@ -60,6 +61,7 @@ from server.erasure.store import (
 )
 from server.knowledge.api.models_legal_holds import WaitingErasure
 from server.knowledge.app import (
+    content_cutover_run,
     content_documents,
     content_erasure,
     content_holds,
@@ -1129,3 +1131,92 @@ async def test_a_held_document_on_a_shard_counts_as_waiting_until_its_release(
     assert await legal_holds.waiting_by_hold(entry.org, [hold], None) == {(entry.namespace, 1): []}
     [derived] = (await speaker_derived.status_fields(entry.org, {run.erasure_id: {}})).values()
     assert (derived.held_total, derived.erased["document"]) == (0, 1)
+
+
+async def test_a_held_document_waited_on_in_main_and_on_a_shard_counts_once(
+    shards: Shards,
+) -> None:
+    """A held document the erasure waits on both in main's rows and on its content shard,
+    as a cutover leaves them until its last step, counts once in `held_skipped`, in
+    `waiting_on_holds`, among the hold's waiting erasures and in the derived figures. Once
+    that step writes main's rows done, the shard's waits count it, still once, and the
+    derived document counts as waiting, not erased."""
+    entry = await directory_cases.place(unique_org("sp-shard-both"), "docs", shards.pooled[0])
+    zoom = [source_tag("zoom")]
+    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1, tags=zoom)
+    await _write_text(entry, NOTES, f"Planning notes: {SHIP}.", tags=zoom)
+    hold = await _hold(entry)
+    await holds_store.write(hold_row(hold))
+    run = await _run(entry)
+    assert await speaker_saga._rewrite_shards(run) == 0
+    picks = {entry.namespace: {NOTES: speaker_derived._through(1)}}
+    assert await speaker_saga.end_shard_documents(run, held_scope.DERIVED_ERASE, picks) == set()
+    # Main's waits of the same documents, as the steps wrote them on main's tables.
+    for uri, scope_type in ((MEETING, held_scope.SPEAKER_WAIT), (NOTES, held_scope.DERIVED_ERASE)):
+        await hold_waits.record_waits(
+            entry.org,
+            entry.namespace,
+            run.erasure_id,
+            scope_type,
+            {uri: (1,)},
+            reference="T-1",
+            source_names={uri: "zoom"},
+        )
+    scope = await pg.fetchval(
+        "SELECT scope_value FROM loom.erasure_ledger WHERE org = $1 AND id = $2",
+        entry.org,
+        uuid.UUID(run.erasure_id),
+    )
+    erasures = [(run.erasure_id, "speaker", scope)]
+
+    async def counted() -> tuple[Any, ...]:
+        fields = (await hold_waits.hold_fields(entry.org, erasures))[run.erasure_id]
+        by_hold = await legal_holds.waiting_by_hold(entry.org, [hold], None)
+        assert by_hold is not None
+        [derived] = (await speaker_derived.status_fields(entry.org, {run.erasure_id: {}})).values()
+        return (
+            fields.held_skipped,
+            [(w["hold_id"], w["documents"]) for w in fields.waiting_on_holds],
+            [(w.erasure_id, w.documents) for w in by_hold[(entry.namespace, 1)]],
+            (derived.held_total, derived.erased["document"]),
+        )
+
+    once = (1, [("H-1", 1)], [(run.erasure_id, 2)], (1, 0))
+    assert await counted() == once
+
+    await content_cutover_run._settle_waits(entry)
+
+    assert await counted() == once
+
+
+async def test_a_held_added_document_only_a_shard_holds_is_listed_held_and_its_release_counted(
+    shards: Shards,
+) -> None:
+    """A document the identifier search added that a hold keeps on its content shard, which
+    main holds no copy of, is listed held by the preview, recorded held by `speaker.added`
+    with a wait on its shard, and counted in the receipt as released and erased once that
+    wait's release runs, not before."""
+    entry = await directory_cases.place(unique_org("sp-shard-added-held"), "docs", shards.pooled[0])
+    await _write_text(
+        entry, CONTACTS, f"Ask {ANA.email} about the export.", tags=[source_tag("zoom")]
+    )
+    hold = await _hold(entry)
+    await holds_store.write(hold_row(hold))
+    out = await _preview(entry, added=[CONTACTS])
+    [added] = out.added_rows
+    assert (added.key, added.held) == (CONTACTS, True)
+    run = await _run(entry, preview_id=out.preview_id)
+
+    await speaker_added.step(run)
+
+    assert _states(await _versions(entry, CONTACTS)) == ["live"]
+    held = [(entry.namespace, CONTACTS)]
+    assert await speaker_added._released(entry.org, run.erasure_id, held) == set()
+    assert await speaker_added._released_erased(entry.org, run.erasure_id) == 0
+
+    await _suppressed(entry, run)
+    assert (await _release(entry)).waits == 1
+
+    assert _states(await _versions(entry, CONTACTS)) == ["erased"]
+    assert await speaker_added._released(entry.org, run.erasure_id, held) == set(held)
+    assert await speaker_added._released_erased(entry.org, run.erasure_id) == 1

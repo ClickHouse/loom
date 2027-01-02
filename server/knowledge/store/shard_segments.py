@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -150,15 +150,32 @@ async def versions_at(
     first `chars` characters (all of a shorter text, chunk 0 alone for 0), as a preview
     needs; None for every segment. `sealed`: open the head's sealed metadata too. A source
     left out answers as missing."""
+    found = await versions_of(
+        org, namespace, [(u, int(v)) for u, (v, _owed) in at.items()], chars=chars, sealed=sealed
+    )
+    return {uri: v for (uri, _version), v in found.items()}
+
+
+async def versions_of(
+    org: str,
+    namespace: str,
+    at: Collection[tuple[str, int]],
+    *,
+    chars: int | None = None,
+    sealed: bool = False,
+) -> dict[tuple[str, int], Version]:
+    """`versions_at` of each (source, content version) of `at`, several versions of a
+    source among them, by (source, content version)."""
     if not at:
         return {}
     entry = (await content_directory.resolve(org, [namespace])).placed.get(namespace)
     if entry is None:
         return {}
-    uris = {content_seal.doc_address(u): u for u in at}
+    uris = {content_seal.doc_address(u): u for u, _v in at}
     by_shard: dict[int, list[_Version]] = {}
-    for doc_key, uri in sorted(uris.items()):
-        by_shard.setdefault(entry.shard_of(doc_key), []).append((doc_key, int(at[uri][0])))
+    for uri, version in sorted(set(at)):
+        doc_key = content_seal.doc_address(uri)
+        by_shard.setdefault(entry.shard_of(doc_key), []).append((doc_key, version))
     before = _EVERY if chars is None else chars
     read = await asyncio.gather(*(_rows(s, entry, v, before, sealed) for s, v in by_shard.items()))
     by_version: dict[_Version, list[dict[str, Any]]] = {}
@@ -172,7 +189,7 @@ async def versions_at(
     async with pg.connection() as conn:
         keys = await source_keys.read_keys(conn, org, refs)
     held = await _held(entry, by_version, keys)
-    out: dict[str, Version] = {}
+    out: dict[tuple[str, int], Version] = {}
     for (doc_key, version), rows in by_version.items():
         head = rows[0]
         source_key = keys.get((namespace, head["source_id"], int(head["key_no"])))
@@ -191,7 +208,7 @@ async def versions_at(
         # version leaves the rest of the page readable.
         if not segments.whole(found, int(head["held"]), chars):
             continue
-        out[uris[doc_key]] = Version(
+        out[(uris[doc_key], version)] = Version(
             found,
             document_key,
             _head_metadata(entry, rows, document_key, doc_key, version) if sealed else {},

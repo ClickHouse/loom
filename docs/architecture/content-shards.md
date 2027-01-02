@@ -2405,7 +2405,8 @@ person by the HMACs of their speaker keys (`discussion_turns.speaker_keys`), wri
 without the person as the document's next version through its bucket's writer, and ends the
 versions that held the person's words with `erased` heads, as the user step does.
 `speaker.derived` and `speaker.added` end the versions of the documents they erase or purge,
-judged on main's copy or, where main holds none, on the shard's. A document an active hold
+judged on main's copy or, where main holds none or the shard's head moved on from main's,
+on the shard's. A document an active hold
 names gets a wait of the step's scope per hold, which the release leg runs ([documents on
 content shards](speaker-erasure.md#documents-on-content-shards)).
 

@@ -52,11 +52,11 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.auth import authz, fail_closed, machines
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
-from server.core import ch, label_scope, pg
+from server.core import ch, content_directory, label_scope, pg
 from server.core.cursors import not_issued
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -99,12 +99,16 @@ from server.knowledge.app import document_state, field_masking, legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import derived_erasure, id_namespace
 from server.memory.domain.lineage import MemoryKey
 from server.observability import degradations
 from server.operations.base import Role
+
+if TYPE_CHECKING:
+    from server.knowledge.app.content_speaker import ShardDocument
 
 ITEM: Final = "added"  # the saga's item of each kept added row, with its outcome
 PAGE: Final = 20  # not a setting: documents one read loads, as the saga's pages
@@ -362,6 +366,7 @@ class _Matched:
     synced: bool
     match: Literal["item", "name_only", ""]
     reach_removed: list[str]  # the removals the head carries, which a receipt's reader must hold
+    on_shard: bool = False  # its head read on a content shard (`_served`)
 
 
 @dataclass
@@ -453,7 +458,7 @@ class Resolver:
         no_match: list[str] = []
         for i in range(0, len(uris), PAGE):
             page = uris[i : i + PAGE]
-            served, on_shard = await _served(self.org, ns, page)
+            served, shard = await _served(self.org, ns, page)
             heads = {u: h.row for u, h in served.items() if not h.withheld}
             missing += [u for u in page if u not in heads]
             lines = {
@@ -463,8 +468,8 @@ class Resolver:
             no_match += [u for u in page if u in lines and not lines[u]]
             kept = [u for u in page if lines.get(u)]
             # The turn maps of the heads just read: one revision is matched and recorded.
-            loaded = await docs.loaded(self.org, ns, [heads[u] for u in kept if u not in on_shard])
-            loaded |= {u: d for u, d in on_shard.items() if u in kept}
+            loaded = await docs.loaded(self.org, ns, [heads[u] for u in kept if u not in shard])
+            loaded |= {u: d for u in kept if u in shard and (d := shard[u].loaded) is not None}
             for u in kept:
                 found[u] = _Matched(
                     revision=heads[u].revision,
@@ -472,6 +477,7 @@ class Resolver:
                     synced=source_name_of(heads[u].tags) is not None,
                     match=_match(self.record.person, loaded.get(u)),
                     reach_removed=sorted(heads[u].reach_removed),
+                    on_shard=u in shard,
                 )
         self._unrecorded(ns, missing, "missing")
         self._unrecorded(ns, no_match, "no_match")
@@ -479,9 +485,13 @@ class Resolver:
             await self._record_documents(ns, found)
 
     async def _record_documents(self, ns: str, found: Mapping[str, _Matched]) -> None:
-        """Each matched document of `ns` labelled and recorded."""
+        """Each matched document of `ns` labelled and recorded, held by the holds that name
+        the copy its head was read from."""
         kept = sorted(found)
-        _held, on_hold = await legal_holds.held_now(self.org, ns, kept)
+        _held, on_hold = await legal_holds.held_now(
+            self.org, ns, [u for u in kept if not found[u].on_shard]
+        )
+        on_hold |= await _shard_holds(self.org, ns, [u for u in kept if found[u].on_shard])
         listed = await speaker_items.values(
             self.org, self.preview_id, speaker_items.PREVIEW_DOC, ns, kept
         )
@@ -1023,17 +1033,33 @@ class _Head:
 
 async def _served(
     org: str, ns: str, uris: Sequence[str]
-) -> tuple[dict[str, docs.ServedHead], dict[str, docs.LoadedDoc]]:
+) -> tuple[dict[str, docs.ServedHead], dict[str, ShardDocument]]:
     """Each head of `uris` as a read of `ns` serves it to the caller
-    (`speaker_documents.served_heads`), under the Postgres authority a content shard's of
-    one main holds no row of (`speaker_saga.shard_documents`) among them; and the turn map
-    of each turn-mapped one read on a shard."""
+    (`speaker_documents.served_heads`), under the Postgres authority a content shard's in
+    place of main's where the erasure judges that copy (`speaker_saga.shard_documents`):
+    one main holds no head of, or one whose shard head moved on; and the documents read
+    on a shard."""
     served = await docs.served_heads(org, ns, uris)
-    shard = await saga.shard_documents(org, ns, [u for u in uris if u not in served])
+    if not pg.enabled():
+        return served, {}
+    main = {u: (h.row.revision, h.row.superseded_at is not None) for u, h in served.items()}
+    shard = await saga.shard_documents(org, ns, uris, main)
     rows = {u: d.row for u, d in shard.items() if d.row is not None}
     if rows:
         served |= await docs.served_rows(org, ns, rows, await label_scope.scope(org, [ns]))
-    return served, {u: d.loaded for u, d in shard.items() if u in rows and d.loaded is not None}
+    return served, {u: d for u, d in shard.items() if u in rows}
+
+
+async def _shard_holds(org: str, ns: str, uris: Sequence[str]) -> dict[str, tuple[int, ...]]:
+    """Under the Postgres authority, the numbers of the active holds that name each of
+    `uris` on a content shard of `ns` (`content_speaker.held`); none under ClickHouse alone
+    and for a namespace on none."""
+    if not pg.enabled() or not uris:
+        return {}
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    entries = await content_speaker.placed(org, [ns])
+    return await content_speaker.held(entries[0], uris) if entries else {}
 
 
 async def _heads(
@@ -1056,7 +1082,7 @@ async def _heads(
             pairs.append((ns, key))
     for ns, uris in sorted(by_ns.items()):
         for i in range(0, len(uris), PAGE):
-            served, _loaded = await _served(org, ns, uris[i : i + PAGE])
+            served, _shard = await _served(org, ns, uris[i : i + PAGE])
             for u, h in served.items():
                 yield ns, u, values[(ns, u)], _Head(h.row.content, None if h.withheld else h.served)
     for (ns, key), m in (await _memory_heads(org, pairs)).items():
@@ -1383,17 +1409,18 @@ async def _documents(
     erased whole or deleted since erased with every version; a repository's document
     purged below its head. A held one is never written: a removal defers it and a purge
     below its head reads no hold. Answers whether it wrote a document (again, on a
-    resume)."""
+    resume). Under the Postgres authority one main holds no head of is judged by its
+    content shard's head and holds, and only `_apply_shards` writes it; one whose shard
+    head moved on from main's keeps main's outcome for main's copy and records its shard
+    copy's beside it (`saga.SHARD_COPY`), which `_apply_shards` follows."""
     facts = await document_state.head_facts(run.org, ns, [k for k, _v in items])
     held, on_hold = await legal_holds.held_now(run.org, ns, sorted(facts))
-    # One main holds no row of is judged by its content shard's head and holds, and only
-    # `_apply_shards` writes it.
-    shard, shard_held = await _shard_facts(run, ns, [k for k, _v in items if k not in facts])
+    shard, shard_held = await _shard_facts(run, ns, [k for k, _v in items], facts)
     plans: dict[str, Plan] = {}
     judged: list[str] = []
     for uri, v in items:
         f, prior = facts.get(uri) or shard.get(uri), recorded.get(uri)
-        is_held = uri in on_hold or uri in shard_held
+        is_held = uri in on_hold if uri in facts else uri in shard_held
         if prior is None:
             plan = _judged(v, f, held=is_held)
         elif (again := _rejudged(v, f, prior, held=is_held)) is not None:
@@ -1401,6 +1428,9 @@ async def _documents(
         else:
             plans[uri] = (cast(Outcome, prior["outcome"]), prior)
             continue
+        if uri in facts and uri in shard:
+            o, copy = _judged(v, shard[uri], held=uri in shard_held)
+            plan = (plan[0], {**plan[1], saga.SHARD_COPY: {**copy, "outcome": o}})
         plans[uri] = plan
         judged.append(uri)
     await run.record(
@@ -1420,7 +1450,7 @@ async def _documents(
             await hold_waits.record_waits(
                 run.org, ns, run.erasure_id, scope_type, docs_, reference=run.reference
             )
-    main = {u: p for u, p in plans.items() if u not in shard}
+    main = {u: p for u, p in plans.items() if u in facts or u not in shard}
     erase = sorted(
         u for u, (o, v) in main.items() if o == "erased" and v.get("label") != "head_clear"
     )
@@ -1446,20 +1476,27 @@ async def _documents(
 
 
 async def _shard_facts(
-    run: saga.SpeakerRun, ns: str, uris: Sequence[str]
-) -> tuple[dict[str, HeadFacts], set[str]]:
-    """Under the Postgres authority, the head facts of those of `uris` a content shard of
-    `ns` holds (`content_speaker.head_facts`), and those an active legal hold names there;
-    none under ClickHouse alone and for a namespace on no shard."""
+    run: saga.SpeakerRun, ns: str, uris: Sequence[str], facts: Mapping[str, HeadFacts]
+) -> tuple[dict[str, HeadFacts], dict[str, tuple[int, ...]]]:
+    """Under the Postgres authority, the head facts of those of `uris` whose copy on a
+    content shard of `ns` the step judges on that copy (`content_speaker.head_facts`): one
+    main's `facts` hold no head of, and one whose shard head moved on from main's
+    (`saga.moved_on`); and the holds that name them there. None under ClickHouse alone and
+    for a namespace on no shard."""
     if not pg.enabled() or not uris:
-        return {}, set()
+        return {}, {}
     from server.knowledge.app import content_speaker  # Postgres mode only
 
     entries = await content_speaker.placed(run.org, [ns])
     if not entries:
-        return {}, set()
-    facts = await content_speaker.head_facts(entries[0], uris)
-    return facts, set(await content_speaker.held(entries[0], sorted(facts)))
+        return {}, {}
+    found = await content_speaker.head_facts(entries[0], uris)
+    moved = {
+        u: f
+        for u, f in found.items()
+        if u not in facts or (f.revision, f.deleted) != (facts[u].revision, facts[u].deleted)
+    }
+    return moved, await content_speaker.held(entries[0], sorted(moved))
 
 
 async def _erase(org: str, ns: str, uris: Sequence[str], erasure_id: str, held: HeldSet) -> None:
@@ -1499,7 +1536,8 @@ async def _settle_heads(
     clear: list[str] = []
     for i in range(0, len(uris), PAGE):
         page = uris[i : i + PAGE]
-        heads, _shard = await saga.derived_heads(run.org, ns, page)
+        main, shard = await saga.derived_heads(run.org, ns, page)
+        heads = shard | main
         clear += [
             u for u in page if u in heads and not ar.matched_lines(run.org, heads[u].content, forms)
         ]
@@ -1529,12 +1567,14 @@ def _shard_picks(
     """What each recorded added document's outcome, or a held one's at its release, does to
     its copy on a content shard: (the versions it ends, by wait scope; by namespace, the
     person's items the shard's rewrite takes in a namespace the preview did not search).
-    One main holds no more (`already_removed`) takes what its label applies to a head."""
+    One whose shard copy was judged apart follows that judgement (`saga.SHARD_COPY`). One
+    main holds no more (`already_removed`) takes what its label applies to a head."""
     picks: saga.ShardPicks = {ADDED_ERASE: {}, ADDED_BELOW: {}}
     units: dict[str, list[str]] = defaultdict(list)
     for ns, uri, v in rows:
         if v.get("kind") != "document":
             continue
+        v = v.get(saga.SHARD_COPY) or v
         outcome = v.get("released") if v.get("outcome") == "held" else v.get("outcome")
         label = str(v.get("label") or "")
         if outcome == "already_removed":
@@ -1775,30 +1815,110 @@ def _receipt_row(ns: str, key: str, v: Mapping[str, Any], *, released: bool) -> 
     return row
 
 
+# The scopes of the waits of the held added documents whose release the receipt counts.
+_ADDED_SCOPES: Final = (ADDED_ERASE, ADDED_BELOW)
+
+
+def _released_erase(v: Mapping[str, Any]) -> bool:
+    """Whether a recorded added row waited for its hold to be erased."""
+    return v.get("outcome") == "held" and v.get("released") == "erased"
+
+
 async def _released_erased(org: str, erasure_id: str) -> int:
     """The held added documents a hold's release erased: of the step's wait rows whose
-    release ran, those whose recorded row waited to be erased, read by their keys alone."""
-    done = await waits_store.done_addresses(org, erasure_id, (ADDED_ERASE, ADDED_BELOW))
+    release ran, those whose recorded row waited to be erased, read by their keys alone,
+    but one whose wait on a content shard still waits (`_held_on_shards`); with those only
+    a content shard waited on (`_shard_released_erased`)."""
+    done = await waits_store.done_addresses(org, erasure_id, _ADDED_SCOPES)
+    still = await _held_on_shards(org, erasure_id) if done else set()
     n = 0
     for ns, uris in sorted(done.items()):
-        for raw in (await speaker_items.values(org, erasure_id, ITEM, ns, uris)).values():
-            v = speaker_items.loads(raw)
-            n += int(v.get("outcome") == "held" and v.get("released") == "erased")
+        free = [u for u in uris if (ns, doc_address(u)) not in still]
+        for raw in (await speaker_items.values(org, erasure_id, ITEM, ns, free)).values():
+            n += _released_erase(speaker_items.loads(raw))
+    return n + await _shard_released_erased(org, erasure_id)
+
+
+async def _held_on_shards(org: str, erasure_id: str) -> set[tuple[str, bytes]]:
+    """Under the Postgres authority, (namespace, content shard key) of each document whose
+    wait of the erasure on a content shard still waits: its copy there is held, whatever
+    main's row says, as main's rows are written done once the shards hold their waits.
+    None under ClickHouse alone."""
+    if not pg.enabled():
+        return set()
+    from server.knowledge.app import content_holds  # Postgres mode only
+
+    waits = await content_holds.erasure_waits(org, [erasure_id], derived=False)
+    return {(w.namespace, w.doc_key) for w in waits if w.waiting}
+
+
+async def _shard_released_erased(org: str, erasure_id: str) -> int:
+    """Under the Postgres authority, the held added documents a hold's release erased on a
+    content shard that main holds no wait row of: the addresses of the documents whose
+    every wait of the step on their shard is done, read from their heads there (an ended
+    version's head keeps it), whose recorded row waited to be erased. None under
+    ClickHouse alone."""
+    if not pg.enabled():
+        return 0
+    from server.knowledge.app import content_holds, content_speaker  # Postgres mode only
+
+    released = await content_holds.released(org, erasure_id, _ADDED_SCOPES, None)
+    if not released:
+        return 0
+    n = 0
+    for entry in await content_directory.org_entries(org, sorted(released)):
+        docs = await content_speaker.stored(entry, released[entry.namespace])
+        uris = sorted(d.source_uri for d in docs.values())
+        on_main = await waits_store.stored_rows(org, entry.namespace, erasure_id, uris)
+        free = [u for u in uris if u not in on_main]
+        for raw in (
+            await speaker_items.values(org, erasure_id, ITEM, entry.namespace, free)
+        ).values():
+            n += _released_erase(speaker_items.loads(raw))
     return n
 
 
 async def _released(
     org: str, erasure_id: str, held: Sequence[tuple[str, str]]
 ) -> set[tuple[str, str]]:
-    """Of the held added documents, those whose hold's release ran."""
+    """Of the held added documents, those whose hold's release ran: on main by its wait
+    row, but one whose wait on a content shard still waits (`_held_on_shards`), and one
+    main holds no wait row of on its content shard (`_released_on_shards`)."""
     by_ns: dict[str, list[str]] = defaultdict(list)
     for ns, uri in held:
         by_ns[ns].append(uri)
     out: set[tuple[str, str]] = set()
+    rest: dict[str, list[str]] = {}
+    still = await _held_on_shards(org, erasure_id) if held else set()
     for ns, uris in sorted(by_ns.items()):
         stored = await waits_store.stored_rows(org, ns, erasure_id, uris)
-        out |= {(ns, u) for u, r in stored.items() if r.get("state") == hold_waits.DONE}
-    return out
+        out |= {
+            (ns, u)
+            for u, r in stored.items()
+            if r.get("state") == hold_waits.DONE and (ns, doc_address(u)) not in still
+        }
+        if missing := [u for u in uris if u not in stored]:
+            rest[ns] = missing
+    return out | await _released_on_shards(org, erasure_id, rest)
+
+
+async def _released_on_shards(
+    org: str, erasure_id: str, by_ns: Mapping[str, Sequence[str]]
+) -> set[tuple[str, str]]:
+    """Under the Postgres authority, those of `by_ns`'s documents (namespace -> addresses)
+    whose every wait of the erasure's added scopes on their content shard is done; none
+    under ClickHouse alone."""
+    if not pg.enabled() or not by_ns:
+        return set()
+    from server.knowledge.app import content_holds  # Postgres mode only
+
+    released = await content_holds.released(org, erasure_id, _ADDED_SCOPES, by_ns)
+    return {
+        (ns, u)
+        for ns, uris in by_ns.items()
+        for u in uris
+        if doc_address(u) in released.get(ns, ())
+    }
 
 
 # ============================================================

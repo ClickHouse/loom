@@ -102,6 +102,7 @@ from server.erasure.api.models_speaker import (
     SpeakerUnchecked,
 )
 from server.erasure.app import speaker_added, speaker_derived, speaker_outside
+from server.erasure.app import speaker_saga as saga
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import added_rows, keep_out
 from server.erasure.domain import speaker_match as sm
@@ -339,18 +340,19 @@ async def _triage(
     namespaces: Sequence[str],
     person: sm.ClearPerson,
     placed: Mapping[str, Entry],
+    hmacs: Mapping[str, str],
 ) -> _Triage:
     """Three statements over every namespace: which may hold the person's turns (S1m),
     what cannot be checked (S3m), and which titles may name them (S5m); and of those on
-    content shards (`placed`) that S1m did not find, one key read of their shards
-    (`_on_shards`)."""
+    content shards (`placed`) that S1m did not find, one key read of their shards by the
+    HMACs of the person's speaker keys (`hmacs`, `_on_shards`)."""
     org = input.org
     matching = set(
         await docs.namespaces_matching(
             org, namespaces, person.speaker_keys(), limit=MAX_SPEAKER_NAMESPACES
         )
     )
-    matching.update(await _on_shards(org, person, placed, skip=matching))
+    matching.update(await _on_shards(placed, _hmacs_of(hmacs, person), skip=matching))
     counts = await docs.unchecked_counts_org(org, namespaces)
     needles = title_token_sequences(person.names, person.emails)
     titles = await docs.titles_naming_org(org, namespaces, needles, limit_by=MAX_TITLES)
@@ -399,39 +401,48 @@ async def _identified_shard_keys(
     return {found: hmacs[k] for found, k in keys.items() if k}
 
 
-async def _placed(org: str, namespaces: Sequence[str]) -> dict[str, Entry]:
-    """Under the Postgres authority, the directory rows of those of `namespaces` on content
-    shards, whose blocks read the shards' documents beside main's; none under ClickHouse
-    alone. NamespaceRestoring while one is being restored: the preview runs again once the
-    restore ends."""
-    if not pg.enabled() or not namespaces:
-        return {}
-    from server.knowledge.app import content_speaker  # Postgres mode only
-
-    return {e.namespace: e for e in await content_speaker.placed(org, namespaces)}
-
-
-async def _shard_hmacs(org: str, person: sm.ClearPerson) -> list[str]:
-    """The HMACs content shards keep of `person`'s speaker keys, which S1 binds on main:
-    none for an org with no speaker key, of which no shard holds a turn."""
-    from server.knowledge.app import content_speaker  # Postgres mode only
-
-    found = await content_speaker.shard_keys(org, person.speaker_keys())
-    return sorted(found.values()) if found else []
-
-
-async def _on_shards(
-    org: str, person: sm.ClearPerson, placed: Mapping[str, Entry], *, skip: Collection[str]
-) -> list[str]:
-    """Those of the namespaces on content shards (`placed`), but `skip`, a turn map of which
-    names `person` on a shard, at any version: S1m there."""
-    todo = [ns for ns in sorted(placed) if ns not in skip]
-    if not todo:
+async def _content_entries(org: str) -> list[Entry]:
+    """Under the Postgres authority, the directory rows of the org's namespaces on content
+    shards, read once a preview: a searched one's block reads its shards' documents beside
+    main's, and the derived search reads every one's documents built from the person's
+    items (`speaker_derived.PreviewFinder`). None under ClickHouse alone. NamespaceRestoring
+    while one is being restored, whose documents a read may miss: the erasure judges only
+    the derived rows its preview recorded, so the preview runs again once the restore
+    ends."""
+    if not pg.enabled():
         return []
     from server.knowledge.app import content_speaker  # Postgres mode only
 
-    keys = await _shard_hmacs(org, person)
-    return [ns for ns in todo if keys and await content_speaker.names_any(placed[ns], keys)]
+    return await content_speaker.placed(org)
+
+
+async def _shard_hmacs(org: str, keys: Collection[str]) -> dict[str, str]:
+    """Each of the speaker keys `keys` -> the HMAC content shards keep of it, which S1
+    binds on main as the key: none for an org with no speaker key, of which no shard holds
+    a turn."""
+    if not keys:
+        return {}
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    return await content_speaker.shard_keys(org, keys) or {}
+
+
+def _hmacs_of(hmacs: Mapping[str, str], person: sm.ClearPerson) -> list[str]:
+    """The HMACs of `hmacs` of `person`'s speaker keys."""
+    return sorted({hmacs[k] for k in person.speaker_keys() if k in hmacs})
+
+
+async def _on_shards(
+    placed: Mapping[str, Entry], keys: Sequence[str], *, skip: Collection[str]
+) -> list[str]:
+    """Those of the namespaces on content shards (`placed`), but `skip`, a turn map of which
+    carries one of the HMACs `keys` on a shard, at any version: S1m there."""
+    todo = [ns for ns in sorted(placed) if ns not in skip]
+    if not keys or not todo:
+        return []
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    return [ns for ns in todo if await content_speaker.names_any(placed[ns], keys)]
 
 
 def _identified_item(org: str, ns: str, m: sm.MatchedId) -> Item:
@@ -804,9 +815,14 @@ class _Ctx:
     # (kind, id) of each upstream id S10 found -> the HMAC content shards keep of its speaker
     # key (`_identified_shard_keys`); None under ClickHouse alone or with no speaker key
     shard_keys: Mapping[tuple[str, str], str] | None = None
-    # The directory rows of the searched namespaces on content shards (`_placed`), whose
-    # blocks read the shards' documents beside main's; none under ClickHouse alone
+    # The directory rows of the org's namespaces on content shards (`_content_entries`),
+    # and of those searched, whose blocks read the shards' documents beside main's; none
+    # under ClickHouse alone
+    content_entries: Sequence[Entry] = ()
     placed: Mapping[str, Entry] = field(default_factory=dict)
+    # Each speaker key of the person in a searched namespace on content shards -> the HMAC
+    # the shards keep of it (`_shard_hmacs`)
+    shard_hmacs: Mapping[str, str] = field(default_factory=dict)
 
     def sources_in(self, ns: str) -> _Sources:
         return self.by_namespace.get(ns, _NO_SOURCES)
@@ -905,12 +921,18 @@ async def speaker_preview(
         searched_repositories,
         deadline=lookups_by,
     )
-    placed = await _placed(org, searched)
+    content_entries = await _content_entries(org)
+    placed = {e.namespace: e for e in content_entries if e.namespace in in_search}
+    # Each placed block's person, a repository's logins with it, keyed once for the preview.
+    hmacs = await _shard_hmacs(
+        org, {k for ns in placed for k in ids.person(person, ns).speaker_keys()}
+    )
     triage = await _triage(
         input,
         searched,
         person.with_slack(m.id for m in ids.chat).with_uids(ids.item_uids),
         placed,
+        hmacs,
     )
     upstream_keys = await _upstream_keys(org, srcs, ids, in_search)
     # Always, [] included: a confirmation stores them, and refuses a record without the row.
@@ -930,7 +952,9 @@ async def speaker_preview(
         counts_mirrors=caller is None,
         person_keys=email_keys.union(upstream_keys),
         shard_keys=await _identified_shard_keys(org, ids.identified),
+        content_entries=content_entries,
         placed=placed,
+        shard_hmacs=hmacs,
     )
 
     finders: dict[str, speaker_derived.PreviewFinder] = {}  # each block's derived rows
@@ -1454,6 +1478,9 @@ class _Block:
     change_docs: dict[str, sm.ChangeDoc] = field(default_factory=dict)
     live_listed: int = 0
     gone_listed: int = 0
+    # the addresses main's pages read whose copy on content shards moved on from main's
+    # head (`speaker_saga.moved_on`): the shard pages list that copy
+    moved: set[str] = field(default_factory=set)
     # `<kind>:<id>` -> the speaker labels the person's listed turns carry under it
     labels_by_id: dict[str, set[str]] = field(default_factory=dict)
     # source name -> the documents holding only the person's edits of others' passages,
@@ -1519,7 +1546,10 @@ async def _namespace_block(
     (the decisions found, whose state needs the whole block), and its derived rows found,
     which `_derived` answers and records once every block has ended."""
     live, gone, more, cut = await _candidates(ctx, ns, person)
-    block = _Block(speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles), more=more)
+    finder = speaker_derived.PreviewFinder(
+        ctx.input.org, ns, ctx.needles, shard_entries=ctx.content_entries
+    )
+    block = _Block(finder, more=more)
     for deleted, uris in ((False, live), (True, gone)):
         for start in range(0, len(uris), PAGE):
             await _page(ctx, ns, person, held, block, uris[start : start + PAGE], deleted=deleted)
@@ -1617,9 +1647,19 @@ async def _page(
 ) -> None:
     """One page of documents: each matched one listed, then the decisions mined from
     the page that quote or name the person. Nothing of the page outlives it but the
-    listed facts."""
+    listed facts. In a namespace on content shards, a document whose shard head moved on
+    from main's is left to the shard pages (`_shard_pages`), as the erasure judges it on
+    that copy."""
     org = ctx.input.org
     loaded = await (docs.load_deleted if deleted else docs.load_current)(org, ns, uris)
+    if (entry := ctx.placed.get(ns)) is not None and loaded:
+        from server.knowledge.app import content_speaker  # Postgres mode only
+
+        shard = await content_speaker.heads(entry, sorted(loaded))
+        for uri, d in shard.items():
+            if uri in loaded and saga.moved_on(d, (loaded[uri].row.revision, deleted)):
+                block.moved.add(uri)
+                del loaded[uri]
     on_hold = (
         await legal_holds.held_documents(org, ns, list(loaded), held=held)
         if not held.empty()
@@ -1629,33 +1669,43 @@ async def _page(
 
 
 async def _shard_pages(ctx: _Ctx, entry: Entry, person: sm.ClearPerson, block: _Block) -> None:
-    """The documents of `entry`'s namespace only its content shards hold, live or deleted,
-    whose turn maps, at any version, name `person` by the HMACs of its speaker keys
-    (`content_speaker.found`), each page listed as `_page` lists main's, with its passages
-    and the holds that name it read on its shard. A document main holds a row of is main's
-    block's to list. Once the block lists its bound of live and of deleted documents, each
-    address found past it counts in `documents_more` unread."""
+    """The documents of `entry`'s namespace whose copy on its content shards the erasure
+    judges on that copy, live or deleted, whose turn maps, at any version, name `person` by
+    the HMACs of its speaker keys (`content_speaker.found`): one main holds no head of, and
+    one whose shard head moved on from main's (`speaker_saga.moved_on`), which main's pages
+    left here or, when main's matches were not cut, did not find. Each page is listed as
+    `_page` lists main's, with its passages and the holds that name it read on its shard.
+    The heads are read first: once the block lists its bound of live or of deleted
+    documents, each address of that state past it counts in `documents_more`, unloaded.
+    Past main's cut, main counted the addresses it holds in `documents_more` already."""
     from server.knowledge.app import content_speaker  # Postgres mode only
 
     org, ns = ctx.input.org, entry.namespace
-    keys = await _shard_hmacs(org, person)
+    keys = _hmacs_of(ctx.shard_hmacs, person)
     if not keys:
         return
-    async for found in content_speaker.found(entry, keys):
+    main_cut = block.more > 0
+    listed = {d.source_uri for d in block.documents}
+    async for found in content_speaker.found(entry, keys, skip=listed):
         on_main = await document_state.head_facts(org, ns, found)
-        rest = [u for u in found if u not in on_main]
-        for start in range(0, len(rest), PAGE):
-            page = rest[start : start + PAGE]
-            if min(block.live_listed, block.gone_listed) >= MAX_PREVIEW_DOCUMENTS:
-                block.more += len(page)
+        live: list[str] = []
+        gone: list[str] = []
+        for uri, d in sorted((await content_speaker.heads(entry, found)).items()):
+            f = on_main.get(uri)
+            if d.head is None or not (f is None or uri in block.moved or not main_cut):
                 continue
-            shard = await content_speaker.load(entry, page)
-            loaded = {u: d.loaded for u, d in shard.items() if d.loaded is not None}
-            on_hold = await content_speaker.held(entry, sorted(loaded))
-            gone = {u for u, d in shard.items() if d.head is not None and d.head.state == "deleted"}
-            for deleted in (False, True):
-                if part := {u: d for u, d in loaded.items() if (u in gone) == deleted}:
-                    await _list_page(ctx, ns, person, block, part, on_hold, deleted=deleted)
+            if f is not None and not saga.moved_on(d, (f.revision, f.deleted)):
+                continue
+            (gone if d.head.state == "deleted" else live).append(uri)
+        for deleted, uris in ((False, live), (True, gone)):
+            for start in range(0, len(uris), PAGE):
+                if (block.gone_listed if deleted else block.live_listed) >= MAX_PREVIEW_DOCUMENTS:
+                    block.more += len(uris) - start
+                    break
+                shard = await content_speaker.load(entry, uris[start : start + PAGE])
+                loaded = {u: d.loaded for u, d in shard.items() if d.loaded is not None}
+                on_hold = await content_speaker.held(entry, sorted(loaded))
+                await _list_page(ctx, ns, person, block, loaded, on_hold, deleted=deleted)
 
 
 async def _list_page(
@@ -2549,7 +2599,11 @@ async def _light_block(
     found from the person's items behind its mirror lines."""
     unchecked = _unchecked(ctx, ns, ctx.person, missed, matched)
     suggestions = await _suggestions(ctx, ns, ctx.person, set(), unchecked)
-    block = _Block(speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles))
+    block = _Block(
+        speaker_derived.PreviewFinder(
+            ctx.input.org, ns, ctx.needles, shard_entries=ctx.content_entries
+        )
+    )
     await _holding(ctx, block, ns)
     await _judge_block(ctx, block)
     quoting, naming = _listed(block)

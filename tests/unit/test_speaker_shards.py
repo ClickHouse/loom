@@ -12,6 +12,7 @@ import dataclasses
 import json
 import os
 import uuid
+from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import replace
 from types import SimpleNamespace
@@ -345,8 +346,8 @@ async def test_the_receipt_counts_each_recorded_shard_document_main_did_not_reco
     """A rewrite counts once its head is past the revision recorded, a deleted document
     ended whole as a deleted one purged, versions ended below a head as a copy purged; an
     address main's records name is counted by main's, and one a wait of the erasure keeps
-    by its release. A listed one main found no copy of counts as the shard's change, not as
-    already removed."""
+    by its release. A listed one main found no copy of counts as the shard's change, or as
+    the wait that keeps it, not as already removed."""
     shard = Shard(
         monkeypatch,
         {URI: _doc(["live"], ANAS), OTHER: _doc(["live"], ANAS_OTHER, uri=OTHER)},
@@ -362,13 +363,16 @@ async def test_the_receipt_counts_each_recorded_shard_document_main_did_not_reco
     }
     run = _run()
 
-    main = {"document": {"kb://eng/main": "{}"}, "already_removed": {"kb://eng/below": ""}}
+    main = {
+        "document": {"kb://eng/main": "{}"},
+        "already_removed": {"kb://eng/below": "", "kb://eng/held": ""},
+    }
 
     async def values(kind: str, ns: str, keys: Sequence[str]) -> dict[str, str]:
         return {k: v for k, v in main.get(kind, {}).items() if k in keys}
 
     run.values = values  # type: ignore[method-assign]
-    out = {**dict.fromkeys(speaker_saga._DOCUMENT_COUNTS, 0), "already_removed": 1}
+    out = {**dict.fromkeys(speaker_saga._DOCUMENT_COUNTS, 0), "already_removed": 2}
     assert await speaker_saga._count_shard_page(run, sw.NS, out, recorded) == 3
     assert out == {
         **dict.fromkeys(out, 0),
@@ -499,16 +503,27 @@ async def test_clickhouse_alone_reads_and_writes_no_shard(
 async def test_the_reads_of_documents_only_a_shard_holds_read_main_alone_under_clickhouse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The preview, the steps and the status read no directory row and no shard under
-    ClickHouse alone: each answers main's reads as they are."""
+    """The preview, the steps, the status and a hold's view read no directory row and no
+    shard under ClickHouse alone: each entry point answers main's reads as they are."""
     monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)
     refused = AsyncMock(side_effect=AssertionError("a shard read under ClickHouse alone"))
-    for name in ("placed", "shard_keys", "load", "heads", "documents_from", "head_facts"):
+    for name in (
+        "placed",
+        "shard_keys",
+        "load",
+        "heads",
+        "documents_from",
+        "head_facts",
+        "held",
+        "names_any",
+    ):
         monkeypatch.setattr(content_speaker, name, refused)
-    for name in ("wait_counts", "waiting_by_hold"):
+    for name in ("erasure_waits", "holds_waiting", "released"):
         monkeypatch.setattr(content_holds, name, refused)
     main = {URI: ANAS.row}
     monkeypatch.setattr(speaker_documents, "derived_heads", AsyncMock(return_value=main))
+    served = {URI: SimpleNamespace(row=ANAS.row)}
+    monkeypatch.setattr(speaker_documents, "served_heads", AsyncMock(return_value=served))
     link = SimpleNamespace(namespace=sw.NS, source_uri=OTHER, item_namespace=sw.NS, item_uri=URI)
     monkeypatch.setattr(derived_rows, "documents_from", AsyncMock(return_value=[link]))
     version = derived_rows.Version(1, ("t", sw.SHIP))
@@ -518,15 +533,25 @@ async def test_the_reads_of_documents_only_a_shard_holds_read_main_alone_under_c
 
     monkeypatch.setattr(derived_rows, "revisions_below", below)
 
-    assert await speaker_preview._placed(sw.ORG, [sw.NS]) == {}
-    assert await speaker_saga.shard_documents(sw.ORG, sw.NS, [URI]) == {}
-    assert await speaker_saga.derived_heads(sw.ORG, sw.NS, [URI, OTHER]) == (main, set())
-    assert await speaker_derived._links(sw.ORG, [(sw.NS, URI)]) == [(sw.NS, OTHER, sw.NS, URI)]
+    # The preview: no directory row, so no key, no probe and no shard page.
+    assert await speaker_preview._content_entries(sw.ORG) == []
+    assert await speaker_preview._shard_hmacs(sw.ORG, set()) == {}
+    assert await speaker_preview._on_shards({}, [], skip=set()) == []
+    # The steps' head reads and their links.
+    assert await speaker_saga.shard_documents(sw.ORG, sw.NS, [URI], {}) == {}
+    assert await speaker_saga.derived_heads(sw.ORG, sw.NS, [URI, OTHER]) == (main, {})
+    assert await speaker_saga.shard_heads(sw.ORG, sw.NS, [URI]) == {}
+    assert await speaker_derived._links(sw.ORG, [(sw.NS, URI)], ()) == [(sw.NS, OTHER, sw.NS, URI)]
     pages = speaker_derived._revisions_below(sw.ORG, sw.NS, {URI: 2}, set())
     assert [page async for page in pages] == [[(URI, version)]]
-    assert await speaker_added._shard_facts(_run(), sw.NS, [URI]) == ({}, set())
-    assert await speaker_derived._shard_waits(sw.ORG, [sw.ERASURE_ID]) == []
-    assert await hold_waits._shard_counts(sw.ORG, [sw.ERASURE_ID]) == []
+    assert await speaker_added._served(sw.ORG, sw.NS, [URI]) == (served, {})
+    assert await speaker_added._shard_holds(sw.ORG, sw.NS, [URI]) == {}
+    assert await speaker_added._shard_facts(_run(), sw.NS, [URI], {}) == ({}, {})
+    # The status, the receipt and a hold's view.
+    for derived in (False, True):
+        assert await hold_waits.shard_waits(sw.ORG, [sw.ERASURE_ID], derived=derived) == []
+    assert await speaker_added._released_on_shards(sw.ORG, sw.ERASURE_ID, {sw.NS: [URI]}) == set()
+    assert await speaker_added._shard_released_erased(sw.ORG, sw.ERASURE_ID) == 0
     assert await legal_holds._shard_waiting(sw.ORG, [sw.NS]) == []
     refused.assert_not_awaited()
 
@@ -1131,3 +1156,283 @@ async def test_the_derived_and_added_steps_read_no_record_for_shards_under_click
     run.recorded = None  # type: ignore[assignment,method-assign]  # a read would fail
     await speaker_derived._apply_shards(run)
     await speaker_added._apply_shards(run)
+
+
+# -- a copy on main and on a shard -----------------------------------------------------------
+
+
+def test_a_shard_copy_whose_head_moved_on_from_mains_is_judged_apart() -> None:
+    """A copy whose head is at main's revision and state follows main's judgement; one
+    past it, or deleted where main's is live, is judged on its own; one with no head is
+    not."""
+    d = _doc(["live", "live"], ANAS)  # its head at revision 2
+    assert not speaker_saga.moved_on(d, (2, False))
+    assert speaker_saga.moved_on(d, (1, False))
+    assert speaker_saga.moved_on(d, (2, True))
+    assert not speaker_saga.moved_on(_doc(["erased"]), (1, False))
+
+
+def _wait(uri: str, *, waiting: bool, holds: tuple[int, ...] = (7,)) -> content_holds.ShardWait:
+    return content_holds.ShardWait(sw.NS, sw.ERASURE_ID, doc_address(uri), waiting, holds)
+
+
+async def test_a_shard_wait_counts_only_where_mains_rows_do_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document main holds a row of for the erasure is counted by that row: its shard
+    wait counts only while it waits and main's row is done, as `settled`, and adds nothing
+    to what the erasure skipped. One main holds no row of counts waiting or done and
+    skipped. Main's rows are read for the addresses the shards found alone."""
+    monkeypatch.setattr(hold_waits.pg, "enabled", lambda: True)
+    both, settled, alone, done, freed = (f"kb://eng/{n}" for n in "abcde")
+    found = [
+        _wait(both, waiting=True),
+        _wait(settled, waiting=True),
+        _wait(alone, waiting=True),
+        _wait(done, waiting=False, holds=()),
+        _wait(freed, waiting=False, holds=()),
+    ]
+    monkeypatch.setattr(content_holds, "erasure_waits", AsyncMock(return_value=found))
+    main = [
+        (sw.ERASURE_ID, sw.NS, both, True),
+        (sw.ERASURE_ID, sw.NS, settled, False),
+        (sw.ERASURE_ID, sw.NS, done, False),
+    ]
+    states = AsyncMock(return_value=main)
+    monkeypatch.setattr(hold_waits.store, "wait_states", states)
+
+    out = await hold_waits.shard_waits(sw.ORG, [sw.ERASURE_ID], derived=False)
+
+    assert out == [
+        hold_waits.ShardWaits(sw.NS, sw.ERASURE_ID, False, (), 1, 1),
+        hold_waits.ShardWaits(
+            sw.NS, sw.ERASURE_ID, True, (7,), 2, 1, settled=(doc_address(settled),)
+        ),
+    ]
+    states.assert_awaited_once_with(sw.ORG, [sw.ERASURE_ID], [sw.NS], {w.doc_key for w in found})
+    skipped: dict[str, int] = defaultdict(int)
+    waits: dict[tuple[str, int | None, str], list[int]] = defaultdict(lambda: [0, 0])
+    hold_waits._count_shard_waits(out, {sw.NS: None}, skipped, waits)
+    assert skipped == {sw.ERASURE_ID: 2}
+    assert dict(waits) == {(sw.ERASURE_ID, 7, sw.NS): [2, 0]}
+
+
+async def test_a_holds_view_counts_a_shard_wait_only_where_main_waits_on_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hold's waiting erasures count a document main still waits on by main's row, and
+    one under each hold its shard's waits name otherwise."""
+    monkeypatch.setattr(legal_holds.pg, "enabled", lambda: True)
+    found = [
+        (sw.NS, 7, sw.ERASURE_ID, doc_address(URI)),
+        (sw.NS, 7, sw.ERASURE_ID, doc_address(OTHER)),
+        (sw.NS, 8, sw.ERASURE_ID, doc_address(OTHER)),
+    ]
+    monkeypatch.setattr(content_holds, "holds_waiting", AsyncMock(return_value=found))
+    waiting = AsyncMock(return_value={(sw.NS, sw.ERASURE_ID, URI)})
+    monkeypatch.setattr(legal_holds.store, "waiting_addresses", waiting)
+
+    assert await legal_holds._shard_waiting(sw.ORG, [sw.NS]) == [
+        (sw.NS, 7, sw.ERASURE_ID, 1),
+        (sw.NS, 8, sw.ERASURE_ID, 1),
+    ]
+    waiting.assert_awaited_once_with(
+        sw.ORG, [sw.ERASURE_ID], [sw.NS], {doc_address(URI), doc_address(OTHER)}
+    )
+
+
+async def test_a_derived_documents_shard_waits_are_those_of_its_erase_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The receipt's derived figures count a shard's waits of documents erased whole, never
+    a scrub's; the hold fields count every other scope's, one row a document."""
+    entry = SimpleNamespace(
+        org=sw.ORG, namespace=sw.NS, org_id=1, ns_id=2, state="live", shard_ids=lambda: [3]
+    )
+    monkeypatch.setattr(
+        content_holds.content_directory, "org_entries", AsyncMock(return_value=[entry])
+    )
+    monkeypatch.setattr(content_holds.content_directory, "writer_client", AsyncMock())
+    monkeypatch.setattr(content_holds.content_directory, "owned_keys", lambda on, shard: {})
+    asked: list[tuple[tuple[str, ...], bool]] = []
+
+    async def erasure_waits(c: Any, org_id: int, names: Any, erasures: Any, **kw: Any) -> list[Any]:
+        asked.append((tuple(kw["scopes"]), kw["within"]))
+        return []
+
+    monkeypatch.setattr(content_holds.store, "erasure_waits", erasure_waits)
+    await content_holds.erasure_waits(sw.ORG, [sw.ERASURE_ID], derived=True)
+    await content_holds.erasure_waits(sw.ORG, [sw.ERASURE_ID], derived=False)
+    erase, scrub = held_scope.DERIVED_ERASE, held_scope.DERIVED_SCRUB
+    assert asked == [((erase,), True), ((erase, scrub), False)]
+
+
+async def test_a_refused_shard_rewrite_records_nothing_for_the_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rewrite that would leak a removed turn writes nothing and records nothing: its
+    head keeps her words, so the receipt counts none of it, and the versions below it
+    end."""
+    shard = Shard(monkeypatch, {URI: _doc(["live", "live"], ANAS)})
+    monkeypatch.setattr(speaker_documents, "planned_rewrite", lambda *a, **kw: None)
+    assert await speaker_saga._rewrite_shards(_run()) == 0
+    assert shard.rewritten == [] and shard.records == []
+    assert shard.ended == [([(URI, 1)], {URI})]
+
+
+class _Finds:
+    """The content_speaker reads of the preview's shard pages, and the pages loaded."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, docs: dict[str, ShardDocument]) -> None:
+        self.docs = docs
+        self.loaded: list[list[str]] = []
+        monkeypatch.setattr(content_speaker, "found", self.found)
+        monkeypatch.setattr(content_speaker, "heads", self.heads)
+        monkeypatch.setattr(content_speaker, "load", self.load)
+        monkeypatch.setattr(content_speaker, "held", AsyncMock(return_value={}))
+
+    async def found(
+        self, entry: Any, keys: Sequence[str], *, skip: Collection[str] = ()
+    ) -> AsyncIterator[list[str]]:
+        assert keys == [KEY]
+        yield sorted(u for u in self.docs if u not in skip)
+
+    async def heads(self, entry: Any, uris: Sequence[str]) -> dict[str, ShardDocument]:
+        return {u: replace(self.docs[u], loaded=None) for u in uris if u in self.docs}
+
+    async def load(self, entry: Any, uris: Sequence[str]) -> dict[str, ShardDocument]:
+        self.loaded.append(list(uris))
+        return {u: self.docs[u] for u in uris}
+
+
+def _on_main(uris: Collection[str]) -> Any:
+    async def head_facts(org: str, ns: str, keys: Sequence[str]) -> dict[str, Any]:
+        return {u: SimpleNamespace(revision=1, deleted=False) for u in keys if u in uris}
+
+    return head_facts
+
+
+async def test_the_preview_loads_a_shards_documents_only_under_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shard pages read the heads first and list those main holds no head of and those
+    whose head moved on from main's, live and deleted apart; past the bound of each, the
+    rest count in `documents_more` unloaded. One main's pages listed is skipped."""
+    uris = {n: f"kb://eng/{n}" for n in ("a1", "a2", "a3", "m", "n", "z", "listed")}
+    meetings = {n: sw.meeting(u, [("Ana Ruiz", sw.SHIP)]) for n, u in uris.items()}
+    docs = {uris[n]: _doc(["live"], meetings[n], uri=uris[n]) for n in ("a1", "a2", "a3", "n")}
+    docs[uris["m"]] = _doc(["live", "live"], meetings["m"], uri=uris["m"])  # moved on
+    docs[uris["z"]] = _doc(["live", "deleted"], meetings["z"], uri=uris["z"])
+    docs[uris["listed"]] = _doc(["live"], meetings["listed"], uri=uris["listed"])
+    finds = _Finds(monkeypatch, docs)
+    monkeypatch.setattr(
+        speaker_preview.document_state, "head_facts", _on_main({uris["m"], uris["n"]})
+    )
+    monkeypatch.setattr(speaker_preview, "PAGE", 1)
+    monkeypatch.setattr(speaker_preview, "MAX_PREVIEW_DOCUMENTS", 2)
+    listed: list[tuple[list[str], bool]] = []
+
+    async def list_page(
+        ctx: Any, ns: str, person: Any, block: Any, loaded: Any, on_hold: Any, *, deleted: bool
+    ) -> None:
+        listed.append((sorted(loaded), deleted))
+        if deleted:
+            block.gone_listed += len(loaded)
+        else:
+            block.live_listed += len(loaded)
+
+    monkeypatch.setattr(speaker_preview, "_list_page", list_page)
+    ctx = SimpleNamespace(input=SimpleNamespace(org=sw.ORG), shard_hmacs={"k": KEY})
+    person = SimpleNamespace(speaker_keys=lambda: ["k"])
+    block = speaker_preview._Block(finder=None)  # type: ignore[arg-type]
+    block.documents.append(SimpleNamespace(source_uri=uris["listed"]))  # type: ignore[arg-type]
+
+    await speaker_preview._shard_pages(ctx, ENTRY, person, block)  # type: ignore[arg-type]
+
+    assert listed == [([uris["a1"]], False), ([uris["a2"]], False), ([uris["z"]], True)]
+    assert finds.loaded == [[uris["a1"]], [uris["a2"]], [uris["z"]]]
+    assert block.more == 2  # a3 and the moved meeting, past the bound of live documents
+
+
+async def test_mains_page_leaves_a_document_whose_shard_head_moved_on_to_the_shard_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    moved, same = (
+        sw.meeting(URI, [("Ana Ruiz", sw.SHIP)]),
+        sw.meeting(OTHER, [("Ana Ruiz", sw.SHIP)]),
+    )
+    loaded = {URI: moved, OTHER: same}
+    monkeypatch.setattr(speaker_preview.docs, "load_current", AsyncMock(return_value=loaded))
+    _Finds(
+        monkeypatch,
+        {URI: _doc(["live"] * 3, moved), OTHER: _doc(["live", "live"], same, uri=OTHER)},
+    )
+    listed: list[list[str]] = []
+
+    async def list_page(
+        ctx: Any, ns: str, person: Any, block: Any, page: Any, *a: Any, **kw: Any
+    ) -> None:
+        listed.append(sorted(page))
+
+    monkeypatch.setattr(speaker_preview, "_list_page", list_page)
+    ctx = SimpleNamespace(input=SimpleNamespace(org=sw.ORG), placed={sw.NS: ENTRY})
+    block = speaker_preview._Block(finder=None)  # type: ignore[arg-type]
+    held = SimpleNamespace(empty=lambda: True)
+
+    await speaker_preview._page(ctx, sw.NS, None, held, block, [URI, OTHER], deleted=False)  # type: ignore[arg-type]
+
+    # sw.meeting's heads are at revision 2: the shard's head of URI is at 3.
+    assert listed == [[OTHER]] and block.moved == {URI}
+
+
+async def test_the_added_receipt_counts_a_release_once_on_either_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A held added document main holds a wait row of is released by that row, but while
+    its shard's wait still waits; one main holds no row of is released once every wait of
+    it on its shard is done, and counted erased when its record waited to be erased."""
+    monkeypatch.setattr(speaker_added.pg, "enabled", lambda: True)
+    a, b, c, d = (f"kb://eng/{n}" for n in "abcd")
+    main = {a: {"state": "done"}, b: {"state": "done"}}
+
+    async def stored_rows(org: str, ns: str, eid: str, uris: Sequence[str]) -> dict[str, Any]:
+        return {u: main[u] for u in uris if u in main}
+
+    monkeypatch.setattr(speaker_added.waits_store, "stored_rows", stored_rows)
+    monkeypatch.setattr(
+        speaker_added.waits_store, "done_addresses", AsyncMock(return_value={sw.NS: [a, b]})
+    )
+    still = [_wait(b, waiting=True)]  # main's row done, its shard's copy still held
+    monkeypatch.setattr(content_holds, "erasure_waits", AsyncMock(return_value=still))
+    released = {sw.NS: {doc_address(c), doc_address(a)}}
+    asked: list[Any] = []
+
+    async def shard_released(org: str, eid: str, scopes: Any, by_ns: Any) -> Any:
+        asked.append(by_ns)
+        return released
+
+    monkeypatch.setattr(content_holds, "released", shard_released)
+    erase = json.dumps({"kind": "document", "outcome": "held", "released": "erased"})
+    record = {u: erase for u in (a, b, c, d)}
+
+    async def values(org: str, eid: str, kind: str, ns: str, keys: Sequence[str]) -> Any:
+        return {k: record[k] for k in keys}
+
+    entry = SimpleNamespace(namespace=sw.NS)
+    monkeypatch.setattr(
+        speaker_added.content_directory, "org_entries", AsyncMock(return_value=[entry])
+    )
+
+    async def stored(entry: Any, keys: Collection[bytes]) -> dict[bytes, Any]:
+        return {doc_address(u): _doc(["erased"], uri=u) for u in (a, c) if doc_address(u) in keys}
+
+    monkeypatch.setattr(content_speaker, "stored", stored)
+    monkeypatch.setattr(speaker_added.speaker_items, "values", values)
+
+    out = await speaker_added._released(sw.ORG, sw.ERASURE_ID, [(sw.NS, u) for u in (a, b, c, d)])
+
+    assert out == {(sw.NS, a), (sw.NS, c)}
+    assert asked == [{sw.NS: [c, d]}]
+    # a by main's row, c by its shard's: b waits on its shard, and a's shard release is
+    # main's row's to count.
+    assert await speaker_added._released_erased(sw.ORG, sw.ERASURE_ID) == 2
