@@ -32,6 +32,7 @@ async def test_a_workers_row_for_an_agent_is_not_that_agents_connection() -> Non
         _event("desk", "worker.extraction_queue", "worker"),
     )
     where, params = agents.connected_where("o", 1, namespace="ns", scope_where="", scope_params={})
+    params |= await agents.connected_labels("o", where, params, lookback_days=30, ch=ch)
 
     rows = await agents.connected_rows(where, params, lookback_days=30, ch=ch)
 
