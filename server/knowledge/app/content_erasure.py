@@ -42,6 +42,8 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   label reach's, whose waits the cutover carries from the cell or a label reach step
   writes, an `erased` head on each version the row names. A version written after those is
   no erasure's and stays.
+- The speaker step (`content_speaker`) ends the versions of the documents it rewrote through
+  the same writers (`end_versions`).
 
 Holds that cannot be read hold everything: a step answers `HoldsUnreadableError`, and the
 saga runs it again without counting the attempt.
@@ -226,6 +228,19 @@ async def _submit_batches(entry: Entry, ends: Sequence[cb.Entry]) -> None:
         size = int(settings.content_erasure_page_versions)
         await _submit(entry, ends[at : at + size])
         at += size
+
+
+async def end_versions(entry: Entry, ends: Sequence[tuple[str, int]]) -> None:
+    """An `erased` head, through the writer, on each `(source_uri, content_version)` of
+    `ends`: the speaker step's end of the versions of a document it rewrote or whose head is
+    gone (`content_speaker`). Checked against the placement the step read first."""
+    if not ends:
+        return
+    await _check_still_placed(entry)
+    await _submit(
+        entry,
+        [cb.Entry(uri, cb.Op.ERASE, content_version=v, erasure=True) for uri, v in ends],
+    )
 
 
 async def _check_still_placed(entry: Entry) -> None:
