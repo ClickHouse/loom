@@ -1821,24 +1821,26 @@ path calls either yet. For a namespace it:
    hold is, goes instead once under each active hold's key (`content_seal.hold_sealing_key`)
    with that hold's number, so the release of one hold leaves the others' copies. An
    original whose bytes main's store does not hold whole, or that no longer hash to its sha,
-   raises `CutoverMismatch`. Each `waiting` row of a user erasure (`scope_type` `user_id`)
-   in `loom.erasure_hold_waits` becomes a `hold_waits` row per (hold, erasure, document);
-   main's row stays `waiting` until step 9, so a shard rebuilt before its backup verified
-   reads it again. A shard's wait is a user erasure's, which the release leg runs as one; no
-   shard step runs what a namespace, speaker or label reach erasure's wait keeps for the
-   release, so a waiting row of any other scope raises `CutoverMismatch` before step 1
-   places the namespace, and the namespace is copied once the hold's release has run it on
-   main;
+   raises `CutoverMismatch`. Each `waiting` row in `loom.erasure_hold_waits` of a user's,
+   a namespace's, a list's or a label reach's erasure (`content_holds.SHARD_SCOPES`)
+   becomes a `hold_waits` row per (hold, erasure, document) naming its `scope_type`, and
+   for a label reach's the versions its row names, which the shard's release leg ends
+   ([erasure](#erasure)); main's row stays `waiting` until step 9, so a shard rebuilt
+   before its backup verified reads it again. No shard step runs what a speaker erasure's
+   wait, or the drafts of a label reach's, keeps for the release: a carried row would be
+   written done at step 9 and its erasure never run on the shard's copy, so a waiting row
+   of such a scope raises `CutoverMismatch` before step 1 places the namespace, and the
+   namespace is copied once the hold's release has run it on main;
 7. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
    the vectors by model (the chunks of the live and deleted heads that hold one), a code row
    for each live one, the members with text of each sync head copied, each per-document
-   table's rows less those left out, the originals with their bytes, the waits, and that no
-   version a document target names lacks its `held_keys` row and no kept source key lacks
-   its hold's wrap; a difference raises `CutoverMismatch`. Where step 2 gives a head the
-   hash of the text it holds, the checksum checks that text. The namespace's progress row in
-   `loom.cursors` then reads `done`, and a later run skips it.
+   table's rows less those left out, the originals with their bytes, the waits by scope, and
+   that no version a document target names lacks its `held_keys` row and no kept source key
+   lacks its hold's wrap; a difference raises `CutoverMismatch`. Where step 2 gives a head
+   the hash of the text it holds, the checksum checks that text. The namespace's progress
+   row in `loom.cursors` then reads `done`, and a later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first, and a row that names anything but the run's model alone
@@ -2254,15 +2256,21 @@ and 4: its directory row turns `dropping`, so reads leave it out and writes answ
 `ERASURE_RUNNING`; the step re-wraps under the holds' keys what they keep, deletes the
 namespace's permission feed rows and its source keys, writes an `erased` head for each
 version no hold keeps, marks the namespace for the recount and turns the row `active` again.
-The user step skips each document an active hold names, with a `hold_waits` row per hold,
-and the release leg runs it once no hold names it ([holds on content
-shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be read hold everything:
-the step fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and the
-saga runs it again without counting the attempt. A namespace step that fails after it set
-`key_step` clears it in a transaction of its own under the same claim, and so does a first
-hold read that cannot read the holds, so a hold can be placed while the step waits or after
-the saga stops retrying; but not once step 3 turned the shards' rows `dropping`: from there
-no read serves the namespace, and only the unheld step can finish it.
+It writes no wait: once no hold keeps a version whose key it deleted, the hold rule the
+release runs ends it. The user step skips each document an active hold names, with a
+`hold_waits` row per hold naming the erasure's scope, `user_id`. The release leg runs each
+wait once no hold names its document, by the scope the row names: the user step for a
+user's; for a namespace's or a list's, whose waits [the cutover copy](#the-cutover-copy)
+carries from the cell, an `erased` head on every version of the document, as the cell's
+release takes the document whole; and for a label reach's, on the versions the row names
+([holds on content shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be
+read hold everything: the step fails with `HOLDS_UNREADABLE` before it rewrites a head or
+deletes a key, and the saga runs it again without counting the attempt. A namespace step
+that fails after it set `key_step` clears it in a transaction of its own under the same
+claim, and so does a first hold read that cannot read the holds, so a hold can be placed
+while the step waits or after the saga stops retrying; but not once step 3 turned the
+shards' rows `dropping`: from there no read serves the namespace, and only the unheld step
+can finish it.
 
 ## The masking pass
 
@@ -2510,7 +2518,7 @@ step](#the-daily-step), then works on the namespaces the masking pass does:
    `content_compaction_group_page` a namespace, and the records the run read are dropped.
 4. The rows of each org list whose members were all erased, which no search probes, move to
    their nearest remaining lists ([org lists](#org-lists)).
-5. Each user erasure's `hold_waits` rows whose done row is older than 90 days are deleted by
+5. Each erasure's `hold_waits` rows whose done row is older than 90 days are deleted by
    key, `content_hold_release_page` keys a read, every row of the wait written before then
    ([holds on content shards](legal-holds.md#holds-on-content-shards)). With reclaim off the
    masking pass runs this step with its [daily step](#the-daily-step).

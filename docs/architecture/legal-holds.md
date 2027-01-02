@@ -1360,10 +1360,10 @@ whose keys went makes a key with the next number, so a held version still names 
 sealed it.
 
 **A user erasure** skips each version of a document an active hold names, with a
-`hold_waits` row per hold, naming the erasure's saga and the erased user, which the
-document's writer writes into the batch log as well as the shard. A content restore that
-writes what a user erasure may have missed over a batch of unknown outcome skips a held
-document the same way, with the same rows on the shard
+`hold_waits` row per hold, naming the erasure's saga, its scope (`user_id`) and the erased
+user, which the document's writer writes into the batch log as well as the shard. A content
+restore that writes what a user erasure may have missed over a batch of unknown outcome
+skips a held document the same way, with the same rows on the shard
 ([restore](content-shards.md#restore)). The erasure reports `completed` while such a row
 still waits: the hold fields of its status (`held_skipped`, `waiting_on_holds`) and the
 hold's waiting erasures (`legal_holds.waiting_by_hold`) count the cell's
@@ -1378,11 +1378,15 @@ in key order from one picked at random and wrapping round to the first, so the h
 leaves in place do not fill every page. For each it applies the rule above, under the writer
 leases, to every content namespace the hold covered, then deletes the hold's key and the
 source keys under it: what the hold alone kept is erased and unreadable, and the masking
-pass removes its rows and `held_keys` rows. It then runs the user step on each document
-whose `hold_waits` rows no active hold names any more, and writes the rows' done versions,
-`content_hold_release_page` waiting rows of a namespace a read until they or its share of
-the pass's time run out. A pass takes the shards, and a shard's namespaces, in an order it
-draws at random, and walks the waiting rows of a namespace with more than a page of them
+pass removes its rows and `held_keys` rows. It then runs on each document whose
+`hold_waits` rows no active hold names any more the step of each row's scope, and writes
+the rows' done versions: the user step for a user erasure's, and an `erased` head on every
+version of the document for a namespace's or a list's, or on the versions the row names for
+a label reach's, whose waits the [cutover copy](content-shards.md#the-cutover-copy) carries
+from the cell. A row of a scope the build has no step for stays waiting. It reads
+`content_hold_release_page` waiting rows of a namespace at a time until they or its share
+of the pass's time run out. A pass takes the shards, and a shard's namespaces, in an order
+it draws at random, and walks the waiting rows of a namespace with more than a page of them
 from one picked at random, wrapping round once. Each shard has an even share of the time the
 pass has left when its turn comes, and each namespace an even share of its shard's, so a
 walk that ends early passes its time on. The rows a hold still names, which every pass reads

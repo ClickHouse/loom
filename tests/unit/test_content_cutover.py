@@ -28,6 +28,7 @@ import logging
 import math
 import re
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -52,6 +53,7 @@ from server.core.content_directory import Entry
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
+from server.erasure.app import label_reach
 from server.knowledge.app import (
     content_cutover,
     content_cutover_run,
@@ -800,7 +802,7 @@ async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
     assert [n for n, _ in held] == [1, 2, 3]
 
 
-def _wait(scope_type: str) -> dict[str, Any]:
+def _wait(scope_type: str, **row: Any) -> dict[str, Any]:
     return {
         "source_uri": "doc://a",
         "erasure_id": str(uuid.uuid4()),
@@ -809,61 +811,85 @@ def _wait(scope_type: str) -> dict[str, Any]:
         "session_id": "-",
         "scope_type": scope_type,
         "hold_ids": [1, 2],
+        "decision_keys": [],
+        **row,
     }
 
 
-async def test_a_user_erasures_wait_is_carried_per_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("wait", "versions"),
+    [
+        (_wait("user_id"), []),
+        # A namespace's decision keys name the decisions a purge confirms, no version.
+        (_wait("namespace", decision_keys=["decision:d1"]), []),
+        (_wait("namespace_list"), []),
+        (_wait("label_reached", decision_keys=["version:12", "version:3", "version:12"]), [3, 12]),
+    ],
+)
+async def test_a_wait_is_carried_per_hold_with_its_scope(
+    monkeypatch: pytest.MonkeyPatch, wait: dict[str, Any], versions: list[int]
+) -> None:
+    """Fails when the copy carries a wait without its scope, so the shard runs a user
+    erasure of '-' for a namespace's or a label reach's, or a label reach's without the
+    versions its release ends; or when the verify counts the waits without their scope."""
     inserted: list[dict[str, Any]] = []
-    wait = _wait("user_id")
 
     async def waiting(_org: str, _namespace: str) -> list[dict[str, Any]]:
         return [wait]
 
-    async def waiting_count(_org: str, _namespace: str) -> int:
-        return 2
+    async def waiting_counts(_org: str, _namespace: str) -> dict[str, int]:
+        return {wait["scope_type"]: 2}
 
     async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
         assert table == "hold_waits"
         inserted.extend(rows)
 
     monkeypatch.setattr(cutover_store, "waiting", waiting)
-    monkeypatch.setattr(cutover_store, "waiting_count", waiting_count)
+    monkeypatch.setattr(cutover_store, "waiting_counts", waiting_counts)
     monkeypatch.setattr(shard_writes, "insert", insert)
     entry = _row((RUN_MODEL,))
     expected = content_cutover.Expected()
-    waits = await content_cutover.user_waits(entry.org, entry.namespace)
+    waits = await content_cutover.carried_waits(entry.org, entry.namespace)
     await content_cutover._waits(None, entry, waits, expected)  # type: ignore[arg-type]
-    assert [(r["hold"], str(r["erasure"]), r["user_id"]) for r in inserted] == [
-        (1, wait["erasure_id"], "ann"),
-        (2, wait["erasure_id"], "ann"),
+    carried = [
+        (r["hold"], str(r["erasure"]), r["user_id"], r["scope_type"], r["versions"], r["done"])
+        for r in inserted
     ]
-    assert expected.hold_waits == 2
+    assert carried == [
+        (hold, wait["erasure_id"], wait["user_id"], wait["scope_type"], versions, 0)
+        for hold in (1, 2)
+    ]
+    assert expected.hold_waits == Counter({wait["scope_type"]: 2})
+
+
+def test_the_label_reach_scope_a_shard_runs_is_the_label_reach_steps() -> None:
+    assert content_holds.REACHED_SCOPE == label_reach.WAIT_SCOPE
 
 
 @pytest.mark.parametrize(
     "scope_type",
     [
-        "namespace",
-        "namespace_list",
         "speaker",
-        "label_reached",
         "speaker_derived",
         "speaker_derived_scrub",
+        "speaker_added",
+        "speaker_added_below",
+        "label_reached_drafts",
     ],
 )
-async def test_a_wait_of_another_scope_refuses_the_namespace_before_it_is_placed(
+async def test_a_wait_no_shard_step_runs_refuses_the_namespace_before_it_is_placed(
     monkeypatch: pytest.MonkeyPatch, scope_type: str
 ) -> None:
-    """Fails when the copy carries a wait whose step is no user erasure, where a shard's
-    release leg would run a user erasure of the row's '-' on the held document and step 9
-    would write main's row done; or when the refusal comes after the namespace is placed,
-    so every run places and copies it whole only to refuse it again."""
+    """Fails when the copy carries a wait whose step no shard runs at the release, which
+    step 9 would write done on main with its erasure never run on the shard's copy; or
+    when the refusal comes after the namespace is placed, so every run places and copies
+    it whole only to refuse it again."""
 
     async def not_done(_org: str, _namespace: str) -> bool:
         return False
 
     async def waiting(_org: str, _namespace: str) -> list[dict[str, Any]]:
-        return [_wait("user_id"), _wait(scope_type)]
+        return [_wait("user_id"), _wait("namespace"), _wait(scope_type)]
 
     async def place(*_: Any) -> Any:
         raise AssertionError("the namespace was placed")

@@ -37,6 +37,7 @@ from server.knowledge.store import (
     permission_feeds,
     shard_erasure,
     shard_holds,
+    shard_writes,
     source_keys,
 )
 from server.settings import settings
@@ -1009,6 +1010,13 @@ class _Waits:
         self.named: set[bytes] = set()
         self.erased: list[tuple[int, list[bytes]]] = []
         self.done: list[tuple[int, bytes]] = []
+        self.done_rows: list[dict[str, Any]] = []
+        # The head rows of each document, as (content_version, state), and the entries the
+        # release's ends sent through the writer, which refuses those of the addresses
+        # `refused`.
+        self.heads: dict[bytes, list[tuple[int, str]]] = {}
+        self.ended: list[tuple[str, cb.Op, int]] = []
+        self.refused: set[str] = set()
         self.fails: set[int] = set()
         # The shard a namespace's waits are on, where it is not shard 0.
         self.shards: dict[int, int] = {}
@@ -1100,6 +1108,14 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
 
     async def insert_waits(_c: Any, rows: Any) -> None:
         w.done += [(r["ns_id"], r["doc_key"]) for r in rows if r["done"]]
+        w.done_rows += rows
+
+    async def heads_of(c: Any, org_id: int, ns_id: int, keys: Any) -> list[cb.StoredHead]:
+        return [_stored(k, version, state) for k in keys for version, state in w.heads.get(k, ())]
+
+    async def submit(entry: Directory, entries: Sequence[cb.Entry]) -> list[Any]:
+        w.ended += [(e.source_uri, e.op, e.content_version) for e in entries]
+        return [cb.Refusal.ABSENT if e.source_uri in w.refused else None for e in entries]
 
     async def spellings(org: str, user_id: str) -> list[str]:
         return [user_id]
@@ -1110,6 +1126,8 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
     monkeypatch.setattr(shard_holds, "waiting", waiting)
     monkeypatch.setattr(shard_holds, "named", named)
     monkeypatch.setattr(shard_holds, "insert_waits", insert_waits)
+    monkeypatch.setattr(shard_writes, "heads_of", heads_of)
+    monkeypatch.setattr(content_writer, "submit", submit)
     monkeypatch.setattr(ce, "_erase_user_on", erase_on)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
     monkeypatch.setattr(ce.secrets, "randbelow", lambda n: w.draw(n))
@@ -1119,6 +1137,30 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
 
 def _wait(hold: int, doc_key: bytes) -> shard_holds.Waiting:
     return shard_holds.Waiting(hold, ERASURE, doc_key, "ann")
+
+
+def _scoped(hold: int, doc_key: bytes, scope: str, *versions: int) -> shard_holds.Waiting:
+    return shard_holds.Waiting(hold, ERASURE, doc_key, "-", scope, versions)
+
+
+def _uri(doc_key: bytes) -> str:
+    return f"doc://{doc_key.decode()}"
+
+
+def _stored(doc_key: bytes, version: int, state: str) -> cb.StoredHead:
+    return cb.stored_head(
+        {
+            "doc_key": doc_key,
+            "content_version": version,
+            "head_version": version,
+            "state": state,
+            "revision": 1,
+            "content_sha256": "",
+            "erased_hashes": [],
+            "tags": [],
+            "source_uri": _uri(doc_key),
+        }
+    )
 
 
 async def test_the_waits_a_hold_still_keeps_do_not_stall_those_after_them(
@@ -1284,6 +1326,79 @@ async def test_no_waits_run_while_the_cell_gate_is_shut(
     shut = False
     await ce.finish_waits(result, FOREVER)
     assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
+
+
+async def test_the_release_ends_what_each_scopes_erasure_takes(waits: _Waits) -> None:
+    """Fails when the leg runs every wait as a user erasure's, which for a namespace's or a
+    label reach's erases the user '-' and ends nothing, or writes such a wait done without
+    its scope; when a namespace's or a list's wait leaves a version of its document, a
+    label reach's ends a version its row does not name, or a version already erased gets
+    another head."""
+    waits.rows = {
+        11: [
+            _wait(1, b"A"),
+            _scoped(1, b"B", "namespace"),
+            _scoped(1, b"C", "label_reached", 3),
+            _scoped(1, b"D", "namespace_list"),
+        ]
+    }
+    waits.heads = {
+        b"B": [(1, "superseded"), (2, "live")],
+        b"C": [(1, "superseded"), (3, "superseded"), (4, "live")],
+        b"D": [(5, "erased"), (6, "deleted")],
+    }
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert waits.erased == [(11, [b"A"])]
+    erase = cb.Op.ERASE
+    assert waits.ended == [
+        ("doc://B", erase, 1),
+        ("doc://B", erase, 2),
+        ("doc://C", erase, 3),
+        ("doc://D", erase, 6),
+    ]
+    assert [(r["doc_key"], r["done"], r["scope_type"], r["versions"]) for r in waits.done_rows] == [
+        (b"A", 1, "user_id", []),
+        (b"B", 1, "namespace", []),
+        (b"C", 1, "label_reached", [3]),
+        (b"D", 1, "namespace_list", []),
+    ]
+    assert (result.waits, result.left, result.failed) == (4, False, [])
+    again = content_holds.Released()
+    await ce.finish_waits(again, FOREVER)
+    assert again.waits == 0 and len(waits.ended) == 4
+
+
+async def test_a_refused_end_leaves_its_waits_for_a_later_pass(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a wait whose `erased` head the writer refused is written done: its
+    document would keep the versions its erasure takes."""
+    noted = _noting(monkeypatch)
+    waits.rows = {11: [_scoped(1, b"B", "namespace")]}
+    waits.heads = {b"B": [(2, "live")]}
+    waits.refused = {"doc://B"}
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert waits.done == [] and result.failed == ["acme/team"]
+    assert noted == ["content hold waits namespace"]
+    waits.refused = set()
+    await ce.finish_waits(content_holds.Released(), FOREVER)
+    assert waits.done == [(11, b"B")]
+
+
+async def test_a_wait_of_a_scope_no_step_here_runs_is_left_waiting(
+    waits: _Waits, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the leg writes done a wait of a scope it has no step for: the erasure
+    would end there with nothing run."""
+    waits.rows = {11: [_wait(1, b"A"), _scoped(1, b"B", "speaker")]}
+    waits.heads = {b"B": [(2, "live")]}
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
+    assert waits.ended == [] and (result.waits, result.left) == (1, False)
+    assert "left for a build that runs their scopes: speaker" in caplog.text
 
 
 async def test_a_waits_run_past_its_deadline_is_left_for_a_later_pass(waits: _Waits) -> None:

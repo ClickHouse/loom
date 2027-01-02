@@ -403,7 +403,7 @@ async def counts(
     """What the verify compares of one namespace on its shard: its heads by state, the
     checksum of its live and deleted heads, its documents, its segments, its `vectors` and
     `vector_codes` rows by model, its `sync_entries` rows, its rows of each per-document
-    table of `tables`, its originals with their bytes, and its waits not done."""
+    table of `tables`, its originals with their bytes, and its waits not done by scope."""
     key = {"org_id": org_id, "ns_id": ns_id}
     heads = await c.query_all(HEAD_SUMS, key)
     by_model = {
@@ -420,7 +420,7 @@ async def counts(
         t: int((await c.query_one(_ROWS, {**key, "table": t}) or {"n": 0})["n"]) for t in tables
     }
     originals = await c.query_one(_ORIGINALS, key) or {"n": 0, "bytes": 0}
-    waits = await c.query_one(_WAITS, key) or {"n": 0}
+    waits = await c.query_all(_WAITS, key)
     return {
         "heads": {str(r["state"]): int(r["n"]) for r in heads},
         "checksum": sum(int(r["checksum"]) for r in checked) % 2**64,
@@ -429,7 +429,7 @@ async def counts(
         **by_model,
         "carried": carried,
         "originals": (int(originals["n"]), int(originals["bytes"])),
-        "hold_waits": int(waits["n"]),
+        "hold_waits": {str(r["scope_type"]): int(r["n"]) for r in waits},
     }
 
 
@@ -502,10 +502,11 @@ _WAITING = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
     "ORDER BY erasure_id, source_uri"
 )
-_WAITING_COUNT = (
-    "/* cutover:main_waits */ SELECT sum(length(arrayDistinct(hold_ids))) AS n "
+_WAITING_COUNTS = (
+    "/* cutover:main_waits */ SELECT scope_type, sum(length(arrayDistinct(hold_ids))) AS n "
     "FROM loom.erasure_hold_waits FINAL "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting'"
+    "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
+    "GROUP BY scope_type"
 )
 # not a setting: waits written back `done` in one insert
 _WRITE_BATCH: Final = 1_000
@@ -523,8 +524,9 @@ _ORIGINALS = (
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
 )
 _WAITS = (
-    "/* content:cutover_verify */ SELECT count() AS n FROM hold_waits "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0"
+    "/* content:cutover_verify */ SELECT scope_type, count() AS n FROM hold_waits "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0 "
+    "GROUP BY scope_type"
 )
 _WAIT_KEYS = (
     "/* content:cutover_waits */ SELECT DISTINCT hold, toString(erasure) AS erasure, "
@@ -784,11 +786,11 @@ async def write_done(rows: Sequence[Mapping[str, Any]]) -> None:
         await ch.get_client().insert("erasure_hold_waits", done[i : i + _WRITE_BATCH])
 
 
-async def waiting_count(org: str, namespace: str) -> int:
-    """How many (hold, erasure, document) waits main holds of the namespace: what the verify
-    expects, counted apart from `waiting`."""
-    row = await ch.get_client().query_one(_WAITING_COUNT, {"org": org, "ns": namespace})
-    return int((row or {}).get("n") or 0)
+async def waiting_counts(org: str, namespace: str) -> dict[str, int]:
+    """How many (hold, erasure, document) waits main holds of the namespace, by the scope
+    of their erasure: what the verify expects, counted apart from `waiting`."""
+    rows = await ch.get_client().query_all(_WAITING_COUNTS, {"org": org, "ns": namespace})
+    return {str(r["scope_type"]): int(r["n"]) for r in rows}
 
 
 async def wait_keys(
@@ -920,6 +922,6 @@ __all__ = [
     "version_keys",
     "wait_keys",
     "waiting",
-    "waiting_count",
+    "waiting_counts",
     "write_done",
 ]
