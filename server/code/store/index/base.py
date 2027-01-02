@@ -5,13 +5,15 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import math
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 from urllib.parse import quote
 
 from clickhouse_connect.driver.exceptions import DatabaseError
@@ -112,6 +114,11 @@ _INDEXED = {f"loom.{spec.table}": spec.table for spec in bases_of("code")}
 # a lease it holds is lost, the pass writes no more rows or state.
 write_fence: ContextVar[Callable[[], None] | None] = ContextVar("code_write_fence", default=None)
 
+# Builds a chunk insert's prefix twin rows (`twin_rows`) off the event loop, one insert at
+# a time, as the GIL runs one thread anyway. An embed recovery pass writes its whole batch
+# in one insert, and cut on the loop, 2,000 rows would hold it for about 0.1 s a twin.
+_TWINS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-twin-cut")
+
 
 @contextlib.contextmanager
 def _fenced() -> Iterator[None]:
@@ -164,10 +171,13 @@ class CodeRepoBase:
             # A served-label row is mirrored, cut to its prefix, into every
             # configured twin table — tombstones and
             # placeholders too, so the twin follows the served rows' lifecycle.
-            from server.code.domain.index.prefix_twin import twin_rows
+            from server.code.domain.index.prefix_twin import has_twin, twin_rows
 
-            for target, part in twin_rows(rows).items():
-                await self._fenced_insert(target, part)
+            if has_twin(rows):
+                loop = asyncio.get_running_loop()
+                twins = await loop.run_in_executor(_TWINS, twin_rows, rows)
+                for target, part in twins.items():
+                    await self._fenced_insert(target, part)
             capture_written_rows(table, rows)
             return
         if table == "code_files" and any(_is_fenced(r) for r in rows):

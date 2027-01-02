@@ -1,8 +1,8 @@
 """The upgrade procedure's vacuum and pg_dump check, run as docs/operations/upgrades.md
 prints it in step 3, against a real Postgres in a database of its own (`_pg_database`):
 it lists a running VACUUM and a running ANALYZE on a table of schema `loom`, a VACUUM
-in its TOAST pass under the table's name, and an open pg_dump session, and nothing when
-none runs."""
+in its TOAST pass under the table's name, a VACUUM of an hour's partition of the journal
+under `loom.memory_journal`, and an open pg_dump session, and nothing when none runs."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.store.pg_memory import JOURNAL_COLUMNS
 from tests.integration._pg_database import own_database
 
 PAGE = Path(__file__).resolve().parents[2] / "docs/operations/upgrades.md"
@@ -25,6 +26,13 @@ def _page_sql() -> str:
     procedure = text[text.index("## Upgrade procedure") :]
     step = procedure[procedure.index("\n3. ") : procedure.index("\n4. ")]
     return textwrap.dedent(re.findall(r"```sql\n(.*?)```", step, re.S)[0])
+
+
+def _named(found: Any) -> str:
+    """The check's `relation`, a regclass, with its schema: it prints without `loom.` where
+    `loom` is on the search path."""
+    name = str(found["relation"])
+    return name if "." in name else f"loom.{name}"
 
 
 async def _poll(conn: Any, sql: str, holder: str) -> list[Any]:
@@ -102,7 +110,7 @@ async def test_the_check_lists_a_running_vacuum_analyze_and_pg_dump_session() ->
             table = "loom.it_vacuum_check"
             for statement, holder in (("VACUUM", "manual vacuum"), ("ANALYZE", "manual analyze")):
                 found = await _running(admin, dsn, sql, statement, table, holder)
-                assert f"loom.{found['relname']}" == table
+                assert _named(found) == table
                 assert found["phase"]
 
             # A small heap whose values sit uncompressed in the TOAST relation, so the
@@ -120,7 +128,25 @@ async def test_the_check_lists_a_running_vacuum_analyze_and_pg_dump_session() ->
             )
             table = "loom.it_vacuum_toast"
             found = await _running(admin, dsn, sql, "VACUUM", table, "manual vacuum", toast=True)
-            assert f"loom.{found['relname']}" == table
+            assert _named(found) == table
+
+            # An hour's partition of the journal, far in the past, with rows of their own.
+            await admin.execute(
+                "CREATE TABLE loom.it_vacuum_journal_hour PARTITION OF loom.memory_journal"
+                " FOR VALUES FROM ('2001-01-01 00:00:00+00') TO ('2001-01-01 01:00:00+00')"
+                " WITH (autovacuum_enabled = false)"
+            )
+            await admin.execute(
+                f"INSERT INTO loom.memory_journal ({JOURNAL_COLUMNS})"
+                " SELECT 'o', 'n', g, timestamptz '2001-01-01 00:30:00+00', '-', 'a', '-',"
+                " 'k' || g, gen_random_uuid(), 1, '', 'user:a', 'user', '',"
+                " jsonb_build_object('row', jsonb_build_object('pad', repeat('x', 500)),"
+                " 'audit', jsonb_build_object())"
+                " FROM generate_series(1, 5000) AS g"
+            )
+            partition = "loom.it_vacuum_journal_hour"
+            found = await _running(admin, dsn, sql, "VACUUM", partition, "manual vacuum")
+            assert _named(found) == "loom.memory_journal"
 
             dump = await asyncpg.connect(dsn, server_settings={"application_name": "pg_dump"})
             tx = dump.transaction()

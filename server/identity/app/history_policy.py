@@ -16,6 +16,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.background import detached_task
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
@@ -288,13 +289,18 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
 
 
 async def _count_rows(org: str, namespace: str, ch: Any) -> int:
+    """The namespace's live rows, in the label scope of no principal
+    (`namespace_labels.unattended_loader`): the count is every caller's, served as a breadth
+    leaf's `namespace_rows`, so it takes only the rows every reader of the namespace reads."""
+    from server.auth import namespace_labels
     from server.auth.context import set_org_keys
     from server.core.ch import set_query_tag
     from server.memory.app.query import live_row_count
 
     set_query_tag("policy.namespace_rows")
     set_org_keys(org)
-    return await live_row_count(org, namespace, ch=ch)
+    with label_scope.judged_as(namespace_labels.unattended_loader()):
+        return await live_row_count(org, namespace, ch=ch)
 
 
 def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -> None:

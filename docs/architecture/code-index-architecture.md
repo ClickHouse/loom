@@ -345,7 +345,8 @@ operator entry keeps the directories its configuration names.
 - **Merges the remote lost.** A ledger merge the remote no longer serves ("not our
   ref" in two calls, so one transient refusal does not count) is recorded in the
   mirror (`loom-unpinned-merges`), never asked for again, and
-  counted in `/v1/health?include=mirrors` (`mirrors.unpinned_merges`) and `loom doctor`.
+  counted in `/v1/health?include=mirrors` (`mirrors.unpinned_merges`, with a platform
+  admin's token) and `loom doctor`.
 - **The leader** clones a missing mirror in the background too, so one long clone
   does not hold up the other entries of its pass; an indexed entry keeps its
   Repositories-card stage while its mirror is cloned again on a new host.
@@ -355,7 +356,11 @@ operator entry keeps the directories its configuration names.
 
 `/v1/health?include=mirrors` carries `mirrors`: how many of this host's mirrors are `ready`
 and `cloning`, and `failed` and `absent` counted by reason. It answers without a token, so
-it names no entry. Disk use is the size of every mirror on every host: N replicas hold N copies.
+it names no entry. Those counts cover the repositories every org configured, so they go
+to a platform admin's token and, with auth off, to every caller; any other caller reads
+`cloning` (a mirror is cloning), `failing` (a mirror's last clone failed, until a retry
+clones it) and `figures` `withheld`. Disk use is the size of every mirror on every host:
+N replicas hold N copies.
 
 ## Components
 
@@ -1509,6 +1514,11 @@ repository instead (`bootstrap.reuse_source`); it never reads that namespace's c
 Bulk passes leave extra copies per key until a merge. `code/app/index/compaction.py`
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
 only by `loom code compact --table code_chunks --apply`.
+
+Each chunk insert writes its rows' prefix copies to every configured twin. They are cut
+off the event loop, on one thread of the process, so an insert of thousands of rows, an
+embed recovery pass's, does not hold the loop; an insert with no twin to write makes no
+hop.
 
 A twin also keeps every key the index has dropped, since each tombstone is mirrored to it
 and a tombstone is the newest row of its key. Once per

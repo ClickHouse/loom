@@ -23,7 +23,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server import boot
+from server import boot, health
 from server.insights.app.admin_routes import admin_router
 
 # ----------------------------------------------------------------------
@@ -90,16 +90,30 @@ def test_health_mode_includes_langfuse_when_configured(
     assert "langfuse" in parts
 
 
+def _as_platform_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's token verifies as a platform admin's, who reads the counts of the work
+    done for every org (test_health_error_text)."""
+
+    async def admin(request: Any) -> Any:
+        return object()
+
+    monkeypatch.setattr(health, "_platform_admin", admin)
+
+
 def test_health_langfuse_carries_the_score_and_judge_counters(
-    health_client: TestClient,
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _as_platform_admin(monkeypatch)
     body = health_client.get("/v1/health?include=langfuse").json()["langfuse"]
     assert {"posted", "failed", "dropped_queue_full", "dropped_breaker_open"} <= set(body["scores"])
     assert {"judged", "dropped_queue_full", "dropped_llm_disabled"} <= set(body["retrieval_judge"])
     assert "dropped_shutdown" in body["scores"] and "dropped_shutdown" in body["retrieval_judge"]
 
 
-def test_health_events_carries_the_writers_loss_counters(health_client: TestClient) -> None:
+def test_health_events_carries_the_writers_loss_counters(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as_platform_admin(monkeypatch)
     body = health_client.get("/v1/health?include=events").json()["events"]
     assert set(body["agent_events"]) == {
         "queued",

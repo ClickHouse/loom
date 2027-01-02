@@ -167,6 +167,7 @@ def _catalog_row(**changes) -> dict:
         "relkind": "i",
         "table_schema": "loom",
         "table_name": "d",
+        "table_relkind": "r",
         "amname": "btree",
         "plain": True,
         "columns": ["org", "seq"],
@@ -230,6 +231,9 @@ class _Building:
         return self.row
 
     async def fetchval(self, sql, *args):
+        if sql == pg_online_index._RELKIND:
+            assert args == ('"loom_router"."placements"',)
+            return "r"
         assert sql == "SHOW lock_timeout"
         return "5s"
 
@@ -253,6 +257,175 @@ async def test_a_build_waits_without_lock_timeout_and_restores_it(state: bool | 
         index.sql,
         "SELECT set_config('lock_timeout', $1, false) 5s",
     ]
+
+
+# The journal's row key index, an online index on a partitioned table.
+JOURNAL = """-- loom:online-index loom.memory_journal_by_key ON loom.memory_journal (org, namespace, memory_key, agent, user_id, session_id)
+CREATE INDEX CONCURRENTLY memory_journal_by_key ON loom.memory_journal
+USING btree (org COLLATE "C", namespace COLLATE "C", memory_key COLLATE "C", agent COLLATE "C",
+    user_id COLLATE "C", session_id COLLATE "C");
+"""
+_JOURNAL_COLUMNS = ("org", "namespace", "memory_key", "agent", "user_id", "session_id")
+_JOURNAL_KEYS = ", ".join(f'{c} COLLATE "C"' for c in _JOURNAL_COLUMNS)
+
+
+def test_the_journal_row_key_index_is_declared_online() -> None:
+    from server.core.paths import PG_MIGRATIONS_DIR
+
+    (path,) = PG_MIGRATIONS_DIR.glob("*_memory_journal_by_key.sql")
+    assert path.read_text() == JOURNAL
+    index = pg_online_index.parse(JOURNAL)
+    assert index is not None and index.keys == _JOURNAL_KEYS
+    assert index.columns == _JOURNAL_COLUMNS
+
+
+def _journal_row(**changes) -> dict:
+    return (
+        _catalog_row(
+            relkind="I",
+            table_name="memory_journal",
+            table_relkind="p",
+            columns=list(_JOURNAL_COLUMNS),
+            collatable=[True] * 6,
+            collations=["C"] * 6,
+            options=[0] * 6,
+            default_opclasses=[True] * 6,
+            predicate=None,
+        )
+        | changes
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("relkind", "table_relkind", "matches"),
+    [("I", "p", True), ("i", "p", False), ("I", "r", False)],
+)
+async def test_a_partitioned_tables_index_is_a_partitioned_index(
+    relkind: str, table_relkind: str, matches: bool
+) -> None:
+    index = pg_online_index.parse(JOURNAL)
+    assert index is not None
+    conn = _BusyTable(0, _journal_row(relkind=relkind, table_relkind=table_relkind))
+    if matches:
+        assert await pg_online_index.ready(conn, index) is True
+    else:
+        with pytest.raises(ValueError, match="different definition.*relkind"):
+            await pg_online_index.ready(conn, index)
+
+
+class _Partitioned:
+    """A connection on which the journal is partitioned, its index `state` (absent, or
+    matching incomplete) until the table's index is created, and its partitions without
+    the index are `missing` at the first listing (each with whether an index of its name
+    is there), none at the next; the session's `lock_timeout` is 5 s and the first
+    attempt of each locking statement waits past it."""
+
+    def __init__(self, state: bool | None, missing: list[tuple[str, int, bool]]) -> None:
+        self.row = None if state is None else _journal_row(indisvalid=False)
+        self.listings = [
+            [{"partition": n, "oid": o, "present": p} for n, o, p in missing],
+            [],
+        ]
+        self.executed: list[str] = []
+        self.waited: set[str] = set()
+
+    async def fetchrow(self, sql, *args):
+        return self.row
+
+    async def fetchval(self, sql, *args):
+        if sql == pg_online_index._RELKIND:
+            assert args == ('"loom"."memory_journal"',)
+            return "p"
+        assert sql == "SHOW lock_timeout"
+        return "5s"
+
+    async def fetch(self, sql, *args):
+        assert sql == pg_online_index._UNINDEXED
+        assert args == ('"loom"."memory_journal"', "memory_journal_by_key_")
+        return self.listings.pop(0)
+
+    async def execute(self, sql, *args):
+        import asyncpg
+
+        if sql.startswith(("CREATE INDEX IF NOT EXISTS", 'DROP INDEX "')) and sql not in (
+            self.waited
+        ):
+            self.waited.add(sql)
+            raise asyncpg.exceptions.LockNotAvailableError("55P03")
+        self.executed.append(" ".join([sql, *args]))
+        if sql.startswith("CREATE INDEX IF NOT EXISTS"):
+            self.row = _journal_row()
+        if "memory_journal_gone" in sql:
+            raise asyncpg.exceptions.UndefinedTableError("42P01")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [None, False])
+async def test_a_partitioned_table_builds_each_partition_then_adopts_them(
+    monkeypatch: pytest.MonkeyPatch, state: bool | None
+) -> None:
+    """Each partition without the index has its own built concurrently, without the
+    session's `lock_timeout`, an interrupted build's index dropped first and a partition
+    dropped meanwhile passed over, and the table's index is then created under the
+    session's `lock_timeout`, a wait past it tried again. An incomplete table index is
+    dropped first, under the same timeout. Fails when the table's index is built
+    concurrently, which Postgres refuses on a partitioned table, when it is created before
+    the partitions' indexes, so that it builds them in its transaction, blocking writes,
+    or when a partition's build waits under the session's timeout."""
+
+    async def _no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "sleep", _no_sleep)
+    index = pg_online_index.parse(JOURNAL)
+    assert index is not None
+    conn = _Partitioned(
+        state,
+        [("memory_journal_2026010100", 11, True), ("memory_journal_gone", 12, False)],
+    )
+    await pg_online_index.build(conn, index, recorded=False)
+    drop = ['DROP INDEX "loom"."memory_journal_by_key"']
+    assert conn.executed == [
+        *(drop if state is False else []),
+        "SET lock_timeout = 0",
+        'DROP INDEX CONCURRENTLY IF EXISTS "loom"."memory_journal_by_key_11"',
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS "memory_journal_by_key_11" ON '
+        f'"loom"."memory_journal_2026010100" USING btree ({_JOURNAL_KEYS})',
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS "memory_journal_by_key_12" ON '
+        f'"loom"."memory_journal_gone" USING btree ({_JOURNAL_KEYS})',
+        "SELECT set_config('lock_timeout', $1, false) 5s",
+        f'CREATE INDEX IF NOT EXISTS "memory_journal_by_key" ON "loom"."memory_journal" '
+        f"USING btree ({_JOURNAL_KEYS})",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relkind", ["I", "i"])
+async def test_a_partitioned_index_is_dropped_in_a_short_transaction(relkind: str) -> None:
+    """Fails when a partitioned index is dropped concurrently, which Postgres refuses, or a
+    plain one is not."""
+
+    class Connection:
+        def __init__(self) -> None:
+            self.executed: list[str] = []
+
+        async def fetchval(self, sql, *args):
+            if sql == pg_online_index._RELKIND:
+                assert args == ('"loom"."memory_journal_by_key"',)
+                return relkind
+            assert sql == "SHOW lock_timeout"
+            return "5s"
+
+        async def execute(self, sql, *args):
+            self.executed.append(sql)
+
+    conn = Connection()
+    await pg_online_index.drop(conn, pg_online_index.DroppedIndex("loom", "memory_journal_by_key"))
+    if relkind == "I":
+        assert conn.executed == ['DROP INDEX IF EXISTS "loom"."memory_journal_by_key"']
+    else:
+        assert 'DROP INDEX CONCURRENTLY IF EXISTS "loom"."memory_journal_by_key"' in conn.executed
 
 
 @pytest.mark.asyncio
@@ -478,3 +651,38 @@ def test_a_drop_needs_an_earlier_file_that_declares_its_index(tmp_path, built: b
     else:
         with pytest.raises(ValueError, match="002_drop.sql drops an online index"):
             pg_migrate._validated(tmp_path, "loom_router")
+
+
+def test_two_indexes_naming_their_partitions_indexes_alike_are_refused(tmp_path) -> None:
+    """Fails when two online indexes on one table whose names begin alike up to the
+    partition index name prefix are both accepted: on a partitioned table one's build would
+    take the other's partition index as its own, or drop it as an interrupted build's. Two
+    such indexes on different tables name their partitions' indexes by different oids, and
+    are accepted."""
+    from server.core.schema import pg_migrate
+
+    long = "a" * 40
+
+    def journal(*declared: tuple[str, str, str]) -> None:
+        for path in tmp_path.glob("*.sql"):
+            path.unlink()
+        (tmp_path / "001_table.sql").write_text(
+            "CREATE TABLE loom_router.t (a bigint, b bigint);"
+            "CREATE TABLE loom_router.u (a bigint, b bigint);"
+        )
+        for n, (name, table, column) in enumerate(declared, 2):
+            (tmp_path / f"00{n}_index.sql").write_text(
+                f"-- loom:online-index loom_router.{name} ON loom_router.{table} ({column})\n"
+                f"CREATE INDEX CONCURRENTLY {name} ON loom_router.{table}\n"
+                f"USING btree ({column});\n"
+            )
+
+    journal((f"{long}_by_a", "t", "a"), (f"{long}_by_b", "t", "b"))
+    with pytest.raises(ValueError, match="003_index.sql: online indexes .* on one table .* alike"):
+        pg_migrate._validated(tmp_path, "loom_router")
+    journal((f"{long}_by_a", "t", "a"), (f"{long}_by_b", "u", "b"))
+    _, indexes = pg_migrate._validated(tmp_path, "loom_router")
+    assert sum(index is not None for index in indexes.values()) == 2
+    journal((f"{long}_by_a", "t", "a"))
+    _, indexes = pg_migrate._validated(tmp_path, "loom_router")
+    assert sum(index is not None for index in indexes.values()) == 1

@@ -526,7 +526,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the refs the ingest pass recorded in ClickHouse that it lacks (no `ls-remote`, and
   no network call when it is current). Until a host has the mirror, its history reads
   answer `no_git_mirror: cloning <entry>`; `/v1/health?include=mirrors` counts the host's
-  mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
+  mirrors under `mirrors` for a platform admin's token. Disk: every host holds a copy of every mirror (N replicas, N
   copies), but a workers pod in Postgres mode only its shard's
   ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
   user. Network: a host with an empty disk makes one full clone per indexed repository,
@@ -3560,7 +3560,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 1480). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1489). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3964,7 +3964,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1481). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1490). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the
@@ -4167,9 +4167,10 @@ Across many entries, the `loom.code.tiers_behind` gauge counts those more than
 `code_tier_far_behind` warning of `/v1/health` and `loom doctor`: once an entry's tier with
 no failing record on its watermark trails the fetched tip by more than
 `LOOM_CODE_TIER_FAR_BEHIND_COMMITS` commits, by the lag the ingest pass last counted, it
-counts there, per tier and never by name; `code.repos` gives each entry's lag per tier. A
-tier whose record fails is not counted there, and until it has failed
-`LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
+counts there, per tier and never by name (the count to `loom doctor`, a platform admin's
+token and, with auth off, every caller; anyone else reads the tiers without it);
+`code.repos` gives each entry's lag per tier. A tier whose record fails is not counted
+there, and until it has failed `LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
 `LOOM_CODE_TIER_FAILING_WARN_HOURS`, neither problem shows it. The warning's fix is a longer
 pass budget (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`) or more lanes when the ingest passes keep
 stopping at their budget, and, for a compiler tier, more workers pods under the Postgres
