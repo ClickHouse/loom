@@ -1211,9 +1211,9 @@ tombstone heads; save and unsave write saved heads and version rows of the
   out and a saver shown as the turn's user. The migration runner sends it in the place of a
   file's statement that creates or replaces the view, once the tables it reads exist, so
   such a statement does not store a file's ClickHouse-only text; before they exist the
-  file's statement is sent as written. At the end of a run that applied its files the runner
-  installs the variant when the stored `as_select` differs from the variant formatted by the
-  same server. Under the Postgres authority `pending_names` lists
+  file's statement is sent as written. At the end of a run that applied its files, or had
+  none pending, the runner installs the variant when the stored `as_select` differs from the
+  variant formatted by the same server. Under the Postgres authority `pending_names` lists
   `view:sql_v1_conversations` while it differs, so a boot runs the runner. A ledger holding
   a file this build lacks keeps its view: `pending_names` does not list it and the end of a
   run sends nothing; only a pending file's own statement for the view replaces it.

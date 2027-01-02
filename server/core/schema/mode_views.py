@@ -7,7 +7,8 @@ text; under Postgres the migration runner sends the variant here in the place of
 statement that creates or replaces the view, once every table the variant reads exists,
 so such a statement does not store the file's text. Before they exist the variant cannot
 be created: the statement is sent as the file wrote it, and the end of a run that applied
-its files puts the variant into a view that does not hold it (`migrate.py`).
+its files, or had none pending, puts the variant into a view that does not hold it
+(`migrate.py`).
 """
 
 from __future__ import annotations
@@ -109,12 +110,13 @@ _CHECK = """SELECT
 
 
 # A statement that creates or replaces a view of this schema: after any comments, with the
-# name quoted or bare, with or without the schema's name before it.
+# name in backticks, in double quotes or bare, with or without the schema's name before
+# it. A name that goes on (`name$old`, `name.x`, a quote that does not close) is another.
 _DEFINES = re.compile(
-    r"(?:\s|/\*.*?\*/|--[^\n]*(?:\n|\Z))*"
-    r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?"
-    r"(?:[`\"]?loom[`\"]?\s*\.\s*)?[`\"]?(\w+)[`\"]?(?![\w.])",
-    re.I | re.S,
+    r"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*(?:\n|\Z))*"
+    r"(?i:CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?)"
+    r"(?:(?:`loom`|\"loom\"|loom)\s*\.\s*)?"
+    r"(?:`(\w+)`|\"(\w+)\"|(\w+))(?![\w.$`\"]|\s*\.)"
 )
 
 
@@ -122,7 +124,10 @@ def defined_by(stmt: str) -> str | None:
     """The MODE_VIEWS view one migration statement creates or replaces, None for any
     other statement."""
     found = _DEFINES.match(stmt)
-    return found.group(1) if found and found.group(1) in MODE_VIEWS else None
+    if found is None:
+        return None
+    name = found[1] or found[2] or found[3]
+    return name if name in MODE_VIEWS else None
 
 
 def _state(ch: Client, name: str) -> tuple[bool, bool]:

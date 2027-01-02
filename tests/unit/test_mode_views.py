@@ -136,10 +136,23 @@ def test_a_statement_that_creates_or_replaces_the_view_names_it() -> None:
         f"GRANT SELECT ON loom.{NAME} TO reader",
         f"CREATE OR REPLACE VIEW loom.{NAME}_daily AS SELECT 1",
         f"CREATE OR REPLACE VIEW other.{NAME} AS SELECT 1",
+        f"CREATE OR REPLACE VIEW LOOM.{NAME} AS SELECT 1",
+        f"CREATE OR REPLACE VIEW loom.{NAME}$old AS SELECT 1",
+        f"CREATE OR REPLACE VIEW loom.`{NAME}-old` AS SELECT 1",
+        f"CREATE OR REPLACE VIEW `{NAME}`.`x` AS SELECT 1",
+        f"CREATE OR REPLACE VIEW {NAME} . x AS SELECT 1",
+        f"{'/* a */ ' * 40}SELECT 1",
         f"CREATE OR REPLACE VIEW loom.daily AS SELECT count() FROM loom.{NAME}",
         f"CREATE MATERIALIZED VIEW loom.{NAME} TO loom.t AS SELECT 1",
     ):
         assert mode_views.defined_by(other) is None
+
+
+_READS_THE_VIEW = re.compile(rf"\b(?:FROM|JOIN)\s+loom\.{NAME}\b", re.I)
+
+
+def _names_the_view_outside_a_read(stmt: str) -> bool:
+    return re.search(rf"\b{NAME}\b", _READS_THE_VIEW.sub("", stmt)) is not None
 
 
 def test_a_migration_names_the_view_only_to_define_it_or_to_read_it() -> None:
@@ -147,15 +160,23 @@ def test_a_migration_names_the_view_only_to_define_it_or_to_read_it() -> None:
     rename or an exchange into its name, would be sent as written under Postgres. So
     every statement of every migration that names the view outside a `FROM` or a `JOIN`
     is one `defined_by` matches."""
-    reads = re.compile(rf"\b(?:FROM|JOIN)\s+loom\.{NAME}\b", re.I)
     named = [
         (f.name, stmt)
         for f in MIGRATIONS
         for stmt in split_statements(f.read_text())
-        if re.search(rf"\b{NAME}\b", reads.sub("", stmt))
+        if _names_the_view_outside_a_read(stmt)
     ]
     assert len(named) >= 6
     assert [name for name, stmt in named if mode_views.defined_by(stmt) != NAME] == []
+    for changing in (
+        f"RENAME TABLE loom.x TO loom.{NAME}",
+        f"EXCHANGE TABLES loom.x AND loom.{NAME}",
+        f"CREATE OR REPLACE VIEW /* why */ loom.{NAME} AS SELECT 1",
+    ):
+        assert _names_the_view_outside_a_read(changing)
+        assert mode_views.defined_by(changing) is None
+    reading = f"CREATE VIEW loom.daily AS SELECT 1 FROM loom.t JOIN loom.{NAME} USING (org)"
+    assert not _names_the_view_outside_a_read(reading)
 
 
 # What a migration holds for the view: its ClickHouse-only text.
@@ -285,7 +306,7 @@ def test_a_variant_the_server_refuses_at_the_files_statement_stops_the_run_on_th
 def test_an_error_the_file_tolerates_is_not_tolerated_for_the_variant(runner):
     """A file's `tolerate-error` covers the statements the file wrote. The variant is not
     one of them: the same error from it stops the run on the file, and from a statement
-    of the file after it the error is skipped as before."""
+    of the file after it the error is skipped, as for any statement the file wrote."""
     tolerate = "-- loom: tolerate-error 60\n"
     _write(runner.dir, "002_view.sql", f"{tolerate}{FILE_VIEW};\n{ADD};\n")
     runner.ch.refuses = ADD
@@ -392,6 +413,10 @@ def test_each_migration_that_defines_the_view_is_sent_by_mode(path) -> None:
     assert clickhouse.checks == 0 and len(postgres.sent) == len(clickhouse.sent)
 
 
+def _altered_tables(stmt: str) -> set[str]:
+    return {found[1] for found in re.finditer(r"\bALTER\s+TABLE\s+loom\.(\w+)", stmt, re.I)}
+
+
 @pytest.mark.parametrize("path", DEFINING, ids=lambda f: f.name)
 def test_a_migration_creates_nothing_the_variant_reads_after_it_defines_the_view(path) -> None:
     """A statement for the view that runs before something the variant reads exists is
@@ -401,9 +426,6 @@ def test_a_migration_creates_nothing_the_variant_reads_after_it_defines_the_view
     stmts = split_statements(path.read_text())
     first = next(i for i, s in enumerate(stmts) if _creates_the_view(s))
     later = {name for s in stmts[first + 1 :] for name in created_objects(s)}
-    later |= {
-        found.group(1)
-        for s in stmts[first + 1 :]
-        for found in re.finditer(r"\bALTER\s+TABLE\s+loom\.(\w+)", s, re.I)
-    }
+    later |= {name for s in stmts[first + 1 :] for name in _altered_tables(s)}
     assert not later & set(mode_views.MODE_VIEWS[NAME].reads)
+    assert _altered_tables("ALTER TABLE loom.conversations ADD COLUMN a UInt8") == {"conversations"}

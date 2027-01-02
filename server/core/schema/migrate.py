@@ -725,8 +725,7 @@ def _apply_file(
                     settings_for=lambda s: {**_consistency_settings(s), **sync.settings_for(s)},
                 )
             continue
-        variant = _mode_view_variant(ch, stmt) if postgres else None
-        stmt = variant or stmt
+        stmt, allowed = _mode_view_variant(ch, stmt, tolerated) if postgres else (stmt, tolerated)
         codec_settings: dict[str, int] = {}
         if coded:
             from server.core.schema.vector_codec_ddl import rewrite_statement
@@ -752,8 +751,6 @@ def _apply_file(
             # The server forbids enabling NLP functions (ClickHouse Cloud),
             # and there it accepts stem() without the flag.
             settings.pop("allow_experimental_nlp_functions", None)
-        # A variant is not the file's statement: an error the file tolerates fails it.
-        allowed = set() if variant else tolerated
         issue = _issue(ch, stmt, settings or None, allowed, nlp_ok, codec)
         if mutations is not None and table is not None:
             mutations.run(i, stmt, table, issue)
@@ -761,18 +758,19 @@ def _apply_file(
             issue()
 
 
-def _mode_view_variant(ch: Client, stmt: str) -> str | None:
-    """What a Postgres-authority run sends in the place of `stmt`: for a statement that
-    creates or replaces a `mode_views` view whose tables all exist, the view's variant, so
-    the statement does not store the file's ClickHouse-only text. None for any other
-    statement, and for the view's while a table the variant reads does not exist: the
-    variant cannot be created yet, the statement is sent as written, and the run's end
-    puts the variant in (`_finish_views`)."""
+def _mode_view_variant(ch: Client, stmt: str, tolerated: set[int]) -> tuple[str, set[int]]:
+    """What a Postgres-authority run sends in the place of `stmt`, and the error codes it
+    tolerates there. For a statement that creates or replaces a `mode_views` view whose
+    tables all exist: the view's variant, so the statement does not store the file's
+    ClickHouse-only text, and no code, since the variant is not a statement the file
+    wrote. Any other statement is sent as written with the file's codes, and so is the
+    view's while a table the variant reads does not exist: the variant cannot be created
+    yet, and the run's end puts it in (`_finish_views`)."""
     name = mode_views.defined_by(stmt)
     if name is None or not mode_views.tables_exist(ch, name):
-        return None
+        return stmt, tolerated
     print(f"    ~ loom.{name}: the Postgres-mode view, in place of the file's text")
-    return mode_views.statement(name)
+    return mode_views.statement(name), set()
 
 
 def _issue(
