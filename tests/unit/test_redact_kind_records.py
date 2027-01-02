@@ -110,13 +110,15 @@ def _target(**over: Any) -> HistoryTarget:
 
 @pytest.fixture(autouse=True)
 def no_high_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ClickHouse holds no `high` version of the key whose records a purge counts
-    (`high_identity_keys`), until a test says it does."""
+    """Neither store holds a `high` version of the key whose records a purge counts:
+    ClickHouse no version (`high_identity_keys`), the Postgres authority no head
+    (`pg_records.high_writers`), until a test says one does."""
 
     async def none(org: str, namespace: str, keys: Any, **_kw: Any) -> set[Any]:
         return set()
 
     monkeypatch.setattr("server.memory.store.high_identity_keys", none)
+    monkeypatch.setattr(pg_records, "high_writers", none)
 
 
 def _live(version: int = 20, name: str = "team") -> dict[str, Any]:
