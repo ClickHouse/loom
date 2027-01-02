@@ -183,8 +183,8 @@ def claim_of(
     now: datetime,
 ) -> Claim | None:
     """The claim a namespace-wide row's head makes, or None when it makes none: another
-    type or key prefix, not live (`liveness_lapse`, as `memory.promote` judges it),
-    labelled `high`, or no valid names. The times are naive UTC."""
+    type or key prefix, not live (`liveness_lapse`), labelled `high`, or no valid names.
+    The times are naive UTC."""
     if memory_type != DEFINITION or not memory_key.startswith(DEFINITION_KEY_PREFIX):
         return None
     if sensitivity == HIGH:

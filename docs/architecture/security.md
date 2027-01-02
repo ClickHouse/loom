@@ -5476,7 +5476,8 @@ no search leg returns it. The other reads that could serve its value follow thre
   `high` in any version is `high` over its whole history
   ([past-time reads](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns));
   `memory.evidence` still does until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
-  `expires_at` until the expiry sweep.
+  `expires_at` until the expiry sweep; `memory.get_by_id` without a time field, like
+  `memory.get`, serves no row past `expires_at`.
   A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
   `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
   `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`

@@ -1382,6 +1382,7 @@ async def redact_version(
     gated: bool = True,
     stated_only: bool = False,
     announce: bool = True,
+    keep_requests: bool = False,
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -1394,7 +1395,10 @@ async def redact_version(
     decision it keeps, and its replay) only a typed record that states a redacted
     version's text is purged: the erasure judged each record of the decision by its own
     texts, emptied those it scrubbed and keeps the others as written, one stamped in the
-    redacted version's span included. The live head is refused either way."""
+    redacted version's span included. With `keep_requests` (a decision move's redaction of
+    the history of a row kept under its source's derived shadow) the key's change requests
+    stay: the move's purge carries each one the store it moves the decision to lacks, then
+    deletes them, under its own check. The live head is refused either way."""
     import server.memory.store as memory_repo
 
     identity = _key_identity(org, target)
@@ -1440,6 +1444,7 @@ async def redact_version(
                 redacted_by=redacted_by,
                 stated_only=stated_only,
                 announce=announce,
+                keep_requests=keep_requests,
             )
 
 
@@ -1457,6 +1462,7 @@ async def _scrub_version(
     redacted_by: str,
     stated_only: bool = False,
     announce: bool = True,
+    keep_requests: bool = False,
 ) -> MemoryRedactOutput:
     """`redact_version`'s writes, once nothing refuses it; `heads` are the key's live
     heads it read (`live_heads`)."""
@@ -1543,7 +1549,10 @@ async def _scrub_version(
     ]
     # A request is filed under the name of the head it was refused on, or the target a
     # caller names, so the key's requests are purged under both of its names.
-    await change_requests.purge_keys(org, tuple(naming.key_names(target.namespace)), asked_about)
+    if not keep_requests:
+        await change_requests.purge_keys(
+            org, tuple(naming.key_names(target.namespace)), asked_about
+        )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer. Every row of the org that lists the key is
     # deleted here: windows hold bare keys, a scrubbed profile key may be the only row of a
