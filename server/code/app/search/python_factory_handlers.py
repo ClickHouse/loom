@@ -369,6 +369,7 @@ def _neighbors(
     entry: CodeUnit,
     module: str,
     factory: _Factory,
+    imports: _CallImports,
 ) -> _DispatchSources | None:
     """Read factory helpers and methods on child objects only when a call reaches them."""
     # An inherited entry can run on a subclass with its own initializer and delegates.
@@ -406,10 +407,9 @@ def _neighbors(
             continue
         sources.origins[fn] = prefix.partition("::")[0]
         if fn.name == "__init__":
+            bases = _base_initializers(units, part, imports.bindings(sources.origins[fn], []))
             sources.nodes.extend(
-                _method_sources(
-                    fn, bases=_base_initializers(units, part), class_field=factory.class_field
-                )[0]
+                _method_sources(fn, bases=bases, class_field=factory.class_field)[0]
             )
         else:
             sources.nodes.extend(ast.walk(fn))
@@ -427,7 +427,7 @@ def _callback_sources(
     imports: _CallImports,
 ) -> tuple[list[ast.AST] | None, bool]:
     """Public helpers and receiver methods can change a callback without ranking for a slot."""
-    if not (sources := _neighbors(units, entry, module, factory)):
+    if not (sources := _neighbors(units, entry, module, factory, imports)):
         return None, False
     first = plain_function(entry, hidden)
     complete = first is not None and sources.complete
@@ -483,6 +483,15 @@ def _callback_sources(
             complete = complete and same_job
             if method is first:
                 sources.nodes.extend(body)
+    # Initializers omit writes that store an unchanged argument. Even those can shadow a method.
+    methods = {call.name for call in seen if not call.scope}
+    visible = sources.nodes + factory.nodes
+    if writes_attribute(visible, methods, dynamic=False) or any(
+        writes_attribute(ast.walk(fn), methods, dynamic=False)
+        for fn in visible
+        if isinstance(fn, ast.FunctionDef) and fn.name == "__init__"
+    ):
+        return None, False
     return sources.nodes, complete
 
 

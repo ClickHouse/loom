@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -27,6 +28,8 @@ from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
 
 _TABLE_ROLES = {"handlers", "callbacks", "validators", "processors", "rules", "routes", "dispatch"}
+_Bindings = dict[str, tuple[str, str]]
+_ResolveImports = Callable[[str, list[ast.AST]], _Bindings | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +175,9 @@ def _constructors(units: list[CodeUnit], name: str, module: str = "") -> list[Co
         and not is_generated_file(u.path)
     ]
     if not owners:
+        # A package can re-export a class whose initializer is visible in another module.
+        if module and _constructors(units, name) is not None:
+            return []
         return None
     if len({u.path for u in owners}) != 1:
         return []
@@ -179,7 +185,7 @@ def _constructors(units: list[CodeUnit], name: str, module: str = "") -> list[Co
 
 
 def _base_initializers(
-    units: list[CodeUnit], owner: CodeUnit | ast.ClassDef
+    units: list[CodeUnit], owner: CodeUnit | ast.ClassDef, imports: _Bindings | None
 ) -> list[CodeUnit] | None:
     """An ambiguous base forbids forwarding. Absent source leaves only the call's arguments."""
     if isinstance(owner, CodeUnit):
@@ -197,7 +203,10 @@ def _base_initializers(
                 pass
             case _:
                 return []
-    return _constructors(units, name)
+    if imports is None:
+        return []
+    module, name = imports.get(name, ("", name))
+    return _constructors(units, name, module) if name else []
 
 
 def _bound_fields(
@@ -226,7 +235,12 @@ def _module_alias(expr: ast.expr | None) -> str:
 
 
 def _constructor_bindings(
-    units: list[CodeUnit], call: ast.Call, table: str, imports: dict[str, tuple[str, str]]
+    units: list[CodeUnit],
+    factory: ast.FunctionDef,
+    call: ast.Call,
+    table: str,
+    imports: _Bindings,
+    resolve: _ResolveImports,
 ) -> tuple[dict[str, str] | None, str]:
     """Bind names to the visible initializer and any fields it forwards to a base."""
     target = call.func
@@ -246,19 +260,21 @@ def _constructor_bindings(
                 return {}, ""
         case _:
             return None, ""
+    if module:
+        root = _module_alias(target).partition(".")[0]
+        if binding_counts(n for n in ast.walk(factory) if not isinstance(n, ast.alias))[root]:
+            return {}, ""
     constructors = _constructors(units, name, module)
     if constructors is None:
-        # A package can re-export a class whose initializer is visible in another module.
-        if module and _constructors(units, name) is not None:
-            return {}, ""
         return None, ""
     if not (fn := _initializer(constructors)):
         return {}, ""
-    source, forwarded = _method_sources(fn, bases=_base_initializers(units, constructors[0]))
+    owner = constructors[0].symbol.rpartition("::")[0]
+    bases = _base_initializers(units, constructors[0], resolve(owner.partition("::")[0], []))
+    source, forwarded = _method_sources(fn, bases=bases)
     if table not in forwarded or _mutated(source, table):
         return {}, ""
     bound = _bound_fields(fn, args, call.keywords)
-    owner = constructors[0].symbol.rpartition("::")[0]
     return {key: value for key, value in bound.items() if key in forwarded}, owner
 
 
@@ -268,7 +284,8 @@ def _copy_slot(
     call: ast.Call,
     target: str,
     table: str,
-    imports: dict[str, tuple[str, str]],
+    imports: _Bindings,
+    resolve: _ResolveImports,
 ) -> str | None:
     """Match a copied map to its declared positional slot, ignoring partial's callable."""
     if call.keywords or not (name := _module_alias(call.func)):
@@ -283,7 +300,7 @@ def _copy_slot(
         return None
     if name == target or any(a != target and a.rsplit("_", 1)[-1] in _TABLE_ROLES for a in args):
         return None
-    bindings, owner = _constructor_bindings(units, call, table, imports)
+    bindings, owner = _constructor_bindings(units, factory, call, table, imports, resolve)
     if bindings is not None:
         return owner if bindings.get(table) == target else None
     params = factory.args.posonlyargs + factory.args.args
@@ -299,7 +316,8 @@ def _handoff(
     stmt: ast.Assign | ast.Return,
     call: ast.Call,
     table: str,
-    imports: dict[str, tuple[str, str]],
+    imports: _Bindings,
+    resolve: _ResolveImports,
 ) -> tuple[set[str], str] | None:
     """Follow the table into the returned object, directly or through a returned closure."""
     fn = factory
@@ -330,7 +348,7 @@ def _handoff(
         tail = fn.body[fn.body.index(stmt) + 1 :]
         match tail:
             case [ast.Return(value=ast.Call() as invoke)] if _copy(call):
-                owner = _copy_slot(units, factory, invoke, target, table, imports)
+                owner = _copy_slot(units, factory, invoke, target, table, imports, resolve)
                 return (set(), owner) if owner is not None else None
             case [*updates, ast.Return(value=ast.Name(id=result))] if target == result:
                 if not all(_field_write(s, target, table) for s in updates):
@@ -338,7 +356,7 @@ def _handoff(
             case _:
                 return None
     supplied = _passed(fn, call) if fn is not factory else set()
-    bindings, owner = _constructor_bindings(units, call, table, imports)
+    bindings, owner = _constructor_bindings(units, factory, call, table, imports, resolve)
     if bindings is None:
         return supplied, owner
     if bindings.get(table) != table:
@@ -350,7 +368,8 @@ def _factory_nodes(
     units: list[CodeUnit],
     factory: ast.FunctionDef,
     table: str,
-    imports: dict[str, tuple[str, str]],
+    imports: _Bindings,
+    resolve: _ResolveImports,
 ) -> _Factory | None:
     """Require one direct handoff, with no alias or replacement before the job is built."""
     if table not in {a.arg for a in (*factory.args.args, *factory.args.kwonlyargs)}:
@@ -412,11 +431,15 @@ def _factory_nodes(
                 case _:
                     return None
         else:
-            if not (handoff := _handoff(units, factory, stmt, call, table, imports)):
+            if not (handoff := _handoff(units, factory, stmt, call, table, imports, resolve)):
                 return None
             forwarded, job = handoff
         for method in methods:
-            bases = _base_initializers(units, owner) if owner and method is constructor else None
+            bases = (
+                _base_initializers(units, owner, imports)
+                if owner and method is constructor
+                else None
+            )
             source, supplied = _method_sources(method, bases=bases, class_field=field)
             nodes.extend(source)
             if field and _mutated(source, field):

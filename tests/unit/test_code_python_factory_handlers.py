@@ -2352,6 +2352,45 @@ async def test_an_imported_delegate_can_use_its_own_table(
         assert not state.body_group
 
 
+@pytest.mark.parametrize("together", [False, True])
+@pytest.mark.parametrize(
+    ("statement", "visible"),
+    [
+        ("CustomJob = SpecialJob", False),
+        ("CustomJob: type = SpecialJob", False),
+        ("if local: CustomJob = SpecialJob", False),
+        ("another = CustomJob", True),
+    ],
+)
+async def test_imported_constructor_binding_must_survive_module_statements(
+    statement: str, visible: bool, together: bool
+) -> None:
+    state, rows = _inherited_entry("orders", "unrelated")
+    rows[3].body = rows[3].body.replace("return Job(", "return CustomJob(")
+    header = "from cart.orders import Job as CustomJob"
+    if together:
+        header += "\n" + statement
+    else:
+        rows.append(_unit("plans", "", statement, 3, "other"))
+    rows.append(_unit("plans", "", header, 2, "other"))
+    rows.append(
+        _unit(
+            "plans",
+            "SpecialJob::__init__",
+            "    def __init__(self, data, meter, handlers): self.handlers = {'round': fixed_round}",
+            18,
+        )
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if visible:
+        assert order[2].unit_id == "round_off"
+        assert "Meter::add_fee" in state.body_group
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("receiver", ["job", "job.child"])
 async def test_an_imported_helper_can_delegate_across_modules(receiver: str) -> None:
     state, rows = _job_case("self.child = Child()")
@@ -2517,3 +2556,80 @@ async def test_imported_constructor_receives_a_copied_table_through_partial(fiel
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await _order(state, rows, query)
     assert (order[2].unit_id == "round_off") is (field == "unrelated")
+
+
+@pytest.mark.parametrize("table", ["handlers", "{'round': fixed_round}"])
+async def test_super_uses_the_initializer_behind_a_base_alias(table: str) -> None:
+    params = "data, meter, handlers"
+    state, rows, base = _base_case(params, params, f"self.handlers = {table}; self.meter = meter")
+    rows[-1].body = rows[-1].body.replace("Job(Base)", "Job(Parent)")
+    rows[0].body = "    def apply_rules(self, data): return self.handlers['round'](self, data)\n"
+    base.path = "cart/base.py"
+    base.symbol = "cart.base::Base::__init__"
+    rows.extend([base, _unit("api", "", "from .base import Base as Parent", 1, "other")])
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if table == "handlers":
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize("value", ["meter", "Fixed()"])
+async def test_an_imported_base_can_replace_the_callback(value: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory("super().__init__(data, meter)")
+    rows[3].body = rows[3].body.replace("Runner(Job)", "Runner(Parent)")
+    rows.append(_unit("plans", "", "from cart.base import Base as Parent", 2, "other"))
+    body = f"    def __init__(self, data, meter): self.meter = {value}"
+    base = _unit("base", "Base::__init__", body, 3)
+    order = await place_factory_handlers(state, rows, _CALLBACK, [base])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is (value == "meter")
+
+
+@pytest.mark.parametrize(
+    ("source", "receiver"),
+    [
+        ("self._handlers['round']", "self"),
+        ("self.handlers['round']", "self.child"),
+        ("execute", "self"),
+    ],
+)
+async def test_a_stored_callable_can_change_the_handler_or_its_receiver(
+    source: str, receiver: str
+) -> None:
+    state, rows = _job_case(
+        f"self.child = Child(); self._handlers = {{'round': fixed_round}}; self.execute = {source}"
+    )
+    if source == "execute":
+        rows[2].body = rows[2].body.replace("handlers):", "handlers, execute=fixed_round):")
+    rows.append(_unit("api", "Child::__init__", "    def __init__(self): self.meter = Fixed()", 14))
+    dispatch = f"self.execute({receiver}, self.data['round'])"
+    rows[0].body = f"    def apply_rules(self, data): return {dispatch}\n"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("binding", "target", "constructor"),
+    [
+        ("from cart.orders import Job as CustomJob", "CustomJob", "CustomJob"),
+        ("import cart.orders as orders", "orders", "orders.Job"),
+    ],
+)
+async def test_a_factory_can_rebind_the_imported_constructor(
+    binding: str, target: str, constructor: str
+) -> None:
+    state, rows = _inherited_entry("orders", "unrelated")
+    rows.append(_unit("plans", "", binding, 2, "other"))
+    rows[3].body = rows[3].body.replace(
+        "return Job(", f"{target} = replacement; return {constructor}("
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[:5] == rows[:5]
+    assert not state.body_group

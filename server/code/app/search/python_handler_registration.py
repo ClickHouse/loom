@@ -379,7 +379,9 @@ def _registration(
                 and (factory := _factory_source(units, unit, builder))
                 and (bindings := imports.bindings(module_scope(unit.path), list(ast.walk(factory))))
                 is not None
-                and (checked := _factory_nodes(units, factory, table[0], bindings))
+                and (
+                    checked := _factory_nodes(units, factory, table[0], bindings, imports.bindings)
+                )
                 and _published_table_intact(units, unit, checked.field)
             ):
                 return unit, table[1], checked, factory
@@ -435,9 +437,33 @@ def _call_imports(
 @dataclass(slots=True)
 class _CallImports:
     paths: dict[str, str]
-    headers: dict[str, list[CodeUnit]]
+    statements: dict[str, list[CodeUnit]]
+    declared: dict[str, set[str]]
     modules: dict[str, dict[str, tuple[str, str]]]
     remaining: int = 4 * MAX_BODY_CHARS
+
+    def _module(self, path: str, present: set[str]) -> dict[str, tuple[str, str]] | None:
+        rows = self.statements.get(path, [])
+        headers = [u for u in rows if re.search(r"(?m)^(?:from|import)\s", u.body)]
+        self.remaining -= sum(len(u.body) for u in headers)
+        if self.remaining < 0 or (pieces := _statements(headers, path, {"import"})) is None:
+            return None
+        nodes = [n for _, tree in pieces for n in _binding_nodes(tree)]
+        imported = _call_imports(path, present, nodes)
+        if not imported:
+            return imported
+        names = {local.partition(".")[0] for local in imported}
+        if self.declared.get(path, set()) & names:
+            return None
+        # A later statement can replace an imported constructor or helper.
+        seen = {id(u) for u in headers}
+        other = [u for u in rows if id(u) not in seen and any(name in u.body for name in names)]
+        self.remaining -= sum(len(u.body) for u in other)
+        if self.remaining < 0 or (rest := _statements(other, path, names)) is None:
+            return None
+        nodes.extend(n for _, tree in rest for n in _binding_nodes(tree))
+        counts = binding_counts(nodes)
+        return None if any(counts[name] != 1 for name in names) else imported
 
     def bindings(self, module: str, nodes: list[ast.AST]) -> dict[str, tuple[str, str]] | None:
         if module not in self.paths:
@@ -447,14 +473,7 @@ class _CallImports:
         # Only parse the headers of reached helpers. A chain of imports
         # draws from one shared source allowance.
         if module not in self.modules:
-            headers = self.headers.get(path, [])
-            self.remaining -= sum(len(u.body) for u in headers)
-            if self.remaining < 0 or (pieces := _statements(headers, path, {"import"})) is None:
-                return None
-            imported = _call_imports(
-                path, present, [n for _, tree in pieces for n in _binding_nodes(tree)]
-            )
-            if imported is None:
+            if (imported := self._module(path, present)) is None:
                 return None
             self.modules[module] = imported
         local = _call_imports(path, present, nodes)
@@ -463,18 +482,20 @@ class _CallImports:
 
 def _delegate_imports(units: list[CodeUnit]) -> _CallImports:
     paths = {module_scope(u.path): u.path for u in units if u.path.endswith(".py")}
-    headers: dict[str, list[CodeUnit]] = {}
+    statements: dict[str, list[CodeUnit]] = {}
+    declared: dict[str, set[str]] = {}
     # The candidate pool can start midway through a parenthesized import
     # or a conditional block. Neither fragment binds a name on its own.
     for u in units:
+        if u.symbol.count("::") == 1 and u.kind in {"function", "class_skeleton"}:
+            declared.setdefault(u.path, set()).add(bare_name(unnumbered(u.symbol)))
         if (
             u.path.endswith(".py")
             and (not u.symbol or u.kind in {"other", "file_header"})
             and not u.body.lstrip("\r\n").startswith((" ", "\t", ")"))
-            and re.search(r"(?m)^(?:from|import)\s", u.body)
         ):
-            headers.setdefault(u.path, []).append(u)
-    return _CallImports(paths, headers, {})
+            statements.setdefault(u.path, []).append(u)
+    return _CallImports(paths, statements, declared, {})
 
 
 def _published_table_intact(units: list[CodeUnit], registration: CodeUnit, field: str) -> bool:
