@@ -31,10 +31,10 @@ test("sitemap and guide head gain the Turkish and Indonesian URLs", () => {
   const guide = "/docs/guides/shared-code-index-and-code-graph-mcp";
   const sitemap = annotateSitemapAlternates(`<urlset><url><loc>${origin}${guide}</loc></url></urlset>`);
   assert.match(sitemap, /xmlns:xhtml=/);
-  assert.match(sitemap, new RegExp(`hreflang="tr" href="${origin}/tr/paylasilan-kod-dizini"`));
-  assert.match(sitemap, new RegExp(`hreflang="id" href="${origin}/id/indeks-kode-bersama"`));
+  assert.ok(sitemap.includes(`hreflang="tr" href="${origin}/tr/paylasilan-kod-dizini"`));
+  assert.ok(sitemap.includes(`hreflang="id" href="${origin}/id/indeks-kode-bersama"`));
   const html = injectHeadAlternates(`<head><title>Guide</title></head>`, guide);
-  assert.match(html, new RegExp(`<link rel="alternate" hreflang="id" href="${origin}/id/indeks-kode-bersama" />`));
+  assert.ok(html.includes(`<link rel="alternate" hreflang="id" href="${origin}/id/indeks-kode-bersama" />`));
   assert.equal(injectHeadAlternates(html, guide), html);
 });
 
