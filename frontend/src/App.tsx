@@ -23,7 +23,7 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "./api";
-import { hasOwnReach, readsOrg } from "./lib/role";
+import { readsEveryNamespaceOf, readsOrgOf } from "./lib/role";
 import { openedOrg } from "./lib/openedOrg";
 import {
   authOffLanding,
@@ -501,13 +501,14 @@ export default function App() {
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        // The link no claim or active grant opens of a token the server admits past them
-        // (`readsOrg`: an org admin, a `*` claim), and the saved pick the landing
-        // rule would pass over behind no link or a denied one, read namespace.get first
-        // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
-        // it, and a failed load leaves the link as the claims and grants decided.
+        // The link no claim or active grant opens of a token the server admits past them in
+        // the page's org (`readsOrgOf`: an org admin, a `*` claim, never in an org a platform
+        // admin opened), and the saved pick the landing rule would pass over behind no link
+        // or a denied one, read namespace.get first (`reachAtBoot`). Loaded on demand, as
+        // `collectionPlaces` is: only such a boot needs it, and a failed load leaves the link
+        // as the claims and grants decided.
         const ownReach = () => import("./lib/ownReach");
-        if (known && readsOrg(w) && !readable && (linked || saved)) {
+        if (known && readsOrgOf(w, effectiveOrg) && !readable && (linked || saved)) {
           readable = await ownReach().then(
             (m) => current() && m.reachAtBoot(effectiveOrg, linked, saved),
             () => false,
@@ -546,8 +547,9 @@ export default function App() {
         bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
         bootView(target.view ?? "memories");
         // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
-        // up: a link to one opens through namespace.get above, a pick as that link would.
-        if (hasOwnReach(w))
+        // up: a link to one opens through namespace.get above, a pick as that link would. Never
+        // in an org a platform admin opened, where namespace.list refuses it.
+        if (readsEveryNamespaceOf(w, effectiveOrg))
           void ownReach().then(
             (m) => (current() ? m.reachOrg(effectiveOrg) : undefined),
             () => undefined,

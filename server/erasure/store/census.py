@@ -1531,7 +1531,6 @@ CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
 CONTENT_DAILY_MASK = "content.daily_mask"
-CONTENT_COMPACT = "content.compact"
 _OF_USER_HEADS = (
     "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key, "
     f"content_version FROM heads WHERE org_id = {{org_id:UInt64}} AND {UID})"
@@ -1623,9 +1622,10 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     # count under an id no namespace takes again.
     dataclasses.replace(_content_row("placement", None), not_residue="state = 'dropped'"),
     *(_content_row(t, None) for t in ("metering", "writer_epochs", "pass_marks", "pass_sets")),
-    # The documents a user erasure skipped under a legal hold, by the erased user's id: the
-    # compaction pass deletes a wait's rows once its done row is past `DONE_KEPT_DAYS`.
-    dataclasses.replace(_content_row("hold_waits", UID), user_step=CONTENT_COMPACT),
+    # The documents a user erasure skipped under a legal hold, by the erased user's id: a
+    # wait's rows go once its done row is past `DONE_KEPT_DAYS`, as often as the daily step
+    # runs, by the compaction pass with reclaim on and by the masking pass with it off.
+    dataclasses.replace(_content_row("hold_waits", UID), user_step=CONTENT_DAILY_MASK),
     *(_moved_row(s) for s in _CENSUS if s.table.removeprefix("loom.") in CONTENT_MOVED),
 )
 
@@ -1703,7 +1703,19 @@ CONTENT_DAILY_MASKS: dict[str, tuple[str, ...]] = dict.fromkeys(
 #                                       rows, as it keeps the events. A row's
 #                                       `call_tag`, a random id the server
 #                                       mints for the call, names no one and
-#                                       stays, as the request id does.
+#                                       stays, as the request id does. A row's
+#                                       `row_labels`, the entry of the row its
+#                                       call was filed through (a per-item
+#                                       decision's key, a label entry that can
+#                                       name a person), is rewritten on the
+#                                       user's rows and where it names the
+#                                       user, to an entry no reader is served;
+#                                       so is that of a row an older build's
+#                                       erasure scrubbed and left labelled,
+#                                       one with `<erased>` in a column that
+#                                       names a caller, anywhere in the org
+#                                       (`steps_memory._LABELS_LEFT`), which
+#                                       the step's count takes too.
 #   subject_last_seen.delete         — the newest-call rows of the subjects
 #                                       that name the user: an identifier and a
 #                                       time, no memory content.
@@ -2090,7 +2102,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.control_state": (
         "Versioned control state of a feature, one JSON value per key (`<feature>:<subject>`): "
         "names and ids of what the feature controls, holding no memory or source content; the "
-        "owning feature deletes its subject's key."
+        "owning feature deletes its subject's key, and an org's deletion the keys that name "
+        "the org (`org_scope.delete_control_state`)."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
@@ -2224,7 +2237,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "and namespace (`removal_audit.address_hmac`), not by the address or an unkeyed "
         "hash a reader could confirm a guessed address against; a sync's retirement of one "
         "document (`source_sync.retire`) names the address in `source_uri`, as a person's "
-        "delete does. The read of a "
+        "delete does. The read or review of a "
         "per-item decision names the item it was read through by its mirror and a hash of "
         "its address keyed by the root secret, never the address, which can hold an "
         "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
@@ -2315,8 +2328,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.embedder_calibration": "similarity thresholds per embedder model; no content.",
     "loom.usage_acted_credits": "hashes of credited write/read pairs; no text; 3-day TTL.",
     "loom.policy_decisions": (
-        "request-level policy verdicts: rule ids, error codes, latency; no memory text; "
-        "90-day TTL ages the identity columns out."
+        "request-level policy verdicts: rule ids, error codes, latency, and the label entry "
+        "of the row a call was filed through, without its key; no memory text; a 90-day "
+        "TTL ages the rows out."
     ),
     # -- namespace registry and configuration ---------------------------------
     "loom.signing_keys": "sealed token signing keys; no subject data.",

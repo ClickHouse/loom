@@ -43,7 +43,8 @@ SEARCH = "search.example.invalid:8443"
 RESULTS = {
     "kept": {
         "cloud_org": "org 1",
-        "services": ["search-id", "writer-id"],
+        # Each service's price an hour, as the run records them.
+        "services": {"search-id": 4.0, "writer-id": 5.0},
         "writer": WRITER,
         "search": SEARCH,
         "database": "content_ladder",
@@ -110,6 +111,10 @@ def test_the_writer_service_is_the_kept_one_whose_endpoints_name_it(cloud: Cloud
     key = ("view-id", "view-secret")
     assert kept.writer_service("org 1", services, key, WRITER, cloud.transport) == "writer-id"
     assert cloud.paths[-1] == "/v1/organizations/org%201/services/writer-id"
+    # Matched as the run matched it, by the host's first DNS label: a private link host,
+    # which the Cloud API's endpoints do not list, shares it on another port.
+    private = "writer.vpce.example.invalid:9440"
+    assert kept.writer_service("org 1", services, key, private, cloud.transport) == "writer-id"
     with pytest.raises(GateError, match="no kept service serves the writer"):
         kept.writer_service("org 1", services, key, "elsewhere.invalid:8443", cloud.transport)
 

@@ -53,6 +53,7 @@ from server.memory.app.type_filter import (
     too_broad,
 )
 from server.memory.domain.entity_identity import not_current_across_names
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.graph_quality import entity_spellings, fits_entity
 from server.memory.store import entity_type_rows, fact_relations
 from server.memory.store.fact_graph import (
@@ -120,6 +121,15 @@ def walked_relations(rmap: RelationMap, relations: Iterable[str]) -> tuple[list[
         asked.append(forms)
         stored.update(dict.fromkeys(sorted(forms.fwd | forms.bwd)))
     return asked, list(stored)
+
+
+def _past_params(as_of: datetime) -> dict[str, Any]:
+    """What a list, a neighbour read, a walk or a path binds for `as_of`: the time its
+    intervals are tested at, and the prefix an expiry stamps on the version it
+    anonymizes, by which the support test counts no link of a version of the key at or
+    below that one (`store.graph_support`). A read the test is not placed in, such as a
+    path with `labeled` or `relations`, names the time alone."""
+    return {"as_of": as_of, "anonymized": ANONYMIZED_REASON}
 
 
 def _dated[T: BaseModel](out: T, input: Any) -> T:
@@ -217,7 +227,7 @@ def _list_filters(
         params["rel"] = query_relation(input.relation)
     where.append(fact_relations.interval_sql(past=input.as_of is not None))
     if input.as_of is not None:
-        params["as_of"] = input.as_of
+        params |= _past_params(input.as_of)
     if input.provenance:
         # An empty provenance reads as inferred.
         tiers: set[str] = set(input.provenance)
@@ -824,7 +834,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         "lim": input.top_k,
     }
     if input.as_of is not None:
-        params["as_of"] = input.as_of
+        params |= _past_params(input.as_of)
     past = input.as_of is not None
     # A relation stored under an inverse reads the other way round: its neighbour takes
     # the other side of the entity.
@@ -1506,7 +1516,7 @@ async def walk_setup(input: FactsTraverseInput, ch: Any) -> WalkSetup:
         "min_co": int(input.min_co_occur),
     }
     if input.as_of is not None:
-        params["as_of"] = input.as_of
+        params |= _past_params(input.as_of)
     # Both typed and untyped edges use half-open validity intervals.
     interval = fact_relations.interval_sql(past=input.as_of is not None)
     validity_predicate = f"""
@@ -1921,7 +1931,7 @@ async def _path_search(
         "min_co": int(input.min_co_occur),
     }
     if input.as_of is not None:
-        params["as_of"] = input.as_of
+        params |= _past_params(input.as_of)
 
     interval = fact_relations.interval_sql(past=input.as_of is not None)
     validity_predicate = f"""

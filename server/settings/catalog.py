@@ -3180,7 +3180,8 @@ class ErasureSettings(BaseModel):
     erasure_recovery_interval_seconds: int = 60
     # The compaction pass (the erasure_reclaim worker): a lightweight delete only masks
     # its rows, and their bytes stay in the part until a rewrite. False = the masked
-    # rows wait for merges, and no erasure receipt gets `storage_clear_at`.
+    # rows wait for merges, and no erasure receipt gets `storage_clear_at`; finished hold
+    # waits still leave 90 days after they finish.
     erasure_reclaim_enabled: bool = True
     # Hours from the start of one compaction pass to the start of the next; each pass
     # applies the deleted mask of every table with masked parts. Content shards take
@@ -4111,11 +4112,16 @@ class KnowledgeSettings(BaseModel):
     # forwarded write and handover request; a request without it is refused. Required with
     # content_writer_port.
     content_writer_secret: str = ""
-    # Document versions a user erasure reads from a content shard at a time
-    # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes
-    # to its writers as one batch per writer bucket, with a head row per version. Read at
-    # each page; the default is an estimate.
+    # Document versions a user erasure reads from a content shard at a time, and those a
+    # label reach or the release of a held erasure ends at a time
+    # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to
+    # its writers as one batch per writer bucket, with a head row per version. Read at each
+    # page; the default is an estimate.
     content_erasure_page_versions: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Documents a label reach reads from a content shard at a time, each with the versions
+    # it ends there (docs/architecture/content-shards.md#erasure). Read at each page; the
+    # default is an estimate.
+    content_label_reach_page_documents: Annotated[int, LIVE] = Field(default=1000, ge=1, le=10_000)
     # Released legal holds a release pass takes, the rest waiting for the next pass, and
     # the waiting documents of a content namespace, or the finished waits of a shard the
     # compaction pass deletes, read at a time
@@ -4263,10 +4269,10 @@ class KnowledgeSettings(BaseModel):
     # memory: each chunk's vector is read cut to the content width. The default is an
     # estimate.
     content_cutover_page_documents: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
-    # Members of a source's sync state the content tier's cutover copies from Postgres to a
-    # namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read
-    # at each namespace. It bounds one Postgres read and one shard insert. The default is an
-    # estimate.
+    # Rows the content tier's cutover copies to a namespace's shard at once from a store that
+    # holds many of them: a source's sync state members from Postgres, and a per-document
+    # table's rows from the cell (docs/architecture/content-shards.md#the-cutover-copy); read
+    # at each namespace. It bounds one read and one shard insert. The default is an estimate.
     content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
@@ -5884,6 +5890,11 @@ class MemorySettings(BaseModel):
     # for text-embedding-3-*; 1.0 disables. Per-namespace override:
     # loom.namespaces.conflict_threshold.
     conflict_threshold: float = 0.85
+    # Active memories that share a write's subject phrase (the words before its
+    # copula or value) join its conflict peers down to this cosine, below
+    # `conflict_threshold`. Correction wording then supersedes the older row; undo
+    # wording restores the superseded value. 0 disables the subject peer read.
+    conflict_subject_floor: float = Field(default=0.45, ge=0.0, le=1.0)
     # Nearest vectors a write's conflict check reads before it reads their rows; it never
     # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
     memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=10, le=1000)
@@ -11976,6 +11987,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.changes": 1500,
     "memory.get": 25,
     "memory.get_by_id": 50,
+    # The row, one version that changes only its reader list, the embedding rows
+    # restated at that version, and the audit row.
+    "memory.grant": 200,
     "memory.health": 400,
     "memory.history": 80,
     # Up to 200 items in one embed batch, each conflict-checked, then the insert, as for
@@ -12043,6 +12057,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.related": 120,
     "memory.resolve_orphan_duplicates": 5000,
     "memory.restore": 80,
+    # The same work as memory.grant: one version, its embedding rows, the audit row.
+    "memory.revoke": 200,
     # Covers semantic / hybrid / all_mine fan-out (auto_touch is async, no
     # contribution). Reranker hop is EXCLUDED — the operator endpoint owns its
     # own latency, and builtin:local's in-process inference counts as a provider
@@ -12790,8 +12806,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # sort key. Not measured.
     "knowledge.list": {"directory": 300, "deleted": 400},
     # "decisions": a restore that also restores up to 200 decisions, 8 at a time:
-    # memory.restore's 80 ms each plus the edge, head and writer-record reads. Not
-    # measured.
+    # memory.restore's 80 ms each plus the edge, head and writer-record reads, and per
+    # decision its review lease (an insert and a release, taken without waiting, so a busy
+    # one defers the decision) and the stamp on its edge (a conditional write and its read
+    # back), then one live write. Not measured.
     "knowledge.restore": {"decisions": 3000},
     # A search of content namespaces on content shards, by the class of its scope: one
     # namespace ("content_one"), more ("content_some") or the whole org ("content_org"),

@@ -897,19 +897,21 @@ Each call of a request counts as one tool call against `assistant_max_tool_calls
 answer's budget, and the [wrap-up](#wrap-up) share counts each of them too: a request
 whose calls would take the tool calls past it is refused with the rest of its turn, and
 the wrap-up follows. The share is below the budget, so this refuses a request before its
-calls could pass the budget. A cut live result's `next` names a read of the next page of
-the call's stored result (`handle`, `offset`, `limit` and `format`, which `live.query`
-accepts as sent and never offers); that read holds no calls and counts as one. The model
-sends a `next` back as it came, so `live.query` offers it `calls` alone, each call an
-approved operation's (its `op`, required, and `params`) with the call's own options, and
-no `source`, `sql` or `promql`. Where the set runs ad hoc SQL, a call may instead be an
-ad hoc SQL statement's (its `source` and `sql`), and only `promql` is left out. A call's
-own `cut.next` can carry an input no offered call does, such as a capped reduction's
-wider plan (`handle` and `reduce`) or the `audience` of a page read under one; the host
-records each `next` a result names, those of its calls included, and sends one the model
-sends back with every argument it carries. An input of `live.query` sent as null is left
-out, so a null `handle` beside calls is no page read. A request that is no
-[repeat](#repeats) is checked before it is sent, in this order:
+calls could pass the budget. The description also tells the model that a call that
+answered `partial` read only part of its rows, so the answer says its live source answered
+in part, naming it, and gives none of its figures as a bound. A cut live result's `next`
+names a read of the next page of the call's stored result (`handle`, `offset`, `limit` and
+`format`, which `live.query` accepts as sent and never offers); that read holds no calls
+and counts as one. The model sends a `next` back as it came, so `live.query` offers it
+`calls` alone, each call an approved operation's (its `op`, required, and `params`) with
+the call's own options, and no `source`, `sql` or `promql`. Where the set runs ad hoc SQL,
+a call may instead be an ad hoc SQL statement's (its `source` and `sql`), and only
+`promql` is left out. A call's own `cut.next` can carry an input no offered call does,
+such as a capped reduction's wider plan (`handle` and `reduce`) or the `audience` of a
+page read under one; the host records each `next` a result names, those of its calls
+included, and sends one the model sends back with every argument it carries. An input of
+`live.query` sent as null is left out, so a null `handle` beside calls is no page read. A
+request that is no [repeat](#repeats) is checked before it is sent, in this order:
 
 | Check                                                                    | A failure                                                                       |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
@@ -1102,15 +1104,17 @@ names nothing.
 
 The host checks a declaration in this order, and the first check that fails refuses it:
 
-| Reason            | The declaration                                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `too_many_charts` | comes when the answer already holds `assistant_charts_per_answer` charts                                                       |
-| `unknown_receipt` | names no result of the answer, or a receipt outside its schema                                                                 |
-| `rows_cut`        | names a result whose rows were cut: truncated, cut to a page, a later page of a cut reply, or a live call that ended `cut_off` |
-| `missing_column`  | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                     |
-| `non_numeric`     | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0      |
-| `too_many_points` | plots more rows than `assistant_chart_max_points`                                                                              |
-| `too_many_series` | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                               |
+| Reason               | The declaration                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `too_many_charts`    | comes when the answer already holds `assistant_charts_per_answer` charts                                                       |
+| `unknown_receipt`    | names no result of the answer, or a receipt outside its schema                                                                 |
+| `rows_cut`           | names a result whose rows were cut: truncated, cut to a page, a later page of a cut reply, or a live call that ended `cut_off` |
+| `counts_misassigned` | names an `insights.query` result whose categorisation tests a set that was cut, so a count can be too high                     |
+| `missing_column`     | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                     |
+| `partial_values`     | plots a `y` that is no count, such as a sum or any live column, over a cut document set or dataset or a `partial` live call    |
+| `non_numeric`        | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0      |
+| `too_many_points`    | plots more rows than `assistant_chart_max_points`                                                                              |
+| `too_many_series`    | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                               |
 
 A live reduction's reply names the handle of the input it grouped, so a handle alone cuts
 no row: a reduction that returned every group is charted, and one capped at its group
@@ -1129,17 +1133,25 @@ as such an op call does. The answer's text never changes. The same declaration a
 one chart.
 
 An accepted chart carries its `title`, with " (lower bound)" added when a document set or
-a dataset read was cut, or a live call answered `partial`, so a count is at least the one
-shown (`lower_bound`), its `mark`, `x`, `y` and `color`, the `receipt` digest as the op
-returned it, `points`, the rows it plots, and `spec`, a Vega-Lite v5 spec. The spec's
-`data.values` hold one object per row of the result, in its order, under the fixed keys
-`x`, `y` and `color`, so a column name with a dot or a bracket is never read as a field
-path, and each value as the row holds it; a `y`, or an `x` on a number scale, written as
-text, as a decimal or a large integer is, is parsed by the spec (`format.parse`). It
-holds no URL, named dataset or transform, so a chart never adds, drops or changes a row.
-A bar's `x` is ordinal in the result's order; a line's or a point's is temporal over
-dates, quantitative over numbers and ordinal otherwise; an arc puts `y` on `theta` and
-`x` on `color`; bars of one `x` split by `color` stand side by side.
+a dataset read was cut and `y` is a count, so a count is at least the one shown
+(`lower_bound`). A count is an `insights.query` column the answer marks `counts: true`
+(`count`, `countDistinct` or `uniqExact` outermost, or a comparison's count) or a
+`knowledge.query` `count` or `count_distinct` aggregate. A sum is no count: it grows with
+the rows only while no value it adds is negative, which the answer does not check. A live
+call's reply names no measure of its columns, a reduction's included, whose reply does not
+carry its plan, so no column of a live call, or a composite's live part, that answered
+`partial` is a count, and a chart of it is refused (`partial_values`). A composite's query
+part takes its counts from its plan, as a `knowledge.query` does. The chart then carries
+its `mark`, `x`, `y` and `color`, the `receipt` digest as the op returned it, `points`,
+the rows it plots, and `spec`, a Vega-Lite v5 spec. The spec's `data.values` hold one
+object per row of the result, in its order, under the fixed keys `x`, `y` and `color`, so
+a column name with a dot or a bracket is never read as a field path, and each value as the
+row holds it; a `y`, or an `x` on a number scale, written as text, as a decimal or a large
+integer is, is parsed by the spec (`format.parse`). It holds no URL, named dataset or
+transform, so a chart never adds, drops or changes a row. A bar's `x` is ordinal in the
+result's order; a line's or a point's is temporal over dates, quantitative over numbers
+and ordinal otherwise; an arc puts `y` on `theta` and `x` on `color`; bars of one `x`
+split by `color` stand side by side.
 
 A declaration counts as one tool call against `assistant_max_tool_calls` and
 [repeats](#repeats) as a call does: the same arguments again are answered with the first
@@ -1726,12 +1738,15 @@ answer other aggregate questions. Plans of one shape return one statement
 binds to no run once they ran with different fields or values. It tells the answer to cite
 the statement each result returns in a fenced `sql` block. When the SQL tool is offered,
 it tells the answer to give a count as a lower bound ("at least N") when a document set
-reports `truncated`, since the set holds fewer documents than matched; and with either
-tool, to say more rows matched than a result lists when the result reports `truncated`,
-since each count it lists stays exact. The block holds no statement of its own: the model
-writes each from the catalogues it reads. When the indexed sources do not answer, it tells
-the answer to name the sources it searched and end with "The indexed sources do not answer
-this.", an abstention.
+reports `truncated`, since the set holds fewer documents than matched, and to say that any
+other value, such as a sum, an average, a minimum or a maximum, covers only the documents
+the set kept, naming the set; unless a truncated set reports `tested`: then it says no
+count is a bound and names the set, since a document that set lost is counted under a
+later label; and with either tool, to say more rows matched than a result lists when the
+result reports `truncated`, since each count it lists stays exact. The block holds no
+statement of its own: the model writes each from the catalogues it reads. When the indexed
+sources do not answer, it tells the answer to name the sources it searched and end with
+"The indexed sources do not answer this.", an abstention.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
@@ -1927,9 +1942,18 @@ sum to the documents of the set after `FROM`. The field takes an `AS` alias, and
 report reads, and `doc_sets` must define, every set it tests. When a tested set is cut
 (`truncated`), each document of the set after `FROM` that the tested set lost is
 counted under a later label, so give each tested set the filters of the set after
-`FROM`; its cap is then spent on that set's documents. Loom binds each label as a
-parameter and tests a set through a subquery on that set's generated table (`_field`
-in `server/insights/store/report.py`).
+`FROM`; its cap is then spent on that set's documents. A later label's count can then
+be too high, so the answer reports each tested set other than the one after `FROM`
+with `tested: true` (`Report.tested` in `server/insights/domain/report.py`). An
+assistant answer gives no count of a result with a cut tested set as a lower bound,
+and charts none of it (`counts_misassigned`). A cut set after `FROM` or in a
+comparison makes each count a lower bound, and the answer marks each such column
+`counts: true` (`Report.counted`). Any other value over a cut set, a sum, an average,
+a minimum or a maximum, covers only the documents the set kept and is no bound, so an
+assistant answer charts none of it (`partial_values`). No other form tests a set: a
+`WHERE` filter compares a column with values, never with a set. Loom binds each label
+as a parameter and tests a set through a subquery on that set's generated table
+(`_field` in `server/insights/store/report.py`).
 
 A report's rows are stored rows of every class, and its result names no class of
 them. Over MCP, in the text block and in the `structuredContent` sent to a client
@@ -2735,6 +2759,11 @@ two other models on `bedrock` read as one family. While the sample rate is above
 the judge is not ready, Health shows `answer_judge_unready` with the reason and its fix.
 The `answer_judge` block of `/v1/health` gives whether the judge is on and ready, the
 reason, the fingerprint in force, the sample rate and this process's queue and counts.
+The queue and the counts of answers judged and skipped count every org's answers, so they
+go to a platform admin's token and, with auth off, to every caller; any other caller
+reads `failures_seen` (an answer lost to an error, a full queue or shutdown since the
+process started) and `figures`
+`withheld` in their place.
 `loom.answer_judge.judgments` counts answers by `outcome` and the `reason` one was
 skipped.
 

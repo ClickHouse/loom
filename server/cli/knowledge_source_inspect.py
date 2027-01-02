@@ -157,6 +157,7 @@ INSPECT_UNPRINTED = (
     "mirrored",
     "deferred_deletions",
     "retirements",
+    "counts_withheld",
     "profile",
     "profile_version",
     "unread",
@@ -405,6 +406,8 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         )
 
     def show(out: dict[str, Any]) -> None:
+        from server.knowledge.domain.sources import MIRROR_ACCESS
+
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
         worded = _who_reads_worded(_stuck_worded(out))
@@ -414,9 +417,15 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             _history_fields(out)
             + _overlaps(out)
             + _deferred(out)
+            + _uncounted(out)
             + _retirements(out)
             + _profile_block(out)
-            + mining_lines(out.get("mining"))
+            + mining_lines(
+                out.get("mining"),
+                withheld=out.get("counts_withheld") is True,
+                per_item=out.get("access") in MIRROR_ACCESS,
+                unread=_labels_unread(out),
+            )
             + _not_read(out)
         ):
             print(line)
@@ -623,14 +632,34 @@ MINING_DISCOVERING = (
     "Starting: finding the source's documents. Mining starts once all are found, newest first."
 )
 MINING_PAUSED = "Paused: the daily budget is $0."
+MINING_WITHHELD = (
+    "Mining counts and today's spend are not shown: your labels may hide documents of this "
+    "namespace."
+)
+MINING_PER_ITEM_WITHHELD = (
+    "Mining counts and today's spend are not shown: each item's list decides who reads its "
+    "documents."
+)
+MINING_WITHHELD_UNREAD = (
+    "Mining counts and today's spend are not shown: your labels could not be read."
+)
 
 
-def mining_lines(view: Any) -> list[str]:
+def mining_lines(
+    view: Any, *, withheld: bool = False, per_item: bool = False, unread: bool = False
+) -> list[str]:
     """A source's decision mining in the lines its source card prints too
     (sdk/testdata/mining_view_lines.json): whether it is mined and why, how far its
     documents are, how many of its channels wait for the notice that names mining, what it
-    mines, its budget and its quiet period. Nothing for an answer without the view: a
-    caller not shown the source's sync block, or an older server."""
+    mines, its budget and its quiet period. Where the answer withheld the source's counts
+    (`counts_withheld`), or the source is a per-item one (`per_item`, a mirrored or observed
+    source, whose counts no caller is shown), the view's counts, spend and backfill read 0
+    and false, which are no count: the day's spend and the queue are left out, and while
+    mining is on one line says so, and why, in place of how far its documents are: a
+    per-item source, else the caller's labels (`unread`: they could not be read). Nothing
+    for an answer without the view: a caller not shown the source's sync block, or an older
+    server."""
+    withheld = withheld or per_item
     if not isinstance(view, dict):
         return []
     if not_mined := view.get("not_mined"):
@@ -641,7 +670,15 @@ def mining_lines(view: Any) -> list[str]:
     origin = _one_line(str(view.get("origin") or "document"))
     lines = [f"{head} {reason.format(origin=origin)}" if reason else head]
     pending = _whole(view.get("pending"))
-    if on and view.get("discovering") is True:
+    if on and withheld:
+        lines.append(
+            MINING_PER_ITEM_WITHHELD
+            if per_item
+            else MINING_WITHHELD_UNREAD
+            if unread
+            else MINING_WITHHELD
+        )
+    elif on and view.get("discovering") is True:
         lines.append(MINING_DISCOVERING)
     elif on and pending:
         lines.append(
@@ -658,10 +695,11 @@ def mining_lines(view: Any) -> list[str]:
     if isinstance(budget, int | float) and budget > 0:
         default = " (deployment default)" if view.get("daily_budget_default") is not False else ""
         lines.append(f"Daily budget: {_usd(budget)}{default}")
-        lines.append(f"Spent today (UTC): {_usd(view.get('spent_today_usd'))}")
+        if not withheld:
+            lines.append(f"Spent today (UTC): {_usd(view.get('spent_today_usd'))}")
     else:
         lines.append(MINING_PAUSED)
-    if queued := _whole(view.get("queued")):
+    if not withheld and (queued := _whole(view.get("queued"))):
         verb = "waits" if queued == 1 else "wait"
         lines.append(f"Queued: {_documents(queued)} {verb} for the next day's budget")
     quiet = view.get("quiet_period_s")
@@ -724,6 +762,29 @@ def _deferred(out: dict[str, Any]) -> list[str]:
         f"deferred_deletions: {sum(counts.values())}",
         *(f"  {cause_words(cause, kind)}\t{n}" for cause, n in sorted(counts.items())),
     ]
+
+
+# The causes of an answer's withheld counts (`counts_withheld`): the caller's labels may
+# hide a document of the namespace, or could not be read, which the answer's `degraded`
+# notes as `label_scope_unread`.
+LABELS_MAY_HIDE = "your labels may hide a document of this namespace"
+LABELS_UNREAD = "your labels could not be read"
+_UNREAD_NOTE = "knowledge.source.inspect: label_scope_unread"
+
+
+def _labels_unread(out: dict[str, Any]) -> bool:
+    """Whether the answer's `degraded` notes that the caller's labels could not be read."""
+    return any(str(n).startswith(_UNREAD_NOTE) for n in out.get("degraded") or ())
+
+
+def _uncounted(out: dict[str, Any]) -> list[str]:
+    """One line saying the answer showed no count over every document of the namespace
+    (`counts_withheld`), with the cause; nothing otherwise. It names no block: which
+    counts an answer carries depends on the caller's role."""
+    if out.get("counts_withheld") is not True:
+        return []
+    cause = LABELS_UNREAD if _labels_unread(out) else LABELS_MAY_HIDE
+    return [f"counts over every document of the namespace: not shown ({cause})"]
 
 
 def _retirements(out: dict[str, Any]) -> list[str]:

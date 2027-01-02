@@ -12,7 +12,7 @@ import {
   usdWords,
 } from "./decisionMining";
 
-type Vector = { case: string; view: MiningView; lines: string[] };
+type Vector = { case: string; view: MiningView; lines: string[]; withheld?: boolean; per_item?: boolean };
 // null in a frontend-only checkout, which has no sdk tree.
 const vectorText = await repositoryText("sdk", "testdata/mining_view_lines.json");
 const vectors = vectorText === null ? null : (JSON.parse(vectorText) as Vector[]);
@@ -31,7 +31,8 @@ describe("miningLines", () => {
   it("prints every vector's lines", () => {
     if (vectors === null) return;
     expect(vectors.length).toBeGreaterThan(0);
-    for (const { case: name, view, lines } of vectors) expect(miningLines(view), name).toEqual(lines);
+    for (const { case: name, view, lines, withheld, per_item } of vectors)
+      expect(miningLines(view, withheld === true, per_item === true), name).toEqual(lines);
   });
 
   it("words a reason a newer server sends as the switch alone", () => {

@@ -3,11 +3,16 @@ title: Best context engineering platform for AI agents
 description: On ClickHouse Loom, context engineering is writing a fact, selecting it with search that can abstain, curating what a person should look at, flagging it when the code changes, and proposing edits to instruction files.
 seo:
   title: Best context engineering platform for AI agents
+languageAlternates:
+  - hreflang: tr
+    href: /tr/kurumsal-ajanlar-icin-context-plane
+  - hreflang: id
+    href: /id/context-plane-untuk-agen-ai-perusahaan
 ---
 
 # Best context engineering platform for AI agents
 
-_Updated December 30, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 ## Short answer
 

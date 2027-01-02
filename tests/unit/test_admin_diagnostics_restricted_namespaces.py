@@ -2,16 +2,22 @@
 the real tables.
 
 `events.tail`, `budget.violations`, `consumers` (its rows, its outcome feedback and its
-tagging) and `fleet.cost` grouped by namespace or agent leave out the rows of each
-restricted namespace the restricted gate refuses the caller at viewer, in their
-statements: before a group, a sum or a limit. The rows are matched as `(org, namespace)`,
-so a standard namespace of the same name in another org stays. `fleet.cost` grouped by
-org and `audit.summary` naming no namespace count every row; `audit.summary` naming such
-a namespace counts none of it. A caller the gate admits reads the rows. A restricted set
-that cannot be read in one org answers 503. With auth off nothing is left out.
+tagging) and `fleet.cost` in every grouping leave out the rows of each restricted
+namespace the restricted gate refuses the caller at viewer, in their statements: before a
+group, a sum or a limit. The rows are matched as `(org, namespace)`, so a standard
+namespace of the same name in another org stays. `audit.summary` counts none of such a
+namespace's rows, whether it names the namespace or not. A caller the gate admits reads
+the rows. A restricted set that cannot be read in one org answers 503. With auth off
+nothing is left out.
 
 A diagnostic reads the restricted rows of the orgs it spans in one statement, and binds an
-org list longer than one parameter carries in as many parameters as it needs."""
+org list longer than one parameter carries in as many parameters as it needs.
+
+A namespace whose default label names a namespace the caller does not read is left out
+the same way, by `events.tail`, `budget.violations`, `consumers`, `fleet.cost`,
+`vector_search.report` and `audit.summary`, named or not, and an org whose label state
+cannot be read answers 503. The repositories of `workers.status` leave out a registered
+restricted repository the caller may not read."""
 
 from __future__ import annotations
 
@@ -26,9 +32,10 @@ from fastapi.testclient import TestClient
 
 import server.code.domain.index.repos as repos
 import server.identity.app.namespace_classification as nc
-from server.auth import aliases, authz, scim, tenancy
+from server.auth import aliases, authz, namespace_labels, scim, tenancy
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import mint_token, verify_token
+from server.core import grant_cache
 from server.core.ch_params import fits
 from server.core.errors import (
     BackendUnavailableError,
@@ -89,9 +96,9 @@ class _Recording:
         self.ch = ch
         self.sent: list[dict[str, Any]] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> Any:
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
         self.sent.append(dict(params or {}))
-        return await self.ch.query_all(sql, params)
+        return await self.ch.query_all(sql, params, **kw)
 
 
 @pytest.fixture
@@ -239,13 +246,15 @@ def test_fleet_cost_by_namespace_or_agent_leaves_out_the_refused_namespaces(
     assert keyed == {name: (1.25, 1) for name in names}
 
 
-def test_fleet_cost_by_org_is_whole_and_asks_for_no_restricted_set(state) -> None:
+def test_fleet_cost_by_org_leaves_out_the_refused_namespaces(state) -> None:
+    """Fails when an org's row counts the calls of a restricted namespace the caller may not
+    read: its cost would be the difference between that row and the org's namespace rows."""
     rows = _rows("fleet.cost", {**_HOUR, "group_by": "org"})
     assert {r["key"]: (r["total_cost_usd"], r["total_calls"]) for r in rows} == {
-        "acme": (2.5, 2),
-        "globex": (3.75, 3),
+        "acme": (1.25, 1),
+        "globex": (2.5, 2),
     }
-    assert state["asked"] == []
+    assert set(state["asked"]) == {"acme", "globex"}
 
 
 def test_consumers_leave_out_the_refused_namespaces_rows_outcomes_and_tagging(state) -> None:
@@ -263,7 +272,10 @@ def test_consumers_leave_out_the_refused_namespaces_rows_outcomes_and_tagging(st
     )
 
 
-def test_audit_summary_naming_a_refused_namespace_counts_none_of_it(state) -> None:
+def test_audit_summary_counts_none_of_a_refused_namespace_named_or_not(state) -> None:
+    """Fails when a call that names no namespace counts the rows of a restricted namespace
+    the gate refuses the caller."""
+
     def counts(body: dict[str, Any]) -> dict[str, int]:
         return {r["event_type"]: r["count"] for r in _rows("audit.summary", {**_HOUR, **body})}
 
@@ -271,10 +283,15 @@ def test_audit_summary_naming_a_refused_namespace_counts_none_of_it(state) -> No
     # Naming no org, the name counts the org in which the gate does not refuse it.
     assert counts({"namespace": "vault"}) == {"memory.deleted": 1}
     assert counts({"namespace": "triage"}) == {"memory.deleted": 1}
-    # Naming no namespace, the counts are whole, and no restricted set is asked for.
+    # Naming no namespace, the rows of the refused ones count for nothing, in either org.
     state["asked"].clear()
-    assert counts({}) == {"memory.deleted": len(_PLACES)}
-    assert state["asked"] == []
+    assert counts({}) == {"memory.deleted": len(_READABLE)}
+    assert counts({"org": "globex"}) == {"memory.deleted": 2}
+    assert sorted(set(state["asked"])) == ["acme", "globex"]
+    # A caller the gate admits to `vault` counts its rows.
+    state["grants"][("acme", "vault", "ops")] = Role.VIEWER
+    admitted = _rows("audit.summary", _HOUR, _token("ops", "vault"))
+    assert {r["event_type"]: r["count"] for r in admitted} == {"memory.deleted": len(_READABLE) + 1}
 
 
 # ---- the caller the gate admits ----------------------------------------------------
@@ -321,7 +338,9 @@ def test_a_grant_that_cannot_be_read_hides_its_namespace(state) -> None:
         ("budget.violations", _HOUR),
         ("consumers", {"windows_seconds": [3600]}),
         ("fleet.cost", {**_HOUR, "group_by": "namespace"}),
+        ("fleet.cost", {**_HOUR, "group_by": "org"}),
         ("audit.summary", {**_HOUR, "namespace": "vault"}),
+        ("audit.summary", _HOUR),
     ],
 )
 def test_a_restricted_set_unread_in_one_org_answers_503(
@@ -343,6 +362,37 @@ async def test_a_platform_admin_reads_no_restricted_repository_without_a_grant(s
     state["held"]["globex"] = BackendUnavailableError("the cell cannot tell")
     caller = verify_token(_token())
     assert await admin_routes.hidden_namespaces(caller, ["acme", "globex"]) == sorted(_HIDDEN)
+
+
+async def test_workers_status_lists_no_restricted_repository_the_helper_names(
+    state, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the repositories of `workers.status` list a registered restricted
+    repository the platform admin holds no grant on: the configured entry's namespace is
+    the trunk's code namespace."""
+    from server.knowledge.app import anchor_pass
+
+    state["restricted"] = {}
+    state["repositories"] = [
+        SimpleNamespace(org="globex", namespace="code-globex-vault", classification="restricted")
+    ]
+    trunks = [
+        ("acme", "code-acme-app"),
+        ("globex", "code-globex-vault"),
+        ("globex", "code-globex-web"),
+    ]
+
+    async def rows(readable: Any) -> list[dict[str, str]]:
+        kept = set(await readable(trunks))
+        return [{"org": org, "code_namespace": cns} for org, cns in trunks if (org, cns) in kept]
+
+    monkeypatch.setattr(anchor_pass, "repository_rows", rows)
+    merged: dict[str, dict[str, Any]] = {"code_doc_anchors": {}}
+    await admin_routes._add_anchor_repositories(merged, verify_token(_token()))
+    assert merged["code_doc_anchors"]["repositories"] == [
+        {"org": "acme", "code_namespace": "code-acme-app"},
+        {"org": "globex", "code_namespace": "code-globex-web"},
+    ]
 
 
 async def test_the_helper_asks_nothing_with_no_caller_or_no_org(state) -> None:
@@ -368,10 +418,9 @@ def test_every_statement_that_binds_orgs_binds_the_hidden_pairs(state) -> None:
         assert _post(route, body).status_code == 200
         scoped = [p for p in state["sent"] if "orgs" in p]
         assert scoped, route
-        whole = route == "fleet.cost" and body["group_by"] == "org"
         for params in scoped:
             assert params["orgs"] == ["acme", "globex"]
-            assert sorted(map(tuple, params["ns_hidden"])) == ([] if whole else sorted(_HIDDEN))
+            assert sorted(map(tuple, params["ns_hidden"])) == sorted(_HIDDEN)
 
 
 async def test_more_hidden_pairs_than_one_parameter_carries_are_bound_in_parameters_that_fit(
@@ -596,3 +645,171 @@ def test_with_auth_off_nothing_is_left_out(state, monkeypatch: pytest.MonkeyPatc
     assert sorted(_tail({"org": "acme"}, None)) == [("acme", "triage"), ("acme", "vault")]
     assert [(p["orgs"], p["ns_hidden"]) for p in state["sent"]] == [(["acme"], [])]
     assert state["asked"] == []
+
+
+# ---- a namespace a default label hides ----------------------------------------------
+
+# acme's `triage` carries a default label naming acme's `vault`, which the `*` platform
+# admin may not read; globex's `web` one naming globex's `vault`, which a platform admin of
+# another org reads only through a platform grant there.
+_LABELS = {"acme": {"triage": ["vault"]}, "globex": {"web": ["vault"]}}
+_LABEL_HIDDEN = {("acme", "triage"), ("globex", "web")}
+_LABEL_READABLE = sorted(set(_READABLE) - _LABEL_HIDDEN)
+# A scope the vector search report lists, but its org and namespace.
+_REPORTED: dict[str, Any] = {
+    "vector_class": "memory",
+    "scope": "shared",
+    "scope_kind": "memory",
+    "configured": "codes_first",
+    "serving": "codes_first",
+    "threshold_state": "report",
+    "not_helping": False,
+    "share": 0.92,
+    "binding": "vector_rows",
+    "scan_cpu_share": 0.31,
+    "scope_vectors": 1000,
+    "projected_p95_ms": 230.0,
+    "cpu_ms_per_search": 460.0,
+    "rate_source": "ledger",
+    "evaluated_at": "2026-01-01T00:00:00Z",
+}
+
+
+@pytest.fixture
+def labelled(state, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`state` with the default labels of `_LABELS`, and a vector search report with a
+    scope in each place; `labels_unread` the orgs whose label state cannot be read."""
+    from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+    from server.knowledge.app import vector_search_report as report
+
+    state["labels_unread"] = set()
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        if org in state["labels_unread"]:
+            raise namespace_labels.LabelStateUnavailable()
+        rows = [{"namespace": ns, "default_label": label} for ns, label in _LABELS[org].items()]
+        return namespace_labels._state_of(rows)
+
+    async def rows(org: str | None, cls: str | None, **_: Any) -> list[VectorSearchReportEntry]:
+        return [
+            VectorSearchReportEntry.model_validate({**_REPORTED, "org": o, "namespace": ns})
+            for o, ns in _PLACES
+        ]
+
+    async def summary() -> dict[str, Any]:
+        return {"last_pass_at": None, "report_share": 0.8}
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(report, "rows", rows)
+    monkeypatch.setattr(report, "watch_summary", summary)
+    grant_cache.clear()
+    return state
+
+
+def _reported(token: str | None = "") -> list[tuple[str, str]]:
+    answer = _post("vector_search.report", {}, token)
+    assert answer.status_code == 200, answer.text
+    return sorted((e["org"], e["namespace"]) for e in answer.json()["entries"])
+
+
+async def test_the_helper_names_the_labelled_namespaces_beside_the_restricted_ones(
+    labelled,
+) -> None:
+    caller = verify_token(_token())
+    hidden = await admin_routes.hidden_namespaces(caller, ["acme", "globex"])
+    assert hidden == sorted(_HIDDEN | _LABEL_HIDDEN)
+
+
+def test_every_diagnostic_leaves_out_the_namespaces_whose_label_the_caller_does_not_hold(
+    labelled,
+) -> None:
+    """Fails when a diagnostic lists, counts or sums the rows of a namespace whose default
+    label names one the caller may not read."""
+    assert _tail({}) == _LABEL_READABLE == [("globex", "vault")]
+    assert _tail({"org": "acme", "namespace": "triage"}) == []
+    answer = _post("budget.violations", _HOUR)
+    assert answer.status_code == 200, answer.text
+    assert [(r["namespace"], r["violations"]) for r in answer.json()["rows"]] == [("vault", 1)]
+    assert answer.json()["total_violations"] == 1
+    for group_by, key in (
+        ("org", "globex"),
+        ("namespace", "vault"),
+        ("agent", "globex-vault-agent"),
+    ):
+        rows = _rows("fleet.cost", {**_HOUR, "group_by": group_by})
+        assert [(r["key"], r["total_cost_usd"], r["total_calls"]) for r in rows] == [
+            (key, 1.25, 1)
+        ], group_by
+    answer = _post("consumers", {"windows_seconds": [3600]})
+    assert answer.status_code == 200, answer.text
+    (window,) = answer.json()["windows"]
+    assert sorted(r["consumer"] for r in window["rows"]) == [
+        "globex-vault-bot",
+        "globex-vault-hook",
+    ]
+    assert [(t["org"], t["agent"]) for t in window["tagging"]] == [("globex", "globex-vault-agent")]
+    assert _reported() == _LABEL_READABLE
+
+
+def test_audit_summary_counts_none_of_a_labelled_namespace_named_or_not(labelled) -> None:
+    """Fails when `audit.summary` counts an org's rows of a namespace whose default label
+    there names a namespace the caller may not read, whether it names the namespace or
+    not."""
+
+    def counts(body: dict[str, Any]) -> dict[str, int]:
+        return {r["event_type"]: r["count"] for r in _rows("audit.summary", {**_HOUR, **body})}
+
+    assert counts({"org": "acme", "namespace": "triage"}) == {}
+    assert counts({"namespace": "triage"}) == counts({"namespace": "web"}) == {}
+    assert counts({"namespace": "vault"}) == {"memory.deleted": 1}
+    assert counts({}) == {"memory.deleted": len(_LABEL_READABLE)}
+
+
+def test_a_caller_who_reads_every_namespace_of_the_label_reads_the_labelled_namespace(
+    labelled,
+) -> None:
+    """The token that the restricted gate admits to acme's `vault` holds `triage`'s label;
+    globex's `web` stays out, since no platform grant there admits the caller to `vault`."""
+    labelled["grants"][("acme", "vault", "ops")] = Role.VIEWER
+    token = _token("ops", "vault")
+    admitted = [("acme", "triage"), ("acme", "vault"), ("globex", "vault")]
+    assert sorted(_tail({}, token)) == admitted
+    assert _reported(token) == admitted
+
+
+def test_a_platform_grant_on_the_label_namespace_admits_the_labelled_namespace_of_another_org(
+    labelled, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def read(org: str, subject: str) -> grant_cache.GrantMap:
+        held = org == "globex" and subject == "platform:ops"
+        return grant_cache.GrantMap(ranks={"vault": 1} if held else {})
+
+    monkeypatch.setattr(grant_cache, "_read", read)
+    grant_cache.clear()
+    assert sorted(_tail({})) == [("globex", "vault"), ("globex", "web")]
+    assert _reported() == [("globex", "vault"), ("globex", "web")]
+
+
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("events.tail", _HOUR),
+        ("budget.violations", _HOUR),
+        ("consumers", {"windows_seconds": [3600]}),
+        ("fleet.cost", {**_HOUR, "group_by": "namespace"}),
+        ("fleet.cost", {**_HOUR, "group_by": "agent"}),
+        ("fleet.cost", {**_HOUR, "group_by": "org"}),
+        ("vector_search.report", {}),
+        ("audit.summary", {**_HOUR, "namespace": "vault"}),
+        ("audit.summary", _HOUR),
+    ],
+)
+def test_a_label_state_unread_in_one_org_answers_503(
+    labelled, route: str, body: dict[str, Any]
+) -> None:
+    """Fails when a diagnostic answers as if no namespace of an org carried a default label
+    while that org's label state cannot be read."""
+    labelled["labels_unread"].add("globex")
+    answer = _post(route, body)
+    assert answer.status_code == 503, answer.text
+    assert not {"rows", "windows", "entries"} & set(answer.json())

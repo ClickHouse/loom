@@ -1,5 +1,7 @@
-"""The counts of a source removal's, a retention change's and an exclusion rule's audit row
-as `audit.list` and `erasure.export` serve them.
+"""The counts of a source removal's, a retention change's and an exclusion rule's audit row,
+and the `retired` count of a source exclusion's, as `audit.list` and `erasure.export` serve
+them. The cases that write an exclusion's row through its op are in
+`test_source_exclusions.py`, whose fixtures that op needs.
 
 Each case writes the op's row in two worlds that differ only by one copy some reader is
 not served, a copy of the source with a removal entry that reader does not hold, then reads
@@ -24,6 +26,7 @@ from typing import Any
 import pytest
 
 from server.auth import context as auth_context
+from server.auth import namespace_labels
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
@@ -55,19 +58,21 @@ from tests.unit.test_source_set_retention import World
 from tests.unit.test_source_set_retention import world as world  # the fixture
 from tests.unit.test_source_set_rules import w as w  # the fixture
 
-REMOVE, RETENTION, RULES = (
+REMOVE, RETENTION, RULES, EXCLUDE = (
     "knowledge.source.remove",
     "knowledge.source.set_retention",
     "knowledge.source.set_rules",
+    "knowledge.source.exclude",
 )
 # The namespace each op's row is filed under.
-NAMESPACES = {REMOVE: REMOVE_NS, RETENTION: retention.NS, RULES: "legal"}
+NAMESPACES = {REMOVE: REMOVE_NS, RETENTION: retention.NS, RULES: "legal", EXCLUDE: "fleet"}
 # The keys each op's row records its counts under, and their values in each world: without
 # the hidden copy, and with it.
 COUNTED: dict[str, tuple[str, ...]] = {
     REMOVE: ("documents_pending", "documents_on_hold"),
     RETENTION: ("documents", "by_type"),
     RULES: ("matches", "documents"),
+    EXCLUDE: ("retired",),
 }
 WHOLE: dict[str, tuple[tuple[Any, ...], tuple[Any, ...]]] = {
     REMOVE: ((2, 1), (3, 2)),
@@ -140,10 +145,10 @@ def _as(
         return
     monkeypatch.setattr(auth_context, "current_auth", auth_context.current_auth_var.get)
 
-    async def as_caller(org: str, namespace: str, *, op: str) -> bool:
+    async def as_caller(org: str, namespace: str, *, op: str, **asks: bool) -> bool:
         token = auth_context.current_auth_var.set(None if reader is None else CALLER)  # type: ignore[arg-type]
         try:
-            return await _COUNTS_WHOLE(org, namespace, op=op)
+            return await _COUNTS_WHOLE(org, namespace, op=op, **asks)
         finally:
             auth_context.current_auth_var.reset(token)
 
@@ -188,12 +193,16 @@ def _rules_row(w: GovWorld, hidden: bool) -> dict[str, Any]:
 def _written(
     event: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> dict[str, Any]:
-    """The subject the op of `event` writes in one world."""
+    """The subject the op of `event` writes in one world. An exclusion's op needs the
+    fixtures of `test_source_exclusions.py`, whose cases write its row through it
+    (`_counted`, `_audited` there), so it has no writer here."""
     if event == REMOVE:
         return _removal_row(request.getfixturevalue("fake"), monkeypatch, hidden)
     if event == RETENTION:
         return _retention_row(request.getfixturevalue("world"), hidden, dry_run=True)
-    return _rules_row(request.getfixturevalue("w"), hidden)
+    if event == RULES:
+        return _rules_row(request.getfixturevalue("w"), hidden)
+    raise ValueError(f"{event}: its row is written in test_source_exclusions.py")
 
 
 # ---- how a reader reads them ----
@@ -413,27 +422,101 @@ def test_a_request_with_no_caller_reads_every_count(
     assert row_hash == "a" * 64
 
 
+def _lapsed(monkeypatch: pytest.MonkeyPatch, entries: tuple[str, ...]) -> None:
+    """The namespace's lapsed removal entries, `entries`, as a principal that holds none
+    reads them (`namespace_labels.principal_scope`)."""
+
+    async def scope(org: str, target: str, principals: Any) -> LabelScope:
+        return LabelScope(targets=(target,), unheld={target: entries} if entries else {})
+
+    monkeypatch.setattr(namespace_labels, "principal_scope", scope)
+
+
+@pytest.mark.parametrize("lapsed", [(), (ENTRY,)], ids=["no_entry", "entry"])
 @pytest.mark.parametrize("labelled", [True, False])
 @pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
-def test_a_row_a_request_with_no_caller_wrote_is_served_as_a_row_that_names_no_entry(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, event: str, labelled: bool
+def test_a_row_a_request_with_no_caller_wrote_names_the_namespaces_lapsed_entries(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    event: str,
+    labelled: bool,
+    lapsed: tuple[str, ...],
 ) -> None:
-    """Fails when the row of an op a request with no caller sent, whose scope reads no
-    removal, records its entries otherwise than null, serves its counts to a reader with a
-    caller in an org that may hold a labelled row, where no entry it counted under can be
-    judged, or withholds them in an org that may hold none. A request with no caller reads
-    them."""
+    """A request with no caller (auth off, a host command) has a scope that reads no
+    removal. Fails when its op's row names no list (null), which no reader with a caller
+    is served however the label state moves, or other entries than a caller's row names:
+    each lapsed removal entry of the namespace, read as a principal that holds none. A
+    reader that keeps every row and holds them is served the counts, in an org that may
+    hold a labelled row or not, one that holds none of them is not, and a request with no
+    caller is."""
+    _lapsed(monkeypatch, lapsed)
     _as(monkeypatch, None, writing=True, labelled=labelled)
     stored = _written(event, request, monkeypatch, True)
-    assert stored["label_hmacs"] is None
-    _as(monkeypatch, "whole", labelled=labelled)
-    served = _read(monkeypatch, event, stored)[0]
-    if labelled:
-        _withheld(event, served)
-    else:
-        assert served == stored
+    assert stored["label_hmacs"] == [
+        served_counts.label_hmac(ORG, NAMESPACES[event], e) for e in lapsed
+    ]
+    _as(monkeypatch, "holds the removal" if lapsed else "whole", labelled=labelled)
+    assert _counts(event, _read(monkeypatch, event, stored)[0]) == WHOLE[event][1]
+    if lapsed:
+        _as(monkeypatch, "whole", labelled=labelled)
+        _withheld(event, _read(monkeypatch, event, stored)[0])
     _as(monkeypatch, None, labelled=labelled)
     assert _counts(event, _read(monkeypatch, event, stored)[0]) == WHOLE[event][1]
+
+
+@pytest.mark.parametrize("state", ["raises", "summary_unread"])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+def test_a_row_a_request_with_no_caller_wrote_names_no_entry_where_the_label_state_cannot_be_read(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, event: str, state: str
+) -> None:
+    """Fails when a request with no caller whose lapsed entries cannot be read, or whose
+    removals are unread, has its op's row name a list, which a reader holding every entry
+    it names would be served, or fails the op: it names none (null), served to no reader
+    with a caller."""
+
+    async def unread(org: str, target: str, principals: Any) -> LabelScope:
+        if state == "raises":
+            raise LabelStateUnavailable
+        return LabelScope(targets=(target,), summary_unread=True)
+
+    monkeypatch.setattr(namespace_labels, "principal_scope", unread)
+    _as(monkeypatch, None, writing=True, labelled=False)
+    stored = _written(event, request, monkeypatch, True)
+    assert stored["label_hmacs"] is None
+    _as(monkeypatch, "whole", labelled=False)
+    _withheld(event, _read(monkeypatch, event, stored)[0])
+
+
+@pytest.mark.parametrize("records", [False, True], ids=["read", "writer"])
+def test_only_an_op_whose_row_names_the_entries_reads_them_for_a_request_with_no_caller(
+    monkeypatch: pytest.MonkeyPatch, records: bool
+) -> None:
+    """A read that asks `served_counts.counts_whole` with no caller (a source list, the
+    catalogue, the turn counts, a pause's answer) writes no row. Fails when it reads the
+    namespace's lapsed entries anyway, a decision read more for each such request, or
+    keeps a list a row could name, or when an op whose row names them
+    (`records_entries`) does not read them once."""
+    reads: list[str] = []
+
+    async def scope(org: str, target: str, principals: Any) -> LabelScope:
+        reads.append(target)
+        return LabelScope(targets=(target,), unheld={target: (ENTRY,)})
+
+    monkeypatch.setattr(namespace_labels, "principal_scope", scope)
+    _as(monkeypatch, None)
+    asks: dict[str, bool] = {"records_entries": True} if records else {}
+
+    async def decided() -> tuple[bool, list[str] | None]:
+        whole = await served_counts.counts_whole(ORG, REMOVE_NS, op=REMOVE, **asks)
+        return whole, served_counts.labels()
+
+    with request_work.bind(request_work.RequestWork()):
+        whole, named = asyncio.run(decided())
+    assert whole is True
+    if records:
+        assert (reads, named) == ([REMOVE_NS], [served_counts.label_hmac(ORG, REMOVE_NS, ENTRY)])
+    else:
+        assert (reads, named) == ([], None)
 
 
 @pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
@@ -478,27 +561,21 @@ EARLIER = {
     REMOVE: {"name": "s", "delete_documents": True, "documents_pending": 3, "documents_on_hold": 2},
     RETENTION: {"name": "s", "action": "preview", "documents": 3, "by_type": {"other": 3}},
     RULES: {"name": "s", "action": "preview", "matches": 3, "documents": 3},
+    EXCLUDE: {"name": "s", "add": 1, "remove": 0, "excluded": 1, "retired": 3},
 }
 
 
-@pytest.mark.parametrize("names", ["no key", "null"])
 @pytest.mark.parametrize("labelled", [False, True])
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
 def test_a_row_that_names_no_entry_serves_its_counts_only_where_no_row_is_labelled(
-    monkeypatch: pytest.MonkeyPatch, event: str, labelled: bool, names: str
+    monkeypatch: pytest.MonkeyPatch, event: str, labelled: bool
 ) -> None:
     """Fails when a row that names no removal entry, which a build that did not record
-    them wrote (no key), or this build where the label state could not vouch for them
-    (null), serves its counts to a reader in an org that may hold a labelled row, where no
-    entry it counted under can be judged, or withholds them in an org that holds none. A
-    row that recorded a count null reads null."""
-    _as(monkeypatch, "whole")
-
-    async def possible(org: str) -> bool:
-        return labelled
-
-    monkeypatch.setattr(label_scope, "_labels_possible", possible)
-    stored = EARLIER[event] if names == "no key" else {**EARLIER[event], "label_hmacs": None}
+    them wrote (no key), serves its counts to a reader in an org that may hold a labelled
+    row, where no entry it counted under can be judged, or withholds them in an org that
+    holds none. A row that recorded a count null reads null."""
+    _as(monkeypatch, "whole", labelled=labelled)
+    stored = EARLIER[event]
     served, _ = _read(monkeypatch, event, stored)
     if labelled:
         _withheld(event, served)
@@ -506,6 +583,23 @@ def test_a_row_that_names_no_entry_serves_its_counts_only_where_no_row_is_labell
         assert served == stored
     nulls = {**stored, **dict.fromkeys(COUNTED[event])}
     assert _counts(event, _read(monkeypatch, event, nulls)[0]) == (None,) * len(COUNTED[event])
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+def test_a_row_whose_list_is_null_goes_to_no_reader_with_a_caller(
+    monkeypatch: pytest.MonkeyPatch, event: str, labelled: bool
+) -> None:
+    """A null list, which this build writes where the label state could not vouch for the
+    entries and an earlier build wrote for a request with no caller too, names an unknown
+    set of them. Fails when its row serves its counts to a reader with a caller that keeps
+    every row, in an org that may hold a labelled row or not: an org whose entries an
+    erasure took may hold none now. A request with no caller reads them."""
+    _as(monkeypatch, "whole", labelled=labelled)
+    stored = {**EARLIER[event], "label_hmacs": None}
+    _withheld(event, _read(monkeypatch, event, stored)[0])
+    _as(monkeypatch, None, labelled=labelled)
+    assert _read(monkeypatch, event, stored)[0] == stored
 
 
 @pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
@@ -562,7 +656,7 @@ def test_a_removal_that_keeps_its_documents_is_served_as_stored(
 
 
 @pytest.mark.parametrize("stored", ["not json", "[3, 2]", '"s"'])
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
 def test_a_source_row_whose_subject_is_no_object_is_withheld_whole(event: str, stored: str) -> None:
     """Fails when a source op's row whose subject is no JSON object, which no builder
     writes, is served as stored to any reader: its counts cannot be told from the rest of
@@ -593,8 +687,7 @@ def test_a_label_state_past_the_bound_names_nothing_a_reader_can_be_judged_on(
 ) -> None:
     """Fails when a namespace with more lapsed removal entries than one row names has its
     row name some of them, which would serve the counts to a reader that holds those and
-    not the rest: it names none (null), which serves them to no reader with a caller in an
-    org that may hold a labelled row."""
+    not the rest: it names none (null), which serves them to no reader with a caller."""
     _lapsed_past_the_bound(monkeypatch, held=True)
     monkeypatch.setattr(auth_context, "current_auth", lambda: CALLER)
 
@@ -611,7 +704,7 @@ def test_an_op_whose_label_scope_cannot_be_read_names_no_entry(
     """Fails when an op whose label scope cannot be read, which answers its caller as one
     whose labels may hide a copy, has its row name entries, or keeps the entries an
     earlier decision of the request named: it names none (null), which serves its counts
-    to no reader with a caller in an org that may hold a labelled row."""
+    to no reader with a caller."""
     _as(monkeypatch, "holds the removal")
 
     async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -663,19 +756,15 @@ def test_only_a_namespace_that_files_a_source_row_computes_the_entries_held(
     assert shown["b"].labels == {served_counts.label_hmac(ORG, "b", ENTRY)}
 
 
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
-async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_caller(
-    monkeypatch: pytest.MonkeyPatch, event: str
-) -> None:
-    """Fails when a snapshot's audit tail serves a source op's counts or its entries: the
-    tail leaves the server in a file read later by people no scope check saw, so it
-    withholds them for every caller, one whose labels hide no row included."""
+async def _tailed(
+    monkeypatch: pytest.MonkeyPatch, event: str, stored: dict[str, Any]
+) -> dict[str, Any]:
+    """The subject a snapshot's audit tail carries of the row `stored`, taken by a caller
+    whose labels hide no row."""
     import server.identity.app.namespace as namespace_registry
     import server.identity.app.namespace_snapshot as ns_handlers
     import server.memory.app.namespace_types as types
     from server.identity.api.models import NamespaceSnapshotInput
-
-    stored = {**EARLIER[event], "label_hmacs": []}
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
@@ -701,7 +790,67 @@ async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_calle
         NamespaceSnapshotInput(org=ORG, namespace=REMOVE_NS, include_audit_tail_n=5)
     )
     [tail] = out.audit_tail
-    _withheld(event, json.loads(tail.subject_json))
+    subject: dict[str, Any] = json.loads(tail.subject_json)
+    return subject
+
+
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
+async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_caller(
+    monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """Fails when a snapshot's audit tail serves a source op's counts or its entries: the
+    tail leaves the server in a file read later by people no scope check saw, so it
+    withholds them for every caller, one whose labels hide no row included."""
+    _withheld(event, await _tailed(monkeypatch, event, {**EARLIER[event], "label_hmacs": []}))
+
+
+# An exclusion row an earlier build wrote for a mirrored source: it lists an address,
+# answers a list of no entry and names no label state.
+MIRRORED_EARLIER = {
+    "org": ORG,
+    "namespace": NAMESPACES[EXCLUDE],
+    "name": "s",
+    "reason": "other",
+    "add": 1,
+    "remove": 0,
+    "excluded": 0,
+    "retired": 1,
+    "address_hmacs": ["a1"],
+    "released_hmacs": [],
+}
+# As this build writes a mirrored source's row, which every reader reads it as.
+MIRRORED_SHOWN = {k: MIRRORED_EARLIER[k] for k in ("org", "namespace", "name", "reason")}
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+@pytest.mark.parametrize("reader", [None, "whole", "removal"])
+def test_an_earlier_exclusion_row_of_a_mirrored_source_is_read_without_its_list(
+    monkeypatch: pytest.MonkeyPatch, reader: str | None, labelled: bool
+) -> None:
+    """Fails when an exclusion row an earlier build wrote for a mirrored source, whose
+    list is shown to no reader, serves any reader a count of it or the hash of an address
+    it named, in an org that may hold a labelled row or none, a request with no caller
+    included: its served row is the one this build writes for such a source, its hash
+    blanked. That build's row of a source whose copies live in the namespace answers the
+    entries it lists and keeps them, and so does a row that only let entries back in,
+    which cannot be told from one that emptied a namespace source's list."""
+    _as(monkeypatch, reader, labelled=labelled)
+    served, row_hash = _read(monkeypatch, EXCLUDE, MIRRORED_EARLIER)
+    assert (served, row_hash) == ({**MIRRORED_SHOWN, "excluded": 0}, "")
+    listed = {**MIRRORED_EARLIER, "excluded": 1}
+    assert _read(monkeypatch, EXCLUDE, listed)[0]["address_hmacs"] == ["a1"]
+    released = {**MIRRORED_EARLIER, "add": 0, "remove": 1, "retired": 0}
+    released |= {"address_hmacs": [], "released_hmacs": ["a1"]}
+    assert _read(monkeypatch, EXCLUDE, released)[0]["released_hmacs"] == ["a1"]
+
+
+async def test_the_snapshot_tail_reads_an_earlier_mirrored_exclusion_row_without_its_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a snapshot's audit tail carries the list of an exclusion row an earlier
+    build wrote for a mirrored source."""
+    tailed = await _tailed(monkeypatch, EXCLUDE, MIRRORED_EARLIER)
+    assert tailed == {**MIRRORED_SHOWN, "excluded": 0}
 
 
 async def test_the_evidence_pack_estimate_adds_no_length_of_a_source_rows_subject() -> None:
@@ -711,8 +860,8 @@ async def test_the_evidence_pack_estimate_adds_no_length_of_a_source_rows_subjec
     window = SimpleNamespace(since=datetime(2000, 1, 1), until=datetime(2000, 1, 2))
     await compliance.audit_estimate(ORG, "", {}, window, row_bytes=100, ch=ch)  # type: ignore[arg-type]
     [statement] = ch.statements("FROM loom.audit_log")
-    assert {REMOVE, RETENTION, RULES} <= set(statement.params["cut"])
-    assert {REMOVE, RETENTION, RULES} <= CUT_EVENTS
+    assert {REMOVE, RETENTION, RULES, EXCLUDE} <= set(statement.params["cut"])
+    assert {REMOVE, RETENTION, RULES, EXCLUDE} <= CUT_EVENTS
 
 
 def test_a_user_export_never_matches_a_user_id_against_the_keyed_hashes(

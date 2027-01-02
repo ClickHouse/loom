@@ -1858,7 +1858,10 @@ the text the run read.
   apart. [What the run was served, as it was then](../architecture/read-receipts.md#what-the-run-was-served-as-it-was-then)
   gives each rung and every removal rule.
 - **`now`** says whether today's read serves the item, at which version, and its value
-  when the item changed since.
+  when the item changed since, the history's text of that version. A changed item whose
+  version the history does not hold yet has `found: true` and the version but no
+  `value`: under the Postgres memory authority, a head written after the request's wait
+  for ClickHouse; on ClickHouse, a write cut off between its row and its history row.
 - **`past_time`** on a revision, sent on every answer, says the run read it as recorded
   at another time (a read with `known_as_of`, `as_of`, `version` or `revision`), so it
   was not necessarily the current revision when the run read it.
@@ -3308,13 +3311,14 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   report turn usage. They count only the turns made while the run was open.
 - `run.reliance` takes at most 100 names in `namespaces`, and its 500 items and 32 pairs
   an item cover every named namespace together. With `include_content` it keeps 200
-  items, 32 passages a document and 512 versions a key, and takes at most 200 `keys`.
-  A document with more passages, or a key with more versions, lists `cut` under its
-  kind in `coverage` and leaves `truncated` false: the list holds the item, and `keys`
-  reaches no more of it. A revision that names a version older than those 512 answers
-  `match: "none"` unless the history holds its content hash. The 32 passages are those
-  of the newest ingestions the run read, and a revision whose passages all fall past
-  them answers `match: "none"`.
+  items, 32 passages a document and 512 versions a key under each writer and name, those
+  the caller's labels let it read among at most 1,026, and takes at most 200 `keys`. A
+  document with more passages, or a key with more versions, lists `cut` under its kind in
+  `coverage` and leaves `truncated` false: the list holds the item, and `keys` reaches no
+  more of it. A revision that names a version older than those 512 answers
+  `match: "none"` unless a version the caller may read holds its content hash. The 32
+  passages are those of the newest ingestions the run read, and a revision whose
+  passages all fall past them answers `match: "none"`.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item,
   those served in the same second in the order of their ids. An item's receipts are read
   only once you are served the item. A memory key is judged by one label read of the rows

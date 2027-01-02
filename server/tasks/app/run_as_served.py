@@ -140,7 +140,7 @@ def _live(head: Any, now: datetime) -> bool:
 
 def _held(ladder: dict[str, list[LadderVersion]], key: str) -> list[Held]:
     """The versions the memory history holds of `key`, as `resolve` takes them."""
-    return [Held(v.key_id[:3], v.version, v.sha256) for v in ladder.get(key, [])]
+    return [Held(v.key_id[:3], v.version, v.sha256, v.readable) for v in ladder.get(key, [])]
 
 
 def _ladder_matches(
@@ -155,9 +155,11 @@ def _ladder_matches(
     of shared copies holds of the key (`resolve`), by key, with the lowest version
     listed of each key a list of which is cut (`floors`); the identity each item's
     `now` is judged under (that of its newest matched revision, else the one identity
-    that holds the key); the (identity, version) pairs to read; and those read for
-    the guards of their key alone: the newest version of a key no revision matched,
-    so its `now` is judged over the key's versions, as a read by key judges it."""
+    that holds a version of the key the caller may read); the (identity, version) pairs
+    to read; and those read for the guards of their key alone: the newest version the
+    caller may read of a key no revision matched, so its `now` is judged over the key's
+    versions, as a read by key judges it. A version the caller may not read is neither
+    a holder nor that newest version, as where it was never written."""
     resolved: dict[str, list[Resolved]] = {}
     identity: dict[str, KeyId] = {}
     asked: list[tuple[KeyId, int]] = []
@@ -169,12 +171,13 @@ def _ladder_matches(
         matches = [resolve(revision, held, copies, floor) for revision in item.revisions]
         resolved[item.key] = matches
         found = [(*m.held.identity, item.key) for m in matches if m.held is not None]
-        holders = {h.identity for h in held}
+        readable = [h for h in held if h.readable]
+        holders = {h.identity for h in readable}
         if found:
             identity[item.key] = found[0]
         elif len(holders) == 1 and not any(m.shared for m in matches):
             identity[item.key] = (*next(iter(holders)), item.key)
-            guards.append((identity[item.key], max(h.version for h in held)))
+            guards.append((identity[item.key], max(h.version for h in readable)))
         asked += [((*m.held.identity, item.key), m.held.version) for m in matches if m.held]
     return resolved, identity, asked, guards
 
@@ -345,16 +348,17 @@ def _item_revisions(
 
 def _item_now(
     holder: KeyId | None, read: VersionsRead, now: datetime
-) -> tuple[RunRelianceNow, bool]:
-    """What today's read serves under `holder`, and whether the key is labelled high."""
+) -> tuple[RunRelianceNow, bool, str]:
+    """What today's read serves under `holder`, whether the key is labelled high, and the
+    name of the head it serves ("" where it serves none)."""
     from server.memory.app.past_time import served_head
 
     answers = [a for (k, _), a in read.answers.items() if k == holder]
     picked = None if holder is None else served_head(read.heads.get(holder, {}), now)
-    head = None if picked is None else picked[1]
     hidden = any(a.dropped or a.verdict == "not_retained" for a in answers)
-    if head is None or hidden or not _live(head, now):
-        return RunRelianceNow(), False
+    if picked is None or hidden or not _live(picked[1], now):
+        return RunRelianceNow(), False, ""
+    name, head = picked
     high = any(a.high for a in answers)
     today = RunRelianceNow(
         found=True,
@@ -362,22 +366,27 @@ def _item_now(
         recorded_at=bound_time(head.version),
         withheld="high" if high else "",
     )
-    return today, high
+    return today, high, name
 
 
 async def _todays_values(
-    org: str, namespace: str, changed: Sequence[KeyId], content: Content
+    org: str, namespace: str, changed: Sequence[tuple[str, KeyId]], content: Content
 ) -> None:
-    """Today's text of the items that changed, each read under the identity its head
-    was judged under: one statement, whatever the identities."""
+    """Today's text of the items that changed, each a name and the identity its head was
+    judged under: the history's row of that head, at the version `now` names under that
+    name (`past_time.rows_at`), so the text is the version's whatever is stored over it,
+    in one statement, whatever the identities."""
     from server.memory.app import past_time
 
-    for key_id, row in (await past_time.rows_today(org, namespace, changed)).items():
+    asked = [
+        (name, key_id, int(content.now[(MEMORY, key_id[3])].version)) for name, key_id in changed
+    ]
+    for (_, key_id, _), row in (await past_time.rows_at(org, namespace, asked)).items():
         item_id = (MEMORY, key_id[3])
         was = content.now[item_id]
         if row.sensitivity == "high":
             content.now[item_id] = was.model_copy(update={"withheld": "high"})
-        elif str(row.version) == was.version:
+        else:
             content.now[item_id] = was.model_copy(update={"value": row.value})
 
 
@@ -425,8 +434,9 @@ async def _memory(
     )
     content.retention_days = read.window.days if read.window else None
     now = utc_now()
-    # The items whose text changed since, each under the identity its head is read under.
-    changed: list[KeyId] = []
+    # The items whose text changed since, each under the name and identity its head is
+    # read under.
+    changed: list[tuple[str, KeyId]] = []
     for item in items:
         matches = resolved[item.key]
         newest_since = _item_revisions(
@@ -438,10 +448,10 @@ async def _memory(
             content.now[(MEMORY, item.key)] = _shared_now(item.key, shared)
             continue
         holder = identity.get(item.key)
-        today, high = _item_now(holder, read, now)
+        today, high, name = _item_now(holder, read, now)
         content.now[(MEMORY, item.key)] = today
         if holder is not None and today.found and newest_since == "changed" and not high:
-            changed.append(holder)
+            changed.append((name, holder))
     await _todays_values(org, namespace, changed, content)
 
 

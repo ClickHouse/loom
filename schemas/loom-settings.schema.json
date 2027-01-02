@@ -3227,6 +3227,13 @@
           "type": "string",
           "description": "The conflict resolver's judge (memory_conflict_resolver_enabled). Its confidence thresholds were set on this model; a cheaper one is only safe for clears."
         },
+        "conflict_subject_floor": {
+          "default": 0.45,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Active memories that share a write's subject phrase (the words before its copula or value) join its conflict peers down to this cosine, below `conflict_threshold`. Correction wording then supersedes the older row; undo wording restores the superseded value. 0 disables the subject peer read."
+        },
         "conflict_threshold": {
           "default": 0.85,
           "type": "number",
@@ -3354,7 +3361,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Members of a source's sync state the content tier's cutover copies from Postgres to a namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read at each namespace. It bounds one Postgres read and one shard insert. The default is an estimate."
+          "description": "Rows the content tier's cutover copies to a namespace's shard at once from a store that holds many of them: a source's sync state members from Postgres, and a per-document table's rows from the cell (docs/architecture/content-shards.md#the-cutover-copy); read at each namespace. It bounds one read and one shard insert. The default is an estimate."
         },
         "content_embed_backlog_pause_hours": {
           "default": 6.0,
@@ -3450,7 +3457,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Document versions a user erasure reads from a content shard at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
+          "description": "Document versions a user erasure reads from a content shard at a time, and those a label reach or the release of a held erasure ends at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
         },
         "content_exhaustive_rows": {
           "default": 1100000,
@@ -3492,6 +3499,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Released legal holds a release pass takes, the rest waiting for the next pass, and the waiting documents of a content namespace, or the finished waits of a shard the compaction pass deletes, read at a time (docs/architecture/legal-holds.md#holds-on-content-shards). Read at each page; the default is an estimate."
+        },
+        "content_label_reach_page_documents": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Documents a label reach reads from a content shard at a time, each with the versions it ends there (docs/architecture/content-shards.md#erasure). Read at each page; the default is an estimate."
         },
         "content_list_min_rows": {
           "default": 32,
@@ -4588,7 +4602,7 @@
         "erasure_reclaim_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The compaction pass (the erasure_reclaim worker): a lightweight delete only masks its rows, and their bytes stay in the part until a rewrite. False = the masked rows wait for merges, and no erasure receipt gets `storage_clear_at`."
+          "description": "The compaction pass (the erasure_reclaim worker): a lightweight delete only masks its rows, and their bytes stay in the part until a rewrite. False = the masked rows wait for merges, and no erasure receipt gets `storage_clear_at`; finished hold waits still leave 90 days after they finish."
         },
         "erasure_recovery_enabled": {
           "default": true,

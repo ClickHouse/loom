@@ -70,6 +70,7 @@ os.environ["LOOM_SEALING_SECRET"] = "unit-test-sealing-root-" + "0" * 16
 
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
+from server.embedding import _provider  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
@@ -86,6 +87,18 @@ if TYPE_CHECKING:
 _REPO = Path(__file__).resolve().parents[2]
 _BUDGETS: pytest.StashKey[FakeBudgets] = pytest.StashKey()
 _WAITS: pytest.StashKey[list[float]] = pytest.StashKey()
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Without the cl100k file the hosted embedders count with, a session stops before any
+    test, naming the fix: unit tests reach no network, so each case that counts would fail
+    on its own. pytest calls this hook only where it loads this conftest at startup (a path
+    under tests/unit, or `-p tests.unit.conftest`); a wider run such as `pytest tests` loads
+    it later and does not stop. The check hashes the file and loads nothing; under xdist the
+    controller runs it before it starts a worker."""
+    fix = "unit tests reach no network, so run `make cl100k` to fetch it"
+    if missing := _provider.cl100k_missing(fix):
+        raise pytest.UsageError(missing)
 
 
 @pytest.fixture
@@ -108,6 +121,19 @@ def no_blacklisted_values(monkeypatch):
         return None
 
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
+
+
+@pytest.fixture
+def no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No decision mining row books to a source, so a cost summary leaves none out
+    (`test_cost_summary_mining_withheld.py`): its probe answers no source, for a fake
+    client that answers every statement alike."""
+    from server.insights.store import cost as cost_store
+
+    async def none(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(cost_store, "sources_booked", none)
 
 
 @pytest.fixture
@@ -171,6 +197,31 @@ def list_counts_day(monkeypatch: pytest.MonkeyPatch) -> datetime:
     noon = datetime(2031, 5, 1, 12)
     monkeypatch.setattr(query, "naive_utc_now", lambda: noon)
     return noon
+
+
+@pytest.fixture
+def fresh_load(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list[str]]:
+    """A first load of the cl100k encoding from `tmp_path` as TIKTOKEN_CACHE_DIR, empty,
+    with no fetch: the fetches tried are listed, each failing as with no network. A case
+    that asserts the refusal of an encoding that does not load takes it, so the text it
+    checks is the real load's."""
+    import tiktoken.load
+    import tiktoken.registry
+
+    fetched: list[str] = []
+
+    def unreachable(blobpath: str) -> bytes:
+        fetched.append(blobpath)
+        raise OSError("Network is unreachable")
+
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tiktoken.load, "read_file", unreachable)
+    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
+    monkeypatch.setattr(_provider, "_loaded", None)
+    monkeypatch.setattr(_provider, "_failed", None)
+    _provider._token_chars.cache_clear()
+    yield fetched
+    _provider._token_chars.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1935,8 +1986,10 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
-# the export reader's steps, the reply fit's measures, a local embedder's loads and a
-# budgeted or large one's inferences) outlive every test by design.
+# the export reader's steps, the reply fit's measures, the content writers' builds, the
+# content replays' steps, a prefix embedder's cuts, the embedding drain's vectors, the code
+# index's twin rows, a local embedder's loads and a budgeted or large one's inferences)
+# outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
@@ -1949,6 +2002,11 @@ _SHARED_THREAD_PREFIXES = (
     "loom-rename-pass",
     "loom-mail",
     "loom-reply-measure",
+    "loom-content-build",
+    "loom-content-restore",
+    "loom-prefix-cut",
+    "loom-drain-vectors",
+    "loom-twin-cut",
     "loom-embed-inference",
     "loom-embed-load",
 )
@@ -3234,6 +3292,23 @@ def _pass_context_left_as_found() -> Iterator[None]:
             f"test left {' and '.join(leaked)} bound: clear it with pass_context.clear() "
             "in a finally or a fixture's teardown"
         )
+
+
+@pytest.fixture(autouse=True)
+def _no_loop_hold_watch() -> Iterator[None]:
+    """Start and end every test as a process where no loop-hold watch has run.
+
+    A test that runs the workers lease as a workers pod does (Postgres, `auto`, inline)
+    starts a real watch (`leader._watch_loop`), and its module record would answer
+    `may_have_held` for every later test in the worker: False with no recent hold, where a
+    process with no watch answers True. The product code the test drives starts the watch,
+    so the record is reset rather than failing the test.
+    """
+    from server.workers import loop_hold
+
+    loop_hold._watch_started, loop_hold._held_at = False, None
+    yield
+    loop_hold._watch_started, loop_hold._held_at = False, None
 
 
 @pytest.fixture(autouse=True)

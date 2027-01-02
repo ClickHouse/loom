@@ -13,7 +13,7 @@ from typing import Any, Final, NamedTuple
 
 import server.memory.store as memory_repo
 from server.auth import namespace_labels
-from server.core import label_scope, naming, pg
+from server.core import label_scope, naming, pg, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch import op_named
 from server.core.diagnostics import private_work
@@ -390,6 +390,65 @@ async def names_served(org: str, namespace: str) -> bool:
     with private_work(logs_after=True), op_named():
         async with pg_validation.published_reads(org, [namespace, shadow], scope=label):
             return await _reads_every_set(org, namespace, label, tables)
+
+
+# The request's memos of what `reads_every_memory_set_in` reads of a shadow: its live label
+# sets, and whether it holds a memory row of a set other than those.
+_LIVE_SETS: Final = "key_holders.live_sets"
+_OTHER_MEMORY_SETS: Final = "key_holders.other_memory_sets"
+
+
+async def reads_every_memory_set_in(
+    org: str, namespaces: Collection[str], label: LabelScope
+) -> set[str]:
+    """Of `namespaces`, those whose derived shadow's memory rows `label` reads whole, for a
+    count of memory keys that treats a namespace as one `label` hides no row of once
+    `label_scope.keeps_every_row` holds (`session_memory.judged_in`): `label` reads each of
+    the shadow's live label sets, read now past its cached copy, and the shadow holds no
+    memory row of any other set, in ClickHouse or, under the Postgres authority, still in
+    flight (`_reads_every_set`'s rule over `SHADOW_ROW_TABLES["key"]`). Each shadow is read
+    once a request (`request_work.memo`), in one batch for each call that finds shadows not
+    yet read: one read of the live sets, then, of the shadows whose sets `label` reads, one
+    statement in Postgres under its authority and one in ClickHouse. So which statements run
+    follows the shadows, their live sets and the scope, never the rows. Raises what a read
+    raises."""
+    shadows = {ns: naming.shadow_of(ns) for ns in namespaces}
+    live = await _live_sets(org, shadows.values())
+    read = {
+        ns: sets
+        for ns, shadow in shadows.items()
+        if (sets := live[shadow]) is not None and label_scope.keeps_every_row(label, ns, sets)
+    }
+    other = await _other_memory_sets(org, {shadows[ns]: sets for ns, sets in read.items()})
+    return {ns for ns in read if shadows[ns] not in other}
+
+
+async def _live_sets(org: str, shadows: Collection[str]) -> dict[str, frozenset[int] | None]:
+    """`namespace_labels.live_set_ids` of each of `shadows`, those the request has not read
+    in one read."""
+    memo = request_work.memo(_LIVE_SETS)
+    if unread := sorted({shadow for shadow in shadows if (org, shadow) not in memo}):
+        for shadow, sets in (await namespace_labels.live_set_ids_of(org, unread)).items():
+            memo[(org, shadow)] = sets
+    return {shadow: memo[(org, shadow)] for shadow in shadows}
+
+
+async def _other_memory_sets(org: str, sets_by_shadow: Mapping[str, frozenset[int]]) -> set[str]:
+    """Those of the shadows of `sets_by_shadow` holding a memory row of a set other than
+    their own, those the request has not asked about asked at once: Postgres first under its
+    authority, then ClickHouse, both whatever the first answers (`_other_sets_in_shadow`)."""
+    memo = request_work.memo(_OTHER_MEMORY_SETS)
+    if unread := {s: sets for s, sets in sets_by_shadow.items() if (org, s, sets) not in memo}:
+        tables = {SHADOW_ROW_TABLES["key"]}
+        unpublished = (
+            await pg_memory.shadows_with_other_sets_unpublished(org, unread, tables)
+            if pg.enabled()
+            else set()
+        )
+        stored = await memory_repo.memory_shadows_holding_other_sets(org, unread)
+        for shadow, sets in unread.items():
+            memo[(org, shadow, sets)] = shadow in unpublished or shadow in stored
+    return {shadow for shadow, sets in sets_by_shadow.items() if memo[(org, shadow, sets)]}
 
 
 async def _reads_every_set(

@@ -202,8 +202,9 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   cascade also finds and purges the copies a purge that took the namespace's name alone
   left there. Such a copy stays while a person stands behind it and loses from its
   history the other texts the extractor wrote, unless a provider's terms removed the
-  document, which takes a pinned copy too. It cannot find the copies a purge under an
-  `erasure` cause left there, since that purge deletes the decision's lineage outright
+  document, which takes a pinned copy too. It cannot find the copies that a purge under
+  an `erasure` cause on an earlier build left there, since that purge deleted the
+  decision's lineage outright
   ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of
@@ -216,10 +217,12 @@ audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history
 
 ### Writer-set expiry
 
-A row is hidden from reads the moment its `expires_at` passes. The read that compares a
-stored `memory.ask` answer with the rows of its window leaves the row out from that
-moment as well ([stored answers](search-and-ask.md#memoryask)). The
-`memory_expiry_sweep` worker then applies the writer's `on_expire` as a new version:
+A row is hidden from reads the moment its `expires_at` passes. `memory.get_by_id` without
+a time field answers it as missing (`found=false`), whatever its sensitivity, as
+`memory.get` answers its key. The read that compares a stored `memory.ask` answer with the
+rows of its window leaves the row out from that moment as well
+([stored answers](search-and-ask.md#memoryask)). The `memory_expiry_sweep` worker then
+applies the writer's `on_expire` as a new version:
 
 | `on_expire`           | Effect                                                                                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -237,10 +240,14 @@ rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both
 expiries and observation timers.
 
-`memory.promote` refuses a row that carries an expiry whose `on_expire` is `anonymize`
-(422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A shared
-copy is a row of its own, and an expiry set on its source later leaves the copy's row as
-it is.
+`memory.promote` answers a row past its expiry as a missing key (404
+`RESOURCE_NOT_FOUND`), whatever its `on_expire`. `memory.touch` with a new `ttl_seconds`
+brings the row back before a promote, unless a `read_only` lock holds it. A row that
+carries an expiry ahead whose `on_expire` is `anonymize` is refused (422
+`ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A redacted row
+is refused too (422 `VALIDATION_FAILED`, `reason` `redacted`), whether `memory.redact` or
+an `anonymize` expiry left its marker: it holds no text to share. A shared copy is a row
+of its own, and an expiry set on its source later leaves the copy's row as it is.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
@@ -1836,12 +1843,14 @@ namespace scope, pass `--param_ns='<namespace>'` and filter the first three on `
 `scope_value`'s `namespaces`; the `sql_v1_agent_events` statement is for a user scope only,
 since a namespace erasure keeps the namespace's request ledger rows. Each count is 0 after a
 completed erasure, with these differences from the census: the views leave out restricted
-namespaces, `sql_v1_memories` leaves out rejected and tombstoned rows and
-`sql_v1_memory_history` rejected versions (it keeps tombstoned ones), and a summary
-consolidated from the user's memories carries another `user_id`, which the census counts and
-these queries do not. The request ledger count is a separate check outside the receipt: an
-erasure scrubs a user's request ledger rows to `<erased>` rather than deleting them, and the
-request ledger's view holds only its window
+namespaces, the memory views rows that carry a label removal and the history every version
+of a key whose newest version carries one ([what the views never
+show](../../reference/sql-surface.md#what-the-views-never-show)), `sql_v1_memories` leaves
+out rejected and tombstoned rows and `sql_v1_memory_history` rejected versions (it keeps
+tombstoned ones), and a summary consolidated from the user's memories carries another
+`user_id`, which the census counts and these queries do not. The request ledger count is a
+separate check outside the receipt: an erasure scrubs a user's request ledger rows to
+`<erased>` rather than deleting them, and the request ledger's view holds only its window
 ([`sql_v1_agent_events`](../../reference/sql-surface.md#sql_v1_agent_events)), so it
 confirms the scrub only for rows inside it. Every other census key is Loom's count alone.
 
@@ -2815,6 +2824,32 @@ trail outlives the document without keeping what was removed. A sync's retiremen
 document outside a mirror is the exception: its `knowledge.delete` row names the address
 in `source_uri`, as a person's delete does.
 
+A removal, deferral, purge or rewrite row (`knowledge.document.removed`, `.deferred`,
+`.purged`, `.rewritten`), and the row of a waiting erasure finished once its legal hold
+was released (`erasure.hold_wait.finished`), carries no label, though its document can be
+one a reader's labels leave out: a source's copy is stored in its namespace under its
+upload's label, which can carry a removal. So these rows go only to a reader whose label
+scope leaves no row of the namespace out. For any other reader, `audit.list` and its pages
+across the org, the audit tail of `namespace.snapshot` and the audit section of
+`erasure.export` leave them out, `/v1/admin/audit.summary`, the last activity of
+`admin.users` and the evidence pack's `grants` file do not count them, a check by
+`document` matches none of them, and a check by `document_source` and `document_day` reads
+none, so it matches no row at all. An `audit.list` of one namespace whose filters admit
+such a row says when it left them out with `documents_withheld: true`, as does a check by
+day whose filters admit a delete, an exclusion or a row of one document, the rows it
+matches by hash, and `audit.mirror_purges` says so when it left out a mirror's, each
+decided from the caller's scope before any row is read. The dashboard's **Check a
+document** and `loom audit document` then say that some of the namespace's deletion rows
+are not shown rather than that no deletion was recorded, as for a retirement page's row
+left out (below), and the dashboard's Events tab shows the same note above the list. While
+the server cannot read the org's label removals, because the org holds more than
+`label_removals_max` of them or for a poll interval after a failed read, every scope
+leaves rows out: every reader of every namespace, platform admins and
+`audit.mirror_purges` included, is then served none of these rows, and every read of one
+namespace, day check and `audit.mirror_purges` whose filters admit one answers
+`documents_withheld: true`. The compliance pack's size estimate counts none of them for
+any caller.
+
 A purge of only the versions below a kept document's head, which a speaker erasure and
 the attribution opt-out run after their rewrite, adds `older_versions: true` to its
 `knowledge.document.purged` row. The document check reads such a row as "Older versions of
@@ -2831,18 +2866,30 @@ each workspace the namespace's Slack sources read) against the rows' address has
 which it computes from the forms it was given, and against the clear addresses of person
 deletes, moves, restores and source retirements. A delete by a person, a move, an
 exclusion from a source and its letting back in, a restore, the delete a released hold
-lets run and an erasure that waited for a hold are found the same way. The answer's
-`document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
-sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
-address each keyed hash names (each null on a read without `document`), so a client
-tells which list of an exclusion row names the document, since one call may exclude one
-document and let another back in, and which removal row a purge row follows when a Slack
-permalink names a thread and its channel day. **Check a document**
-in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
-as one sentence, then each row, newest first. A move's sentence names the place the
-document went to a reader of that place, and reads "Moved to another namespace" to any
-other. A sentence about a restorable delete ends with the day its 89-day restore window
-closes ("restorable until 2027-03-02"), or "no longer restorable" once it has:
+lets run and an erasure that waited for a hold are found the same way. An exclusion of a
+mirrored source's document is not found: its list is shown to no reader, as each copy in
+the mirror only to the readers its access admits, so its row holds no hash and its
+retirement writes no `knowledge.delete` row. An earlier build's row of such a call holds
+the hashes: a check matches none that listed a document, and still finds one that only
+let documents back in, which reads like a namespace source's. A retirement page's row and
+a released hold's delete list every document they delete, those a reader's labels hide
+included, so for a caller whose labels may hide a document of the namespace, or could not
+be read, the check leaves them out and answers `documents_withheld: true`, and for any
+other it leaves out a row that names a removal entry the caller does not hold or whose
+list of entries is null. The answer's `document_hmacs` names the keyed hashes the rows
+were matched on, `document_sha256s` the sha256s the rows an earlier build wrote hold, and
+`document_sha256_of` the sha256 of the address each keyed hash names (each null on a read
+without `document`), so a client tells which list of an exclusion row names the document,
+since one call may exclude one document and let another back in, and which removal row a
+purge row follows when a Slack permalink names a thread and its channel day. **Check a
+document** in the dashboard's audit log and the SDK's `loom audit document` print the
+newest of them as one sentence, then each row, newest first. A move's sentence names the
+place the document went to a reader of that place, and reads "Moved to another namespace"
+to any other. A sentence about a restorable delete ends with the day its 89-day restore
+window closes ("restorable until 2027-03-02"), or "no longer restorable" once it has.
+Where the answer left rows out (`documents_withheld`), both say "Some deletion rows for
+this namespace's documents are not shown to you, as they may name a document hidden from
+you." in place of "No deletion recorded", or after the sentence another row answers:
 
 ```text
 $ loom audit document https://drive.google.com/file/d/1AbC/view?usp=sharing --namespace legal
@@ -2852,10 +2899,12 @@ Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c4
 ```
 
 The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
-this document."), and 2 on an empty value or when the server refused the call. A server a
-release behind ignores the field, names it in `ignored_args` and answers every row: the
-Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients say
-"This server can't check documents yet." and print no sentence.
+this document."), and 2 on an empty value, when the server refused the call, or when it
+found none and the server left rows out, except for a Zoom link, which no row names: it
+exits 1 then, and both clients print the meeting-day hint below and the note after it. A
+server a release behind ignores the field, names it in `ignored_args` and answers every
+row: the Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients
+say "This server can't check documents yet." and print no sentence.
 
 A Zoom link cannot be matched. A recording source stores a transcript at its meeting
 instance's API address, which no share or join link holds, and the log keeps no meeting

@@ -147,7 +147,6 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.search_types import NotesRead, split_chunk_key
-from server.memory.domain.sensitive_retention import lapsed
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
@@ -161,7 +160,7 @@ from server.memory.store.delete_checks import (
 from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
-from server.memory.store.lookups import with_parent_classes
+from server.memory.store.lookups import with_parent_classes, without_chunks_under_high
 from server.memory.store.pg_memory import AdmissionContendedError, SourceDeletedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -363,7 +362,9 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     loom.memory_chunks, plus chunk_index ±1 neighbors, stitched into the
     `value` field so callers get a coherent passage. The passage names the class of
     the strictest of its chunks (`provenance.chunk_class`), from their traces and their
-    parents' classes (`with_parent_classes`)."""
+    parents' classes (`with_parent_classes`). A chunk of a long value whose writer holds a
+    live `high` head of the key is not read (`without_chunks_under_high`): its id answers
+    as a missing chunk's does, and it is in no passage as a neighbour."""
     # `chunk:<session_id>:<chunk_index>` — the session id may itself carry colons
     # (`memory.set:<memory_key>`), so the index is the last field, not the third.
     session_id, idx = split_chunk_key(input.memory_key)
@@ -398,7 +399,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     rows = await ch.query_all(
         f"""
         SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url,
-               namespace, label_set_id, reach_removed
+               namespace, label_set_id, reach_removed, agent, user_id
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
           AND {in_label}
@@ -410,9 +411,11 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         """,
         params=params,
     )
-    if not rows:
-        return MemoryGetOutput(found=False)
-
+    # A `high` write retires its key's chunks: one still live is not served by its key, and
+    # a request for it answers as for a chunk that is not there, with no audit row.
+    rows = await without_chunks_under_high(
+        rows, org=input.org, namespace=input.namespace, session_id=session_id, ch=ch
+    )
     target = next((r for r in rows if int(r["chunk_index"]) == idx), None)
     if target is None:
         return MemoryGetOutput(found=False)
@@ -766,14 +769,14 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
 async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None:
     """The live row `memory.get_by_id` would serve the caller for `memory_id` in
     `namespace`, or None: a tombstoned or absent row, one outside the request's read
-    scope, or a `high` row past its retention. Nothing of the row is served, so no read
-    receipt and no sensitive-read audit is recorded."""
+    scope, or a row past its expiry. Nothing of the row is served, so no read receipt
+    and no sensitive-read audit is recorded."""
     import server.memory.store as memory_repo
 
     row = await memory_repo.get_by_id(
         memory_id, org=org, namespace=namespace, fresh=True, scope=request_scope()
     )
-    if row is None or lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
+    if row is None or protection.expired(row):
         return None
     return row
 
@@ -900,10 +903,16 @@ async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
     out when the scope counts (`per_item_scope.counting`), the per-item rows its label
     scopes leave out among it (`per_item_scope.counting_rows`), so a key whose row is left
     out answers as one no row holds."""
+    from server.core.read_envelope import coverage_withhold
+    from server.memory.app.memory_readers import reset_withheld, withheld_now
+
+    reset_withheld()
     with per_item_scope.counting_rows(), per_item_scope.counting():
         out = await _memory_get_op(input)
     if out.coverage is None:
         out.coverage = present_read_coverage(int(out.found))
+    if (held := withheld_now()) and out.coverage is not None:
+        coverage_withhold(out.coverage, "readers", held)
     return out
 
 
@@ -979,6 +988,15 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
     served = await past_time.served_answers(input.org, input.namespace, read.answers, instants)
     answer = served[input.memory_key]
     row = answer.row
+    if row is not None and _row_unreadable(row, input.user_id):
+        # The same answer as a key with no version then: the value and the verdict
+        # would say a row the caller cannot read is there.
+        from server.memory.app.memory_readers import note_withheld
+
+        note_withheld(1)
+        blank = past_time.unresolved(instants)
+        verdict: Verdict = "no_recorded_assertion" if instants.settled else "pending"
+        return MemoryGetOutput(found=False, verdict=verdict, coverage=blank.coverage)
     if answer.serves_value and row is not None:
         from server.memory.app.query import _record_read_exposure
         from server.memory.app.read_receipts import note_row
@@ -1083,6 +1101,27 @@ async def _handle_memory_get(
         return await _get_chunk_with_neighbors(input)
 
     identity, row = await _read_row(input, fallback_at_once)
+    from server.memory.app.memory_readers import note_withheld
+    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+    from server.memory.store.reads import get_shared_by_key
+
+    principals = caller_principals(input.user_id)
+    blocked = row is not None and blocks(readers_of(row), principals)
+    if blocked:
+        note_withheld(1)
+        row = None
+    if row is None:
+        shared = await get_shared_by_key(
+            input.org,
+            input.namespace,
+            input.memory_key,
+            principals,
+            agent=input.agent,
+        )
+        if shared is not None and not blocks(readers_of(shared), principals):
+            return await _row_get(input, identity, shared)
+    if blocked:
+        return MemoryGetOutput(found=False)
     if row is not None:
         return await _row_get(input, identity, row)
     if (per_item := await _per_item_get(input, fallback_at_once)) is not None:
@@ -3571,6 +3610,8 @@ async def _memory_get_by_id_at(
     )
     if collection and not item:
         return missing()
+    if collection:
+        decision_mirror.note_admitted_item(input.org, collection, namespace, key[3], item)
     read = await past_time.read_keys(
         input.org,
         namespace,
@@ -3584,6 +3625,8 @@ async def _memory_get_by_id_at(
     )
     answer = read.answers[key[3]]
     row = answer.row
+    if row is not None and _row_unreadable(row, getattr(input, "user_id", None)):
+        return missing()
     if answer.dropped:
         return missing()
     await gate_row("memory.get_by_id")
@@ -3659,10 +3702,10 @@ def _by_id_marker(
 
 def _not_served() -> MemoryGetByIdOutput:
     """memory.get_by_id's answer for a row its namespace holds and the read does not serve
-    (outside the caller's read scope, or `high` and past its retention), and for an id
-    whose lookup found no namespace the caller reads it in. It is the answer for an id no
-    namespace holds, so the call's ledger row names no namespace either and the answer
-    carries no `mirrored` mark (`request_work.drop_row_namespace`)."""
+    (outside the caller's read scope, or past its expiry), and for an id whose lookup
+    found no namespace the caller reads it in. It is the answer for an id no namespace
+    holds, so the call's ledger row names no namespace either and the answer carries no
+    `mirrored` mark (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryGetByIdOutput(found=False)
 
@@ -3726,19 +3769,26 @@ async def handle_memory_get_by_id(
             fresh=True,
             scope=request_scope(),
         )
-    if row is None or (
-        in_namespace is None and not collection and await requested_only(input.org, namespace, row)
+    # A reader list that leaves the caller out is the same answer as an id the namespace
+    # does not hold: a count would confirm it.
+    if (
+        row is None
+        or _row_unreadable(row, getattr(input, "user_id", None))
+        or (
+            in_namespace is None
+            and not collection
+            and await requested_only(input.org, namespace, row)
+        )
     ):
         return _not_served()
     # The item a per-item decision governs from, whose list admits the caller; '' else.
     item = await _per_item_admitted(input.org, collection, namespace, row) if collection else ""
     if collection and not item:
         return _not_served()
-    # Only a row within retention can be served. The id lookup may have checked
-    # the reviewer without marking the answer for the documents the row used.
-    if lapsed(row.sensitivity, row.expires_at, naive_utc_now()) or not await per_item_marks.served(
-        input.org, namespace, [row]
-    ):
+    # A row past its expiry is served to nobody, as memory.get serves its key to nobody.
+    # The id lookup may have checked the reviewer without marking the answer for the
+    # documents the row used.
+    if protection.expired(row) or not await per_item_marks.served(input.org, namespace, [row]):
         return _not_served()
     await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"
@@ -3834,12 +3884,25 @@ async def handle_memory_get_by_id(
     return out
 
 
+def _row_unreadable(row: Any, user_id: str | None) -> bool:
+    """Whether `row`'s reader list leaves `user_id` out. An empty list admits the row."""
+    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+
+    return blocks(readers_of(row), caller_principals(user_id))
+
+
 async def _per_item_admitted(org: str, collection: str, mirror: str, row: Any) -> str:
     """The item `row`, read by id in `collection`'s mirror, governs from when it is a
-    per-item decision the list of that item admits the caller to now; '' otherwise."""
+    per-item decision the list of that item admits the caller to now; '' otherwise. An
+    admitted decision's key and item then ride the call's access rows under the collection
+    (`decision_mirror.note_admitted_item`)."""
     if row.memory_type != "decision":
         return ""
-    return await decision_mirror.admitted_item(org, collection, mirror, str(row.memory_key))
+    key = str(row.memory_key)
+    item = await decision_mirror.admitted_item(org, collection, mirror, key)
+    if item:
+        decision_mirror.note_admitted_item(org, collection, mirror, key, item, row)
+    return item
 
 
 def _as_per_item(out: MemoryGetByIdOutput, collection: str) -> None:

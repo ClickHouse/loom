@@ -18,8 +18,21 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_errors, governance_journal, label_scope, pg, request_work, session_sql
-from server.core.ch import caller_shaped, class_timeout_s, sequential_reads, statement_ceilings
+from server.core import (
+    ch_errors,
+    ch_params,
+    governance_journal,
+    label_scope,
+    pg,
+    request_work,
+    session_sql,
+)
+from server.core.ch import (
+    caller_shaped,
+    caller_shaped_read_deadline_s,
+    sequential_reads,
+    statement_ceilings,
+)
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendTimeoutError
 from server.core.leases import key_exists
@@ -27,7 +40,7 @@ from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.observability import degradations
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, hold_serving_none
 from server.settings import settings
 from server.tasks.domain.reliance import Reported, Served
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
@@ -782,29 +795,73 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
 
 # The runs of one session a read of it takes; past it the read says it is cut.
 SESSION_RUNS = 256  # not a setting: a session begins a few
+# The namespaces one page of `session_run_namespaces` lists; one past it says more follow.
+SESSION_NAMESPACES = 512  # not a setting: what one parameter of names carries
 
 
-async def session_runs(ch: Any, org: str, session_id: str) -> list[RunLedgerRow]:
-    """The runs begun in the session, at most SESSION_RUNS + 1, each with the newest row
-    that names the session; an MCP connection's implicit run is none of them. In every
-    namespace of the org, since where a session worked is the question: the caller checks
-    each. A run a later `run.begin` moved to another session is still among them
-    (`still_in_session`)."""
+async def session_run_namespaces(
+    ch: Any,
+    org: str,
+    session_id: str,
+    *,
+    after: str = "",
+    among: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The namespaces the runs begun in the session lie in, those after `after` in name
+    order, at most SESSION_NAMESPACES + 1: one past the bound says the next page starts
+    after the last. Each with the earliest start of its runs (`began`); an MCP
+    connection's implicit run is none of them. In every namespace of the org, or of
+    `among` where it is given, since where a session worked is the question: the caller
+    checks each."""
+    bound, bound_params = session_sql.among_bound(among)
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"""
+        SELECT namespace, min(started_at) AS began
+        FROM loom.agent_runs
+        WHERE org = {{org:String}} AND session_id = {{sid:String}}
+          AND namespace > {{after:String}}
+          {bound}
+          AND NOT match(run_id, {{session_form:String}})
+        GROUP BY namespace
+        ORDER BY namespace
+        LIMIT {{lim:UInt32}}
+        """,
+        params={
+            "org": org,
+            "sid": session_id,
+            "after": after,
+            "session_form": SESSION_RUN_ID_SQL,
+            "lim": SESSION_NAMESPACES + 1,
+            **bound_params,
+        },
+    )
+    return rows
+
+
+async def session_runs(
+    ch: Any, org: str, session_id: str, namespaces: Sequence[str]
+) -> list[RunLedgerRow]:
+    """The runs begun in the session in `namespaces`, in `(namespace, run_id)` order, at
+    most SESSION_RUNS + 1: one past the bound says more follow. Each with the newest row
+    that names the session; an MCP connection's implicit run is none of them. A run a
+    later `run.begin` moved to another session is still among them (`still_in_session`)."""
+    listed, listed_params = ch_params.one_of("namespace", namespaces, "ns")
     rows: list[RunLedgerRow] = await ch.query_all(
-        """
+        f"""
         SELECT namespace, run_id, started_at, completed_at, metadata
         FROM loom.agent_runs
-        WHERE org = {org:String} AND session_id = {sid:String}
-          AND NOT match(run_id, {session_form:String})
-        ORDER BY version DESC
+        WHERE org = {{org:String}} AND session_id = {{sid:String}} AND ({listed})
+          AND NOT match(run_id, {{session_form:String}})
+        ORDER BY namespace, run_id, version DESC
         LIMIT 1 BY namespace, run_id
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
         params={
             "org": org,
             "sid": session_id,
             "session_form": SESSION_RUN_ID_SQL,
             "lim": SESSION_RUNS + 1,
+            **listed_params,
         },
     )
     return rows
@@ -881,7 +938,7 @@ async def idle_session_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[R
         LIMIT {lim:UInt32}
         """
         ).replace("{masked_events}", MASKED_EVENTS),
-        params={"idle": idle_seconds, "lim": limit},
+        params={"idle": idle_seconds, "lim": limit, **hold_serving_none()},
     )
     return rows
 
@@ -908,7 +965,14 @@ async def busy_lately(
             AS busy
         """
         ).replace("{masked_events}", MASKED_EVENTS),
-        params={"org": org, "ns": ns, "rid": run_id, "subject": subject, "idle": idle_seconds},
+        params={
+            "org": org,
+            "ns": ns,
+            "rid": run_id,
+            "subject": subject,
+            "idle": idle_seconds,
+            **hold_serving_none(),
+        },
     )
     return bool((row or {}).get("busy"))
 
@@ -945,7 +1009,9 @@ async def idle_client_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[Ru
 
 async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> datetime | None:
     """When the newest request the event ledger holds under `run_id` in `org` was made,
-    at `since` or later, whatever its token or namespace; None when it holds none."""
+    at `since` or later, whatever its token or namespace; None when it holds none. A request
+    filed through a row some reader may not read counts for none (`hold_serving_none`): the close
+    it would time is listed to every reader of the run."""
     row = await ch.query_one(
         (
             """
@@ -954,7 +1020,7 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
           AND kind != 'worker'
         """
         ).replace("{masked_events}", MASKED_EVENTS),
-        params={"org": org, "rid": run_id, "since": since},
+        params={"org": org, "rid": run_id, "since": since, **hold_serving_none()},
     )
     last: datetime | None = (row or {}).get("last")
     return last
@@ -1030,13 +1096,6 @@ def request_label(
         {"req": request_id, "admin": list(admin), "own_subjects": list(own_subjects)},
         "one request id for each request",
     )
-
-
-def _receipts_time_bound() -> float:
-    """The seconds the receipt read of `receipted_items` may run: the lower of the read
-    deadline and the caller-shaped time ceiling, each 0 meaning none (0: no bound)."""
-    bounds = (class_timeout_s("read"), float(settings.ch_caller_shaped_max_execution_s))
-    return min((b for b in bounds if b > 0), default=0.0)
 
 
 async def receipted_items(
@@ -1137,7 +1196,7 @@ async def receipted_items(
     except Exception as e:  # narrowed to the statement's time limit, re-raised otherwise
         if not ch_errors.timed_out(e):
             raise
-        bound = _receipts_time_bound()
+        bound = caller_shaped_read_deadline_s()
         raise BackendTimeoutError(
             f"ClickHouse read statement exceeded {bound:g} s",
             statement_class="read",

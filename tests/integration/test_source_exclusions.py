@@ -162,6 +162,8 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
         "remove": 0,
         "excluded": 1,
         "retired": 1,
+        # No removal entry of the fresh org's namespace has lapsed.
+        "label_hmacs": [],
         "address_hmacs": [address_hmac(org, HOME, uri)],
         "released_hmacs": [],
         "reason": "other",

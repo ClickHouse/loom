@@ -544,13 +544,15 @@ async def test_a_namespace_is_placed_for_the_ladders_org_or_a_neighbour(monkeypa
     assert placed == [(load.ORG, ["ns3"], 5), (load.neighbour(4), ["ns3"], 6)]
 
 
-async def test_a_resumed_run_takes_the_shard_an_earlier_run_registered(monkeypatch) -> None:
+async def test_a_resumed_run_takes_the_shards_an_earlier_run_registered(monkeypatch) -> None:
     async def fetchrow(sql: str, *args: Any) -> None:
         return None  # the directory holds the ladder's org alone
 
     shards = {
         4: SimpleNamespace(shard=4, warehouse=load.WAREHOUSE, database="db"),
         5: SimpleNamespace(shard=5, warehouse="other", database="db"),
+        6: SimpleNamespace(shard=6, warehouse=load.WAREHOUSE, database="db_1"),
+        7: SimpleNamespace(shard=7, warehouse=load.WAREHOUSE, database="db_0"),
     }
 
     async def registry() -> Any:
@@ -562,6 +564,11 @@ async def test_a_resumed_run_takes_the_shard_an_earlier_run_registered(monkeypat
     assert await load.register(load.Stack("w:1", "s:1", "db", 1 << 40), resume=True) == [4]
     with pytest.raises(load.SharedStack, match="no one shard"):
         await load.register(load.Stack("w:1", "s:1", "other_db", 1 << 40), resume=True)
+    # A shard a namespace, as rung H2 registers them, each of its database in order.
+    stack = load.Stack("w:1", "s:1", "db", 1 << 40)
+    assert await load.register(stack, 2, resume=True) == [7, 6]
+    with pytest.raises(load.SharedStack, match="no one shard of database 'db_2'"):
+        await load.register(stack, 3, resume=True)
 
 
 async def test_trained_waits_for_each_slice_and_names_the_path_it_takes(monkeypatch) -> None:

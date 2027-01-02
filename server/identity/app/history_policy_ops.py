@@ -198,6 +198,7 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         now=input.at,
         actor=caller_in(input.org),
         exposed_as=(input.agent or "-", input.user_id or "-", input.session_id or "-"),
+        served_labels=await _served_labels(input.org, input.namespace),
     )
     from server.observability.events import get_emitter
 
@@ -220,6 +221,25 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         rules=decision.to_detail()["rules"],
         latency_ms=decision.latency_ms,
     )
+
+
+async def _served_labels(org: str, namespace: str) -> tuple[int, ...]:
+    """The hashes of the labels of the namespace's ledger rows within the longest window a
+    rule may read that the caller is served (`event_reads.served_labels`): a dry run lists
+    counts, times and the protected-history mark, so it reads a row filed there through a
+    row the caller may not read only for a caller that row is served to. The gate's own
+    verdict counts every row."""
+    from server.core.event_source import SERVED_PARAM
+    from server.observability.store.event_reads import served_labels
+    from server.settings import settings
+
+    found = await served_labels(
+        org,
+        "org = {org:String} AND namespace = {ns:String}"
+        " AND ts >= now() - INTERVAL {secs:UInt32} SECOND",
+        {"org": org, "ns": namespace, "secs": int(settings.policy_max_window_seconds)},
+    )
+    return tuple(found[SERVED_PARAM])
 
 
 def _caller_error(error: str) -> str:

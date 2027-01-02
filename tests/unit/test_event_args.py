@@ -1022,6 +1022,24 @@ def test_a_vector_leg_that_read_a_scan_for_a_cold_graph_reaches_the_ledger() -> 
     assert request_work_columns(bag)["out_vector_fallback"] == "cold,a,b,c"
 
 
+def test_the_words_a_content_searchs_lexical_plan_dropped_reach_the_ledger() -> None:
+    """Their count and the limit that bound first; a request that dropped none names
+    neither, a later plan replaces an earlier one's note, one that drops none too, and a
+    note outside a request is dropped."""
+    rw.note_lexical_words_dropped(3, "ast")
+    bag = rw.begin()
+    rw.note_lexical_words_dropped(0, "")
+    assert not any(k.startswith("out_lexical_words") for k in request_work_columns(bag))
+    rw.note_lexical_words_dropped(12, "value")
+    columns = request_work_columns(bag)
+    assert (columns["out_lexical_words_dropped"], columns["out_lexical_words_limit"]) == (
+        "12",
+        "value",
+    )
+    rw.note_lexical_words_dropped(0, "")
+    assert not any(k.startswith("out_lexical_words") for k in request_work_columns(bag))
+
+
 def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     from server.core import idempotency
 

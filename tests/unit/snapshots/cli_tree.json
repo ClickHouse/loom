@@ -18644,7 +18644,7 @@
     "audit": {
      "prog": "loom audit",
      "usage": null,
-     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
+     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, when the server refused the call or does not check documents yet, or\nwhen it found none and left out deletion rows that name the namespace's documents, which\nit does for a caller whose labels may hide one of its documents. A Zoom link, which no row\nnames, exits 1 then too, with a note of the rows left out after the hint.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -18700,7 +18700,7 @@
         "document": {
          "prog": "loom audit document",
          "usage": null,
-         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
+         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, when the server refused the call or does not check documents yet, or\nwhen it found none and left out deletion rows that name the namespace's documents, which\nit does for a caller whose labels may hide one of its documents. A Zoom link, which no row\nnames, exits 1 then too, with a note of the rows left out after the hint.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -90352,7 +90352,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "write the labels and retire the embedding rows and chunks of each live high row that still has a live embedding row (default: dry run)",
+       "help": "write the labels and retire the embedding rows and chunks of each live high row that still has a live embedding row or a live chunk (default: dry run)",
        "metavar": null
       },
       {
@@ -93647,12 +93647,12 @@
     },
     {
      "dest": "sensitivity-sweep",
-     "help": "Label live rows the sensitivity detector would have labelled on write but a path skipped. Dry run by default: counts by level, probe shape and namespace. --apply writes one new version per row, tombstones a high row's embedding rows and tags a medium row's, then retires the embedding rows and chunks of each live high row that still has a live embedding row. The closing line is the high-sensitivity invariant (high rows with a live embedding).",
+     "help": "Label live rows the sensitivity detector would have labelled on write but a path skipped. Dry run by default: counts by level, probe shape and namespace. --apply writes one new version per row, tombstones a high row's embedding rows and tags a medium row's, then retires the embedding rows and chunks of each live high row that still has a live embedding row or a live chunk. The closing lines are the two high-sensitivity invariants (high rows with a live embedding row, and with a live chunk).",
      "metavar": "sensitivity-sweep"
     },
     {
      "dest": "integrity-repair",
-     "help": "Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search can return them again. Drift, valid_to and the links that end at a deleted or expired memory are listed, not repaired.",
+     "help": "Read the row-level integrity gauges and, with --apply, re-emit the dim-0 rows that hold a vector with their true dimension so search can return them again. The other gauges and the links that end at a deleted or expired memory are listed, not repaired; `loom sensitivity-sweep --apply` repairs the two `high` gauges.",
      "metavar": "integrity-repair"
     },
     {

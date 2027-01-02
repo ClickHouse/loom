@@ -652,7 +652,7 @@ async def test_a_list_at_another_time_sends_no_statement_for_another_writers_row
                 after=None,
                 limit=1,
                 stated_dates_only=False,
-                rule=reads_at.ReadRule(("active",), ("active",), expiry_applies=False),
+                served=("active",),
                 lists=lambda answer: answer.found,
             )
         pages.append((list(page.answers), len(kept.sent)))
@@ -816,7 +816,7 @@ async def test_the_upstream_ladder_lists_the_readers_row_beside_another_writers_
     cut there, so the rule answers unknown for the key."""
 
     async def ladder(kept: KeptCH) -> Any:
-        versions, cut = await upstream_reads.ladder_versions(
+        versions, cut, _ = await upstream_reads.ladder_versions(
             ORG, TARGET, ["k"], scope=WHOLE_NAMESPACE, ch=kept
         )
         return [(v.namespace, v.version) for v in versions["k"]], cut
@@ -937,7 +937,7 @@ async def test_a_labelled_rewrite_reads_alike_by_key_in_a_list_and_in_the_change
         after=None,
         limit=10,
         stated_dates_only=False,
-        rule=reads_at.ReadRule(("active",), ("active",), expiry_applies=False),
+        served=("active",),
         lists=lambda answer: answer.found,
     )
     query = _query(between, later)
@@ -1046,7 +1046,7 @@ async def test_the_upstream_ladder_is_not_cut_by_another_writers_row_below_the_r
     theirs = _row(THEIRS, actor="other", agent="a", version=15)
 
     async def ladder(kept: KeptCH) -> Any:
-        versions, cut = await upstream_reads.ladder_versions(
+        versions, cut, _ = await upstream_reads.ladder_versions(
             ORG, TARGET, ["k"], scope=WHOLE_NAMESPACE, ch=kept
         )
         return [(v.namespace, v.version) for v in versions["k"]], cut
@@ -1403,7 +1403,7 @@ async def test_the_worklist_and_the_ladder_judge_a_set_judged_by_its_entries_ali
         await _insert(kept, first, again)
         await _versions(kept, first, again)
         run = await _worklist_run(monkeypatch, kept, batches)
-        versions, cut = await upstream_reads.ladder_versions(
+        versions, cut, _ = await upstream_reads.ladder_versions(
             ORG, TARGET, ["k"], scope=WHOLE_NAMESPACE, ch=kept
         )
         listed = [(v.namespace, v.version, v.content_sha256) for v in versions["k"]]

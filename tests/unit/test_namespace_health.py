@@ -551,7 +551,7 @@ def test_the_stored_health_shape_is_pinned_to_its_kind() -> None:
         nh.HEALTH_SEVERITIES,
     )
     assert shape == (
-        "namespace_health/1",
+        "namespace_health/2",
         ("code", "severity", "count", "share", "remedy"),
         ("exact_key_store", "double_encoded_values", "unembedded_rows", "coordination_as_memory"),
         (5, 1, 2, 2),

@@ -16,7 +16,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.auth import context as auth_context
+from server.auth import machines, namespace_labels
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, request_work
 from server.core.errors import LoomServerError
 from server.core.label_scope import LabelScope
@@ -25,7 +27,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import catalog_tags, mirrors, source_sync
+from server.knowledge.app import catalog_tags, mirrors, served_counts, source_sync
 from server.knowledge.app import source_exclusions as app
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_hmac, address_sha256, requester_hmac
@@ -40,7 +42,9 @@ from server.knowledge.store import legal_holds as legal_holds_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import sources as source_store
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from tests.unit import test_assigned_source as assigned
+from tests.unit import test_source_audit_counts as audit_counts
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.conftest import ExclusionRows
@@ -201,6 +205,7 @@ def test_excluding_retires_the_copy_at_once(
         "mechanism": "privacy_exclusion",
         "profile_digest": ops.DIGEST,
         "address_hmacs": [address_hmac(ORG, HOME, gone)],
+        "label_hmacs": [],
     }
     # An address already on the list is no error and changes nothing.
     again = _exclude(add=[gone])
@@ -659,20 +664,37 @@ def test_only_who_may_remove_the_source_changes_its_list(
     assert _exclude(as_admin, name="decks", add=[deck]).excluded == 1
 
 
-def test_the_op_is_audited() -> None:
-    """Fails when the op writes no audit row, its subject carries an address, an unkeyed
-    hash of one, an upstream id or a title, or it leaves out the keyed hashes of the
-    addresses excluded (a document check finds the row by them). Those let back in are
-    keyed only as the handler noted them, which no call here did."""
+def _audited(auth: Any, name: str = "notes", **fields: Any) -> tuple[Any, dict[str, Any]]:
+    """The answer to `auth`'s exclusion, None for a request with no caller, and its audit
+    subject, built in the call's request as the transport builds it."""
+    op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
+    input = KnowledgeSourceExcludeInput(org=ORG, namespace=HOME, name=name, **fields)
+
+    async def call() -> tuple[Any, dict[str, Any]]:
+        request_work.begin()
+        with acting_as(auth):
+            answer = await app.handle_knowledge_source_exclude(input)
+        return answer, op.audit_subject(input, answer.model_dump(mode="json"))
+
+    return asyncio.run(call())
+
+
+def test_the_op_is_audited(
+    world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
+) -> None:
+    """Fails when the op writes no audit row, its subject differs in any field from the
+    call's, carries an address, an unkeyed hash of one, an upstream id or a title, or
+    leaves out the keyed hashes of the entries listed (a document check finds the row by
+    them). An address let back in that the list never held is counted and not keyed. A
+    subject built where no handler noted the list's changes names none of them, nor
+    `retired`."""
     op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
     assert op.audit is True and op.required_role.name == "WRITER" and not op.idempotent
-    uri = assigned_uri("11111111-2222-4333-8444-000000000005", "page-1")
-    subject = op.audit_subject(
-        KnowledgeSourceExcludeInput(
-            org=ORG, namespace=HOME, name="Notes", add=[uri, uri], remove=["source-doc:gone"]
-        ),
-        {"name": "notes", "excluded": 4, "retired": [uri]},
-    )
+    src = world.assign()
+    uri = library.seed(src.source_id, "page-1", title="Tide tables")
+    gone = assigned_uri(src.source_id, "gone")
+    answer, subject = _audited(_host(), add=[uri, uri], remove=[gone])
+    assert (answer.excluded, answer.retired) == (1, [uri])
     assert subject == {
         "org": ORG,
         "namespace": HOME,
@@ -680,14 +702,217 @@ def test_the_op_is_audited() -> None:
         "reason": "other",
         "add": 1,
         "remove": 1,
-        "excluded": 4,
+        "excluded": 1,
         "retired": 1,
+        "label_hmacs": [],
         "address_hmacs": [address_hmac(ORG, HOME, uri)],
         "released_hmacs": [],
     }
     stored = json.dumps(subject)
-    assert uri not in stored and "source-doc" not in stored
-    assert address_sha256(uri) not in stored and address_sha256("source-doc:gone") not in stored
+    assert uri not in stored and gone not in stored and "Tide tables" not in stored
+    assert address_sha256(uri) not in stored and address_sha256(gone) not in stored
+    unnoted = op.audit_subject(
+        KnowledgeSourceExcludeInput(org=ORG, namespace=HOME, name="Notes", add=[uri]),
+        {"name": "notes", "excluded": 1, "retired": [uri]},
+    )
+    assert unnoted == {
+        "org": ORG,
+        "namespace": HOME,
+        "name": "notes",
+        "reason": "other",
+        "excluded": 1,
+    }
+
+
+def _counted(
+    world: ops._World,
+    library: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    lapsed: tuple[str, ...] = (audit_counts.ENTRY,),
+) -> tuple[KnowledgeSource, str]:
+    """An assigned source with one live copy that carries the removal entry
+    `audit_counts.ENTRY`, in an org that may hold a labelled row, where the writer holds
+    each lapsed removal entry `lapsed` of the namespace and the store's label check judges
+    the copies by that scope; the source and the copy's address. A request with no caller
+    reads the plain filter, no removal, as `namespace_labels.request_scope` answers it."""
+    src = world.assign()
+    uri = _seed_counted(library, src)
+
+    async def holds(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        names = tuple(targets or ())
+        if auth_context.current_auth() is None:
+            return LabelScope(targets=names)
+        return LabelScope(targets=names, lapsed_held={n: lapsed for n in names})
+
+    async def possible(org: str) -> bool:
+        return True
+
+    async def label_hidden(
+        org: str, namespace: str, uris: list[str], *, scope: Any = None, **_: Any
+    ) -> set[str]:
+        return {
+            u
+            for u in uris
+            if u in library.docs
+            and not label_scope.admits({**library.docs[u], "namespace": namespace}, scope)
+        }
+
+    monkeypatch.setattr(label_scope, "_loader", holds)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    monkeypatch.setattr(documents_repo, "label_hidden", label_hidden)
+    return src, uri
+
+
+def _seed_counted(library: ops._Library, src: KnowledgeSource) -> str:
+    """A live copy of `src` that carries the removal entry `audit_counts.ENTRY`."""
+    return library.seed(
+        src.source_id, "page-1", title="Payroll review", reach_removed=[audit_counts.ENTRY]
+    )
+
+
+@pytest.mark.parametrize("reader", ["holds the removal", "removal"])
+def test_an_exclusion_row_serves_retired_only_where_the_reader_s_labels_hide_none_it_counts(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+    reader: str,
+) -> None:
+    """Two worlds that differ only in whether a listed document has a live copy that
+    carries a removal entry, as an upload that passed its check before the document was
+    listed leaves one, when the host, who holds the entry, excludes its address again.
+    Fails when a reader whose label scope leaves that copy out is answered the two rows
+    differently or answered `retired` at all, or is not answered the row with the list's
+    entries and their keyed hashes, which every reader of the namespace is shown and a
+    document check matches; or when a reader that reads every row and holds the entry is
+    not answered each world's count."""
+    src, uri = _counted(world, library, monkeypatch)
+    assert _audited(_host(), add=[uri])[1]["retired"] == 1  # listed, and the copy retired
+    absent = _audited(_host(), add=[uri])[1]
+    _seed_counted(library, src)
+    present = _audited(_host(), add=[uri])[1]
+    assert (absent["retired"], present["retired"]) == (0, 1)
+    assert {**absent, "retired": 1} == present
+    audit_counts._as(monkeypatch, reader)
+    seen = [
+        audit_counts._read(monkeypatch, audit_counts.EXCLUDE, s, HOME) for s in (absent, present)
+    ]
+    if reader == "removal":
+        assert seen[0] == seen[1]
+        served, row_hash = seen[0]
+        assert (served["retired"], served["counts_withheld"], row_hash) == (None, True, "")
+        assert "label_hmacs" not in served
+        assert (served["add"], served["excluded"]) == (1, 1)
+        assert served["address_hmacs"] == [address_hmac(ORG, HOME, uri)]
+    else:
+        assert [(s["retired"], h) for s, h in seen] == [(0, "a" * 64), (1, "a" * 64)]
+    # The count was taken under the entry the host holds, which the row names by its hash.
+    assert present["label_hmacs"] == [served_counts.label_hmac(ORG, HOME, audit_counts.ENTRY)]
+
+
+@pytest.mark.parametrize("lapsed", [(), (audit_counts.ENTRY,)], ids=["no_entry", "entry"])
+@pytest.mark.parametrize("labelled", [True, False])
+def test_an_exclusion_a_request_with_no_caller_sent_names_the_namespaces_lapsed_entries(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+    labelled: bool,
+    lapsed: tuple[str, ...],
+) -> None:
+    """A request with no caller (sign-in off, a host command) has a scope that reads no
+    removal, so its `retired` counts every copy it retired. Fails when its row names no
+    list (null), which no reader with a caller is served however the label state moves,
+    or other entries than a caller's row names, such as the none its own scope names:
+    each lapsed removal entry of the namespace, read as a principal that holds none. A
+    reader that holds them is served `retired`, in an org that may hold a labelled row or
+    not, one that holds none of them is not, and a request with no caller is."""
+    _, uri = _counted(world, library, monkeypatch)
+    audit_counts._lapsed(monkeypatch, lapsed)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    _, stored = _audited(None, add=[uri])
+    named = [served_counts.label_hmac(ORG, HOME, entry) for entry in lapsed]
+    assert (stored["retired"], stored["label_hmacs"]) == (1, named)
+    audit_counts._as(monkeypatch, "holds the removal" if lapsed else "whole", labelled=labelled)
+    served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
+    assert served == stored
+    if lapsed:
+        audit_counts._as(monkeypatch, "whole", labelled=labelled)
+        served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
+        audit_counts._withheld(audit_counts.EXCLUDE, served)
+    audit_counts._as(monkeypatch, None, labelled=labelled)
+    served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
+    assert served["retired"] == 1
+
+
+def test_an_exclusion_a_request_with_no_caller_sent_names_no_entry_when_they_are_unread(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row of an exclusion a request with no caller sent, where the
+    namespace's lapsed entries cannot be read, names a list, which a reader holding every
+    entry it names would be served, or fails the op: it names none (null), whose
+    `retired` no reader with a caller is served."""
+
+    async def unread(org: str, target: str, principals: Any) -> LabelScope:
+        raise LabelStateUnavailable
+
+    _, uri = _counted(world, library, monkeypatch)
+    monkeypatch.setattr(namespace_labels, "principal_scope", unread)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    _, stored = _audited(None, add=[uri])
+    assert (stored["retired"], stored["label_hmacs"]) == (1, None)
+    audit_counts._as(monkeypatch, "holds the removal", labelled=False)
+    served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
+    audit_counts._withheld(audit_counts.EXCLUDE, served)
+
+
+def test_an_exclusion_past_the_bound_of_entries_names_none(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row of an exclusion sent in a namespace with more lapsed removal
+    entries than one row names names some of them, which would serve `retired` to a
+    reader that holds those and not the rest: it names none (null), which serves the
+    count to no reader with a caller in an org that may hold a labelled row."""
+    many = tuple(f"ns{i}#1:everyone" for i in range(served_counts.LABELS_RECORDED_MAX))
+    _, uri = _counted(world, library, monkeypatch, lapsed=(audit_counts.ENTRY, *many))
+    _, stored = _audited(_host(), add=[uri])
+    assert (stored["retired"], stored["label_hmacs"]) == (1, None)
+    audit_counts._as(monkeypatch, "holds the removal")
+    served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
+    audit_counts._withheld(audit_counts.EXCLUDE, served)
+
+
+@pytest.mark.parametrize("reader", ["holds the removal", "whole"])
+def test_an_exclusion_under_an_entry_the_namespace_no_longer_lists_serves_no_count(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+    reader: str,
+) -> None:
+    """Fails when the row of an exclusion sent while a removal of the namespace had
+    lapsed serves `retired` to a reader whose label state no longer lists that entry, so
+    it cannot be told whether the reader held it when the copies were counted; or
+    withholds it from a reader who holds it."""
+    _, uri = _counted(world, library, monkeypatch)
+    _, stored = _audited(_host(), add=[uri])
+    audit_counts._as(monkeypatch, reader)
+    served, _ = audit_counts._read(monkeypatch, audit_counts.EXCLUDE, stored, HOME)
+    if reader == "whole":
+        audit_counts._withheld(audit_counts.EXCLUDE, served)
+    else:
+        assert served["retired"] == 1
 
 
 def test_a_remove_keys_only_the_entries_the_list_held(
@@ -701,16 +926,7 @@ def test_a_remove_keys_only_the_entries_the_list_held(
     uri = library.seed(src.source_id, "page-1")
     _exclude(add=[uri])
     guess = assigned_uri(src.source_id, "page-7")
-    op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
-    input = KnowledgeSourceExcludeInput(org=ORG, namespace=HOME, name="notes", remove=[uri, guess])
-
-    async def call() -> dict[str, Any]:
-        request_work.begin()
-        with acting_as(_host()):
-            answer = await app.handle_knowledge_source_exclude(input)
-        return op.audit_subject(input, answer.model_dump(mode="json"))
-
-    subject = asyncio.run(call())
+    subject = _audited(_host(), remove=[uri, guess])[1]
     assert _stored(exclusion_rows) == ()
     assert (subject["remove"], subject["released_hmacs"]) == (2, [address_hmac(ORG, HOME, uri)])
     assert address_hmac(ORG, HOME, guess) not in json.dumps(subject)
@@ -782,21 +998,28 @@ def test_a_mirrored_copy_s_title_and_upstream_id_reach_no_reader_of_the_namespac
     """Fails when the list of a mirrored or observed source stores the copy's title or
     upstream id, or when list or inspect shows a viewer who is not an admin, whom the
     copy's access need not admit, any entry of it or their count: the mirror shows a copy
-    only to the readers its access admits."""
+    only to the readers its access admits. Its audit row, which every reader of the
+    namespace is served, holds none of the list either: no count of the addresses sent,
+    of the entries or of the copies retired, no keyed hash of an address, and no label
+    state of the namespace, whose removal entries judge no mirrored copy."""
     m = _mirrored(world, library, monkeypatch, access)
     library.docs[m.uri]["metadata"] = json.dumps({"source_document_id": "drive-file-77"})
+
+    async def holds(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        names = tuple(targets or ())
+        return LabelScope(targets=names, lapsed_held={n: (audit_counts.ENTRY,) for n in names})
+
+    monkeypatch.setattr(label_scope, "_loader", holds)
     as_admin = principal("admin", subject="ada", namespaces=(HOME,))
-    answer = _exclude(as_admin, name="private", add=[m.address])
+    answer, subject = _audited(as_admin, name="private", add=[m.address])
     assert _stored(exclusion_rows, "private") == (Exclusion(m.uri, "", ""),)
     # The list's size is withheld from the answer and its audit row, as list withholds it.
-    assert answer.excluded == 0
-    assert (
-        app.exclude_audit_subject(
-            KnowledgeSourceExcludeInput(org=ORG, namespace=HOME, name="private", add=[m.address]),
-            answer.model_dump(mode="json"),
-        )["excluded"]
-        == 0
-    )
+    assert (answer.excluded, answer.retired) == (0, [m.uri])
+    bare = {"org": ORG, "namespace": HOME, "name": "private", "reason": "other", "excluded": 0}
+    assert subject == bare
+    # Letting it back in: the row is the same.
+    assert _audited(as_admin, name="private", remove=[m.address])[1] == bare
+    assert _stored(exclusion_rows, "private") == ()
 
     async def shown() -> tuple[Any, Any]:
         async def accepts(org: str, namespace: str) -> None:

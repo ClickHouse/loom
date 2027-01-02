@@ -103,6 +103,10 @@ class _CH:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         self.calls.append(params or {})
         self.sqls.append(sql)
+        if "FROM loom.memory FINAL" in sql:
+            # the read of the heads of a long value's chunks (`without_chunks_under_high`):
+            # no writer holds a `high` one
+            return []
         if "FROM loom.memory_embeddings FINAL" in sql:
             # the read of the chunks' parent classes (`with_parent_classes`)
             keys = (params or {})["keys"]
@@ -128,12 +132,16 @@ async def test_memory_get_resolves_a_memory_set_chunk_id(monkeypatch: pytest.Mon
                 "content": "first passage",
                 "parent_memory_key": "lesson_0c5d",
                 "embedding_dim": 2,
+                "agent": "clickgap",
+                "user_id": "-",
             },
             {
                 "chunk_index": 1,
                 "content": "second passage",
                 "parent_memory_key": "lesson_0c5d",
                 "embedding_dim": 2,
+                "agent": "clickgap",
+                "user_id": "-",
             },
         ]
     )
@@ -157,6 +165,8 @@ async def test_memory_get_resolves_a_memory_set_chunk_id(monkeypatch: pytest.Mon
     # the read asked loom.memory_chunks for the whole session id, not "memory.set"
     assert ch.calls[0]["sid"] == "memory.set:lesson_0c5d"
     assert (ch.calls[0]["lo"], ch.calls[0]["hi"]) == (0, 1)
+    # then one read of the heads of the chunks' writer, before any chunk is served
+    assert ch.calls[1]["writers"] == [("n", "clickgap", "-", "lesson_0c5d")]
 
 
 def _chunk(index: int, parent: str, trace: str = "") -> dict[str, Any]:

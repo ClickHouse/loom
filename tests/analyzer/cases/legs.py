@@ -18,6 +18,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain import probation
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.search_types import SKIP_INDEX_NAMES, RowKey, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
@@ -660,6 +661,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
             label=label_for([NS]),
             since_s=1_700_000_000,
             margin_s=60,
+            today=past_time_search.HeadsToday(1_700_000_000, 30 if narrowed else None),
         )
         sql, params = past_time_search.vector_leg(
             as_of, ORG, NS, MODEL, VEC, 60, label=label_for([NS])
@@ -917,7 +919,11 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             since_s=1_700_000_000,
             margin_s=60,
             listed=past_time.Listed(
-                world, 30 if c["narrowed"] else None, datetime(2023, 11, 14, tzinfo=UTC)
+                world,
+                30 if c["narrowed"] else None,
+                datetime(2023, 11, 14, tzinfo=UTC),
+                list_served_statuses(),
+                stated_dates_only=False,
             ),
             ch=ch,
         )
@@ -958,7 +964,13 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         up_to=None,
         since_s=1_700_000_000,
         margin_s=60,
-        listed=past_time.Listed(None, None, datetime(2023, 11, 14, tzinfo=UTC)),
+        listed=past_time.Listed(
+            None,
+            None,
+            datetime(2023, 11, 14, tzinfo=UTC),
+            list_served_statuses(),
+            stated_dates_only=False,
+        ),
         ch=ch,
     )
 
@@ -1077,6 +1089,14 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
     with probation.holding_out(True):
         await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
+    # The keyed read of the heads that memory.ask and memory.get run after their chunk
+    # reads over the chunks of a long value: one whose writer holds a live `high` head of
+    # the key is served by neither.
+    long_value = chunk | {"memory_key": "chunk:memory.set:k1:0", "namespace": NS}
+    await M.without_chunks_under_high([long_value], org=ORG, namespace=NS, ch=ch)
+    # The same read with sequential consistency, which a chunk writer runs after its
+    # insert: it keeps the chunks only while its writer holds no `high` head of the key.
+    await M.holds_high_head(ORG, (NS, AGENT, "-", "k1"), ch=ch)
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     # A namespace restore's match of its payload rows to stored versions, and the count a
     # snapshot gives of the kept rows it leaves out.
@@ -1184,6 +1204,41 @@ _STUB_KEY = {
 }
 # A stub key from the first statement, so the selection reaches its FINAL read.
 _STUB_ROWS = rows_by_substring({"HAVING argMax(embedding_dim": [_STUB_KEY]})
+
+
+# A long value's chunk and its neighbour, as memory.get's chunk read answers them.
+_LONG_VALUE_CHUNKS = rows_by_substring(
+    {
+        "FROM loom.memory_chunks FINAL": [
+            {
+                "chunk_index": index,
+                "content": f"passage {index}",
+                "parent_memory_key": "k1",
+                "embedding_dim": 8,
+                "source_url": "memory.set:k1",
+                "namespace": NS,
+                "label_set_id": 0,
+                "reach_removed": [],
+                "agent": AGENT,
+                "user_id": "-",
+            }
+            for index in (0, 1)
+        ]
+    }
+)
+
+
+async def _chunk_get(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.get of a long value's chunk id: the chunk and its neighbours, with their
+    writer, then the heads of that writer at the key, then the parent key's classes. The
+    user_id axis bounds the chunk read to one user's rows."""
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers
+
+    read = MemoryGetInput(org=ORG, namespace=NS, agent=AGENT, memory_key="chunk:memory.set:k1:0")
+    if c["user_id"]:
+        read = read.model_copy(update={"user_id": "u1"})
+    await handlers._get_chunk_with_neighbors(read)
 
 
 async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1929,31 +1984,50 @@ _REF_ROWS = rows_by_substring(
 
 
 async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import change_requests
 
-    # one memory's open changes, or a page of the namespace's below the one before
-    [first] = await change_requests.open_page(ORG, NS, ch=ch)
+    own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    # the namespace's open changes its caller is shown, then those below the last one read:
+    # of one user's session, or the older ones of the memories a list of one user's holds;
+    # the change a decision names, the texts of a page's changes, and one change's history
+    label = label_for([NS])
+    found = await change_requests.open_changes(ORG, NS, label=label, ch=ch)
     if c["scoped"]:
-        await change_requests.open_page(ORG, NS, memory_id=_REF_MID, ch=ch)
+        await change_requests.open_changes(ORG, NS, read=own_user, label=label, ch=ch)
+        below = found.changes[-1].place
+        await change_requests.open_changes(
+            ORG, NS, memory_ids=[_REF_MID], read=own_user, label=label, below=below, ch=ch
+        )
+        await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
+        await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], read=own_user, ch=ch)
+        await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
     else:
-        await change_requests.open_page(ORG, NS, after=first, ch=ch)
-    await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
-    await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+        await change_requests.open_changes(
+            ORG, NS, read=own_session, label=_REMOVED_OUT, below=found.changes[-1].place, ch=ch
+        )
+        await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
+        await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+        await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     # the labelled asks a decision move records the labels of
     await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
-# One open change, so the page below it renders.
+# One open change, so the page below it renders: two cuts, so a range bound below, one
+# bound on both sides and one bound above render; the change waiting in each range; its
+# whole read, whose decision read carries the waiting read inside it; and what one change
+# holds, which one row answers.
 _CHANGE_ROWS = rows_by_substring(
     {
-        "HAVING asked > 0": [
+        " AS agents": [
             {
                 "mid": _REF_MID,
                 "fp": "a" * 64,
+                "last_value_sha256": "b" * 64,
                 "last_memory_key": "k",
                 "last_action": "text",
-                "value_sha256": "b" * 64,
                 "last_base_version": 1,
                 "last_base_sha256": "",
                 "last_agent": AGENT,
@@ -1968,6 +2042,16 @@ _CHANGE_ROWS = rows_by_substring(
                 "labels": [],
             }
         ],
+        " AS cuts": [{"cuts": [(_REF_MID, "1" * 16), (_REF_MID, "8" * 16)]}],
+        "HAVING asked > 0": [
+            {
+                "memory_id": _REF_MID,
+                "fingerprint": "a" * 64,
+                "last_asked": datetime(2026, 1, 1),
+                "keys": 1,
+            }
+        ],
+        " AS stored": [{"labels": [], "stored": 1, "mine": 0}],
     }
 )
 
@@ -2316,6 +2400,13 @@ def cases() -> list[Case]:
                 "vector": (False, True),
                 "session": (False, True),
             },
+        ),
+        Case(
+            "memory_get.chunk",
+            "server.memory.app.handlers",
+            _chunk_get,
+            {"user_id": (False, True)},
+            rows=_LONG_VALUE_CHUNKS,
         ),
         Case("memory_repo.webhooks", MR, _memory_webhooks, {}),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),

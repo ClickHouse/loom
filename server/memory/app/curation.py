@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -118,14 +118,19 @@ from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
-from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.record_kinds import KINDS, SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     is_content_hash,
     records_of_versions,
     same_text,
 )
-from server.memory.domain.sensitivity import listed_text, value_reads_high
+from server.memory.domain.sensitivity import (
+    ATTRIBUTE_TAG_PREFIX,
+    SENSITIVITY_TAG_PREFIX,
+    listed_text,
+    value_reads_high,
+)
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
@@ -634,19 +639,45 @@ def _served_sha256(r: HistoryVersion) -> str:
     return served_hash({"value": r.value, "value_json": r.value_json})
 
 
+# Tags that say what a version's text holds: the note a person wrote about the row, and
+# the labels a write sets from the text. A write takes a caller's tag for the label it
+# would set whatever its case and the whitespace around it
+# (`sensitivity.sensitivity_tags`), so a tag is one of these when it holds a prefix
+# anywhere, in lower case.
+_ABOUT_THE_TEXT: Final = (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
+
+
+def _tags_without_text(r: HistoryVersion, guard: HistoryGuard) -> list[str]:
+    """The tags of a revision memory.history lists without its text: every tag but its
+    set-aside note, free text a person wrote about the row, its `sensitivity:` and
+    `attribute:` labels, which a write sets from the text, and, of a key with a `high`
+    version, its people tags, which name the owner and the decision maker as the text
+    does."""
+    tags = [t for t in r.tags if not any(p in t.lower() for p in _ABOUT_THE_TEXT)]
+    return without_people_tags(tags) if guard.high_key(r) else tags
+
+
 def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
     """`r` as memory.history lists it: its text as `guard` serves it, and the ids its
     `conflict_with` holds among `readable`, those the caller may read. A revision listed
-    without its text of a key with a `high` version is listed without its people tags,
-    which name the owner and the decision maker as the text does."""
+    without its text is listed without its rejection reason, its lock reason, the hash its
+    attestation names and the tags `_tags_without_text` drops, each taken from that text
+    or written about it. `verified_sha256` is served where it names the text the revision
+    serves, which is where memory.get reads the revision, as the head, as `human` or
+    `process`: a revision carries its attestation forward (`rows.ATTESTATION_RESETS`), so
+    it can store the hash of an earlier text. Who attested and when, and the lock's mode
+    and end, are served on every revision."""
     import server.memory.store as memory_repo
 
     withheld = guard.withholds(r)
     valid_from, valid_basis = world_start(r)
     written_at = _version_time(r.version)
-    # The reason is a reviewer's own text and can quote the value: it is served only with
-    # the text. A redaction clears it; a build one release behind redacts and leaves it.
-    text_served = not withheld and r.redacted_at is None
+    # A redacted revision serves no rejection reason (a redaction by a build one release
+    # behind leaves it stored), lock reason or attested hash. Neither does one whose value
+    # the read found no row of.
+    text_served = bool(r.value) and not withheld and r.redacted_at is None
+    sha = _served_sha256(r) if r.value and not withheld else ""
+    attested = text_served and trust.attests(r.verified_by, r.verified_sha256, sha)
     return _MemoryHistoryRow(
         memory_id=r.memory_id,
         version=r.version,
@@ -659,7 +690,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
         tombstoned_at=r.tombstoned_at,
         redacted_at=guard.redacted_at(r),
         redaction_reason=guard.redaction_reason(r),
-        content_sha256=_served_sha256(r) if r.value and not withheld else "",
+        content_sha256=sha,
         withheld="refused" if guard.refused(r) else None,
         actor=r.actor,
         source_class=fenced_class(r.source_class),
@@ -670,12 +701,12 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
         if r.status == "rejected" and text_served
         else None,
         conflict_with=[p for p in r.conflict_with if str(p) in readable],
-        tags=list(r.tags) if text_served or not guard.high_key(r) else without_people_tags(r.tags),
+        tags=list(r.tags) if text_served else _tags_without_text(r, guard),
         verified_at=r.verified_at,
         verified_by=r.verified_by,
-        verified_sha256=r.verified_sha256,
+        verified_sha256=r.verified_sha256 if attested else "",
         lock_mode=r.lock_mode,
-        lock_reason=r.lock_reason,
+        lock_reason=r.lock_reason if text_served else "",
         lock_until=r.lock_until,
         valid_from=valid_from,
         valid_basis=valid_basis,
@@ -1354,6 +1385,7 @@ async def redact_version(
     gated: bool = True,
     stated_only: bool = False,
     announce: bool = True,
+    keep_requests: bool = False,
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -1366,7 +1398,10 @@ async def redact_version(
     decision it keeps, and its replay) only a typed record that states a redacted
     version's text is purged: the erasure judged each record of the decision by its own
     texts, emptied those it scrubbed and keeps the others as written, one stamped in the
-    redacted version's span included. The live head is refused either way."""
+    redacted version's span included. With `keep_requests` (a decision move's redaction of
+    the history of a row kept under its source's derived shadow) the key's change requests
+    stay: the move's purge carries each one the store it moves the decision to lacks, then
+    deletes them, under its own check. The live head is refused either way."""
     import server.memory.store as memory_repo
 
     identity = _key_identity(org, target)
@@ -1412,6 +1447,7 @@ async def redact_version(
                 redacted_by=redacted_by,
                 stated_only=stated_only,
                 announce=announce,
+                keep_requests=keep_requests,
             )
 
 
@@ -1429,6 +1465,7 @@ async def _scrub_version(
     redacted_by: str,
     stated_only: bool = False,
     announce: bool = True,
+    keep_requests: bool = False,
 ) -> MemoryRedactOutput:
     """`redact_version`'s writes, once nothing refuses it; `heads` are the key's live
     heads it read (`live_heads`)."""
@@ -1515,7 +1552,10 @@ async def _scrub_version(
     ]
     # A request is filed under the name of the head it was refused on, or the target a
     # caller names, so the key's requests are purged under both of its names.
-    await change_requests.purge_keys(org, tuple(naming.key_names(target.namespace)), asked_about)
+    if not keep_requests:
+        await change_requests.purge_keys(
+            org, tuple(naming.key_names(target.namespace)), asked_about
+        )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer. Every row of the org that lists the key is
     # deleted here: windows hold bare keys, a scrubbed profile key may be the only row of a

@@ -1861,10 +1861,11 @@ SELECT org FROM o
 def skip_scan_sql(table: str) -> str:
     """The statement reading every distinct org of `table` (`schema.name`), in order."""
     schema, _, name = table.partition(".")
-    return _SKIP_SCAN.format(table=f"{_quote(schema)}.{_quote(name)}")
+    return _SKIP_SCAN.format(table=f"{quote(schema)}.{quote(name)}")
 
 
-def _quote(name: str) -> str:
+def quote(name: str) -> str:
+    """`name` as a quoted Postgres identifier."""
     return '"' + name.replace('"', '""') + '"'
 
 

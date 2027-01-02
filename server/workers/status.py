@@ -119,8 +119,9 @@ def shown_worker_row(row: dict[str, Any]) -> dict[str, Any]:
     """A worker's row without the text its pass wrote: no `last_error`, no `namespace`,
     and its `last_outcome` and `detail` cut to their numbers and flags. A pass runs for
     every org, so its text and an outcome's strings can name any of them. `/v1/health`
-    and `ops.health` serve a registry row this way to every caller, and
-    `/v1/admin/workers.status` a merged row to a caller some org refuses."""
+    and `ops.health` serve a registry row this way to a caller that reads every org's
+    figures (`figureless_worker_row` to any other), and `/v1/admin/workers.status` a
+    merged row to a caller some org refuses."""
     out = {k: v for k, v in row.items() if k not in ("last_error", "namespace")}
     if "last_outcome" in row:
         out["last_outcome"] = _numbers_and_flags(row["last_outcome"])
@@ -132,6 +133,15 @@ def shown_worker_row(row: dict[str, Any]) -> dict[str, Any]:
         kept = _numbers_and_flags(stored)
         out["detail"] = json.dumps(kept, sort_keys=True) if kept else ""
     return out
+
+
+def figureless_worker_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A shown row (`shown_worker_row`) without `last_outcome` and `detail`: a pass runs
+    for every org, so their numbers count the rows of orgs the caller may not read.
+    `ops.health` serves a row this way to a caller that does not read every org's figures
+    (`ops._figures_shown`), and `/v1/health` to any caller but a platform admin while auth
+    is on."""
+    return {k: v for k, v in row.items() if k not in ("last_outcome", "detail")}
 
 
 def _numbers_and_flags(outcome: Any) -> dict[str, Any]:

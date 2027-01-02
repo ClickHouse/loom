@@ -3,6 +3,7 @@ directory and the embedder are fakes, and the windows' read runs on clickhouse-l
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import json
@@ -10,7 +11,9 @@ import math
 import shlex
 import socket
 import sys
+import time
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +21,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from bench import agent_command
 from bench import beir_knowledge as beir
 from bench import content_scale_agents as agents
 from bench import content_scale_answers as answers
@@ -38,6 +42,7 @@ from server.llm.embedding_route import Reads
 from server.observability import cost_accumulator
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.test_bench_content_scale_agents import _today_server
 
 
 def _per_query(n: int, delta: float = 0.0) -> tuple[dict[str, float], dict[str, float]]:
@@ -618,7 +623,7 @@ async def test_a_set_named_twice_is_refused_before_anything_is_read(monkeypatch,
 def _h1_argv(tmp_path: Path, *sets: str) -> list[str]:
     results = tmp_path / "h1.json"
     kept = {"writer": "w:9440", "search": "s:9440", "database": "ladder"}
-    results.write_text(json.dumps({"rung": "H1", "kept": kept}))
+    results.write_text(json.dumps({"rung": "H1", "kept": kept, "spend_cap": {"usd": 500.0}}))
     named = [a for name in sets for a in ("--set", f"{name}={tmp_path / name}.json")]
     return [
         *named,
@@ -663,6 +668,11 @@ async def test_an_h1_run_naming_a_set_but_arguana_or_scidocs_refuses_before_it_w
     (tmp_path / "h1.json").write_text(json.dumps({"rung": "H1"}))
     with pytest.raises(SystemExit, match="names no rung H1 run whose services are still kept"):
         await answers.run(answers.parser().parse_args(argv))
+    # The agents' tasks stop at the run's spend cap, so a run that recorded none is refused.
+    kept = {"writer": "w:9440", "search": "s:9440", "database": "ladder"}
+    (tmp_path / "h1.json").write_text(json.dumps({"rung": "H1", "kept": kept}))
+    with pytest.raises(SystemExit, match="records no spend cap"):
+        await answers.run(answers.parser().parse_args(argv))
     monkeypatch.delenv(agents.TOKEN)
     argv = _h1_argv(tmp_path, "scidocs", "arguana")
     with pytest.raises(SystemExit, match=f"set {agents.TOKEN}"):
@@ -692,7 +702,8 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
 
     asked: list[tuple[str, str, int]] = []
 
-    async def today(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
+    async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        [namespace] = namespaces
         asked.append((namespace, query, top_k))
         return [{"source_uri": "beir:d1"}] if namespace == "beir-scidocs" else []
 
@@ -703,8 +714,7 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
     monkeypatch.setenv(agents.TOKEN, "agent-token")
     args = answers.parser().parse_args(_h1_argv(tmp_path, "scidocs", "arguana"))
 
-    # A tool stands in for today's server, reached under run 0's prefix.
-    async with agents.serving(agents.tool_app(today, "agent-token", "bench")) as url:
+    async with agents.serving(_today_server(today, ["beir-arguana", "beir-scidocs"])) as url:
         args.today_url = url + "/0/"
         with pytest.raises(SystemExit, match="found nothing in beir-arguana"):
             await answers.run(args)
@@ -923,12 +933,20 @@ def test_the_tasks_take_every_test_query_of_the_sets_in_turn_the_same_for_a_seed
 
 
 MODEL = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
-# A scripted agent of the contract: it searches once through its endpoint's tool and relies
-# on the first passage served, or on none when its search fails, or exits 1 for a request
-# whose text asks it to.
+# A scripted agent of the contract: it keeps its usage file around one model call, then
+# searches once through its endpoint's tool and relies on the first passage served, or on
+# none when its search fails, or exits 1 after its model call for a request whose text
+# asks it to.
 AGENT = """
 import json, os, sys, urllib.request
 request = json.load(sys.stdin)
+def used(calls):
+    usage = {"calls": calls, "input_tokens": 1000 * calls, "output_tokens": 100 * calls}
+    with open(request["usage_file"] + ".part", "w") as f:
+        json.dump({"models": [MODEL], "usage": usage}, f)
+    os.replace(request["usage_file"] + ".part", request["usage_file"])
+used(0)
+used(1)
 if "crash" in request["task"]["request"]:
     sys.exit(1)
 endpoint = request["endpoint"]
@@ -953,7 +971,7 @@ print(json.dumps({
 """
 
 
-def _agent_args(**kw: Any) -> Any:
+def _agent_args(results: Path, **kw: Any) -> Any:
     return SimpleNamespace(
         org="bench",
         run="r1",
@@ -962,8 +980,26 @@ def _agent_args(**kw: Any) -> Any:
         agent_calls=2,
         agent_concurrency=2,
         seed=0,
+        results=str(results),
         **kw,
     )
+
+
+KEPT_PRICES = {"svc-w": 5.0, "svc-s": 4.0}
+# The set namespace the agent's token reads on today's server, which a tool stands in for.
+READS = ["beir-arguana"]
+
+
+def _kept_run(tmp_path: Path, spent: float = 0.0, cap: float = 1e9, at: float = 0.0) -> Path:
+    """Rung H1's results, its services kept since `at` at $9 an hour, `spent` dollars
+    spent and its cap."""
+    path = tmp_path / "h1.json"
+    kept = {"cloud_org": "o", "services": KEPT_PRICES, "at": at, "writer": "w:1", "search": "s:1"}
+    spend = [{"what": "rung H1", "hours": 1.0, "dollars": spent}]
+    path.write_text(
+        json.dumps({"rung": "H1", "spend": spend, "kept": kept, "spend_cap": {"usd": cap}})
+    )
+    return path
 
 
 async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
@@ -983,9 +1019,9 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
         hit = SimpleNamespace(source_uri=served[query], title="", text=query, score=1.0)
         return SimpleNamespace(hits=[hit])
 
-    async def today(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
-        assert namespace == "beir-arguana"
-        return [{"namespace": namespace, "source_uri": "beir:d1", "content": query}]
+    async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        assert list(namespaces) == READS
+        return [{"namespace": namespaces[0], "source_uri": "beir:d1", "content": query}]
 
     monkeypatch.setattr(content_search, "search", search)
     monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)  # the crashing task stays within it
@@ -999,13 +1035,15 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
     entry = _placed_entry(3, "ns6", 60)
     saved: list[dict[str, Any]] = []
-    args = _agent_args(agent_command=shlex.join([sys.executable, str(script)]))
+    args = _agent_args(
+        _kept_run(tmp_path, at=time.time()), agent_command=shlex.join([sys.executable, str(script)])
+    )
     earlier = {"what": "rung H1's answers, run r0: the agents' model calls", "hours": 0.0}
     earlier["dollars"] = 2.0
     results: dict[str, Any] = {"answers": {}, "spend": [earlier]}
 
     # A tool stands in for today's server, reached under run 0's prefix.
-    async with agents.serving(agents.tool_app(today, "today-token", "bench")) as today_url:
+    async with agents.serving(agents.tool_app(today, "today-token", "bench", READS)) as today_url:
         await answers.h1_agents(
             args,
             entry,
@@ -1020,7 +1058,7 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     assert by_query["q1"] == {"set": "arguana", "query": "q1", "shard": True, "today": True}
     assert by_query["q2"] == {"set": "arguana", "query": "q2", "shard": False, "today": True}
     assert by_query["q3"] == {"set": "arguana", "query": "q3", "shard": None, "today": None}
-    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    counts = [row[k] for k in ("tasks", "broken", "unreplied_runs", "unanswered_runs")]
     assert counts == [2, 1, 2, 0]
     assert row["verdict"] == "unresolved"
     # Each search at the page the agent sent, fusing what knowledge.search fuses for it.
@@ -1028,27 +1066,90 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
         (load.ORG, "ns6", agents.PAGE, fused_rows(agents.PAGE))
     }
     assert {p for _, _, p, _, _ in searched} == {reader.principals}
-    # Four replies, each 1,000 tokens in and 100 out, priced at the table's rates, beside the
+    # Four replies and two crashed runs, each one model call of 1,000 tokens in and 100 out,
+    # the crashed ones read from their usage files, priced at the table's rates, beside the
     # spend an earlier run saved.
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
     earlier_entry, spend = results["spend"]
     assert earlier_entry == earlier
     assert spend["what"] == "rung H1's answers, run r1: the agents' model calls"
-    assert spend["dollars"] == pytest.approx(4 * one) and spend["hours"] == 0.0
-    # Saved as each reply arrives, before the row is written.
-    arrived = [r["spend"][1]["dollars"] for r in saved[:4]]
-    assert arrived == pytest.approx([one, 2 * one, 3 * one, 4 * one])
-    assert all(gates.ANSWER_AGENTS not in r["answers"] for r in saved[:4])
+    assert spend["dollars"] == pytest.approx(6 * one) and spend["hours"] == 0.0
+    # Saved as each run ends, before the row is written.
+    arrived = [r["spend"][1]["dollars"] for r in saved[:6]]
+    assert arrived == pytest.approx([n * one for n in range(1, 7)])
+    assert all(gates.ANSWER_AGENTS not in r["answers"] for r in saved[:6])
     assert saved[-1] == results
     found = gates.spend("H1", {"spend": saved[-1]["spend"]}, gates.Model())
-    assert f"run r1: the agents' model calls: ${4 * one:,.0f}" in found.checks[0].detail
+    assert f"run r1: the agents' model calls: ${6 * one:,.0f}" in found.checks[0].detail
     assert "run r0: the agents' model calls: $2" in found.checks[0].detail
 
 
-async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_tool(
-    monkeypatch,
+async def test_an_agent_call_that_leaves_the_scope_to_the_op_reads_both_sets_on_each_path(
+    monkeypatch, tmp_path
 ) -> None:
-    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
+    agent = AGENT.replace("MODEL", repr(MODEL))
+    fields = 'endpoint["fields"]["knowledge.search"]'
+    assert f"**{fields}}}" in agent
+    # The agent sends the page alone, so the op searches all_mine, its default.
+    script = tmp_path / "agent.py"
+    script.write_text(agent.replace(f"**{fields}}}", f'"top_k": {fields}["top_k"]}}'))
+    both = ["beir-arguana", "beir-scidocs"]
+    shard: list[frozenset[bytes]] = []
+    today_asked: list[list[str]] = []
+
+    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
+        shard.append(principals)
+        return SimpleNamespace(hits=[])
+
+    async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        today_asked.append(list(namespaces))
+        return []
+
+    monkeypatch.setattr(content_search, "search", search)
+    readers = {
+        name: answers.Reader(frozenset({f"{name} draw".encode()}), 1, 0.3)
+        for name in ("arguana", "scidocs")
+    }
+    placed = {
+        name: answers.H1Set(
+            dataclasses.replace(_set(), name=name, queries={"q1": f"{name} query"}),
+            [],
+            [],
+            {},
+            reader=reader,
+        )
+        for name, reader in readers.items()
+    }
+    args = _agent_args(
+        _kept_run(tmp_path, at=time.time()), agent_command=shlex.join([sys.executable, str(script)])
+    )
+    args.agent_tasks = 2
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+
+    async with agents.serving(agents.tool_app(today, "today-token", "bench", both)) as today_url:
+        await answers.h1_agents(
+            args,
+            _placed_entry(3, "ns6", 60),
+            placed,
+            agents.Served(f"{today_url}/0", "today-token"),
+            results,
+            lambda r: None,
+        )
+
+    # Each call reached both sets on either path, the addressed one first, and on the shard
+    # path as its set's reader with the other set's documents.
+    assert sorted(today_asked) == [both, both[::-1]]
+    assert len(shard) == 2
+    assert set(shard) == {
+        readers["arguana"].principals | {answers.set_principal("scidocs")},
+        readers["scidocs"].principals | {answers.set_principal("arguana")},
+    }
+
+
+async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_tool(
+    monkeypatch, tmp_path
+) -> None:
+    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
         spent(0.25)
         return {"verdict": "pass", "detail": "no task searched"}
 
@@ -1061,11 +1162,207 @@ async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_t
 
     with pytest.raises(SystemExit, match="^no agent searched the shard path's tool"):
         await answers.h1_agents(
-            _agent_args(), _placed_entry(3, "ns6", 60), placed, today, results, saved.append
+            _agent_args(_kept_run(tmp_path, at=time.time())),
+            _placed_entry(3, "ns6", 60),
+            placed,
+            today,
+            results,
+            saved.append,
         )
 
     assert gates.ANSWER_AGENTS not in results["answers"]
     assert [s["dollars"] for s in saved[-1]["spend"]] == [0.25]
+
+
+def _one_reader_set(s: answers.BeirSet | None = None) -> dict[str, answers.H1Set]:
+    reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
+    return {"arguana": answers.H1Set(s or _set(), [], ["beir:d0", "beir:d1"], {}, reader=reader)}
+
+
+async def test_the_agents_stop_with_no_row_once_the_runs_spend_with_theirs_reaches_its_cap(
+    monkeypatch, tmp_path
+) -> None:
+    replies: list[float] = []
+
+    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
+        for _ in range(10):
+            replies.append(0.25)
+            spent(0.25)
+        return {"verdict": "pass", "detail": "every task"}
+
+    monkeypatch.setattr(agents, "paired_runs", ran)
+    monkeypatch.setattr(answers, "time", SimpleNamespace(time=lambda: 7200.0))
+    # The run's $80 and its services' two hours at $9, with an earlier answers run's $1.
+    earlier = {"what": "rung H1's answers, run r0: the agents' model calls", "hours": 0.0}
+    results: dict[str, Any] = {"answers": {}, "spend": [{**earlier, "dollars": 1.0}]}
+    saved: list[dict[str, Any]] = []
+    args = _agent_args(_kept_run(tmp_path, spent=80.0, cap=100.0))
+    today = agents.Served("http://answers.invalid", "today-token")
+
+    reached = r"stopped at the spend cap: its spend, \$100\.00, reached --spend-cap-usd 100\.00$"
+    with pytest.raises(SystemExit, match=f"^the agents' tasks wrote no row: {reached}"):
+        await answers.h1_agents(
+            args,
+            _placed_entry(3, "ns6", 60),
+            _one_reader_set(),
+            today,
+            results,
+            saved.append,
+        )
+
+    # The fourth reply's dollars reach the cap: no other is taken and no row is written, and
+    # the dollars are saved.
+    assert len(replies) == 4
+    assert gates.ANSWER_AGENTS not in results["answers"]
+    assert [e["dollars"] for e in saved[-1]["spend"]] == [1.0, 1.0]
+
+
+def test_the_agents_stop_at_the_cap_the_guard_recorded_whatever_their_own_meter_reads(
+    tmp_path,
+) -> None:
+    run = _kept_run(tmp_path, spent=80.0, cap=100.0, at=time.time())
+    answers.held(str(run), KEPT_PRICES, {"spend": []})  # $80 of the $100 on their meter
+    # The guard reached the cap with a spend file the answers do not read, and saved it
+    # before its drop, whose waits leave the services kept meanwhile.
+    found = json.loads(run.read_text())
+    found["spend_cap"]["reached"] = 104.0
+    run.write_text(json.dumps(found))
+
+    reached = r"its spend, \$104\.00, reached --spend-cap-usd 100\.00"
+    with pytest.raises(answers.Stopped, match=f"^stopped at the spend cap: {reached}$"):
+        answers.held(str(run), KEPT_PRICES, {"spend": []})
+
+
+async def test_the_runs_a_stop_at_the_cap_cancels_leave_their_dollars_in_the_saved_spend(
+    monkeypatch, tmp_path
+) -> None:
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
+    usage = {"calls": 1, "input_tokens": 1000, "output_tokens": 100}
+    second_in_flight = asyncio.Event()
+
+    def keep(usage_file: str) -> None:
+        Path(usage_file).write_text(json.dumps({"models": [MODEL], "usage": usage}))
+
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
+        keep(usage_file)
+        if served.base_url.endswith("/1"):
+            # The second task's shard run is in its second model call when it is cancelled.
+            second_in_flight.set()
+            await asyncio.sleep(600)
+        await second_in_flight.wait()
+        reply = {"relied_on": [], "models": [MODEL], "usage": usage}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    monkeypatch.setattr(answers, "time", SimpleNamespace(time=lambda: 0.0))
+    # The run's $80 and no hour kept: the first reply's dollars reach the cap.
+    args = _agent_args(_kept_run(tmp_path, spent=80.0, cap=80.0 + one / 2))
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+    saved: list[dict[str, Any]] = []
+    today = agents.Served("http://answers.invalid", "today-token")
+
+    stopped = "^the agents' tasks wrote no row: stopped at the spend cap: "
+    with pytest.raises(SystemExit, match=stopped):
+        await answers.h1_agents(
+            args,
+            _placed_entry(3, "ns6", 60),
+            _one_reader_set(),
+            today,
+            results,
+            saved.append,
+        )
+
+    # The reply that reached the cap, and the call the cancelled run's usage file holds.
+    assert [e["dollars"] for e in saved[-1]["spend"]] == pytest.approx([2 * one])
+
+
+async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_on(
+    monkeypatch, tmp_path
+) -> None:
+    script = tmp_path / "agent.py"
+    script.write_text(AGENT.replace("MODEL", repr(MODEL)))
+    run = _kept_run(tmp_path, at=time.time())
+    searched: list[str] = []
+
+    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
+        # `drop --service svc-s` while the first task's shard run searches.
+        searched.append(query)
+        found = json.loads(run.read_text())
+        found["kept"]["services"] = {"svc-w": 5.0}
+        run.write_text(json.dumps(found))
+        return SimpleNamespace(hits=[])
+
+    async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        searched.append(f"today: {query}")
+        return []
+
+    monkeypatch.setattr(content_search, "search", search)
+    s = dataclasses.replace(
+        _set(),
+        name="arguana",
+        queries={"q1": "a", "q2": "b"},
+        qrels={"q1": {"d1": 1}, "q2": {"d1": 1}},
+    )
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+    saved: list[dict[str, Any]] = []
+    args = _agent_args(run, agent_command=shlex.join([sys.executable, str(script)]))
+    args.agent_concurrency = 1
+
+    async with agents.serving(agents.tool_app(today, "today-token", "bench", READS)) as today_url:
+        served = agents.Served(f"{today_url}/0", "today-token")
+        with pytest.raises(SystemExit, match="^the agents' tasks wrote no row: a drop took a "):
+            await answers.h1_agents(
+                args,
+                _placed_entry(3, "ns6", 60),
+                _one_reader_set(s),
+                served,
+                results,
+                saved.append,
+            )
+
+    # The shard run's reply read the drop: its dollars are saved and nothing else ran.
+    assert searched == ["a"]
+    assert gates.ANSWER_AGENTS not in results["answers"]
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
+    assert saved[-1]["spend"][0]["dollars"] == pytest.approx(one)
+
+
+@pytest.mark.parametrize("when", ["before", "after-the-last-run"])
+async def test_the_agents_read_a_drop_before_they_start_and_once_they_end(
+    when, monkeypatch, tmp_path
+) -> None:
+    run = _kept_run(tmp_path, at=time.time())
+    started: list[str] = []
+
+    def drop_all() -> None:
+        found = json.loads(run.read_text())
+        del found["kept"]
+        run.write_text(json.dumps(found))
+
+    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
+        # A drop after its last run's `spent` read the meter.
+        started.append("tasks")
+        drop_all()
+        return {"verdict": "fail", "detail": "every shard run failed"}
+
+    monkeypatch.setattr(agents, "paired_runs", ran)
+    if when == "before":
+        drop_all()
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+    today = agents.Served("http://answers.invalid", "today-token")
+
+    with pytest.raises(SystemExit, match="^the agents' tasks wrote no row: a drop took a "):
+        await answers.h1_agents(
+            _agent_args(run),
+            _placed_entry(3, "ns6", 60),
+            _one_reader_set(),
+            today,
+            results,
+            lambda r: None,
+        )
+
+    assert started == ([] if when == "before" else ["tasks"])
+    assert gates.ANSWER_AGENTS not in results["answers"]
 
 
 async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks(
@@ -1087,7 +1384,9 @@ async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks
     reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
     placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
     results: dict[str, Any] = {"answers": {}, "spend": []}
-    args = _agent_args(agent_command=shlex.join([sys.executable, str(script)]))
+    args = _agent_args(
+        _kept_run(tmp_path, at=time.time()), agent_command=shlex.join([sys.executable, str(script)])
+    )
     with socket.create_server(("127.0.0.1", 0)) as gone:
         today = agents.Served(f"http://127.0.0.1:{gone.getsockname()[1]}", "today-token")
 
@@ -1099,7 +1398,7 @@ async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks
     # replied, and once the broken tasks pass a tenth of the three asked no other starts.
     row = results["answers"][gates.ANSWER_AGENTS]
     assert [t["today"] for t in row["per_task"]] == [None, None]
-    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    counts = [row[k] for k in ("tasks", "broken", "unreplied_runs", "unanswered_runs")]
     assert counts == [0, 2, 0, 2]
     assert row["verdict"] == "unresolved"
 
@@ -1128,7 +1427,7 @@ async def test_the_shard_tool_serves_a_set_hit_with_its_title_at_the_page_asked(
     placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
     tool = answers.shard_tool(_placed_entry(3, "ns6", 60), placed)
 
-    found = await tool("beir-arguana", "a query", 7)
+    found = await tool(["beir-arguana"], "a query", 7)
 
     assert found == [
         {
@@ -1148,7 +1447,61 @@ async def test_the_shard_tool_serves_a_set_hit_with_its_title_at_the_page_asked(
     ]
     assert asked == [(load.ORG, ("ns6",), reader.principals, 7, answers.rig.LEXICAL_WEIGHT)]
     with pytest.raises(KeyError):
-        await tool("beir-scidocs", "a query", 7)
+        await tool(["beir-scidocs"], "a query", 7)
+    with pytest.raises(KeyError):
+        await tool(["beir-arguana", "beir-scidocs"], "a query", 7)
+
+
+async def test_the_shard_tool_reads_the_sets_a_call_reaches_at_one_readers_distractor_share(
+    monkeypatch,
+) -> None:
+    asked: list[frozenset[bytes]] = []
+    arguana, scidocs = answers.SET_BASE["arguana"], answers.SET_BASE["scidocs"]
+
+    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
+        asked.append(principals)
+        hits = [
+            SimpleNamespace(source_uri=uri, title=f"t{i}", text="passage", score=1.0 / (i + 1))
+            for i, uri in enumerate(
+                (f"ladder://doc/{scidocs}", "ladder://doc/99", f"ladder://doc/{arguana + 1}")
+            )
+        ]
+        return SimpleNamespace(hits=hits)
+
+    monkeypatch.setattr(content_search, "search", search)
+    # Each reader's own draw of distractor groups beside its set's group.
+    readers = {
+        name: answers.Reader(frozenset({name.encode(), f"{name} draw".encode()}), 1, 0.3)
+        for name in ("arguana", "scidocs")
+    }
+    placed = {
+        name: answers.H1Set(
+            dataclasses.replace(_set(), name=name, titles={f"{name}:d1": f"A {name} paper"}),
+            [],
+            [f"{name}:d0", f"{name}:d1"],
+            {},
+            reader=reader,
+        )
+        for name, reader in readers.items()
+    }
+    tool = answers.shard_tool(_placed_entry(3, "ns6", 60), placed)
+
+    found = await tool(["beir-arguana", "beir-scidocs"], "a query", 3)
+    again = await tool(["beir-scidocs", "beir-arguana"], "a query", 3)
+
+    # One search as the addressed set's reader with the other set's documents, so the call
+    # reads that one reader's share of the distractors, not the union of both draws.
+    assert asked == [
+        readers["arguana"].principals | {answers.set_principal("scidocs")},
+        readers["scidocs"].principals | {answers.set_principal("arguana")},
+    ]
+    # Each set's hit named by its set, a corpus hit by the namespace the call addressed.
+    assert [(h["namespace"], h["source_uri"], h["title"]) for h in found] == [
+        ("beir-scidocs", "scidocs:d0", "t0"),
+        ("beir-arguana", "ladder://doc/99", "t1"),
+        ("beir-arguana", "arguana:d1", "A arguana paper"),
+    ]
+    assert [h["namespace"] for h in again] == ["beir-scidocs", "beir-scidocs", "beir-arguana"]
 
 
 # -- the H1 run ------------------------------------------------------------------------------
