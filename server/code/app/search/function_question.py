@@ -364,6 +364,7 @@ _OTHER_TARGET = re.compile(
     r"examples?|implementations?|docs?|documentation|usages?|invocations?|uses of|"
     r"occurrences?|snippets?|want|need|would like|prefer|requests?|calls? to|"
     r"search|locate|list all|show|provide|include|omit|skip|without|no code|"
+    r"places?|look(?:ing)? for|grep|(?:who|what|which|that) (?:calls?|uses?|invokes?)|"
     r"(?:can|could|will|would) you|please|"
     r"(?:all|its|the|every) (?:uses?|calls?))\b",
     re.I,
@@ -390,6 +391,18 @@ def _observation_only(prose: str, parts: list[str]) -> bool:
 
 
 def _observed_result(text: str) -> str:
+    # In a compound question, an additional clause must ask for another
+    # observation. A command or a request for callers keeps the original mode.
+    for clause in re.split(r",? (?:and|or) (?=(?:what|which|how|who|where)\b)", text, flags=re.I):
+        if re.search(r"\bfind\b", clause, re.I) or _TEST_READING.search(clause.rstrip("?") + "?"):
+            continue
+        if not re.match(
+            r"(?:what|which) (?:[\w-]+ ){1,4}(?:(?:is|are|gets?) [\w-]+ed|"
+            r"appears?|prints?|remains?|changes?|comes? back)\b",
+            clause,
+            re.I,
+        ):
+            return text
     # A collection can have a method named find. A value at a key
     # is also a result, even when the question uses the verb find.
     text = re.sub(
