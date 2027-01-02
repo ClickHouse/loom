@@ -430,20 +430,49 @@ def place_java_context(
     return _place(st, ranked, query, [], selected, reserved=reserved)
 
 
+def _named_slots(ranked: list[CodeUnit], query: str, selected: tuple[int, ...]) -> tuple[int, ...]:
+    # Keep other named hits in their original slots. A query can
+    # also name events whose documentation ranks beside the class.
+    words = set(re.findall(r"\b\w+\b", query))
+    return tuple(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if i not in selected and bare_name(unnumbered(u.symbol)) in words
+    )
+
+
+async def _place_installed(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    from server.code.app.search.script_instances import installed_methods
+
+    if (
+        not st.definition_rows
+        or "const " not in query
+        or "new " not in query
+        or not _eligible(
+            st, ranked, query, outline_parts=_outline_declaration(ranked[0], duplicates)
+        )
+        or not (match := await installed_methods(st, ranked, duplicates, query))
+    ):
+        return ranked
+    selected, subject, owners = match
+    reserved = _named_slots(ranked, query, selected)
+    order = _place(
+        st, ranked, subject, duplicates, selected, priority=selected[:2], reserved=owners + reserved
+    )
+    if order is not ranked:
+        st.group_question = subject
+    return order
+
+
 async def _place_private(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
     pair, subject = await private_result(st, ranked, query, duplicates)
     if not pair:
         return ranked
-    # Keep other named hits in their original slots. A query can
-    # also name events whose documentation ranks beside the class.
-    words = set(re.findall(r"\b\w+\b", query))
-    reserved = tuple(
-        i
-        for i, u in enumerate(ranked[:_POOL_KEEP])
-        if i not in pair and bare_name(unnumbered(u.symbol)) in words
-    )
+    reserved = _named_slots(ranked, query, pair)
     order = _place(st, ranked, subject, duplicates, pair, reserved=reserved)
     if order is not ranked:
         st.group_question = subject
@@ -639,6 +668,10 @@ async def place_related(
     if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", ".rs", *_SCRIPT)):
         return ranked
     query = " ".join(query.split())
+    if ranked[0].path.endswith(_SCRIPT):
+        order = await _place_installed(st, ranked, query, duplicates)
+        if order is not ranked:
+            return order
     if ranked[0].path.endswith(".go"):
         order = await _place_go(st, ranked, query, duplicates, allow_callback=allow_callback)
         if order is not ranked:

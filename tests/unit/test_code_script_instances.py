@@ -1,0 +1,241 @@
+"""Keep the methods a constructed instance calls with the code that installs them."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _POOL_KEEP, _SearchState
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_typescript import parse_typescript
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
+from tests.unit.test_code_related_methods import _order, _state
+
+_QUERY = (
+    "In a TypeScript test I set `let count = 4` and create "
+    "`const meter = new Meter({factor: 3, source: {read: () => count}})`. "
+    "I assign `count = 5` and call `meter.record('red')`. "
+    "Then I assign `count = 7` and call `meter.total('red')`. What does each call return?"
+)
+_SOURCE = (
+    """export namespace Meter {
+  export type Source = { read: () => number }
+  export interface Options {
+    factor?: number
+    source: Source
+  }
+  export type Channel = {
+"""
+    + "".join(f"    reading{i}?: number\n" for i in range(27))
+    + """  }
+}
+
+/** Store readings by channel. */
+export class Meter {
+  #factor: number
+  #source: Meter.Source
+  #values = new Map<string, number>()
+  #adjust = (value: number) => value
+
+  constructor(options: Meter.Options) {
+    const { factor = 0, source } = options
+    this.#source = source
+    this.#factor = factor
+    if (factor !== 0) {
+      this.#install()
+    }
+  }
+
+  total(key: string) {
+    return this.#values.get(key) ?? 0
+  }
+
+  #install() {
+    const factor = this.#factor
+    this.#adjust = value => {
+      const scaled = value * factor
+      return Math.round(scaled)
+    }
+    this.total = key => {
+      const value = this.#values.get(key) ?? 0
+      const current = this.#source.read()
+      return value + current
+    }
+  }
+
+  record(key: string) {
+    const result = this.#record(key)
+    return result
+  }
+
+  #record(key: string) {
+    const previous = this.#values.get(key) ?? 0
+    const value = this.#adjust(this.#source.read())
+    if (!Number.isFinite(value)) {
+      return previous
+    }
+    const total = previous + value
+    this.#values.set(key, total)
+    return total
+  }
+}
+"""
+)
+
+
+def _pool(
+    source: str = _SOURCE, *, split_class: bool = False
+) -> tuple[_SearchState, list[CodeUnit]]:
+    parsed = parse_typescript("src/meter.ts", source.encode())
+    assert not parsed.tree.root_node.has_error
+    chunks = [
+        asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")}
+        for chunk in chunk_file(parsed, max_chars=460 if split_class else 600)
+        if chunk.scope
+    ]
+    head, continuation = [row for row in chunks if row["scope"] == "src.meter::Meter"]
+    *earlier, outline = [row for row in chunks if row["scope"] == "src.meter::Meter#2"]
+    assert len(earlier) == int(split_class)
+    methods = [unit_from_chunk(row) for row in chunks if row["kind"] == "function"]
+    # A short pool can refill from duplicates. Only a stable prefix permits parsing.
+    noise = [
+        CodeUnit(
+            unit_id=f"item-{i}",
+            path=f"lib/item{i}.ts",
+            symbol=f"lib.item{i}::show",
+            kind="function",
+            body="export function show() {}\n",
+            start_line=1,
+            end_line=1,
+        )
+        for i in range(_POOL_KEEP)
+    ]
+    hits = [
+        unit_from_chunk(continuation),
+        unit_from_chunk(head),
+        *noise[:2],
+        unit_from_chunk(outline),
+        noise[2],
+        *methods,
+        *noise[3:],
+        *(unit_from_chunk(row) for row in earlier),
+    ]
+    for rank, unit in enumerate(hits, 1):
+        unit.score = 1 / rank
+        unit.vector_rank = rank
+        unit.via = "vector" if unit.symbol.endswith("::total") else "both"
+        if unit.via == "both":
+            unit.lexical_rank = rank
+    st = _state()
+    st.definition_rows = [head]
+    st.work["named_definitions"] = 1
+    return st, hits
+
+
+@pytest.mark.parametrize("split_class", [False, True])
+async def test_an_installed_method_and_its_private_dependency_share_the_page(
+    split_class: bool,
+) -> None:
+    st, hits = _pool(split_class=split_class)
+    original = [unit.model_copy() for unit in hits]
+    ranked = await _order(st, hits, _QUERY)
+    page = ranked[:5]
+    hidden = [hits[1], hits[-1]] if split_class else [hits[1]]
+    assert st.repeated_units == hidden
+    assert page[0] == hits[0] and page[3] == hits[4]
+    assert {page[i].symbol for i in (1, 2, 4)} == {
+        "src.meter::Meter::record",
+        "src.meter::Meter::#record",
+        "src.meter::Meter::#install",
+    }
+    assert st.result.pool == ranked[:_POOL_KEEP]
+    visible = [u for u in hits if u not in hidden]
+    assert [u.score for u in ranked] == [u.score for u in visible]
+    assert {u.unit_id for u in ranked} == {u.unit_id for u in visible}
+    fallback = next(i for i, u in enumerate(visible) if u.symbol.endswith("::total"))
+    assert ranked[fallback] == visible[fallback]
+
+    cards, _ = budget_units(page, 0, bodies="none")
+    expected = [cards[0], page[1], page[2], cards[3], page[4]]
+    budget = sum(map(estimate_unit_tokens, expected))
+    ordinary, _ = budget_units(page, budget)
+    assert any(ordinary[i].elided for i in (1, 2, 4))
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=budget,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert st.result.units == expected
+    assert st.result.tokens_returned == budget
+    assert hits == original
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("meter.total", "other.total"),
+        _QUERY.replace("Then I assign", "I set `meter = other`. Then I assign"),
+        _QUERY.replace("I set", "I define `const Meter = Alternate` and set"),
+        _QUERY.replace("What does each call return?", "Who calls meter.record('red')?"),
+        _QUERY + " Where is total defined?",
+        _QUERY.replace("factor: 3", "factor: 0"),
+        _QUERY.replace("factor: 3", "factor: 3, ...overrides"),
+    ],
+)
+async def test_the_example_must_activate_one_instance_and_ask_about_its_results(query: str) -> None:
+    st, hits = _pool()
+    assert await _order(st, hits, query) == [hits[0], *hits[2:]]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("this.total =", "if (this.#factor > 5) this.total ="),
+        ("this.#adjust =", "if (factor > 5) this.#adjust ="),
+        ("this.#install()", "const later = () => this.#install()"),
+        ("this.#adjust(this.#source.read())", "this.#source.read()"),
+        (
+            "return value + current\n    }",
+            "return value + current\n    }\n    if (factor > 2) this.total = () => 0",
+        ),
+        ("this.#values.set(key, total)", "this.total = () => 0"),
+        ("return result", "return result + 1"),
+    ],
+)
+async def test_the_private_call_and_method_installation_must_be_direct(
+    before: str, after: str
+) -> None:
+    st, hits = _pool(_SOURCE.replace(before, after))
+    assert await _order(st, hits, _QUERY) == [hits[0], *hits[2:]]
+    assert not st.body_group
+
+
+async def test_a_second_class_can_supply_the_same_instance_methods() -> None:
+    st, hits = _pool()
+    hits.append(
+        hits[4].model_copy(
+            update={"unit_id": "other", "path": "src/other.ts", "symbol": "src.other::Meter"}
+        )
+    )
+    assert await _order(st, hits, _QUERY) == [hits[0], *hits[2:]]
+    assert not st.body_group
+
+
+async def test_a_class_continuation_cannot_establish_ownership_on_its_own() -> None:
+    st, hits = _pool(split_class=True)
+    hits.pop()
+    assert await _order(st, hits, _QUERY) == [hits[0], *hits[2:]]
+    assert not st.body_group
