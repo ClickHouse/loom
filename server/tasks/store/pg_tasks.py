@@ -421,7 +421,6 @@ async def inbox_counts(
     inbox: str | None = None,
     me: Sequence[str] = (),
     readers: Sequence[str] | None = None,
-    admitted: Sequence[int] = (),
 ) -> list[InboxCountRow]:
     """Tasks per (inbox, status, blocked_on, for_me) and each group's oldest, as
     ClickHouse-only's GROUP BY returns them: task_counts summed, the groups above 0 alone,
@@ -430,7 +429,7 @@ async def inbox_counts(
     group's oldest is one backward probe of tasks_age that steps over the open questions
     split off, and none is sent for a group they fill. One statement, so the two counts are
     of one snapshot. With `readers`, each oldest is that of the rows `repo.inbox_counts`
-    serves (the probe steps over the others), and `n` still counts every row."""
+    takes (the probe steps over the others), and `n` still counts every row."""
     if pg.unstorable((org, namespace, inbox)):
         return []
     args = _Args(org)
@@ -457,15 +456,12 @@ async def inbox_counts(
     )
     others_oldest = "min(created_at)"
     if readers is not None:
-        # The rows the caller is served; the columns are the probe's and `o`'s alike.
-        mine_read = args.add(_stored(readers))
-        sets = args.add([set_ids.pg_int64(i) for i in admitted])
-        served = (
-            f"(cardinality(readers) = 0 OR readers && {mine_read}::text[]) AND (item_set_id = 0 "
-            f"OR kept_person <> '' OR item_set_id = ANY({sets}::bigint[]))"
-        )
-        probe.append(served)
-        others_oldest = f"min(created_at) FILTER (WHERE {served})"
+        # The rows the readers serve, less the labelled lines; the columns are the probe's
+        # and `o`'s alike.
+        left = LeftOut(every=True, readers=tuple(_stored(readers)))
+        unlabelled = per_item_candidates_pg(left, args.values)
+        probe.append(unlabelled)
+        others_oldest = f"min(created_at) FILTER (WHERE {unlabelled})"
     filters = " AND ".join(where)
     rows = await pg.fetch(
         "WITH g AS (SELECT inbox, status, blocked_on, sum(n)::bigint AS n FROM loom.task_counts "
@@ -540,7 +536,8 @@ async def labelled_counts(
     rows = await pg.fetch(
         "SELECT inbox, status, blocked_on, (kind <> 'question' OR status <> 'blocked' "
         f"OR q_addressed_to = '' OR q_addressed_to = ANY({mine}::text[])) AS for_me, "
-        f"{by_set} AS set_id, {hidden} AS hidden, count(*) AS n FROM loom.tasks "
+        f"{by_set} AS set_id, {hidden} AS hidden, count(*) AS n, min(created_at) AS oldest "
+        "FROM loom.tasks "
         f"WHERE {' AND '.join(where)} GROUP BY 1, 2, 3, 4, 5, 6{limit}",
         *args.values,
     )
@@ -553,22 +550,22 @@ async def labelled_counts(
             item_set_id=set_ids.u64(int(r["set_id"])),
             hidden=int(bool(r["hidden"])),
             n=int(r["n"]),
+            oldest=_naive(r["oldest"]),
         )
         for r in rows
     ]
 
 
-async def todo_line_sets(org: str, inbox: str) -> list[int]:
-    """The item sets of the inbox's todo tasks whose line is labelled, at most
-    `LINE_SETS_MAX` + 1, through tasks_per_item: a pull leaves out those its
-    caller's check refuses."""
-    if pg.unstorable((org, inbox)):
+async def line_sets(org: str, inbox: str, status: str) -> list[int]:
+    """`repo.line_sets` under the Postgres authority, through tasks_per_item."""
+    if pg.unstorable((org, inbox, status)):
         return []
     rows = await pg.fetch(
         "SELECT DISTINCT item_set_id FROM loom.tasks WHERE org = $1 AND inbox = $2 "
-        "AND status = 'todo' AND item_set_id <> 0 AND kept_person = '' LIMIT $3",
+        "AND status = $3 AND item_set_id <> 0 AND kept_person = '' LIMIT $4",
         org,
         inbox,
+        status,
         LINE_SETS_MAX + 1,
     )
     return [set_ids.u64(int(r["item_set_id"])) for r in rows]
@@ -592,17 +589,35 @@ async def task_line_sets(org: str, pairs: Sequence[tuple[str, str]]) -> dict[str
     return {str(r["tid"]): set_ids.u64(int(r["item_set_id"])) for r in rows}
 
 
-async def triage_waiting(org: str, inbox: str) -> int:
-    """The inbox's tasks in triage, for an empty pull's note."""
+async def triage_waiting(
+    org: str, inbox: str, *, readers: Sequence[str] | None, admitted: Sequence[int] | None
+) -> int:
+    """`repo.triage_waiting` under the Postgres authority: with neither `readers` nor
+    `admitted`, task_counts summed; otherwise the rows counted through tasks_queue."""
     if pg.unstorable((org, inbox)):
         return 0
+    if readers is None and admitted is None:
+        n = await pg.fetchval(
+            "SELECT coalesce(sum(n), 0) FROM loom.task_counts "
+            "WHERE org = $1 AND inbox = $2 AND status = 'triage'",
+            org,
+            inbox,
+        )
+        return max(int(n or 0), 0)
+    args = _Args(org, inbox)
+    left = LeftOut(readers=None if readers is None else tuple(_stored(readers)))
+    served = per_item_candidates_pg(left, args.values, prefix=" AND ")
+    if admitted is not None:
+        sets = args.add([set_ids.pg_int64(i) for i in admitted])
+        served += (
+            f" AND (item_set_id = 0 OR kept_person <> '' OR item_set_id = ANY({sets}::bigint[]))"
+        )
     n = await pg.fetchval(
-        "SELECT coalesce(sum(n), 0) FROM loom.task_counts "
-        "WHERE org = $1 AND inbox = $2 AND status = 'triage'",
-        org,
-        inbox,
+        "SELECT count(*) FROM loom.tasks WHERE org = $1 AND inbox = $2 "
+        f"AND status = 'triage'{served}",
+        *args.values,
     )
-    return max(int(n or 0), 0)
+    return int(n or 0)
 
 
 # ------------------------------------------------------------------ writes
@@ -714,7 +729,7 @@ async def pull(
 ) -> list[TaskRow]:
     """Claim up to `limit` todo tasks of the inbox in one statement, by priority and age,
     skipping the rows other pulls hold, every labelled line whose item set is not one of
-    `admitted` (`per_item.pull_admitted`; None claims every line) and every row whose
+    `admitted` (`per_item.admitted_lines`; None claims every line) and every row whose
     readers name none of `readers` (`per_item.identities`; None reads every row's); the
     claimed rows in that order."""
     pg.refuse_unstorable({"owner": owner, "last_actor": actor})

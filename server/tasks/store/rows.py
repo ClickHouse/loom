@@ -34,7 +34,7 @@ CHECKED_COLUMNS: Final = ("kind", *LINE_COLUMNS)
 
 
 # The item sets of labelled lines one read checks: a list or a pull past it leaves out every
-# labelled line (`per_item.listed`, `per_item.pull_admitted`), and a count correction past
+# labelled line (`per_item.listed`, `per_item.admitted_lines`), and a count correction past
 # that many (group, item set) pairs subtracts every labelled line of each group
 # (`labelled_counts`).
 LINE_SETS_MAX: Final = 1_000  # not a setting: a bound on one statement
@@ -297,7 +297,8 @@ class InboxCountRow(TypedDict):
 
 class LabelledCountRow(TypedDict):
     """Labelled lines per `InboxCountRow` group and item set (0: every set of the group),
-    and with `hidden` the rows whose readers leave the caller out (item set 0)."""
+    and with `hidden` the rows whose readers leave the caller out (item set 0), with the
+    oldest one's `created_at`."""
 
     inbox: str
     status: str
@@ -306,6 +307,7 @@ class LabelledCountRow(TypedDict):
     item_set_id: int
     hidden: int
     n: int
+    oldest: datetime
 
 
 class QuestionCountRow(TypedDict):

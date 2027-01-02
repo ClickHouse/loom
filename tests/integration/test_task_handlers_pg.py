@@ -60,6 +60,8 @@ class _Tasks(PgRepo):
     list_tasks = staticmethod(repo.list_tasks)
     inbox_counts = staticmethod(repo.inbox_counts)
     labelled_counts = staticmethod(repo.labelled_counts)
+    line_sets = staticmethod(repo.line_sets)
+    triage_waiting = staticmethod(repo.triage_waiting)
 
 
 @pytest.fixture

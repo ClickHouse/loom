@@ -699,7 +699,9 @@ async def test_a_list_that_keeps_refusing_leaves_out_every_labelled_line(checked
     assert reads[-1] == last and len(reads) == per_item.LIST_ROUNDS + 1
 
 
-def _count(status: str, n: int, *, set_id: int = 0, for_me: int = 1) -> dict[str, Any]:
+def _count(
+    status: str, n: int, *, set_id: int = 0, for_me: int = 1, day: int = 1
+) -> dict[str, Any]:
     return {
         "inbox": "ops",
         "status": status,
@@ -708,7 +710,7 @@ def _count(status: str, n: int, *, set_id: int = 0, for_me: int = 1) -> dict[str
         "n": n,
         "item_set_id": set_id,
         "hidden": 0,
-        "oldest": datetime(2026, 1, 1),
+        "oldest": datetime(2026, 1, day),
     }
 
 
@@ -716,80 +718,92 @@ async def test_a_count_leaves_out_the_refused_labelled_lines(
     checked: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The labelled lines are read after the count, so a line stored between the two reads
-    lowers the count rather than show in it unchecked. A group that loses rows takes its
-    oldest from a read of the served rows, which names the sets the check admitted; with
-    auth off, and for an empty count, the count is read alone."""
-    reads: list[str] = []
-    counted: list[dict[str, Any]] = [_count("done", 9), _count("failed", 1), _count("todo", 4)]
-    served = datetime(2026, 1, 5)
+    lowers the count rather than show in it unchecked. A group's oldest is the older of the
+    count's, read with the caller's identities, and its admitted sets' oldest lines, never
+    a refused set's; with auth off, and for an empty count, the count is read alone."""
+    reads: list[Any] = []
+    counted = [_count("done", 9, day=5), _count("failed", 1, day=5), _count("todo", 4, day=6)]
 
     async def inbox_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
-        if "readers" in kw:
-            reads.append(f"served {list(kw['admitted'])}")
-            return [{**c, "oldest": served} for c in counted]
-        reads.append("count")
+        reads.append(("count", kw["readers"]))
         return counted
 
     async def labelled_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
         reads.append("labelled")
         return [
-            _count("done", 2, set_id=ADMITTED),
-            _count("done", 3, set_id=REFUSED),
-            _count("failed", 1, set_id=REFUSED),
+            _count("done", 2, set_id=ADMITTED, day=3),
+            _count("done", 3, set_id=REFUSED, day=1),
+            _count("failed", 1, set_id=REFUSED, day=1),
         ]
 
     monkeypatch.setattr(repo, "inbox_counts", inbox_counts)
     monkeypatch.setattr(repo, "labelled_counts", labelled_counts)
+    monkeypatch.setattr(per_item, "identities", lambda: ("sub:caller",))
     got = await per_item.counts(ORG, inbox="ops")
     assert [(c["status"], c["n"], c["oldest"]) for c in got] == [
-        ("done", 6, served),
-        ("todo", 4, datetime(2026, 1, 1)),
+        ("done", 6, datetime(2026, 1, 3)),
+        ("todo", 4, datetime(2026, 1, 6)),
     ]
-    assert reads == ["count", "labelled", f"served {[ADMITTED]}"]
+    assert reads == [("count", ("sub:caller",)), "labelled"]
     counted.clear()
     assert await per_item.counts(ORG, inbox="ops") == []
     counted.append(_count("done", 9))
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(per_item, "identities", lambda: None)
     assert [c["n"] for c in await per_item.counts(ORG, inbox="ops")] == [9]
-    assert reads == ["count", "labelled", f"served {[ADMITTED]}", "count", "count"]
+    assert reads[2:] == [("count", ("sub:caller",)), ("count", None)]
 
 
 async def test_past_the_bound_every_labelled_line_of_a_group_is_left_out(
     checked: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Past the bound the check runs on no set, so no labelled line sets a group's oldest:
+    it is the count's, read with the caller's identities, even where an admitted set's line
+    is older."""
     monkeypatch.setattr(per_item, "LINE_SETS_MAX", 1)
     asked: list[bool] = []
+    counted: list[dict[str, Any]] = []
 
     async def labelled_counts(org: str, *, per_set: bool = True, **kw: Any) -> list[Any]:
         asked.append(per_set)
         if per_set:
-            return [_count("done", 1, set_id=ADMITTED), _count("done", 1, set_id=REFUSED)]
-        return [_count("done", 2)]
+            return [
+                _count("done", 1, set_id=ADMITTED, day=1),
+                _count("done", 1, set_id=REFUSED, day=2),
+            ]
+        return [_count("done", 2, day=1)]
 
     async def inbox_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
-        return [_count("done", 5)]
+        counted.append(kw)
+        return [_count("done", 5, day=7)]
 
     monkeypatch.setattr(repo, "inbox_counts", inbox_counts)
     monkeypatch.setattr(repo, "labelled_counts", labelled_counts)
+    monkeypatch.setattr(per_item, "identities", lambda: ("sub:caller",))
     got = await per_item.counts(ORG)
-    assert [c["n"] for c in got] == [3] and asked == [True, False]
+    assert [(c["n"], c["oldest"]) for c in got] == [(3, datetime(2026, 1, 7))]
+    assert asked == [True, False]
+    assert [kw["readers"] for kw in counted] == [("sub:caller",)]
 
 
-async def test_a_postgres_pull_claims_only_the_sets_its_check_admits(
+async def test_a_read_of_admitted_lines_takes_only_the_sets_its_check_admits(
     checked: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sets = [ADMITTED, REFUSED, ERASED]
+    asked: list[tuple[str, str]] = []
 
-    async def todo_line_sets(org: str, inbox: str) -> list[int]:
+    async def line_sets(org: str, inbox: str, status: str) -> list[int]:
+        asked.append((inbox, status))
         return sets
 
-    monkeypatch.setattr(per_item.pg_tasks, "todo_line_sets", todo_line_sets)
-    assert await per_item.pull_admitted(ORG, "ops") == (ADMITTED,)
-    # Past the bound no labelled line is claimed.
+    monkeypatch.setattr(repo, "line_sets", line_sets)
+    assert await per_item.admitted_lines(ORG, "ops", "todo") == (ADMITTED,)
+    assert asked == [("ops", "todo")]
+    # Past the bound no labelled line is taken.
     monkeypatch.setattr(per_item, "LINE_SETS_MAX", 2)
-    assert await per_item.pull_admitted(ORG, "ops") == ()
+    assert await per_item.admitted_lines(ORG, "ops", "triage") == ()
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    assert await per_item.pull_admitted(ORG, "ops") is None
+    assert await per_item.admitted_lines(ORG, "ops", "todo") is None
+    assert len(asked) == 2
 
 
 def test_a_kept_line_reads_as_the_placeholder_to_every_other_reader(
@@ -1027,12 +1041,46 @@ async def test_past_the_bound_every_groups_labelled_lines_are_subtracted_on_clic
     assert sorted((c["status"], c["n"]) for c in got) == [("done", 1), ("failed", 1), ("todo", 1)]
 
 
-def _counted_task(status: str, day: int, set_id: int = 0, kept: str = "", *readers: str) -> str:
+_TASK_ROWS = (
+    "INSERT INTO loom.tasks (org, inbox, namespace, task_id, kind, status, title,"
+    " from_agent, version, item_set_id, kept_person, readers, created_at) VALUES "
+)
+
+
+def _counted_task(
+    status: str,
+    day: int,
+    set_id: int = 0,
+    kept: str = "",
+    *readers: str,
+    task_id: str = "",
+    version: int = 1,
+) -> str:
     """A `loom.tasks` row of inbox `ops`, created on `day` of January 2026, as VALUES."""
+    tid = f"'{task_id}'" if task_id else "generateUUIDv4()"
     return (
-        f"('{ORG}', 'ops', 'ns', generateUUIDv4(), 'k', '{status}', 't', 'a', 1, {set_id}, "
+        f"('{ORG}', 'ops', 'ns', {tid}, 'k', '{status}', 't', 'a', {version}, {set_id}, "
         f"'{kept}', {list(readers)}, '2026-01-{day:02d} 00:00:00')"
     )
+
+
+def _tasks_on_clickhouse(
+    monkeypatch: pytest.MonkeyPatch, tasks: list[str], stored_after: dict[str, str] | None = None
+) -> None:
+    """The store's client over clickhouse-local and the tasks DDL, holding `tasks`; each row
+    of `stored_after` is stored once a statement that holds its key has run."""
+    setup = [clickhouse_local.ddl("tasks"), _TASK_ROWS + ", ".join(tasks)]
+    pending = dict(stored_after or {})
+
+    class _Local:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
+            found = clickhouse_local.run(setup, sql, params)
+            for key in [k for k in pending if k in sql]:
+                setup.append(_TASK_ROWS + pending.pop(key))
+            return found
+
+    monkeypatch.setattr(repo, "_default_client", _Local)
+    monkeypatch.setattr(per_item, "identities", lambda: ("sub:caller",))
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
@@ -1042,12 +1090,7 @@ async def test_a_counts_oldest_is_the_oldest_task_its_caller_is_served_on_clickh
     """Run on clickhouse-local over the tasks DDL. The todo group's two oldest tasks are one
     whose readers leave the caller out and a refused labelled line: its oldest is the
     admitted labelled line's. A kept line is served, so it can be a group's oldest, and a
-    group that loses no row keeps its oldest. A labelled line of a set the check never saw,
-    stored after the check, sets no oldest."""
-    insert = (
-        "INSERT INTO loom.tasks (org, inbox, namespace, task_id, kind, status, title,"
-        " from_agent, version, item_set_id, kept_person, readers, created_at) VALUES "
-    )
+    group that loses no row keeps its oldest."""
     tasks = [
         _counted_task("todo", 1, ADMITTED, "", "sub:someone-else"),
         _counted_task("todo", 2, REFUSED),
@@ -1059,23 +1102,60 @@ async def test_a_counts_oldest_is_the_oldest_task_its_caller_is_served_on_clickh
         _counted_task("done", 3),
         _counted_task("failed", 4, REFUSED),
     ]
-    setup = [clickhouse_local.ddl("tasks"), insert + ", ".join(tasks)]
-
-    class _Local:
-        async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
-            found = clickhouse_local.run(setup, sql, params)
-            if " AS hidden" in sql:  # the labelled lines are read; the check runs next
-                setup.append(insert + _counted_task("todo", 1, 99))
-            return found
-
-    monkeypatch.setattr(repo, "_default_client", _Local)
-    monkeypatch.setattr(per_item, "identities", lambda: ("sub:caller",))
+    _tasks_on_clickhouse(monkeypatch, tasks)
     got = await per_item.counts(ORG, inbox="ops")
     assert sorted((c["status"], c["n"], str(c["oldest"])) for c in got) == [
         ("done", 1, "2026-01-03 00:00:00"),
         ("todo", 2, "2026-01-05 00:00:00"),
         ("triage", 2, "2026-01-06 00:00:00"),
     ]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_a_task_that_moves_during_a_count_sets_no_oldest_it_is_not_served(
+    checked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run on clickhouse-local over the tasks DDL. The blocked group's oldest task is one
+    whose readers leave the caller out, and it is done once the count is read, before the
+    labelled lines are: the blocked group's oldest is its own served task's, and the done
+    group's is not the moved task's."""
+    moved = "00000000-0000-4000-8000-000000000001"
+    tasks = [
+        _counted_task("blocked", 1, ADMITTED, ANA, "sub:someone-else", task_id=moved),
+        _counted_task("blocked", 5),
+        _counted_task("done", 3),
+        _counted_task("done", 4),
+    ]
+    done = _counted_task("done", 1, ADMITTED, ANA, "sub:someone-else", task_id=moved, version=2)
+    _tasks_on_clickhouse(monkeypatch, tasks, {"minIfOrNull": done})
+    got = await per_item.counts(ORG, inbox="ops")
+    assert {c["status"]: str(c["oldest"]) for c in got} == {
+        "blocked": "2026-01-05 00:00:00",
+        "done": "2026-01-03 00:00:00",
+    }
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_an_empty_pull_counts_only_the_triage_tasks_its_caller_is_served_on_clickhouse(
+    checked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run on clickhouse-local over the tasks DDL. Of six tasks in triage, one's readers
+    leave the caller out, one is a refused labelled line, and one is a labelled line of a
+    set the check never saw, stored after the check: the note counts the other three, the
+    admitted labelled line and the kept line among them."""
+    tasks = [
+        _counted_task("triage", 1),
+        _counted_task("triage", 2, ADMITTED, "", "sub:someone-else"),
+        _counted_task("triage", 3, REFUSED),
+        _counted_task("triage", 4, ADMITTED),
+        _counted_task("triage", 5, REFUSED, ANA),
+        _counted_task("todo", 6, REFUSED),
+    ]
+    _tasks_on_clickhouse(
+        monkeypatch, tasks, {"DISTINCT item_set_id": _counted_task("triage", 7, 99)}
+    )
+    note = await transitions._triage_waiting_note(ORG, "ops")
+    assert note.startswith("no todo task; 3 wait in triage"), note
 
 
 # --- the run board line ---------------------------------------------------------------------

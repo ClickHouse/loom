@@ -6,9 +6,10 @@ A labelled line the check refuses is in no list or pull, and a count leaves it o
 kept line is listed, pulled and counted with its text kept; a pull claims only the labelled
 lines its check admitted, so one that reaches todo after the check is left out; past
 `LINE_SETS_MAX` sets a count leaves out every labelled line of a group, admitted or
-not; a count's oldest is that of the tasks its caller is served; a kept line's event
-reaches the outbox with its holder, which the send carries into loom.task_events
-(server/tasks/app/per_item.py, server/tasks/store/pg_tasks.py)."""
+not; a count's oldest, and the triage count of an empty pull's note, take only the tasks
+their caller is served; a kept line's event reaches the outbox with its holder, which the
+send carries into loom.task_events (server/tasks/app/per_item.py,
+server/tasks/store/pg_tasks.py)."""
 
 from __future__ import annotations
 
@@ -94,7 +95,7 @@ async def test_a_refused_labelled_line_is_in_no_list_pull_or_count(
     counts = await per_item.counts(ORG, inbox=INBOX)
     assert [(c["status"], c["n"]) for c in counts] == [("todo", 3)]
 
-    sets = await per_item.pull_admitted(ORG, INBOX)
+    sets = await per_item.admitted_lines(ORG, INBOX, "todo")
     assert sets == (1,)
     # A labelled line that reaches todo after the check, of a set it never saw, is not
     # claimed: the pull claims the admitted sets alone.
@@ -158,6 +159,30 @@ async def test_a_counts_oldest_is_the_oldest_task_its_caller_is_served(
     assert [(c["status"], c["n"], c["oldest"]) for c in counts] == [
         ("todo", 2, datetime(2026, 1, 3))
     ]
+
+
+async def test_an_empty_pull_counts_only_the_triage_tasks_its_caller_is_served(
+    fake: _Tasks,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of four tasks in triage, one's readers leave the caller out and one is a refused
+    labelled line: the note counts the other two, the admitted labelled line among them,
+    as on ClickHouse (tests/unit/test_task_lines.py)."""
+    await _register(fake)
+    tasks = [(await _todo(fake)).task_id for _ in range(4)]
+    for task_id, item_set_id in zip(tasks, (0, 1, 2, 1), strict=True):
+        await _lined(task_id, item_set_id)
+    await pg.execute(
+        "UPDATE loom.tasks SET status = 'triage', readers = "
+        "CASE WHEN task_id = $2 THEN ARRAY['sub:someone-else'] ELSE readers END "
+        "WHERE org = $1",
+        ORG,
+        uuid.UUID(tasks[3]),
+    )
+    _checked(monkeypatch)
+    monkeypatch.setattr(per_item, "identities", lambda: ("sub:caller",))
+    note = await transitions._triage_waiting_note(ORG, INBOX)
+    assert note.startswith("no todo task; 2 wait in triage"), note
 
 
 async def test_a_kept_lines_event_reaches_the_outbox_with_its_holder(

@@ -308,9 +308,7 @@ class FakeRepo:
         ]
         return missing[:limit], []
 
-    async def inbox_counts(
-        self, org, *, namespace=None, inbox=None, me=(), readers=None, admitted=()
-    ):
+    async def inbox_counts(self, org, *, namespace=None, inbox=None, me=(), readers=None):
         # The fake keeps no oldest: None for every group, served or not.
         out: dict[tuple[str, str, str, int], int] = {}
         for r in self.tasks.values():
@@ -331,7 +329,7 @@ class FakeRepo:
     async def labelled_counts(
         self, org, *, namespace=None, inbox=None, me=(), readers=None, per_set=True
     ):
-        out: dict[tuple[str, str, str, int, int, int], int] = {}
+        out: dict[tuple[str, str, str, int, int, int], list[Any]] = {}
         for r in self.tasks.values():
             if r["org"] != org or not r.get("item_set_id"):
                 continue
@@ -344,7 +342,7 @@ class FakeRepo:
             for_me = int(r["status"] != "blocked" or _addressed_to(r) in ("", *me))
             set_id = int(r["item_set_id"]) if per_set and not hidden else 0
             key = (r["inbox"], r["status"], r.get("blocked_on") or "", for_me, set_id, hidden)
-            out[key] = out.get(key, 0) + 1
+            out.setdefault(key, []).append(r["created_at"])
         return [
             {
                 "inbox": i,
@@ -353,10 +351,36 @@ class FakeRepo:
                 "for_me": f,
                 "item_set_id": k,
                 "hidden": h,
-                "n": n,
+                "n": len(created),
+                "oldest": min(created),
             }
-            for (i, s, b, f, k, h), n in out.items()
+            for (i, s, b, f, k, h), created in out.items()
         ]
+
+    async def line_sets(self, org, inbox, status):
+        return sorted(
+            {
+                int(r["item_set_id"])
+                for r in self.tasks.values()
+                if (r["org"], r["inbox"], r["status"]) == (org, inbox, status)
+                and r.get("item_set_id")
+                and not r.get("kept_person")
+            }
+        )
+
+    async def triage_waiting(self, org, inbox, *, readers, admitted):
+        def served(r: dict[str, Any]) -> bool:
+            names = r.get("readers") or ()
+            if readers is not None and names and not set(names) & set(readers):
+                return False
+            labelled = bool(r.get("item_set_id")) and not r.get("kept_person")
+            return not labelled or admitted is None or int(r["item_set_id"]) in admitted
+
+        return sum(
+            1
+            for r in self.tasks.values()
+            if (r["org"], r["inbox"], r["status"]) == (org, inbox, "triage") and served(r)
+        )
 
     async def task_line_sets(self, org, pairs):
         return {
