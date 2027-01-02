@@ -2943,8 +2943,15 @@ SPEAKER_PREFIXES: dict[str, str] = {
 
 def _speaker_reopen(hot: set[str]) -> set[str]:
     reopen = {step for p, step in SPEAKER_PREFIXES.items() if any(t.startswith(p) for t in hot)}
+    # A content shard's table, which the speaker census counts under the Postgres authority
+    # alone (`speaker_saga.SHARD_RESIDUE`).
+    reopen |= {
+        s.speaker_step for s in CONTENT_SHARD_SUBSTRATES if s.speaker_step and s.table in hot
+    }
     tables = hot | {
-        "loom." + t for t in hot if not t.startswith(("loom.", "pg:", *SPEAKER_PREFIXES))
+        "loom." + t
+        for t in hot
+        if not t.startswith(("loom.", "pg:", "content.", *SPEAKER_PREFIXES))
     }
     return reopen | {
         step for step, owned in step_owners("speaker").items() if any(t in tables for t in owned)

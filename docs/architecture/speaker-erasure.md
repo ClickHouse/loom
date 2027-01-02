@@ -848,6 +848,47 @@ the saga recorded `erased` that names the person by a name alone stays, and the 
 mined from the versions below the head are judged before they go
 ([legal holds and release](#legal-holds-and-release)).
 
+### Documents on content shards
+
+Under the Postgres authority `speaker.rewrite` ends with the copies content shards hold of
+the scope's namespaces and the mirrors included, each namespace with a directory row
+([erasure on content shards](content-shards.md#erasure)), read and written by
+`server/knowledge/app/content_speaker.py`. ClickHouse-only and Loom Lite run none of it. The
+steps above keep running on main's copies, which a namespace keeps until its cutover drops
+them.
+
+A shard keeps a turn map's speaker keys as HMACs under the org's speaker key, and a stored
+scope keeps only hashes of the person's identifiers, so the confirmation stores the HMACs of
+the speaker keys of the request's emails, Slack member ids and upstream ids beside them
+(`shard_keys`). The step reads the documents the preview listed that the request erases,
+then each document any stored version of whose turn map carries one of those HMACs, and does
+to it what the rewrite and `speaker.purge_versions` do together (`speaker_saga.shard_plan`):
+
+- a live head that holds the person is written again without them as the document's next
+  version, through its bucket's content writer with its new turn map, and every version read
+  ends with an `erased` head;
+- a live head with nothing to change stays, and the versions below it end, unless the
+  document is a listed one the rewrite recorded `already_removed` on main's copies;
+- a deleted head ends with every version, unless it names the person by a name alone past
+  the preview, when it stays and the versions below it end;
+- a document with no head ends every version left.
+
+The masking pass deletes the ended versions' rows ([the masking
+pass](content-shards.md#the-masking-pass)). Of the rows a write derives from a document's
+text, a rewrite carries its turn map alone. A rewrite whose head moved since the load is
+planned again once, and a second move fails the step, which runs again. The census counts
+each document the step still changes that no hold names (`content.heads`), which reopens
+`speaker.rewrite`. The preview and the receipt's counts read main's copies.
+
+A scope stored without `shard_keys`, by an earlier build or for an org with no speaker key
+at the confirmation (the key is made with the org's first placement), is refused
+`preview_stale` once a namespace of it is on a shard, unless a restore replays a completed
+erasure, which reads the listed documents alone. A document on a shard that an active legal
+hold names is left, and the step fails with `SpeakerShardsHeld` once it has written the
+rest: no shard wait keeps a speaker erasure for the release, so the erasure completes when
+the recovery worker runs the step again once no hold names the document, or `loom
+erasure-re-verify --id <id> --resume` does once recovery has stopped retrying it.
+
 ### One run at a time
 
 A run takes the saga's claim (`erasure_speaker/<org>/<id>`, renewed while it runs) and
