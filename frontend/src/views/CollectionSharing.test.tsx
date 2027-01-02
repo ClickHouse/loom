@@ -760,7 +760,9 @@ describe("the collection header", () => {
         "rejection",
         async (dialog) => {
           fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
-          await waitFor(() => expect(api.approveGrant).toHaveBeenCalledWith(expect.anything(), "carol", "reject"));
+          await waitFor(() =>
+            expect(api.approveGrant).toHaveBeenCalledWith({ org: "acme", namespace: "col-a" }, "carol", "reject"),
+          );
         },
       ],
     ];
