@@ -21,11 +21,13 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.principals import subject_in
 from server.memory.app import read_batch
 from server.memory.store import exposure_ledger as store
+from server.observability import degradations
 
 BREADTH_TABLE = "loom.memory_exposure_breadth_hourly"
 
@@ -203,13 +205,31 @@ async def summarize(
 ) -> tuple[list[dict[str, Any]], int]:
     """Per-(actor, agent) distinct keys and calls over the window, plus the
     namespace's live row count so the caller can report the fraction —
-    distinct keys extracted over memory size."""
+    distinct keys extracted over memory size. The rows go only to a caller the roll-up
+    is served to (`_rollup_served`); any other is answered none."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
 
     ch = get_client()
-    rows = await ch.query_all(
-        SUMMARY_SQL,
-        params={"org": org, "ns": namespace, "hours": int(since_hours), "lim": int(limit)},
-    )
+    rows: list[dict[str, Any]] = []
+    if await _rollup_served(org, namespace):
+        rows = await ch.query_all(
+            SUMMARY_SQL,
+            params={"org": org, "ns": namespace, "hours": int(since_hours), "lim": int(limit)},
+        )
     return rows, await memory_repo.live_row_count(org, namespace, ch=ch)
+
+
+async def _rollup_served(org: str, namespace: str) -> bool:
+    """Whether the caller's label scope keeps every row of `namespace` and of its derived
+    shadow (`label_scope.keeps_every_row`), decided by the label state before the roll-up
+    is read. The roll-up carries no label: a read files the keys of the labelled rows and
+    the shadow rows it returned under the namespace's name, so a caller whose labels leave
+    one out would see the reads of rows it cannot read, an actor whose only reads were of
+    them included. Such a caller is noted in `degraded` (`rows_withheld`). A label state
+    that cannot be read raises, as the row count's read of it does."""
+    scope = await label_scope.unnoted_scope(org, [namespace])
+    if label_scope.keeps_every_row(scope, namespace):
+        return True
+    degradations.partial("memory.exposure_summary", "rows_withheld", "labels leave rows out")
+    return False

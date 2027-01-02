@@ -13,6 +13,14 @@ here is already the owner the token may see. The scope is a labelled one
 (`OrgScopeFilter.label`): each `loom.memory` read takes the label scope's condition
 (`OrgScopeFilter.where`), and the ledger, which holds no label column, the names alone
 (`OrgScopeFilter.names_where`).
+
+A ledger row names the keys a read returned, not the rows: a key is unique only per
+identity, and a key of the namespace can also name a kept version in its derived shadow,
+which a search files under the target's name. So a read counts toward the owner's
+`reads` only for a key whose every row, of any status, in the target and in its shadow is
+one of the owner's rows the scope admits (`_owned_keys_sql`). A key another user's row,
+a row the owner's labels leave out or a shadow row the scope does not read also holds is
+counted for no one, since the read may have returned that row.
 """
 
 from __future__ import annotations
@@ -20,7 +28,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
-from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED
+from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED, SHADOW_SUFFIX, target_sql
 
 
 def _rows_sql(ns: str) -> str:
@@ -37,8 +45,8 @@ ORDER BY namespace, memory_type
 
 def _reads_sql(names: str, ns: str) -> str:
     """Who read the owner's live rows: the ledger under `names` (` AND <names alone>`),
-    the `loom.memory` subquery under `ns`. `namespace` in the outer WHERE is
-    `e.namespace`, by the SELECT alias."""
+    each key of a ledger row taken where `_owned_keys_sql` names it under the row's
+    target. `namespace` in the outer WHERE is `e.namespace`, by the SELECT alias."""
     return f"""
 SELECT e.namespace AS namespace, e.agent AS agent, e.actor AS actor,
        count() AS calls, uniq(k) AS distinct_keys, max(e.ts) AS last_read
@@ -46,14 +54,30 @@ FROM loom.memory_exposures AS e
 ARRAY JOIN e.returned_keys AS k
 WHERE e.org = {{org:String}}
   AND e.ts > now() - INTERVAL {{hours:UInt32}} HOUR{names}
-  AND (e.namespace, k) IN (
-      SELECT namespace, memory_key FROM loom.memory FINAL
-      WHERE org = {{org:String}} AND user_id = {{uid:String}}
-        AND status = 'active' AND tombstoned_at IS NULL{ns}
-  )
+  AND ({target_sql("e.namespace")}, k) IN ({_owned_keys_sql(names, ns)})
 GROUP BY e.namespace, e.agent, e.actor
 ORDER BY calls DESC, distinct_keys DESC
 LIMIT {{lim:UInt32}}
+"""
+
+
+def _owned_keys_sql(names: str, ns: str) -> str:
+    """The (target, key) pairs of the owner's keys whose every row, of any status, in the
+    target and in its derived shadow is the owner's and admitted under `ns`, and one of
+    them live. The rows read are those of the (name, key) pairs the owner holds under
+    `names`, each under its target's name and its shadow's: a kept version another person
+    holds of the owner's row, or another user's row of the key, lies beside them."""
+    target = target_sql()
+    return f"""
+    SELECT {target} AS target, memory_key FROM loom.memory FINAL
+    WHERE org = {{org:String}} AND (namespace, memory_key) IN (
+        SELECT arrayJoin([{target}, concat({target}, '{SHADOW_SUFFIX}')]), memory_key
+        FROM loom.memory
+        WHERE org = {{org:String}} AND user_id = {{uid:String}}{names}
+    )
+    GROUP BY target, memory_key
+    HAVING min(user_id = {{uid:String}}{ns}) = 1
+       AND max(status = 'active' AND tombstoned_at IS NULL) = 1
 """
 
 

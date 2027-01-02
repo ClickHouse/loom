@@ -45,7 +45,8 @@ class _ExposureSummaryRow(BaseModel):
 class ExposureSummaryOutput(BaseModel):
     # Live (untombstoned) memories in the namespace: the denominator of `fraction`.
     namespace_rows: int
-    # One row per (actor, agent) that read the namespace in the window, most keys first.
+    # One row per (actor, agent) that read the namespace in the window, most keys first;
+    # none, noted in `degraded`, for a caller whose labels leave out a row of the namespace.
     rows: list[_ExposureSummaryRow]
 
 
@@ -96,7 +97,8 @@ class MemoryOwnerReportOutput(BaseModel):
     live_rows: int
     # The owner's active memories counted per (namespace, memory_type).
     rows: list[_OwnerRowsRow]
-    # Who read the owner's memories in the window: per (namespace, agent, actor), calls,
+    # Who read the owner's memories in the window, counting a read only for a key whose every
+    # row is one of the owner's that the caller reads: per (namespace, agent, actor), calls,
     # distinct keys and last read, most calls first.
     reads: list[_OwnerReadsRow]
     # Per namespace, the recall / used / harm totals of the owner's memories and the

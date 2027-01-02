@@ -502,6 +502,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.for_file:_own_sql",
             "server.memory.app.for_file:_select",
             "server.memory.app.for_file:_taken_up_sql",
+            "server.memory.app.owner_report:_owned_keys_sql",
             "server.memory.app.owner_report:_reads_sql",
             "server.memory.app.owner_report:_rows_sql",
             "server.memory.app.owner_report:_usage_sql",

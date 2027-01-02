@@ -1290,7 +1290,7 @@ Per-(actor, agent) distinct memory keys returned by reads of a namespace over a 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `namespace_rows` | `int` | Live (untombstoned) memories in the namespace: the denominator of `fraction`. |
-| `rows` | `list[_ExposureSummaryRow]` | One row per (actor, agent) that read the namespace in the window, most keys first. |
+| `rows` | `list[_ExposureSummaryRow]` | One row per (actor, agent) that read the namespace in the window, most keys first; none, noted in `degraded`, for a caller whose labels leave out a row of the namespace. |
 
 ## `memory.extraction_retry_mine`
 
@@ -2369,7 +2369,7 @@ The owner's view of their memory: what they own, who read it, how it was used.
 | `since_hours` | `int` | The `reads` window the report used, echoed from the request. |
 | `live_rows` | `int` | Active, untombstoned memories the owner has across the readable namespaces. |
 | `rows` | `list[_OwnerRowsRow]` | The owner's active memories counted per (namespace, memory_type). |
-| `reads` | `list[_OwnerReadsRow]` | Who read the owner's memories in the window: per (namespace, agent, actor), calls, distinct keys and last read, most calls first. |
+| `reads` | `list[_OwnerReadsRow]` | Who read the owner's memories in the window, counting a read only for a key whose every row is one of the owner's that the caller reads: per (namespace, agent, actor), calls, distinct keys and last read, most calls first. |
 | `usage` | `list[_OwnerUsageRow]` | Per namespace, the recall / used / harm totals of the owner's memories and the last recall time. |
 
 ## `memory.pin`
