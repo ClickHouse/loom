@@ -64,9 +64,9 @@ from server.memory.store.rows import (
     created_month,
     identity_key,
     key_in_namespace,
-    memory_head_state,
     next_version,
     row_field,
+    same_memory_head,
     version_over,
     written_now,
 )
@@ -562,7 +562,7 @@ async def _live_source_guards(
             if (
                 head.version != wanted.pop(mid)
                 or not matches(head)
-                or (key in expected and memory_head_state(expected[key]) != memory_head_state(head))
+                or (key in expected and not same_memory_head(expected[key], head))
             ):
                 raise pg_memory.AdmissionContendedError("a source changed while it was read")
             if key not in expected:

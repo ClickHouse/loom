@@ -1578,6 +1578,8 @@ its merges can differ from the preview.
 A summary has no position in a source run and no reader list of its own. The preview
 and the merge leave memories with a `seq` or a nonempty `readers` list at their own
 keys. If a member gains either after the preview, apply skips the cluster as `changed`.
+If an interrupted apply saved a summary that has since gained either field, a retry
+leaves the remaining sources in place.
 
 Resolve a conflict before you merge similar memories. The preview and the merge leave
 out memories with an open conflict. **Allow both** also keeps each approved value at

@@ -325,9 +325,14 @@ async def _finish(
         return _answer(sent, SKIPPED, CHANGED)
     if not left:
         return _answer(sent, ALREADY_APPLIED, canonical_key=canonical_key)
-    # The earlier write may have stopped after saving its summary. Do
-    # not retire sources behind a summary that has since entered review.
-    if summary.status != "active" or summary.requires_review or summary.redacted_at is not None:
+    # An interrupted write can leave the same summary text under a new reader list.
+    if (
+        summary.status != "active"
+        or summary.requires_review
+        or summary.redacted_at is not None
+        or summary.seq is not None
+        or summary.readers
+    ):
         return _answer(sent, SKIPPED, CHANGED)
     # A different repository can produce the same summary key and text.
     stored = summary.model_dump(

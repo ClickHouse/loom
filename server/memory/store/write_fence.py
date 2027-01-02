@@ -29,7 +29,7 @@ from server.memory.domain.proposal_review import other_name
 from server.memory.store import protection_gate, review_gate, suite_gate
 from server.memory.store.pg_memory import HeadChangedError, HeadMoved, SourceDeletedError
 from server.memory.store.reads import memory_rows_by_identity_keys
-from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
+from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, same_memory_head
 from server.observability.otel import traced
 
 # Rows one write holds at once (crystallize's READY marks, a capture landing): a key fence
@@ -136,9 +136,7 @@ def _refuse_moved(
 ) -> None:
     """Raise `HeadChangedError` when the head of a key of `checked` is not the one read.
     Compared whole: clock skew lets independent writers choose the same head+2 version."""
-    if any(
-        memory_head_state(current.get(key)) != memory_head_state(h) for key, h in checked.items()
-    ):
+    if any(not same_memory_head(current.get(key), h) for key, h in checked.items()):
         raise HeadChangedError("the memory changed while it was read")
 
 

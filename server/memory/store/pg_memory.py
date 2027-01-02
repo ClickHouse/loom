@@ -122,8 +122,8 @@ from server.memory.store.rows import (
     compared_value,
     identity_key,
     key_in_namespace,
-    memory_head_state,
     parse_memory_value,
+    same_memory_head,
 )
 from server.memory.store.sql import own_kept_read
 from server.observability import pg_pipeline
@@ -546,7 +546,7 @@ def _deleted_since(read: Any, head: Any) -> bool:
 
 def unchanged(read: Any, head: Any) -> bool:
     """Whether `head` is still the very row `read`."""
-    return memory_head_state(_row(read)) == memory_head_state(_row(head))
+    return same_memory_head(_row(read), _row(head))
 
 
 def _value(row: Any) -> str | None:

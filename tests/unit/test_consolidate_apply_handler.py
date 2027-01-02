@@ -553,9 +553,12 @@ async def test_a_change_at_the_same_version_during_embedding_skips_the_cluster(
 
 
 @pytest.mark.parametrize("advance", [0, 1], ids=["same-version", "newer"])
+@pytest.mark.parametrize(
+    "change", [{"status": "conflicted"}, {"readers": ["reader"]}], ids=["dispute", "readers"]
+)
 @pytest.mark.asyncio
-async def test_a_dispute_at_the_summary_insert_fence_skips_the_cluster(
-    monkeypatch: pytest.MonkeyPatch, advance: int
+async def test_a_change_at_the_summary_insert_fence_skips_the_cluster(
+    monkeypatch: pytest.MonkeyPatch, advance: int, change: dict[str, Any]
 ) -> None:
     """A change after finding the heads, before admission, still refuses the write."""
     from server.memory.store import lifecycle
@@ -565,16 +568,16 @@ async def test_a_dispute_at_the_summary_insert_fence_skips_the_cluster(
     insert = lifecycle.insert_memory_versions
     moved = False
 
-    async def dispute(*args: Any, **kwargs: Any) -> int:
+    async def change_member(*args: Any, **kwargs: Any) -> int:
         nonlocal moved
         member = world.start[_FOOD_ID]
         world.start[_FOOD_ID] = member.model_copy(
-            update={"status": "conflicted", "version": member.version + advance}
+            update={**change, "version": member.version + advance}
         )
         moved = True
         return await insert(*args, **kwargs)
 
-    monkeypatch.setattr(lifecycle, "insert_memory_versions", dispute)
+    monkeypatch.setattr(lifecycle, "insert_memory_versions", change_member)
     (answer,) = (await _apply([cluster])).clusters
     assert moved
     assert (answer.status, answer.reason) == ("skipped", "changed")
@@ -637,10 +640,10 @@ async def test_a_summary_disputed_at_the_retirement_fence_keeps_every_source(
     assert world.runs()[-1]["source_memory_ids"] == []
 
 
-@pytest.mark.parametrize("review", ["conflicted", "allowed", "pending"])
+@pytest.mark.parametrize("review", ["conflicted", "allowed", "pending", "readers", "seq"])
 @pytest.mark.parametrize("over", [False, True], ids=["new", "member"])
 @pytest.mark.asyncio
-async def test_a_replay_cannot_retire_members_while_the_summary_is_under_review(
+async def test_a_replay_cannot_retire_members_behind_a_changed_summary(
     monkeypatch: pytest.MonkeyPatch, over: bool, review: str
 ) -> None:
     world = _World(monkeypatch, _two_row_cluster())
@@ -664,6 +667,10 @@ async def test_a_replay_cannot_retire_members_while_the_summary_is_under_review(
             return {(summary["memory_key"], sha256_value_json(_SUMMARY))}
 
         monkeypatch.setattr(consolidate.conflicts, "allowlisted_values", _allowed)
+    elif review == "readers":
+        summary["readers"] = ["reader"]
+    elif review == "seq":
+        summary["seq"] = 0
     elif review == "pending":
         summary["requires_review"] = 1
     else:

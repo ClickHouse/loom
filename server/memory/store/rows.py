@@ -353,6 +353,13 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
     return state
 
 
+def same_memory_head(left: MemoryRow | None, right: MemoryRow | None) -> bool:
+    """Compare readers separately because delete recovery uses the stored state hash."""
+    if left is None or right is None:
+        return left is right
+    return left.readers == right.readers and memory_head_state(left) == memory_head_state(right)
+
+
 def compared_value(row: MemoryRow) -> str:
     """`row`'s value as `memory_head_state` compares it: the object of the stored text,
     which every full read carries. `row.value` depends on the statement that read the

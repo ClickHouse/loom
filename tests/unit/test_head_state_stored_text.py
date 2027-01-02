@@ -273,3 +273,11 @@ def test_a_version_row_carries_the_json_column_as_read_where_the_store_parses_it
         head = _projected(text, column)
         copy = rows.build_memory_version_row(head, version=head.version + 1)
         assert copy["value"] == text and copy["value_json"] == column
+
+
+def test_the_write_check_sees_a_new_reader_at_the_same_version() -> None:
+    head = _selected("note")
+    listed = head.model_copy(update={"readers": ["reader"]})
+    assert checked_state_sha256(head) == checked_state_sha256(listed)
+    assert pg_memory.unchanged(listed, rows.build_memory_version_row(listed))
+    assert not pg_memory.unchanged(head, listed)
