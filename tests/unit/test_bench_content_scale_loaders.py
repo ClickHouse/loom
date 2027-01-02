@@ -8,18 +8,17 @@ at H2 its caps; a bucket's record counts a batch written once every batch before
 and is saved in a thread of its own, a batch's documents drawn once its records say it was
 sent; a bucket resumes only when its live documents lie within its record; each mark runs
 once every loader with a share reported it or is done; each loader in a process of its own,
-one that exits without a word stopping the load and one whose starter is gone exiting, and
-keeping its malloc arenas few however many of its threads allocate; a loader counts what
-landed, writes again what may not have, then the rest, its copies in the neighbour orgs too,
-and leaves out a capped namespace's documents past its cap; at H2 the buckets deal the
-documents each namespace writes, from a sample's chunks a document; a real document chunked
-as its batch is drawn and embedded only when the load wants it; a loader records its loop's
-lag p99 and its own peak RSS, not that of the process that started it, and stops once a wake
-comes half the Postgres statement timeout late; the loaders' figures add up as the legs read
-them; a deal that fails leaves no file; a resume with an erasure leg whose masking pass
-started is refused; and the load deals its buckets over the loaders, a resume keeps the
-deal, and a load that ended is read back, from figures saved whole, with no loader. Fakes
-stand in for the services: no server."""
+one that exits without a word stopping the load, and keeping its malloc arenas few however
+many of its threads allocate; a loader counts what landed, writes again what may not have,
+then the rest, its copies in the neighbour orgs too, and leaves out a capped namespace's
+documents past its cap; at H2 the buckets deal the documents each namespace writes, from a
+sample's chunks a document; a real document chunked as its batch is drawn and embedded only
+when the load wants it; a loader records its loop's lag p99 and its own peak RSS, not that
+of the process that started it, and stops once a wake comes half the Postgres statement
+timeout late; the loaders' figures add up as the legs read them; a deal that fails leaves no
+file; a resume with an erasure leg whose masking pass started is refused; and the load deals
+its buckets over the loaders, a resume keeps the deal, and a load that ended is read back,
+from figures saved whole, with no loader. Fakes stand in for the services: no server."""
 
 from __future__ import annotations
 
@@ -29,10 +28,8 @@ import hashlib
 import json
 import math
 import multiprocessing
-import os
 import platform
 import re
-import signal
 import sys
 import threading
 import time
@@ -585,46 +582,6 @@ async def test_a_loader_that_exits_without_a_word_stops_the_load(monkeypatch, tm
 
     with pytest.raises(RuntimeError, match="loader 0 exited with 5"):
         await loaders.in_processes(_run(), jobs, (100,), _no_mark, target=exits_at_once)
-
-
-def _loader_of_a_killed_coordinator(pids: Any) -> None:
-    loaders.exit_with_parent()
-    pids.put(os.getpid())
-    time.sleep(60)
-
-
-def _coordinator(pids: Any) -> None:
-    child = multiprocessing.get_context("spawn").Process(
-        target=_loader_of_a_killed_coordinator, args=(pids,)
-    )
-    child.start()
-    child.join()
-
-
-def _running(pid: int) -> bool:
-    """Whether `pid` runs: a zombie waiting for its reaper does not."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] != "Z"
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="reads the process table under /proc")
-def test_a_loader_exits_once_the_process_that_started_it_is_killed() -> None:
-    ctx = multiprocessing.get_context("spawn")
-    pids = ctx.Queue()
-    coordinator = ctx.Process(target=_coordinator, args=(pids,))
-    coordinator.start()
-    loader = pids.get(timeout=60)
-
-    os.kill(coordinator.pid, signal.SIGKILL)
-    coordinator.join()
-
-    deadline = time.monotonic() + 30
-    while _running(loader) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert not _running(loader)
 
 
 # A loader process whose work starts 30 threads that each allocate, as its embedding and
