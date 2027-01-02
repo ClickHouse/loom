@@ -844,7 +844,7 @@ So no row that carries a removal entry whose rule lapsed is their peer or keeper
 neither takes one of these writes in nor refuses it as a close pinned peer. Their pin
 guards still read a pinned row that holds the write's key under another agent, user or
 session whatever it carries, and hide from them one that scope leaves out, as from a
-request that cannot read it (`label_scope.judging`): such a row refuses the write whether
+request that cannot read it (`label_scope.is_judged`): such a row refuses the write whether
 it states the row's text or another, and the refusal names no row.
 
 The weekly stewardship reminder reads its counts in the same scope, though it writes no

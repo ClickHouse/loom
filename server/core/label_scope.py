@@ -2693,7 +2693,7 @@ def scoped() -> bool:
     return _loader is not None or _judged.get() is not None
 
 
-def judging() -> bool:
+def is_judged() -> bool:
     """Whether a `judged_as` binding answers `scope` here: the block is a write that runs in
     no request, judged as no principal, so a guard hides from it each row that scope leaves
     out, as from a request that cannot read the row."""
@@ -2751,7 +2751,7 @@ def judging_peers() -> Iterator[None]:
     its key, a pinned row of its key under another agent, user or session, the rows a
     restored row was a duplicate of or in conflict with, and the frozen decisions the
     extractor weighs a candidate against. Inside `peers_judged_as`, every `scope` of the
-    block answers through its loader, as inside `judged_as`, and `judging` is true;
+    block answers through its loader, as inside `judged_as`, and `is_judged` is true;
     elsewhere the block reads as any other."""
     with judged_as(_peers.get()):
         yield
