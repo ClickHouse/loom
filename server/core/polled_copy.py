@@ -42,8 +42,10 @@ class PolledCopy[T]:
         return self._changes != self._changes_read
 
     def _due(self, now: float) -> bool:
-        return now >= self._next_read or self._change_waiting() or (
-            self._warn_pending and public_diagnostics()
+        return (
+            now >= self._next_read
+            or self._change_waiting()
+            or (self._warn_pending and public_diagnostics())
         )
 
     async def get(self, *, refresh_s: float, max_stale_s: float) -> T | None:

@@ -237,16 +237,18 @@ async def _kept_read(
     if hit is not None and now - hit[0] < _KEEP_S and not retry_for_warning:
         return hit[1]
     claimed: tuple[float, str, bool] | None = None
+    expected_entry: tuple[float, str, bool] | None = hit
     if hit is not None and retry_for_warning:
         # Claim the one-shot retry before awaiting so overlapping callers keep
         # serving the cached value instead of each entering read().
         claimed = (now, hit[1], False)
         _kept.put(key, claimed)
+        expected_entry = claimed
     try:
         value = await read()
     except BaseException as e:
         if not isinstance(e, Exception):
-            if claimed is not None and _kept.get(key) is claimed:
+            if claimed is not None and hit is not None and _kept.get(key) is claimed:
                 _kept.put(key, hit)
             raise
         if hit is None:
@@ -257,10 +259,10 @@ async def _kept_read(
         else:
             next_warn_pending = True
         value = hit[1]
-        if claimed is None or _kept.get(key) is claimed:
+        if _kept.get(key) is expected_entry:
             _kept.put(key, (now, value, next_warn_pending))
         return value
-    if claimed is None or _kept.get(key) is claimed:
+    if _kept.get(key) is expected_entry:
         _kept.put(key, (now, value, False))
     return value
 
