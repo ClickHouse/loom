@@ -447,6 +447,8 @@ def test_a_long_value_is_cut_into_no_chunk_while_its_writer_holds_the_key_high_e
     r = _post(control_plane_url, token, "memory.set", {**holder, **plain, "value": rota})
     assert r.status_code == 200, r.text
     assert r.json()["chunks_written"] == 0, r.text[:300]
+    r = _post(control_plane_url, token, "memory.get", {**holder, "session_id": "plain"})
+    assert r.status_code == 200 and r.json().get("value") == rota, r.text[:300]
     other = {**ident, "user_id": "other", **plain, "value": stock}
     r = _post(control_plane_url, token, "memory.set", other)
     assert r.status_code == 200, r.text

@@ -219,7 +219,8 @@ def _chunk_state_row(
             "line_start": int(r.get("line_start") or 0),
             "line_end": int(r.get("line_end") or 0),
             "run_id": str(r.get("run_id") or "-"),
-            "user_id": str(r.get("user_id") or "-"),
+            # as stored, an empty user included: the `high` checks compare it with the head's
+            "user_id": "-" if r.get("user_id") is None else str(r["user_id"]),
             "import_user_id": str(r.get("import_user_id") or ""),
             "source_class": str(r.get("source_class") or ""),
             "created_at": r.get("created_at") or stamp,
