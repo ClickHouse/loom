@@ -65,7 +65,8 @@ async def test_an_injected_fact_carries_its_row_and_a_chunk_none(monkeypatch) ->
         return [_row("user_117831", 7)]
 
     async def _chunks(**_k: Any) -> list[dict[str, Any]]:
-        return [{"memory_key": "chunk:s:0", "content_excerpt": "c", "created_at": "2026-09-02"}]
+        chunk = {"memory_key": "chunk:s:0", "content_excerpt": "c", "created_at": "2026-09-02"}
+        return [{**chunk, "parent_memory_key": ""}]  # a conversation's chunk names no parent
 
     class _Emb:
         async def embed(self, q: str) -> list[float]:

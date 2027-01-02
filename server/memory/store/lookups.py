@@ -562,11 +562,13 @@ def _long_value_writer(
     chunk. A long value's chunk is stored in the chunk session of its parent key
     (`set_chunk_session_id`), which is how a `high` write finds the chunks it retires. The
     session is `session_id`, or with None the one the row's chunk key names. A row that
-    names no `namespace` is one of `namespace`; one that names no `agent` or `user_id`
-    raises, so a read that selects no writer serves no long value's chunk."""
-    parent = str(row.get("parent_memory_key") or "")
+    names no `namespace` is one of `namespace`. A row without `parent_memory_key`, or
+    without `memory_key` when its session is read from it, raises, and so does a long
+    value's chunk without `agent` or `user_id`: a read that selects no parent key or no
+    writer serves no long value's chunk."""
+    parent = str(row["parent_memory_key"] or "")
     if session_id is None:
-        session_id = split_chunk_key(str(row.get("memory_key") or ""))[0]
+        session_id = split_chunk_key(str(row["memory_key"]))[0]
     if not parent or session_id != set_chunk_session_id(parent):
         return None
     return (str(row.get("namespace") or namespace), str(row["agent"]), str(row["user_id"]), parent)
@@ -591,8 +593,8 @@ async def without_chunks_under_high(
     repairs. The head is the chunk's writer's, its `agent` and `user_id` at the parent key
     under any session, as the retirement reads it: the chunk session of a key is shared by
     every writer, and another writer's `high` head holds back no chunk. Only a live head
-    counts, here as in the invariant: a deleted memory's chunks are retired by its delete,
-    which this read does not stand in for.
+    counts, here as in the invariant: the read is of the writers' live heads, and a
+    tombstoned head holds back no chunk.
 
     One keyed read of the heads over the writers of the long values' chunks among `rows`
     (`_high_writers`, under the request's label scope of `namespace`), none when `rows`

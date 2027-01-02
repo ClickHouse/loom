@@ -40097,22 +40097,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       or `high_with_chunk` above 0, and N's command ends with a line for each count and
       exits non-zero while either is above 0. N's `memory.get` answers the `chunk:` key of
       such a chunk as a missing chunk's and writes no `memory.sensitive_read` row,
-      stitches it into no other chunk's passage, and N's `memory.ask` lookups inject none;
-      each of these reads sends one more statement, the heads of its long-value chunks'
-      writers (under the Postgres memory authority, the authority's), and none when it
-      holds no such chunk. N's chunk writer keeps the chunks of a long value only while
-      its writer holds no `high` memory of the key under any session; N-1's reads the
-      session it wrote alone, so a long value N-1 stores under another session of such a
-      writer keeps its chunks, which N counts, does not serve and retires with its command
-      and pass. N-1 counts no such memory, its command and pass do not list one, and it
-      serves the chunk by its key. The repair is N's command, which retires the chunks
-      whichever build the servers run: after it neither build serves them. The census walk
-      is one row of `loom.worker_status` that the lease holder of either build writes: a
-      step N-1 takes counts no `high_with_chunk`, and a walk N-1 finished stores none,
-      which N reads as 0, so N's gauge and N's pass see only what the steps N took counted
-      until a walk N takes whole has ended; the command's closing counts are read whole
-      and wait for no walk. N-1 keeps the count of N's steps in a walk's running totals
-      and ignores it. A rollback needs no step.
+      stitches it into no other chunk's passage, and N's `memory.ask` chunk lookups put
+      none in their pool; each of these reads sends one more statement, the heads of its
+      long-value chunks' writers (under the Postgres memory authority, the authority's),
+      and none when it holds no such chunk. N's chunk writer keeps the chunks of a long
+      value only while its writer holds no `high` memory of the key under any session;
+      N-1's reads the session it wrote alone, so a long value N-1 stores under another
+      session of such a writer keeps its chunks: N counts such a memory, answers each
+      chunk's key as a missing chunk's in `memory.get`, leaves the chunks out of its
+      `memory.ask` chunk lookups and retires them with its command and pass. N-1 counts no
+      such memory, its command and pass do not list one, and it serves the chunk by its
+      key. The repair is N's command, which retires the chunks whichever build the servers
+      run: after it neither build serves them. The census walk is one row of
+      `loom.worker_status` that the lease holder of either build writes: a step N-1 takes
+      counts no `high_with_chunk`, and a walk N-1 finished stores none, which N reads as
+      0, so N's gauge and N's pass see only what the steps N took counted until a walk N
+      takes whole has ended; the command's closing counts are read whole and wait for no
+      walk. N-1 keeps the count of N's steps in a walk's running totals and ignores it. A
+      rollback needs no step.
       `tests/unit/test_high_with_chunk_local_ch.py`,
       `tests/unit/test_integrity_census_walk.py` and
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` check N's side; the

@@ -5627,11 +5627,11 @@ rewritten:
 - Answered as missing: a chunk of a long `memory.set` value whose writer's memory of the
   key is live and labelled `high`. Each path that labels a key `high` retires the key's
   chunks, and a writer that holds a `high` memory of a key under one session keeps no
-  chunk of a long value it sets at the key under another, so such a chunk is one a retire
-  that failed left behind, and `loom.integrity.high_with_chunk` counts its memory (below).
-  `memory.get` on its `chunk:` key answers as for a chunk that does not exist and writes
-  no `memory.sensitive_read` row, the read of a neighbouring chunk does not stitch it in,
-  and the chunks `memory.ask` injects leave it out. Each of these reads asks for the heads
+  chunk of a long value it sets at the key under another, so such a chunk is a broken
+  invariant, which `loom.integrity.high_with_chunk` counts (below). `memory.get` on its
+  `chunk:` key answers as for a chunk that does not exist and writes no
+  `memory.sensitive_read` row, the read of a neighbouring chunk does not stitch it in, and
+  no `memory.ask` chunk lookup puts it in its pool. Each of these reads asks for the heads
   of its long-value chunks' writers in one statement, and sends none when it holds no such
   chunk.
 - `memory.export_evidence` leaves out the chunks and digests linked to a key with any `high`

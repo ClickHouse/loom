@@ -996,11 +996,12 @@ async def _retire_listed(row: dict[str, Any], result: HighRetireResult, *, ch: _
 
 # The two sensitivity invariants ("a high row has no embedding row" and "a high row's
 # writer has no live chunk of its long value"), each as a count over the statement
-# `loom integrity-repair` counts (the `loom.integrity.high_with_embedding` and
-# `loom.integrity.high_with_chunk` gauges' invariants).
+# `loom integrity-repair` counts, the chunk statement in the count's own scope (the
+# `loom.integrity.high_with_embedding` and `loom.integrity.high_with_chunk` gauges'
+# invariants).
 from server.memory.store.integrity import (  # noqa: E402
-    HIGH_WITH_CHUNK_SQL,
     HIGH_WITH_EMBEDDING_SQL,
+    high_with_chunk_sql,
 )
 
 
@@ -1030,11 +1031,13 @@ async def high_with_embedding_count(
 async def high_with_chunk_count(
     *, org: str | None = None, namespace: str | None = None, ch: _CHClient | None = None
 ) -> int:
-    return await _listed_count(HIGH_WITH_CHUNK_SQL, org, namespace, ch)
+    """The count over the chunk statement of `org` and `namespace`, which names the scope
+    in its own subqueries: the condition on the counted rows reaches neither."""
+    listing = high_with_chunk_sql(org=org, namespace=namespace)
+    return await _listed_count(listing, org, namespace, ch)
 
 
 __all__ = [
-    "HIGH_WITH_CHUNK_SQL",
     "HIGH_WITH_EMBEDDING_SQL",
     "ApplyResult",
     "HighRetireResult",

@@ -126,8 +126,9 @@ async def _key_chunks(
     """The key's live memory.set chunks that belong to `user_id`: a primary-key
     read under FINAL so a chunk already tombstoned by an earlier write is not
     tombstoned twice. Every user holding the key shares its chunk session, so
-    the read keeps to the writer's own chunks and those stamped '-' (no user;
-    they may be the writer's) — never another user's. `tombstoned` reads the
+    the read keeps to the chunks stored with `user_id`, compared as the caller
+    gives it, and those stored with '-', which the read of any user's row of
+    the key takes too; never another named user's. `tombstoned` reads the
     retired ones instead."""
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
@@ -147,7 +148,7 @@ async def _key_chunks(
             "ns": namespace,
             "sid": set_chunk_session_id(memory_key),
             "key": memory_key,
-            "uid": user_id or "-",
+            "uid": user_id,
         },
     )
     return rows
@@ -594,6 +595,8 @@ async def write_set_chunks(
     # 'high' row this writer holds at the key under another session retires them too,
     # whenever it was written: its write retired the key's chunks of every session. A
     # failed read is treated as "not served": the chunks are retired either way.
+    # The heads are read once a long write, after the insert, where the read also sees a
+    # 'high' write that landed meanwhile: one before the embed would add a read to each.
     served = False
     try:
         served = await _head_still_embedded(input, ch=ch)

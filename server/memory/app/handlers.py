@@ -411,8 +411,8 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         """,
         params=params,
     )
-    # A `high` write retires its key's chunks: one still live is served to nobody, and a
-    # request for it answers as for a chunk that is not there, with no audit row.
+    # A `high` write retires its key's chunks: one still live is not served by its key, and
+    # a request for it answers as for a chunk that is not there, with no audit row.
     rows = await without_chunks_under_high(
         rows, org=input.org, namespace=input.namespace, session_id=session_id, ch=ch
     )

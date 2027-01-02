@@ -49,7 +49,8 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.TOMBSTONE_STATUS_DRIFT_SQL,
         ir.ACTIVE_PAST_VALID_TO_SQL,
         ir.HIGH_WITH_EMBEDDING_SQL,
-        ir.HIGH_WITH_CHUNK_SQL,
+        # over every org, and with the scope bound in the head read and both subqueries
+        ir.high_with_chunk_sql(org=ORG if scoped else None, namespace=NS if scoped else None),
         nc.UNREGISTERED_LIVE_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
         # the fragment the scoped reader sends, so the corpus holds no text of its own

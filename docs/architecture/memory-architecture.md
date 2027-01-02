@@ -5275,8 +5275,8 @@ both tables (`server/memory/app/webhook_boot.py`).
   of a `high`-sensitivity row has no live chunk of a long value at the row's key,
   whichever session set it. The integrity census counts the `high` rows that break either
   (`loom.integrity.high_with_embedding`, `loom.integrity.high_with_chunk`), and a chunk
-  left under a `high` row is answered as a missing one by `memory.get` and injected by no
-  `memory.ask` lookup ([sensitivity](security.md#sensitivity)).
+  left under a `high` row is answered as a missing one by `memory.get` and no `memory.ask`
+  chunk lookup puts it in its pool ([sensitivity](security.md#sensitivity)).
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM
   judge may run after it.

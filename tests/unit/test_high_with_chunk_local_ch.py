@@ -230,6 +230,73 @@ async def test_the_counts_and_the_census_slice_read_what_the_statement_lists(
     assert "high_with_chunk" in integrity_census.SLICE_COUNTS
 
 
+class _KeyedReads:
+    """`kept`, refusing a statement that reads a table under no condition on the table's
+    sort key (`force_primary_key`)."""
+
+    def __init__(self, kept: KeptCH) -> None:
+        self.kept = kept
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        return await self.kept.query_all(sql, params, settings={"force_primary_key": 1})
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        rows = await self.query_all(sql, params)
+        return rows[0] if rows else None
+
+
+@needs_clickhouse
+async def test_a_scoped_count_reads_each_table_by_its_scope(kept: KeptCH) -> None:
+    """The head read and both subqueries of a scoped count name the org, and the namespace
+    when one is given, so each of the three table reads is bound by its sort key. The
+    count over every org names neither and is refused under the same setting."""
+    keyed = _KeyedReads(kept)
+    assert await sweep.high_with_chunk_count(org="o", namespace="n", ch=keyed) == 3  # type: ignore[arg-type]
+    assert await sweep.high_with_chunk_count(org="o", ch=keyed) == 3  # type: ignore[arg-type]
+    assert await sweep.high_with_chunk_count(org="p", ch=keyed) == 0  # type: ignore[arg-type]
+    with pytest.raises(AssertionError, match="INDEX_NOT_USED"):
+        await sweep.high_with_chunk_count(ch=keyed)  # type: ignore[arg-type]
+
+
+@needs_clickhouse
+async def test_a_scoped_statement_lists_the_rows_of_its_scope_alone(kept: KeptCH) -> None:
+    """The same head and chunk under another org and under another namespace are listed by
+    the statement over every org and by no statement scoped elsewhere."""
+    elsewhere = [{"org": "p"}, {"namespace": "m"}]
+    await _insert(kept, "loom.memory", [_head("leftover") | over for over in elsewhere])
+    await _insert(kept, "loom.memory_chunks", [_chunk("leftover") | over for over in elsewhere])
+    every = await kept.query_all(integrity.HIGH_WITH_CHUNK_SQL)
+    assert len(every) == len(_LISTED) + 2
+    for scope, listed in (
+        ({"org": "o", "namespace": "n"}, _LISTED),
+        ({"org": "o", "namespace": "m"}, ["leftover"]),
+        ({"org": "p", "namespace": None}, ["leftover"]),
+        ({"org": "o", "namespace": None}, sorted([*_LISTED, "leftover"])),
+    ):
+        params = {"org": scope["org"]} | ({"ns": scope["namespace"]} if scope["namespace"] else {})
+        sql = integrity.high_with_chunk_sql(**scope) + " ORDER BY memory_key, namespace"
+        rows = await kept.query_all(sql, params, settings={"force_primary_key": 1})
+        assert _keys(rows) == listed, scope
+
+
+def test_the_count_and_the_listing_over_every_org_keep_the_unscoped_statement() -> None:
+    """One statement text a scope: the function with no scope gives the constant the five
+    counts embed, and a scoped listing embeds the scoped statement, with the parameters
+    its own conditions bind."""
+    assert integrity.high_with_chunk_sql() == integrity.HIGH_WITH_CHUNK_SQL
+    assert "{org:String}" not in integrity.HIGH_WITH_CHUNK_SQL
+    assert integrity.HIGH_WITH_CHUNK_SQL in integrity.integrity_counts_sql()
+    assert integrity.HIGH_WITH_CHUNK_SQL in sweep_sql.under_high_keys_sql(org=None, namespace=None)
+    scoped = integrity.high_with_chunk_sql(org="o", namespace="n")
+    assert scoped.count("AND org = {org:String} AND namespace = {ns:String}") == 3
+    assert scoped in sweep_sql.under_high_keys_sql(org="o", namespace="n")
+    assert integrity.HIGH_WITH_CHUNK_SQL not in sweep_sql.under_high_keys_sql(
+        org="o", namespace="n"
+    )
+    by_org = integrity.high_with_chunk_sql(org="o")
+    assert by_org.count("AND org = {org:String}") == 3 and "{ns:String}" not in by_org
+
+
 # --- the repair ----------------------------------------------------------------------
 
 
@@ -294,6 +361,23 @@ async def test_the_repair_retires_the_chunks_of_a_high_head_with_no_embedding_ro
     assert await kept.query_all(integrity.HIGH_WITH_CHUNK_SQL) == []
     assert await kept.query_all(integrity.HIGH_WITH_EMBEDDING_SQL) == []
     assert await sweep.high_with_chunk_count(org="o", namespace="n", ch=kept) == 0
+
+
+@needs_clickhouse
+async def test_the_repair_retires_a_chunk_stored_with_the_user_its_head_is_stored_with(
+    kept: KeptCH,
+) -> None:
+    """A head and a chunk both stored with the user `''` are counted, since the statement
+    compares the two as stored, and the repair reads the key's chunks by the head's stored
+    user, so it retires the chunk and the count reads 0."""
+    scope = {"org": "o", "namespace": "m"}
+    await _insert(kept, "loom.memory", [_head("unnamed", user="") | {"namespace": "m"}])
+    await _insert(kept, "loom.memory_chunks", [_chunk("unnamed", user="") | {"namespace": "m"}])
+    assert await sweep.high_with_chunk_count(ch=kept, **scope) == 1
+    result = await sweep.retire_under_high(page_size=2, max_keys=None, ch=kept, **scope)
+    assert (result.retired, result.left, result.errors) == (1, 0, [])
+    assert [c for c in await _live_chunk_keys(kept) if c[0] == "unnamed"] == []
+    assert await sweep.high_with_chunk_count(ch=kept, **scope) == 0
 
 
 # --- the chunk writer ----------------------------------------------------------------
@@ -404,6 +488,35 @@ async def test_memory_get_stitches_no_neighbour_under_a_high_head_into_a_passage
     assert held.found is False and held.value is None
 
 
+class _HeadsUnread:
+    """`kept`, with the read of the writers' `high` heads failing."""
+
+    def __init__(self, kept: KeptCH) -> None:
+        self.kept = kept
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        if "sensitivity = 'high'" in sql:
+            raise RuntimeError("the heads were not read")
+        return await self.kept.query_all(sql, params, **kw)
+
+
+@needs_clickhouse
+async def test_memory_get_of_a_long_values_chunk_fails_when_its_writers_heads_are_not_read(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chunk read found the row and the head read failed: the op raises, for a chunk
+    whose writer's head is plain as for one under a `high` head, and answers no text."""
+    monkeypatch.setattr(handlers, "get_client", lambda: _HeadsUnread(kept))
+    for key in ("plain", "leftover"):
+        with pytest.raises(RuntimeError, match="the heads were not read"):
+            await _get(key, 0)
+    # A conversation's chunk has no head to read, and is served.
+    talk = await handlers._get_chunk_with_neighbors(
+        MemoryGetInput(org="o", namespace="n", agent="a", memory_key="chunk:s9:0")
+    )
+    assert talk.found is True and "talk passage 0" in talk.value["content"]
+
+
 def _lookup(**over: Any) -> Any:
     return identifiers._plain_chunks(
         memory_repo.find_chunks_by_identifier,
@@ -433,6 +546,46 @@ async def test_the_ask_identifier_lookup_drops_the_chunks_under_a_high_head(
         "chunk:memory.set:shared:0",
         "chunk:s9:0",
     ]
+
+
+def _digest(session: str) -> dict[str, Any]:
+    """The digest of `session`, which dates its chunks on the day the question names."""
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": session,
+        "summary_text": "notes",
+        "embedding_model": "m",
+        "valid_at": "2024-05-02 00:00:00",
+    }
+
+
+@needs_clickhouse
+async def test_the_ask_mention_window_lookup_drops_the_chunks_under_a_high_head(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lookup by the date of a chunk's session reads the chunks of three dated
+    sessions: the long value's under a `high` head of its writer is dropped, the one under
+    a plain head and the conversation's are kept."""
+    from server.memory.api.models_search import MemorySearchInput
+
+    def no_embedder() -> Any:
+        raise RuntimeError("no embedder")
+
+    kept.create(ddl_less_vector_codec("session_summaries"))
+    sessions = ["memory.set:leftover", "memory.set:plain", "s9"]
+    await _insert(kept, "loom.session_summaries", [_digest(s) for s in sessions])
+    monkeypatch.setattr(identifiers, "is_mention_time_question", lambda q: True)
+    monkeypatch.setattr("server.embedding.get_embedder", no_embedder)
+    question = "what did I say on 2024-05-02?"
+    asked = MemorySearchInput(
+        org="o", namespace="n", agent="a", query=question, observation_date="2024-05-10"
+    )
+    hits = await identifiers._mention_window_chunks(asked, question, [])
+    assert sorted(h.memory_key for h in hits) == ["chunk:memory.set:plain:0", "chunk:s9:0"]
+    assert not any("leftover" in h.content_excerpt for h in hits)
 
 
 class _Recorded:
@@ -489,6 +642,24 @@ async def test_a_long_values_chunk_that_names_no_writer_fails_the_read() -> None
     row = {"memory_key": "chunk:memory.set:k1:0", "namespace": "n", "parent_memory_key": "k1"}
     with pytest.raises(KeyError):
         await lookups.without_chunks_under_high([row], org="o", namespace="n", ch=_Recorded())
+
+
+async def test_a_chunk_row_that_names_no_parent_key_or_chunk_key_fails_the_read() -> None:
+    """A chunk read that selects no parent key, or no chunk key where no session is given,
+    raises as one that selects no writer does: none of its rows passes as another chunk."""
+    writer = {"namespace": "n", "agent": "a", "user_id": "u"}
+    no_parent = writer | {"memory_key": "chunk:memory.set:k1:0"}
+    no_chunk_key = writer | {"parent_memory_key": "k1"}
+    for row in (no_parent, no_chunk_key):
+        with pytest.raises(KeyError):
+            await lookups.without_chunks_under_high([row], org="o", namespace="n", ch=_Recorded())
+    # With the session every row was read in, the chunk key is not read.
+    ch = _Recorded()
+    read_in = {"org": "o", "namespace": "n", "session_id": "memory.set:k1"}
+    assert await lookups.without_chunks_under_high([no_chunk_key], ch=ch, **read_in) == [
+        no_chunk_key
+    ]
+    assert [params["writers"] for _sql, params in ch.sent] == [[("n", "a", "u", "k1")]]
 
 
 async def test_under_the_postgres_authority_the_heads_are_read_there(

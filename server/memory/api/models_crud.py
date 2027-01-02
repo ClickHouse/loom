@@ -1098,7 +1098,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
-    # a merge or a dry run). Chunks are a second way to find the row, not a
+    # a merge, a dry run or a writer whose agent and user hold a `high` memory
+    # of the key). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
     # Notes on terms this write used that the namespace's vocabulary does not hold as

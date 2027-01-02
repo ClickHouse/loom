@@ -359,9 +359,9 @@ def test_every_statement_fixes_the_org() -> None:
         integrity_census.slice_sql(where, bounded_below=True, bounded_above=True),
         integrity_census.graph_sql("namespace > {ns_lo:String}"),
     ):
-        tables = ("memory", "memory_embeddings", "memory_chunks", "entity_edges", "namespaces")
-        tables = (*tables, "chunks")
-        for table in (*tables, "chunk_supersessions"):
+        tables = ("memory", "memory_embeddings", "memory_chunks", "entity_edges", "namespaces",
+                  "chunks", "chunk_supersessions")  # fmt: skip
+        for table in tables:
             for read in sql.split(f"FROM loom.{table}")[1:]:
                 head = read.split("\n", 2)[:2]
                 assert re.search(r"org = \{(slice_)?org:String\}", "".join(head)), (table, read)

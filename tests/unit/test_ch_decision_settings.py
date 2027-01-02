@@ -4336,8 +4336,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         max_keys=None,
         ch=c,  # type: ignore[arg-type]
     ),
-    # Which writers of a long value's chunks hold a live `high` head: their chunks are
-    # served by no read of a chunk's text.
+    # Which writers of a long value's chunks hold a live `high` head: `memory.get` and the
+    # `memory.ask` chunk lookups leave their chunks out.
     "long value chunks under a high head": lambda c: without_chunks_under_high(
         [
             {

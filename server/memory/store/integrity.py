@@ -88,28 +88,51 @@ INNER JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key
 # (`set_chunk_session_id`), which every writer of the key shares.
 _SET_CHUNK_SESSION = f"concat('{SESSION_PREFIX}', parent_memory_key)"
 
-# A live `high` row whose own writer has a live chunk of the key's long value, one row a
-# head whatever number of chunks it has. The chunk is the head's writer's: its `agent` and
-# `user_id` are the head's, so a chunk another writer of the key stored lists no head. Both
-# are compared as stored: a chunk writer stamps its row's own agent and user, `-` for a row
-# with no user (`set_chunks.write_set_chunks`), so a chunk stamped `-` at a key a named
-# user holds is a writer's with no user, not that user's.
-# The chunks are read by their sort key's prefix, in the chunk sessions of the keys that
-# hold a `high` version: without FINAL that is every key with a live `high` head and more.
-HIGH_WITH_CHUNK_SQL = f"""
+
+def _scope(org: str | None, namespace: str | None) -> tuple[str, dict[str, Any]]:
+    where = ""
+    params: dict[str, Any] = {}
+    if org:
+        where += " AND org = {org:String}"
+        params["org"] = org
+    if namespace:
+        where += " AND namespace = {ns:String}"
+        params["ns"] = namespace
+    return where, params
+
+
+def high_with_chunk_sql(*, org: str | None = None, namespace: str | None = None) -> str:
+    """The live `high` rows whose own writer has a live chunk of the key's long value, one
+    row a head whatever number of chunks it has, in `org` and `namespace` (None: every
+    one). The chunk is the head's writer's: its `agent` and `user_id` are the head's, so a
+    chunk another writer of the key stored lists no head. Both are compared as stored, so
+    a chunk stored with `-` lists a head stored with `-` alone, though the retirement of
+    any user's row of the key takes it (`set_chunks._key_chunks`).
+
+    The chunks are read by their sort key's prefix, in the chunk sessions of the keys that
+    hold a `high` version: without FINAL that is every key with a live `high` head and
+    more. The head read and both subqueries name the scope (`{org:String}`,
+    `{ns:String}`), so a scoped statement reads its scope's rows of each table; a
+    condition outside the statement reaches neither subquery."""
+    scope, _params = _scope(org, namespace)
+    return f"""
 SELECT org, namespace, agent, user_id, session_id, memory_key, version
 FROM loom.memory FINAL
-WHERE tombstoned_at IS NULL AND sensitivity = 'high'
+WHERE tombstoned_at IS NULL AND sensitivity = 'high'{scope}
   AND (org, namespace, agent, user_id, memory_key) IN (
       SELECT org, namespace, agent, user_id, parent_memory_key
       FROM loom.memory_chunks FINAL
-      WHERE tombstoned_at IS NULL
+      WHERE tombstoned_at IS NULL{scope}
         AND session_id = {_SET_CHUNK_SESSION}
         AND (org, namespace, session_id) IN (
             SELECT org, namespace, concat('{SESSION_PREFIX}', memory_key)
             FROM loom.memory
-            WHERE sensitivity = 'high'))
+            WHERE sensitivity = 'high'{scope}))
 """
+
+
+# The chunk invariant over every org, as the five counts embed it.
+HIGH_WITH_CHUNK_SQL = high_with_chunk_sql()
 
 GAUGES: tuple[str, ...] = (
     "dim0_with_vector",
@@ -135,18 +158,6 @@ async def integrity_counts(*, ch: _CHClient | None = None) -> dict[str, int]:
     ch = ch or _default_client()
     row = await ch.query_one(integrity_counts_sql())
     return {k: int((row or {}).get(k) or 0) for k in GAUGES}
-
-
-def _scope(org: str | None, namespace: str | None) -> tuple[str, dict[str, Any]]:
-    where = ""
-    params: dict[str, Any] = {}
-    if org:
-        where += " AND org = {org:String}"
-        params["org"] = org
-    if namespace:
-        where += " AND namespace = {ns:String}"
-        params["ns"] = namespace
-    return where, params
 
 
 async def dim0_with_vector_rows(
@@ -349,6 +360,7 @@ __all__ = [
     "dangling_links",
     "dim0_with_vector_rows",
     "drift_sample",
+    "high_with_chunk_sql",
     "integrity_counts",
     "integrity_counts_sql",
     "repair_dim0_rows",

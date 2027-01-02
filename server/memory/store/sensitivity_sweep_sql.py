@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from server.memory.store.integrity import HIGH_WITH_CHUNK_SQL, HIGH_WITH_EMBEDDING_SQL
+from server.memory.store.integrity import HIGH_WITH_EMBEDDING_SQL, high_with_chunk_sql
 
 # loom.memory's sort key: a scan pages on it so each page starts where the last one ended.
 SORT_KEY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
@@ -123,10 +123,12 @@ def under_high_keys_sql(
 ) -> str:
     """One page of the keys the two sensitivity invariants list: a live `high` head with a
     live embedding row (`HIGH_WITH_EMBEDDING_SQL`) or with a live chunk of its own writer
-    (`HIGH_WITH_CHUNK_SQL`). `{lim}` keys in sort-key order, each once whatever number of
+    (`high_with_chunk_sql`). `{lim}` keys in sort-key order, each once whatever number of
     embedding rows and chunks it has and whichever of the two lists it, with its head's
     version. `after` names the columns of the bound as in `keys_sql`: only keys past
-    `{after_<column>}`."""
+    `{after_<column>}`. The chunk statement takes `org` and `namespace` into its
+    subqueries, which the conditions on the listed keys do not reach; the page bound
+    applies to the listed keys alone."""
     where = ""
     if org:
         where += " AND org = {org:String}"
@@ -140,7 +142,7 @@ def under_high_keys_sql(
         FROM (
             SELECT {listed} FROM ({HIGH_WITH_EMBEDDING_SQL})
             UNION ALL
-            SELECT {listed} FROM ({HIGH_WITH_CHUNK_SQL})
+            SELECT {listed} FROM ({high_with_chunk_sql(org=org, namespace=namespace)})
         )
         WHERE 1 {where}
         ORDER BY {", ".join(SORT_KEY)}
