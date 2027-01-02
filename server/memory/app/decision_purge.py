@@ -11,24 +11,24 @@ takes, nor for an erasure that takes both names, whose confirm deletes them, but
 a key whose row under the other name the caller keeps, whose edges it writes `deleted`), then come
 the Postgres authority's rows (the memory heads, then the record heads and the record jobs' copies,
 each step waiting out the sends it scrubbed), under Postgres the wait for the namespace's content
-sends in flight, for a decision move the check that the store it moves the keys to holds every
-change request of theirs written since the move's stamp (`AsksLeft`), and then every other
-ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too; then,
-for the keys with nothing left here that a residue check under the key's other name (the derived
-shadow, where a labelled write stored a decision) finds rows of, the same steps there but the
-label's record, and a residue check again (`_purge_other_name`); and only for the keys with nothing
-left under either name, but a row under the other name a person or a process stands behind that the
-caller keeps (`purge_keys`' `kept_there`), once each one's lineage links are deleted under the
-review lease of the row it held (`decision_lineage_links.erase_purged`, which also sends the set of
-each decision that links to it without that link, or with the link naming the namespace that holds
-it once its rows here are gone), are the lineage edges written `deleted`, each keeping the label it
-recorded and, for a key whose row under the other name stays, why it stays (`kept_by`). A key whose
-rows are still readable (a running mutation, a fence that was busy, a delivery that landed during
-the deletes) or whose links were not deleted keeps its edges and is answered unconfirmed, for the
-caller's next call, as is the group while a content send of its namespace may still land. No content
-refusal is recorded: a purged decision is not refused. Under Postgres the keys' content keys go with
-their rows and mark the org owed a retirement: they are unreadable after its next one, which no edge
-waits for.
+sends in flight, for a decision move or the removal of a move's copy the check that the store the
+decision moves to or stays in holds every change request of theirs written since the move's stamp
+(`AsksLeft`), and then every other ClickHouse table of `DECISION_PURGE_TABLES`; then a residue
+check, of the Postgres heads too; then, for the keys with nothing left here that a residue check
+under the key's other name (the derived shadow, where a labelled write stored a decision) finds rows
+of, the same steps there but the label's record, and a residue check again (`_purge_other_name`);
+and only for the keys with nothing left under either name, but a row under the other name a person
+or a process stands behind that the caller keeps (`purge_keys`' `kept_there`), once each one's
+lineage links are deleted under the review lease of the row it held
+(`decision_lineage_links.erase_purged`, which also sends the set of each decision that links to it
+without that link, or with the link naming the namespace that holds it once its rows here are gone),
+are the lineage edges written `deleted`, each keeping the label it recorded and, for a key whose row
+under the other name stays, why it stays (`kept_by`). A key whose rows are still readable (a running
+mutation, a fence that was busy, a delivery that landed during the deletes) or whose links were not
+deleted keeps its edges and is answered unconfirmed, for the caller's next call, as is the group
+while a content send of its namespace may still land. No content refusal is recorded: a purged
+decision is not refused. Under Postgres the keys' content keys go with their rows and mark the org
+owed a retirement: they are unreadable after its next one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), one call for the rows under each name,
@@ -53,10 +53,9 @@ deleted (`_drop_cited`). Where that name holds a row the plan does not purge who
 purges, strips or scrubs (`stating_under_other_name`). `stating_under_own_name` and
 `redact_own_name` find and redact, under the key's own name, the memory versions that state
 a text an extractor actor wrote under either name, for the lineage worker's residue pass
-where it keeps a row living on under the namespace's name. `erase_edges` deletes every edge
-of keys whose rows a purge under their other name took after an erasure's purge of the
-namespace's name had written their edges `deleted` with a mark, as the confirm of an erasure
-that took both names does.
+where it keeps a row living on under the namespace's name. `erase_edges` deletes the
+`deleted` edges of keys of an erasure's keep whose rows are gone from both names, each at
+the version it read, as the confirm of an erasure that took both names deletes them.
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -193,15 +192,17 @@ NO_STAMPS: Final[Mapping[str, int]] = MappingProxyType({})
 
 
 class AsksLeft(Exception):
-    """A group of a decision move's purge (`purge_keys`'s `moved_to`) ran none of its
-    ClickHouse deletes: the store the move carries its decisions to lacks a change request
-    of theirs, such as an ask filed after the move's copy, which the delete by memory id
-    would take. Under Postgres the authority's deletes ran before the check, which follows
-    the wait for the namespace's content sends. `ids`: each such key with every memory id
-    it holds, for the move to copy the requests of before it calls again: a carry raises
-    the key's stamp for this store's checks to the one it drew before its copy
-    (`decision_moves._raise_stamps`), which then stands for every request of the key's ids
-    at or below it."""
+    """A group of a purge that names a store to hold its keys' change requests
+    (`purge_keys`'s `asks_in`) ran none of its ClickHouse deletes: that store, the one a
+    decision move carries its decisions to or the one the decision whose copy the purge
+    removes stays in, lacks a request of theirs, such as an ask filed after the move's copy
+    or on the copy, which the delete by memory id would take. Under Postgres the authority's
+    deletes ran before the check, which follows the wait for the namespace's content sends.
+    `ids`: each such key with every memory id whose requests count for it (those it holds,
+    or those `purge_keys`'s `asks_of` names), for the caller to copy the requests of before
+    it calls again: a carry raises the key's stamp for this store's checks to the one it
+    drew before its copy (`decision_moves._raise_stamps`), which then stands for every
+    request of those ids at or below it."""
 
     def __init__(self, ids: Mapping[str, Collection[str]]) -> None:
         super().__init__(f"change requests not carried: {', '.join(sorted(ids))}")
@@ -589,17 +590,23 @@ async def redact_kept_history(
     )
 
 
-async def erase_edges(org: str, keys: Sequence[MemoryKey], *, pass_id: str) -> list[MemoryKey]:
-    """Every edge of the extractor's decisions `keys` deleted, as the confirm of a purge
-    under an erasure cause that took both names deletes them (`_confirm`), for keys whose
-    rows a purge took under their other name after one of the namespace's name had written
-    their edges `deleted` (the lineage worker's residue pass, `decision_residue`). The
-    edges it reads decide what it deletes, so it reads them as decision reads, at
-    sequential consistency: an edge a replica that trails does not show would be left.
-    Answers the keys none of whose edges is left."""
+async def erase_edges(org: str, keys: Sequence[MemoryKey]) -> list[MemoryKey]:
+    """The `deleted` edges of the extractor's decisions `keys`, keys of an erasure's keep
+    whose rows are gone from both names (the lineage worker's residue pass,
+    `decision_residue`), deleted, each at the version read and every older one
+    (`decision_sources.delete_at_read`), as an erasure that took both names leaves no edge
+    of its keys. An edge that is not `deleted`, or one written since the read, is another
+    incarnation's and stays. The edges it reads decide what it deletes, so it reads them,
+    and reads back what is left, as decision reads at sequential consistency: an edge a
+    replica that trails does not show would be left. Answers the keys none of whose
+    `deleted` edges read is left."""
+    if not keys:
+        return []
     with decision_reads(), sequential_reads():
-        done = set(await _confirm(org, list(keys), cause=ERASURE_CAUSE, pass_id=pass_id))
-    return [k for k in keys if k[4] in done]
+        read = await decision_sources.edges_of_decisions(org, list(keys))
+        deleted = [e for edges in read.values() for e in edges if e.state == "deleted"]
+        left = {k[:5] for k in await decision_sources.delete_at_read(org, deleted)}
+    return [k for k in keys if k not in left]
 
 
 async def mutations_running() -> bool:
@@ -624,7 +631,9 @@ async def purge_keys(
     leased: Collection[str] = (),
     moved_to: str | None = None,
     renamed: Mapping[str, str] = NONE_MOVED,
+    asks_in: str | None = None,
     asks_since: Mapping[str, int] = NO_STAMPS,
+    asks_of: Mapping[str, Collection[str]] | None = None,
     with_ids: Mapping[str, Collection[str]] | None = None,
     both_names: bool = False,
     held_there: Mapping[str, int] | None = None,
@@ -647,31 +656,37 @@ async def purge_keys(
     decision once its rows here are gone, where a link another decision holds to one of
     them names it again rather than being dropped (`decision_lineage_links.erase_purged`),
     at the key `renamed` names for it there (its own for none: a narrowing's move writes a
-    decision under its list origin), and a group runs its ClickHouse deletes only while that
-    namespace holds every change request of its keys' ids written at a version newer than
-    the key's stamp `asks_since` holds (the move's, drawn before its copy, or the one a
-    carry of the key's requests out of this namespace drew before it landed
-    (`request_stamp`); 0 for a key it leaves out, for every one), else AsksLeft names the
-    keys it lacks one of (`_asks_held`). `with_ids`: memory ids the caller found at each key
-    beyond those its versions and head hold, as records and edges keep them once a retention
-    window took the versions (`_purge_group`). `both_names`: a key whose rows under the
-    namespace's name read clean then loses its rows under the key's other name
-    (`_purge_other_name`), and is confirmed only once neither name holds any but a row
-    `kept_there` keeps; the purge of the records a user erasure finds under the name that
-    holds each leaves them. `held_there`: with `both_names`, the version of the newest row
-    under each key's other name its caller read (a decision move's source side; none for a
-    key with no row there), at which the purge there finds that row or deletes nothing there
-    and leaves the key unconfirmed, for the caller to judge the row again: checked before
-    the prune and again inside the fence there, which holds the key's writes back whether or
-    not the caller holds its review lease. `kept_there`: with `both_names`, the keys whose
-    row under the other name a person or a process stands behind, which stays (a decision
-    move's source side, a delete of the cascade or the expiry under such a row), each mapped
-    to why (`lineage.frozen_reason`, `RESTORED` for a person's restore whatever reason comes
-    first, `AUTHOR_UNREAD` for a row whose author was not read): confirmed once the
-    namespace's name reads clean, so their edges read `deleted` while that row stands, each
-    carrying that mark in `kept_by` (`_confirm`), under an erasure cause too, for the
-    lineage worker's residue pass to find the row left there, where the confirm of an
-    erasure deletes every edge of every other key. Answers the keys confirmed."""
+    decision under its list origin). `asks_in`: a namespace in which a group runs its
+    ClickHouse deletes only while it holds every change request of its keys' ids written at
+    a version newer than the key's stamp `asks_since` holds (a move's, drawn before its
+    copy, or the one a carry of the key's requests out of this namespace drew before it
+    landed (`request_stamp`); 0 for a key it leaves out, for every one), else AsksLeft names
+    the keys it lacks one of (`_asks_held`): the one a decision move carries the keys to,
+    or, for the removal of a move's copy, the one the decision stays in. `asks_of`: the
+    memory ids whose requests count for each key it names, in place of those the key holds
+    (a key it leaves out counts its own): a copy's decision's every id, at a key that also
+    holds other decisions' leftovers or whose copy holds only some of its ids, so a carry
+    that raises the decision's stamp stands for each id a later key counts from it.
+    `with_ids`: memory ids the caller found at each key beyond those its versions and head
+    hold, as records and edges keep them once a retention window took the versions
+    (`_purge_group`). `both_names`: a key whose rows under the namespace's name read clean
+    then loses its rows under the key's other name (`_purge_other_name`), and is confirmed
+    only once neither name holds any but a row `kept_there` keeps; the purge of the records
+    a user erasure finds under the name that holds each leaves them. `held_there`: with
+    `both_names`, the version of the newest row under each key's other name its caller read
+    (a decision move's source side; none for a key with no row there), at which the purge
+    there finds that row or deletes nothing there and leaves the key unconfirmed, for the
+    caller to judge the row again: checked before the prune and again inside the fence
+    there, which holds the key's writes back whether or not the caller holds its review
+    lease. `kept_there`: with `both_names`, the keys whose row under the other name a person
+    or a process stands behind, which stays (a decision move's source side, a delete of the
+    cascade or the expiry under such a row), each mapped to why (`lineage.frozen_reason`,
+    `RESTORED` for a person's restore whatever reason comes first, `AUTHOR_UNREAD` for a row
+    whose author was not read): confirmed once the namespace's name reads clean, so their
+    edges read `deleted` while that row stands, each carrying that mark in `kept_by`
+    (`_confirm`), under an erasure cause too, for the lineage worker's residue pass to find
+    the row left there, where the confirm of an erasure deletes every edge of every other
+    key. Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     # An erasure's confirm deletes every edge of its keys, labels too, once it took both
@@ -698,8 +713,9 @@ async def purge_keys(
                     head_ids=head_ids,
                     held_at=held_at,
                     with_ids=with_ids,
-                    moved_to=moved_to,
+                    asks_in=asks_in,
                     asks_since=asks_since,
+                    asks_of=asks_of,
                 )
                 if both_names and (there := [k for k in done if k not in kept_there]):
                     gone = await _purge_other_name(
@@ -1147,8 +1163,9 @@ async def _purge_group(
     head_ids: dict[str, str] | None = None,
     held_at: Mapping[str, int] | None = None,
     with_ids: Mapping[str, Collection[str]] | None = None,
-    moved_to: str | None = None,
+    asks_in: str | None = None,
     asks_since: Mapping[str, int] = NO_STAMPS,
+    asks_of: Mapping[str, Collection[str]] | None = None,
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema and
@@ -1168,9 +1185,10 @@ async def _purge_group(
     and then counted by the residue check in every table a delete by id takes
     (`store.BY_ID_TABLES`); an id a row of the namespace at another key holds is left out of
     every step by id, so that decision keeps what its id names, unless a head of the group's
-    keys holds it (`_own_ids`). `moved_to`: the namespace a decision move carries the keys
-    to, which must hold every change request of their ids written since the key's stamp in
-    `asks_since` before the ClickHouse deletes run (`_asks_held`)."""
+    keys holds it (`_own_ids`). `asks_in`: the namespace that must hold every change
+    request of the keys' ids written since the key's stamp in `asks_since`, or of the ids
+    `asks_of` names for each key in their place, before the ClickHouse deletes run
+    (`_asks_held`)."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -1215,20 +1233,20 @@ async def _purge_group(
                 org, namespace, identity, group, records, schemas=schemas
             )
             parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
-            if moved_to is not None and sends:
+            if asks_in is not None and sends:
                 # A request still on its way may land after the check below and go with the
                 # deletes, uncarried: the group answers unconfirmed, and the next call waits
                 # and checks again.
                 log.info(
                     "decision purge: %d content sends of namespace %s (org %s) may still "
-                    "land; the move's group checks its change requests at the next call",
+                    "land; the group checks its change requests at the next call",
                     len(sends),
                     namespace,
                     org,
                 )
                 return
-        if moved_to is not None:
-            await _asks_held(org, namespace, moved_to, ids, since=asks_since)
+        if asks_in is not None:
+            await _asks_held(org, namespace, asks_in, ids, since=asks_since, of=asks_of)
         uncertain(True)
         await _delete(
             org,
@@ -1261,7 +1279,7 @@ async def _purge_group(
         # move's purge, `AsksLeft`, or one that fails, included), whether or not it confirms.
         if taken:
             await _downgrade_and_announce(org, namespace, group, heads.values())
-    if not fenced or (moved_to is not None and sends):
+    if not fenced or (asks_in is not None and sends):
         return []
     return await _after_deletes(
         org,
@@ -1579,27 +1597,31 @@ async def request_stamp(org: str, namespace: str) -> int | None:
 async def _asks_held(
     org: str,
     namespace: str,
-    moved_to: str,
+    held_in: str,
     ids: Mapping[str, Collection[str]],
     *,
     since: Mapping[str, int],
+    of: Mapping[str, Collection[str]] | None = None,
 ) -> None:
-    """AsksLeft naming each key whose `ids` hold a change request in `namespace`, written at
-    a version newer than the key's stamp in `since` (0 for one it leaves out; an id two keys
-    hold counts from the lower), that `moved_to` holds at no version as new
-    (`change_requests.not_held_in`). One written before the stamp was there for the copy
-    or carry that drew it, and `moved_to` lacks it only where a write there deleted it
-    since. Read last before the ClickHouse deletes, which take a key's requests by memory
-    id: under ClickHouse alone inside the fence that holds a request's write back, and under
-    Postgres, where a request is a content send that takes no fence, once the wait for the
-    namespace's content sends found none left; a group that finds one left runs neither and
-    answers unconfirmed, for the next call to wait again."""
+    """AsksLeft naming each key whose `ids`, or the ids `of` names for it in their place (a
+    key `of` leaves out counts its own), hold a change request in `namespace`, written at a
+    version newer than the key's stamp in `since` (0 for one it leaves out; an id two keys
+    hold counts from the lower), that `held_in` holds at no version as new
+    (`change_requests.not_held_in`). One written before the stamp was there for the copy or
+    carry that drew it, and `held_in` lacks it only where a write there deleted it since.
+    Read last before the ClickHouse deletes, which take a key's requests by memory id: under
+    ClickHouse alone inside the fence that holds a request's write back, and under Postgres,
+    where a request is a content send that takes no fence, once the wait for the namespace's
+    content sends found none left; a group that finds one left runs neither and answers
+    unconfirmed, for the next call to wait again."""
+    if of is not None:
+        ids = {k: set(of.get(k, held)) for k, held in ids.items()}
     every: dict[str, int] = {}
     for key, held in ids.items():
         stamp = since.get(key, 0)
         for i in held:
             every[i] = min(every.get(i, stamp), stamp)
-    left = await change_requests.not_held_in(org, namespace, moved_to, every.keys(), since=every)
+    left = await change_requests.not_held_in(org, namespace, held_in, every.keys(), since=every)
     if lacking := {k: held for k, held in ids.items() if set(held) & left}:
         raise AsksLeft(lacking)
 

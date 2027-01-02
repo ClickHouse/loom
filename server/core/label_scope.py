@@ -3003,6 +3003,12 @@ _PIPELINE = (
     "derived by Loom's own pipelines (extraction, consolidation, the entity graph, word "
     "statistics) from rows of its own namespace, and read in that namespace"
 )
+_ENTITY_SUGGESTIONS = (
+    "pairs of entity addresses the suggestion pass proposes to a namespace's admins, with "
+    "their evidence, derived from its entity records and from the links of its own items "
+    "that carry no label set and no removal entry, which every reader of it reads whatever "
+    "grants or settings change later"
+)
 _OWN_CORRECTIONS = (
     "a person's corrections of their own sessions, recorded by the session capture: one "
     "line each of what was wrong and what to do instead, the turn they typed, and the key "
@@ -3307,7 +3313,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.conversation_states",
                 "loom.decision_proposals",
                 "loom.discussion_turns",
-                "loom.entity_pairs",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
                 "loom.memory_doc_stats",
@@ -3324,6 +3329,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             ),
             _PIPELINE,
         ),
+        "loom.entity_pairs": _ENTITY_SUGGESTIONS,
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
         "loom.memory_change_requests": _CHANGE_ASKS,
         # Each document's newest row of `loom.documents`, its label columns among them, which
