@@ -643,11 +643,9 @@ def _collection_result(query: str) -> str:
         return ""
     # An arbitrary noun in the setup need not name the affected value.
     inputs = " ".join(s for s in snippets if re.search(r"[(){}=]", s))
-    variables = (
-        _collection_inputs(inputs)
-        if request[1].casefold() == "contents"
-        else set(re.findall(r"\b\w+\b(?!\s*\()", inputs))
-    )
+    variables = _collection_inputs(inputs)
+    if request[1].casefold() != "contents":
+        variables.update(name for code in snippets for name in _BOUND_VALUE.findall(code))
     prose = _QUOTED_INPUT.sub(" ", example)
     variables.update(re.findall(r"\bwith (data|items|values|rows|entries)\b", prose))
     if re.search(r"\bfields\b", prose, re.I):
@@ -662,14 +660,20 @@ def _collection_result(query: str) -> str:
         or _example_names_path(prefix, example)
         or _EVIDENCE.search(prefix.replace("-", " "))
         or _EVIDENCE.search(inputs)
-        or re.search(r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible)\b", prefix, re.I)
+        or re.search(
+            r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible|usages?|uses? of|"
+            r"occurrences?|matches? of)\b",
+            prefix,
+            re.I,
+        )
         or re.search(
             r"\b(?:sub[- ]?)?(?:dirs?|director(?:y|ies)|folders?)\b", prefix + subject, re.I
         )
         # An argument to a constructor can itself name a path.
         or any("/" in m[0] or "\\" in m[0] for m in _QUOTED_INPUT.finditer(example))
         or re.search(
-            r"\b(?:path|mkdirs?|makedirs|rmdir|readdir|listdir|scandir|opendir|glob)\s*\(",
+            r"\b(?:path|mkdirs?|makedirs|rmdir|readdir|listdir|scandir|opendir|glob|"
+            r"copytree|rmtree|extractall)\s*\(",
             inputs,
             re.I,
         )
