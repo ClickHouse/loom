@@ -1936,6 +1936,10 @@ _KNOWLEDGE_SEARCH_NOTES = {
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "memory.search": _MEMORY_SEARCH_NOTES,
     "memory.list": {"applied": _APPLIED, "degraded": _DEGRADED, "private_entries": _PRIVATE},
+    "memory.chain": {
+        "edges": "links between nodes already counted",
+        "suggested": "pending suggestions about the nodes shown",
+    },
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",

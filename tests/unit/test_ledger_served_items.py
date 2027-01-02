@@ -536,6 +536,25 @@ async def test_an_http_memory_search_counts_the_hits_of_the_namespaces_taken_up(
     assert row.args["out_served_n"] == "3"
 
 
+def test_a_chain_counts_each_node_once_with_links_and_suggestions(emitter: _Emitter) -> None:
+    ledger.emit_agent_event(
+        op_name="memory.chain",
+        identity=IDENTITY,
+        request_id="chain",
+        latency_ms=3,
+        success=True,
+        error_code="",
+        raw_args={"org": "acme", "namespace": "team", "agent": "a", "memory_key": "first"},
+        result={
+            "nodes": [{"memory_key": "first"}, {"memory_key": "second"}],
+            "edges": [{"from_key": "first", "to_key": "second"}],
+            "suggested": [{"sentence": "Review the link."}],
+        },
+    )
+    (event,) = emitter.events
+    assert event.args["out_served_n"] == "2"
+
+
 def test_a_decision_history_counts_the_versions_it_carried_beside_its_rows(
     emitter: _Emitter,
 ) -> None:
