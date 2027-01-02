@@ -1152,10 +1152,11 @@ async def _predecessor_of(
 async def _live_successor(
     org: str, namespace: str, rows: Sequence[Mapping[str, Any]], memory_id: str
 ) -> ConflictPeer | None:
-    """The active row at the end of `memory_id`'s supersede chain, at most eight hops.
+    """The live row at the end of `memory_id`'s supersede chain, at most eight hops.
 
     The id a predecessor names can itself have been superseded. Restoring behind that
-    dead row would leave the current value active beside the restored one.
+    dead row would leave the current value beside the restored one. A conflicted row
+    is still live, the same as `_live_peer`.
     """
     current = memory_id
     seen: set[str] = set()
@@ -1173,7 +1174,7 @@ async def _live_successor(
         if not raw or raw.get("tombstoned_at"):
             return None
         status = str(raw.get("status") or "")
-        if status in ("", "active"):
+        if status in ("", "active", "conflicted"):
             return _peer_of(dict(raw))
         nxt = str(raw.get("superseded_by") or "")
         if status != "superseded" or not nxt:

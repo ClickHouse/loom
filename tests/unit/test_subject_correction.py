@@ -236,7 +236,7 @@ async def test_an_unnamed_undo_follows_a_superseded_successor(
     pred["status"] = "superseded"
     pred["superseded_by"] = "m-dead"
     live = _row("m-live", "k-live", "the cache region is tokyo", dist=0.0)
-    live["status"] = "active"
+    live["status"] = "conflicted"
 
     async def history(*a: Any, **k: Any) -> list[dict[str, Any]]:
         return [pred]
