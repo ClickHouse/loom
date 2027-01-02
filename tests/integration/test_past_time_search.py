@@ -819,12 +819,15 @@ def _distance_read(ch: Any, sql: str, params: dict[str, Any]) -> list[str]:
     return steps
 
 
-async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
+async def test_vector_leg_keeps_its_distance_read(client, me, ch_client) -> None:
     """The plan of the vector leg keeps the read the fact leg of a search with no time
     field has for its distance order: a shortlist ordered on the stored codes, then the
     full vectors of the shortlist alone. Fails when the semi-join on the set searched,
     or another change to the statement, makes the plan read every vector."""
     from server.core.vectors import patch_parts
+
+    # The plan of a table that holds no part has no read to order: store one vector first.
+    await _set(client, me, "planned", "the staging cluster runs in Frankfurt")
     from server.memory.app.retrieval import vector_search
     from server.memory.store import past_time_search as store
 
