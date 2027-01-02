@@ -18,15 +18,17 @@ from server.code.app.search.python_bindings import (
     writes_attribute,
 )
 from server.code.app.search.python_context_manager import _arguments, _owner_rebound
-from server.code.app.search.python_operations import _methods, _names_owner
+from server.code.app.search.python_operations import _consistent, _methods, _names_owner
 from server.code.app.search.ranked_python import plain_function, production_source, source_lines
-from server.code.app.search.receiver_methods import _consistent_outlines, _method, _unchanged
+from server.code.app.search.receiver_methods import _method
 from server.code.app.search.related_methods import _eligible, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.py_member_reads import _binding_nodes
 from server.code.domain.units import CodeUnit
+
+_TABLE_ROLES = {"handlers", "callbacks", "validators", "processors", "rules", "routes", "dispatch"}
 
 
 def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | None:
@@ -55,7 +57,13 @@ def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | No
         len(uses) != 2
         or bindings[var] != 1
         or bindings[name]
-        or any(k.arg is None for k in call.keywords)
+        # A partial can replace the registered map at construction time.
+        or any(
+            not k.arg
+            or k.arg.rsplit("_", 1)[-1] in _TABLE_ROLES
+            or not isinstance(k.value, (ast.Name, ast.Constant))
+            for k in call.keywords
+        )
         or len({k.arg for k in call.keywords}) != len(call.keywords)
         or any(
             isinstance(n, (ast.NamedExpr, ast.comprehension, ast.Lambda)) for n in ast.walk(tree)
@@ -138,8 +146,7 @@ def _handler_table(options: list[ast.keyword]) -> ast.Dict | None:
         return None
     dynamic = [k for k in options if not isinstance(k.value, ast.Constant)]
     # Even a lone dictionary can be metadata or defaults for a computed map.
-    roles = {"handlers", "callbacks", "validators", "processors", "rules", "routes", "dispatch"}
-    tables = [k for k in dynamic if k.arg and k.arg.rsplit("_", 1)[-1] in roles]
+    tables = [k for k in dynamic if k.arg and k.arg.rsplit("_", 1)[-1] in _TABLE_ROLES]
     if len(tables) != 1 or not isinstance(tables[0].value, ast.Dict):
         return None
     for option in dynamic:
@@ -374,9 +381,7 @@ def _callback(
             or _arguments(fn, call, bound=True) is None
         ):
             return None
-        checked = [index]
         if (init := methods.get("__init__")) is not None:
-            checked.append(init)
             # An indexed constructor can carry an adjacent field's trailing comment.
             source = "".join(source_lines(trial[init]))
             prefix = trial[init].body.removesuffix(source)
@@ -386,9 +391,7 @@ def _callback(
                 and all(line.lstrip().startswith("#") for line in prefix.splitlines())
             ):
                 trial[init] = trial[init].model_copy(update={"body": source})
-        if _consistent_outlines(trial, hidden, {outline.symbol}, checked) and _unchanged(
-            trial, {n: [i] for n, i in methods.items()}, [fn], hidden
-        ):
+        if _consistent(trial, hidden, (index,)):
             return next(i for i, u in enumerate(rows) if u.unit_id == trial[index].unit_id)
     return None
 

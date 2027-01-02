@@ -270,6 +270,32 @@ def test_a_short_deadline_or_partial_search_keeps_the_order() -> None:
     assert not state.body_group
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("handlers", "{'bundle': custom_bundle, 'round': custom_round}"),
+        ("item_callbacks", "custom"),
+        ("validators", "None"),
+    ],
+)
+async def test_a_constructor_can_override_the_registered_map(key: str, value: str) -> None:
+    state, rows = _case()
+    rows[3].body = f"def build({key}): return partial(Job, {key}={key})\n"
+    rows[6].body = rows[6].body.replace("handlers=", key + "=")
+    query = _QUERY.replace("]})", f"]}}, {key}={value})")
+    assert await _order(state, rows, query) == await _order(_case()[0], rows, query, plain=False)
+    assert not state.body_group
+
+
+async def test_an_inherited_constructor_can_replace_the_callback() -> None:
+    state, rows = _case(callback=True)
+    rows[1].body = rows[1].body.replace("class Meter:", "class Meter(Base):")
+    rows.append(_unit("fees", "Base::__init__", "    def __init__(self): self.add_fee = abs", 19))
+    order = await _order(state, rows, _CALLBACK)
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert "Meter::add_fee" not in state.body_group
+
+
 @pytest.mark.parametrize("replaces", [False, True])
 def test_a_comment_above_the_initializer_keeps_its_method_writes_visible(replaces: bool) -> None:
     state, rows = _case(callback=True)
