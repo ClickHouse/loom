@@ -487,10 +487,9 @@ _OLDEST_HANDED = (
     "/* content:handed_oldest */ SELECT ins_time FROM pass_sets "
     f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY ins_time LIMIT 1"
 )
-# The namespace of the key after a page of run `run`'s keys past the key `after` binds,
-# `page` keys on: the page ends in it or just before it. The keys are read in the table's
-# order, so ClickHouse reads about a page of them and stops. No row means the page takes
-# the rest of the run.
+# The (org_id, ns_id) of the key `page` keys past `after` in run `run`; the page ends in
+# that namespace or an earlier one. The keys are read in the table's order, so ClickHouse
+# reads about a page of them and stops. No row: the rest of the run fits one page.
 _PAGE_NAMESPACE = f"""/* content:handed_page_namespace */
 SELECT org_id, ns_id FROM pass_sets
 WHERE run = {{run:UInt64}} AND kind IN {{states:Array(String)}} AND {_key_bound("after", ">")}
@@ -510,10 +509,10 @@ def _namespace_keys(param: str) -> str:
     ORDER BY doc_key, content_version LIMIT {{page:UInt64}})"""
 
 
-# The page's last key, given the namespace `_PAGE_NAMESPACE` read, `ns` of org `org`: of the
-# run's keys past `after` in the namespaces before it, fewer than a page, and each state's
-# first keys in it. A namespace's keys lie state by state, so sorting all of them by key
-# reads every one: each page of a namespace of more keys than a page read it to its end.
+# The page's last key, given the namespace `ns` of org `org` that `_PAGE_NAMESPACE` read:
+# the `page`th key of the run's keys past `after` in earlier namespaces, fewer than a page,
+# and each state's first `page` keys past `after` in that namespace. A namespace's keys are
+# stored state by state, so only a read of one state can stop at its limit.
 _PAGE_END = f"""/* content:handed_page */
 SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM (
     (SELECT org_id, ns_id, doc_key, content_version FROM pass_sets
@@ -638,15 +637,19 @@ async def page_end(c: ch.ContentShardClient, run: int, after: Key) -> Key | None
     params = {
         "run": run,
         "states": sorted(DAILY_STATES),
+        **_PAGE_STATES,
         "page": HANDED_PAGE_ROWS,
+        "skip": HANDED_PAGE_ROWS - 1,
         **_key_params("after", after),
     }
     found = await c.query_all(_PAGE_NAMESPACE, params, settings=_PAGE_READ)
     if not found:
         return None
-    last = {"org": found[0]["org_id"], "ns": found[0]["ns_id"], "skip": HANDED_PAGE_ROWS - 1}
-    rows = await c.query_all(_PAGE_END, {**params, **_PAGE_STATES, **last}, settings=_PAGE_READ)
-    return _key(rows[0]) if rows else None
+    namespace = {"org": found[0]["org_id"], "ns": found[0]["ns_id"]}
+    # A page of keys lies past `after`, so no row here is a fault: taking the rest of the
+    # run as the page would send one delete of unbounded size.
+    rows = await c.query_all(_PAGE_END, {**params, **namespace}, settings=_PAGE_READ)
+    return _key(rows[0])
 
 
 async def paged_to(c: ch.ContentShardClient, run: int) -> Key:

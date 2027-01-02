@@ -275,14 +275,17 @@ async def test_a_page_of_a_run_ends_a_page_of_keys_on_past_the_last_one_deleted(
 ) -> None:
     """Fails when a run's next page starts anywhere but past the last key a step recorded
     for it, ends past a page of keys, ends short of the run's last key with none past it,
-    or counts a key of another run or of a state the step leaves."""
+    counts a key of another run or of a state the step leaves, or takes the rest of the run
+    when a page of keys lies past its start and the read of its end finds none."""
     monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 3)
     read: list[tuple[str, dict[str, Any]]] = []
     inserted: list[dict[str, Any]] = []
     key = (7, 11, bytes(range(16)), 9)
     row = {"org_id": 7, "ns_id": 11, "doc_key_hex": bytes(range(16)).hex(), "content_version": 9}
-    # The recorded end; a page's namespace and its last key; and no namespace past the key.
-    answers: list[Any] = [None, [{"org_id": 7, "ns_id": 11}], [row], []]
+    # The recorded end; a page's namespace and its last key; no namespace past the key; and
+    # a page's namespace whose end read finds no key.
+    namespace = {"org_id": 7, "ns_id": 11}
+    answers: list[Any] = [None, [namespace], [row], [], [namespace], []]
 
     class _Client:
         async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
@@ -306,23 +309,20 @@ async def test_a_page_of_a_run_ends_a_page_of_keys_on_past_the_last_one_deleted(
     assert await store.page_end(client, 42, store.FIRST_KEY) == key
     # No namespace holds a key a page past the page's last key: the page takes the rest.
     assert await store.page_end(client, 42, key) is None
-    paged, namespace, end, last = read
+    with pytest.raises(IndexError):
+        await store.page_end(client, 42, store.FIRST_KEY)
+    paged, found, end, last = read[:4]
     assert "kind = 'paged'" in paged[0] and paged[1] == {"run": 42}
     assert "ORDER BY org_id DESC, ns_id DESC, doc_key DESC, content_version DESC" in paged[0]
-    assert "ORDER BY org_id, ns_id LIMIT 1 OFFSET {page:UInt64}" in namespace[0]
-    assert "run = {run:UInt64} AND kind IN {states:Array(String)}" in namespace[0]
+    assert "ORDER BY org_id, ns_id LIMIT 1 OFFSET {page:UInt64}" in found[0]
+    assert "run = {run:UInt64} AND kind IN {states:Array(String)}" in found[0]
     after = {"after_org": 0, "after_ns": 0, "after_doc": "00" * 16, "after_version": 0}
     states = ["deleted", "erased", "superseded", "withdrawn"]
-    assert namespace[1] == {"run": 42, "states": states, "page": 3, **after}
+    bound = {f"state_{i}": state for i, state in enumerate(states)}
+    assert found[1] == {"run": 42, "states": states, **bound, "page": 3, "skip": 2, **after}
     assert "LIMIT 1 OFFSET {skip:UInt64}" in end[0]
-    assert end[0].count("ORDER BY doc_key, content_version LIMIT {page:UInt64}") == 4
-    assert end[1] == {
-        **namespace[1],
-        **{f"state_{i}": state for i, state in enumerate(states)},
-        "org": 7,
-        "ns": 11,
-        "skip": 2,
-    }
+    assert end[0].count("ORDER BY doc_key, content_version LIMIT {page:UInt64}") == len(states)
+    assert end[1] == {**found[1], "org": 7, "ns": 11}
     assert (last[1]["after_doc"], last[1]["after_version"]) == (bytes(range(16)).hex(), 9)
     await store.mark_paged(client, 42, key)
     [mark] = inserted
@@ -368,7 +368,8 @@ async def test_a_run_of_a_page_of_keys_or_fewer_has_no_page_end_and_each_state_i
     """Fails when a run with no key of the states the step takes, with fewer keys than a
     page or with a page of them has a page end, when a run of one key more ends its page
     anywhere but at the page's last key, the last of its namespace when the next key starts
-    another, or when a statement splices a state into its text rather than binding it."""
+    another, when a namespace whose keys are all of one state ends its page short of a page
+    of them, or when a statement splices a state into its text rather than binding it."""
     monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 3)
     shard = _LocalPassSets(tmp_path)
     # Another run's keys, and keys of the kinds the step leaves in the run's partition.
@@ -385,17 +386,21 @@ async def test_a_run_of_a_page_of_keys_or_fewer_has_no_page_end_and_each_state_i
     # The key after the page starts the next namespace.
     shard.stage(43, [("erased", _key(n)) for n in (1, 2, 3)] + [("erased", (7, 12, bytes(16), 1))])
     assert await store.page_end(shard, 43, store.FIRST_KEY) == _key(3)
+    # A namespace of more than a page of keys, all of one state: the state's read takes a
+    # whole page.
+    shard.stage(44, [("erased", _key(n)) for n in range(1, 5)])
+    assert await store.page_end(shard, 44, store.FIRST_KEY) == _key(3)
+    assert await store.page_end(shard, 44, _key(3)) is None
     states = sorted(store.DAILY_STATES)
-    assert [p["run"] for _, p in shard.sent] == [42] * 6 + [43] * 2
+    assert [p["run"] for _, p in shard.sent] == [42] * 6 + [43] * 2 + [44] * 3
     for sql, params in shard.sent:
         assert not [s for s in states if s in sql], sql
-        assert params["states"] == states and params["page"] == 3
-        if "state_0" in params:
-            assert [params[f"state_{i}"] for i in range(4)] == states and params["skip"] == 2
+        assert params["states"] == states and (params["page"], params["skip"]) == (3, 2)
+        assert [params[f"state_{i}"] for i in range(len(states))] == states
 
 
-# A run's page end as one read of every state's keys sorted by key found it, before the
-# page's namespace was read first: it read a namespace of more keys than a page to its end.
+# The reference each page end is checked against: one read of every state's keys sorted by
+# key, which reads a namespace of more keys than a page to its end.
 _ONE_READ = f"""SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM pass_sets
 WHERE run = {{run:UInt64}} AND kind IN {{states:Array(String)}} AND {store._key_bound("after", ">")}
 ORDER BY org_id, ns_id, doc_key, content_version LIMIT 2 OFFSET {{skip:UInt64}}"""
