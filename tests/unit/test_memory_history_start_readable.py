@@ -304,6 +304,7 @@ async def test_a_search_beside_a_hidden_older_version_answers_as_without_it(
                 stated_dates_only=False,
                 rule=rule,
                 matches=lambda _row: True,
+                horizon_s=None,
             )
         answers.append(
             (

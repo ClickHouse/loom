@@ -669,7 +669,15 @@ The search reads the version history of the addressed namespace and nothing else
    version. About a world time, a key whose newest version starts after that time is
    searched when the caller may read a live version of it, and when the version that
    decides is hidden the guards turn the key down, as they do in a namespace without that
-   version.
+   version. A key left out for a hidden version is still searched when the caller's newest
+   version of it today under a name is one that name's history lacks or one the retention
+   window removes: the guards count it in `pending` or `retention_window`, as a read of
+   that key answers and as a namespace without the hidden version counts it. For a caller
+   whose labels can leave a version out, the set judges that window at a horizon, the
+   second it is built plus a margin, the deadline of one leg but 30 s at least; where a
+   window is in force and the guards judge after that second, the search serves nothing
+   and answers 503 `BACKEND_UNAVAILABLE` with `reason: "search_outlived_horizon"`: send it
+   again.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -702,11 +710,11 @@ The search reads the version history of the addressed namespace and nothing else
    past `top_k` or the per-key cap: that one counts as a key the search never ranked.
    Under the Postgres memory authority the statement reads ClickHouse's copy of the rows,
    so a key whose first write is a parked delivery is not counted.
-   A key left out of the set because a version the caller may not read decides the time
-   asked is counted in no gap, even when its row today is one the caller reads and the
-   history lacks, where a read of that key answers `pending` and a search of a namespace
-   without that version counts the key when it ranks it. The same holds for a key whose
-   readable row today the retention window removed.
+   A key the set keeps only for the caller's row of it today, though a version the caller
+   may not read decides the time asked (step 1), is a candidate like any other: where the
+   guards judge it they count it `pending` when the history lacks that row and
+   `retention_window` when the window removed it, as a read of that key answers and as a
+   search of a namespace without that version counts it.
 
 Each hit carries, beside the fields of a hit of today's search:
 
@@ -877,14 +885,17 @@ before the time asked: ClickHouse builds the set of an `IN` once for each statem
 the legs, which run at once, do not share it. For a caller whose labels read label
 columns, the set also reads those columns of every version, and about a world time their
 start columns, to pick each key's newest version from the versions the caller may read and
-to test whether one of them decides. On clickhouse-local with eight threads, over 500,000
-keys with four versions each, one key in ten under a removal the caller lacks and one in
-twenty with four versions in the shadow too, for a caller who reads no shadow it read
-303 MB, held 319 MB and took 215 ms about the record alone, where a caller with nothing to
-leave out read 281 MB, held 291 MB and took 191 ms; about a world time it read 303 MB,
-held 349 MB and took 210 ms, against 262 MB, 289 MB and 166 ms. For a caller who reads the
-shadow, whose statement reads the version rows twice, it read 389 MB, held 1,076 MB and
-took 1,020 ms about the record alone, and read 389 MB, held 1,112 MB and took 1,019 ms
+to test whether one of them decides, and it reads the scope's heads today, one row a key
+and name, to find the keys the head check answers for; for a caller who reads the shadow,
+a row key under another person's kept version takes its head from its history. On
+clickhouse-local with eight threads, over 500,000 keys with four versions each, one key in
+ten under a removal the caller lacks and one in twenty with four versions in the shadow
+too, for a caller who reads no shadow it read 2,500,096 rows and 329 MB, held 400 MB and
+took 231 ms about the record alone, where a caller with nothing to leave out read
+2,000,000 rows and 281 MB, held 267 MB and took 149 ms; about a world time it read 329 MB,
+held 398 MB and took 233 ms, against 262 MB, 279 MB and 125 ms. For a caller who reads the
+shadow, whose statement reads the version rows twice, it read 4,750,032 rows and 423 MB,
+held 1,465 MB and took 1,075 ms about the record alone, and 423 MB, 1,476 MB and 1,111 ms
 about a world time. The statement that reads the rows the history holds no version of runs
 after the hits are judged and reads the rows and the version rows of the request's scope
 once: 1,650,896 rows, 48.7 MB and 40.1 MB of memory in 456 ms on a scope of 150,000 keys
@@ -1330,7 +1341,7 @@ Every code above is a 422. Three more refusals are not about the request's field
 | --------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VALIDATION_FAILED`   | 422    | A read needs more rows, time or memory than the deployment allows one request ([limits](#limits)). The message says how to narrow it.                                                                                                                                                                                                                                                                                                                 |
 | `PROJECTION_BEHIND`   | 503    | Under the Postgres memory authority, ClickHouse does not yet hold every revision the namespace committed that the caller's label scope admits, and the wait at the barrier ran out. Retryable. A `memory.record.query` that waits there waits for every revision, one the scope does not admit included, and also answers it while a memory delivery of the namespace is parked, and a retry answers the same until an operator restores publication. |
-| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable.                                                                                                                                                                                                                                                             |
+| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable. A search at a past time answers it with `search_outlived_horizon` when its guards judge its candidates after its set's horizon ([search and ask](#search-and-ask)).                                                                                         |
 
 `memory.bulk_get` with a time field reads each key under the identity the request names,
 without the fallback to the user's other sessions that today's read applies.
