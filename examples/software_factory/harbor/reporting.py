@@ -16,7 +16,7 @@ from statistics import fmean
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid5
 
-from .arms import PRIMARY, judge_enabled, schedule_arms
+from .arms import FAILED_VIEW, PRIMARY, judge_enabled, schedule_arms
 from .cohorts import comparison_cohorts
 
 PRIMARY_VIEWS = {name: "no-loom" if name == "baseline" else name for name in PRIMARY}
@@ -98,6 +98,7 @@ def _settings(protocol):
         )
     base_url = settings.get("viewer_base_url", "http://127.0.0.1:8080").rstrip("/")
     names = {arm: prefix + name for arm, name in PRIMARY_VIEWS.items()}
+    names[FAILED_VIEW] = prefix + FAILED_VIEW
     return output, jobs, base_url, names
 
 
@@ -226,7 +227,12 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
     source_id = UUID(source_result["id"])
     jobs.mkdir(parents=True, exist_ok=True)
     copied, views = 0, {}
-    for arm, slots in groups.items():
+    # A failed treatment's trial goes to a view of its own, so no arm's view holds it.
+    failed = sorted(o for o, e in observed.items() if e["result"].get("failed_treatment") is True)
+    held = {arm: [s for s in slots if s["order"] not in failed] for arm, slots in groups.items()}
+    if failed:
+        held[FAILED_VIEW] = [protocol["schedule"][order] for order in failed]
+    for arm, slots in held.items():
         name = names[arm]
         destination = jobs / name
         owner = {
@@ -242,7 +248,7 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
         else:
             destination.mkdir()
             _atomic(marker, owner)
-        results, counted, records, locks, origins = [], [], [], [], []
+        results, locks, origins = [], [], []
         for slot in slots:
             entry = observed.get(slot["order"])
             if entry is None:
@@ -258,14 +264,9 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
             )
             copied += fresh
             results.append(TrialResult.model_validate(derived))
-            # A failed treatment is copied for its attempt's links, but no view total
-            # counts it, and the view stays unfinished.
-            if entry["result"].get("failed_treatment") is not True:
-                counted.append(results[-1])
-                records.append(entry["result"])
             locks.append(lock)
             origins.append(provenance)
-        stats = JobStats.from_trial_results(counted, n_total_trials=len(slots))
+        stats = JobStats.from_trial_results(results, n_total_trials=len(slots))
         for evaluation in stats.evals.values():
             values = [
                 reward
@@ -273,8 +274,9 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
                 for _ in trials
             ]
             evaluation.metrics = [{"mean": fmean(values)}] if values else []
+        records = [observed[s["order"]]["result"] for s in slots if s["order"] in observed]
         stats.cost_usd = _known_sum(records, "generation_cost_usd")
-        complete = len(counted) == len(slots)
+        complete = len(results) == len(slots)
         started = min(
             (r.started_at for r in results),
             default=datetime.fromisoformat(source_result["started_at"]),
@@ -302,8 +304,7 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
             "job_name": name,
             "derived_job_id": str(aggregate.id),
             "expected": len(slots),
-            "observed": len(counted),
-            "failed_treatments": len(results) - len(counted),
+            "observed": len(results),
             "pending": len(slots) - len(results),
             "trials": origins,
         }
@@ -590,7 +591,7 @@ def _generate(
     native = _native_views(protocol, observed, groups, jobs, names, job_name)
     url = base + "/compare?" + urlencode([("job", names[arm]) for arm in groups])
     links = {"comparison": url, "native_time": url + "&color=time"}
-    if len(observed) == len(schedule) and all(
+    if complete and all(
         entry["result"].get("generation_cost_usd") is not None for entry in observed.values()
     ):
         links["cost"] = url + "&color=cost"
@@ -619,7 +620,8 @@ def _generate(
     for slot in schedule:
         order = slot["order"]
         entry = observed.get(order)
-        view_name = names[slot["arm"]]
+        failed_treatment = entry is not None and entry["result"].get("failed_treatment") is True
+        view_name = names[FAILED_VIEW if failed_treatment else slot["arm"]]
         item = {**slot, "state": "observed" if entry else "pending", "metrics": None, "links": {}}
         model_responses = ""
         if entry:

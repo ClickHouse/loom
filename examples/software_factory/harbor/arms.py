@@ -35,6 +35,9 @@ PRIMARY = {
     "loom-scip-memory": Arm("scip", True, "Loom + SCIP + historical memory"),
 }
 EFFICIENCY_TARGET = 0.20
+# The Harbor view holding failed treatments. No comparison names it: Harbor's comparison
+# and task pages average every trial a view holds, and a failed treatment is no result.
+FAILED_VIEW = "failed-treatments"
 
 
 def judge_enabled(protocol) -> bool:

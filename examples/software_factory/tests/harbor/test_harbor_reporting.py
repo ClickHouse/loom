@@ -388,19 +388,29 @@ class HarborReporting(unittest.TestCase):
         self.assertEqual((memory["observed"], memory["pending"]), (8, 0))
         self.assertEqual((memory["no_loom_use"], memory["failed_treatments"]), (8, 1))
         self.assertIsNone(memory["success_rate"])
-        # Its Harbor view copies the trial for its links and counts it in no total.
-        info = report["native_views"]["views"]["loom-scip-memory"]
-        self.assertEqual((info["observed"], info["failed_treatments"], info["pending"]), (8, 1, 0))
-        view = read(self.root / "jobs" / info["job_name"] / "result.json")
-        self.assertEqual(view["stats"]["n_completed_trials"], 8)
-        self.assertIsNone(view["finished_at"])
+        # Its trial sits in a Harbor view of its own, which the comparison does not name:
+        # Harbor's comparison and task pages average every trial a view holds.
+        views = report["native_views"]["views"]
+        arm_view, failed_view = views["loom-scip-memory"], views["failed-treatments"]
+        self.assertEqual((arm_view["expected"], arm_view["observed"]), (8, 8))
+        self.assertEqual((failed_view["expected"], failed_view["observed"]), (1, 1))
+        failed = next(e["result"] for e in self.entries if e["order"] == 2)
+        trial = Path(failed["harbor_trial"]).name
+        self.assertFalse((self.root / "jobs" / arm_view["job_name"] / trial).exists())
+        self.assertTrue((self.root / "jobs" / failed_view["job_name"] / trial).exists())
         counted = [
             e["result"]["generation_cost_usd"]
             for e in self.entries
-            if e["result"]["arm"] == "loom-scip-memory" and not e["result"]["failed_treatment"]
+            if e["result"]["arm"] == "loom-scip-memory" and e["order"] != 2
         ]
+        view = read(self.root / "jobs" / arm_view["job_name"] / "result.json")
         self.assertAlmostEqual(view["stats"]["cost_usd"], sum(counted))
-        self.assertEqual(len(info["trials"]), 9)
+        self.assertNotIn(failed_view["job_name"], report["links"]["comparison"])
+        self.assertNotIn("cost", report["links"])
+        links = read(self.root / "reports/attempts/attempt-02.json")["links"]
+        self.assertIn("trajectory", links)
+        for key in ("native_job", "trajectory"):
+            self.assertIn("/" + failed_view["job_name"] + "/", links[key] + "/")
         self.assertIs(report["complete"], False)
         self.assertIs(read(self.root / "reporting-manifest.json")["evaluation_complete"], False)
         comparison = (self.root / "reports/COMPARISON.md").read_text()
@@ -441,8 +451,9 @@ class HarborReporting(unittest.TestCase):
         self.assertIn("a failed treatment, not a result", (pages / "attempt-02.md").read_text())
         charts = read(self.root / "reports/charts.json")
         self.assertIn("loom_hook_chars", [metric["key"] for metric in charts["metrics"]])
-        failed = [row for row in charts["attempts"] if row["failed_treatment"]]
-        self.assertEqual([(row["order"], row["state"]) for row in failed], [(2, "error")])
+        rows = [row for row in charts["attempts"] if row["failed_treatment"]]
+        self.assertEqual([(row["order"], row["state"]) for row in rows], [(2, "error")])
+        self.assertIn("/jobs/" + failed_view["job_name"] + "/trials/", rows[0]["url"])
         # Every attempt ran, but the failed treatment leaves the run partial, not judging.
         self.assertEqual((charts["complete"], charts["run_status"]), (False, "partial"))
 

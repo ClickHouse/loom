@@ -15,11 +15,15 @@ The output directory contains:
 - `reports/attempts/attempt-NN.md` and `.json`: each scheduled attempt, with native
   trajectory and verifier links when those artifacts exist.
 - `reports/scenarios/`: one summary per distinct task, across repeats and arms.
-- `reports/charts.html` and `reports/charts.json`: bar charts for hidden success, blind fixed judgments, regressions, provider cost,
-  agent time, tests, Loom calls, memory writes and tokens and total tool calls, with scenario and attempt filters.
-  The matched table shows cost and time changes from No Loom, first-prompt cache activity, and solver token totals with cache reads, cache writes and output.
-  The first-prompt and solver totals use Anthropic's usage counters in the Claude Code stream. Missing counters remain unknown.
-  Spend per verified solve adds Claude Code's reported session costs, including attempts that failed hidden tests, and divides by the number of hidden-test passes.
+- `reports/charts.html` and `reports/charts.json`: bar charts for hidden success, blind
+  fixed judgments, regressions, provider cost, agent time, tests, Loom calls, memory
+  writes and tokens and total tool calls, with scenario and attempt filters. The matched
+  table shows cost and time changes from No Loom, first-prompt cache activity, and
+  solver token totals with cache reads, cache writes and output. The first-prompt and
+  solver totals use Anthropic's usage counters in the Claude Code stream. Missing
+  counters remain unknown. Spend per verified solve adds Claude Code's reported session
+  costs, including attempts that failed hidden tests, and divides by the number of
+  hidden-test passes.
 - `reporting-manifest.json`: source job, derived jobs and report locations.
 
 With three scenarios, three repeats and five arms, the primary comparison has
@@ -127,10 +131,11 @@ is saved before adding the navigation script.
 By default, the reporter creates `no-loom`, `loom-treesitter`, `loom-treesitter-memory`,
 `loom-scip` and `loom-scip-memory` under the study's `jobs` directory. Each finalized
 trial's assets are copied once. Subsequent exports update aggregates and add newly
-finalized trials. A failed treatment's trial is copied for its attempt's links, but the
-view's aggregates leave it out and the view stays unfinished. Temporary copies are
-staged outside native job directories and recovered after an interrupted export. JSON
-and Markdown writes replace files atomically.
+finalized trials. A failed treatment's trial goes to a `failed-treatments` view of its
+own, which no comparison link names, because Harbor's comparison and task pages average
+every trial a view holds. Temporary copies are staged outside native job directories and
+recovered after an interrupted export. JSON and Markdown writes replace files
+atomically.
 
 The measured `jobs/live` directory is never modified. Copies preserve original
 trial UUIDs, configuration, metrics, costs and timestamps. Only the derived task
