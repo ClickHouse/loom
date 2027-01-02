@@ -675,12 +675,13 @@ async def test_an_h1_run_naming_a_set_but_arguana_or_scidocs_refuses_before_it_w
     (tmp_path / "h1.json").write_text(json.dumps({"rung": "H1", "kept": kept}))
     with pytest.raises(SystemExit, match="records no spend cap"):
         await answers.run(answers.parser().parse_args(argv))
-    # A run no usage prices is saved at --agent-run-usd, which has no default.
+    # A run with no priced usage is saved at --agent-run-usd, which has no default.
     argv = _h1_argv(tmp_path, "scidocs", "arguana")
     at = argv.index("--agent-run-usd")
     unbound = argv[:at] + argv[at + 2 :]
+    bound = "^--agent-run-usd: a finite number above 0, the most one agent run's model calls cost$"
     for given in ([], *([f"--agent-run-usd={v}"] for v in ("0", "-1", "nan", "inf"))):
-        with pytest.raises(SystemExit, match="the most one run's model calls cost: --agent-run-"):
+        with pytest.raises(SystemExit, match=bound):
             await answers.run(answers.parser().parse_args(unbound + given))
     monkeypatch.delenv(agents.TOKEN)
     argv = _h1_argv(tmp_path, "scidocs", "arguana")
@@ -1163,7 +1164,7 @@ async def test_an_agent_call_that_leaves_the_scope_to_the_op_reads_both_sets_on_
 async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_tool(
     monkeypatch, tmp_path
 ) -> None:
-    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
+    async def ran(tasks, want, served, args, spent, record, estimated) -> dict[str, Any]:
         spent(0.25)
         return {"verdict": "pass", "detail": "no task searched"}
 
@@ -1198,7 +1199,7 @@ async def test_the_agents_stop_with_no_row_once_the_runs_spend_with_theirs_reach
 ) -> None:
     replies: list[float] = []
 
-    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
+    async def ran(tasks, want, served, args, spent, record, estimated) -> dict[str, Any]:
         for _ in range(10):
             replies.append(0.25)
             spent(0.25)
@@ -1250,23 +1251,27 @@ def test_the_agents_stop_at_the_cap_the_guard_recorded_whatever_their_own_meter_
 ONE_CALL = {"calls": 1, "input_tokens": 1000, "output_tokens": 100}
 
 
-async def _stopped_at_the_cap(monkeypatch, tmp_path: Path, cancelled: str) -> list[dict[str, Any]]:
-    """The spend h1_agents saved last when the first reply's dollars reach the cap while the
-    second task's shard run, cancelled by the stop, left `cancelled` in its usage file."""
+async def _stopped(
+    monkeypatch, tmp_path: Path, cancelled: str, replied: bool = True
+) -> tuple[list[dict[str, Any]], str]:
+    """The spend h1_agents saved last, and why it stopped, when the first task's shard run
+    ends while the second task's is in flight, which the stop cancels with `cancelled` in
+    its usage file. The first run replies with one call, whose dollars reach the cap; not
+    `replied`, it ends with no reply and no usage file, which stops the tasks (Unread)."""
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
     second_in_flight = asyncio.Event()
 
-    def keep(usage_file: str, text: str) -> None:
-        Path(usage_file).write_text(text)
+    def leave(usage_file: str) -> None:
+        Path(usage_file).write_text(cancelled)
 
     async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
         if served.base_url.endswith("/1"):
-            # The second task's shard run is in its second model call when it is cancelled.
-            keep(usage_file, cancelled)
+            leave(usage_file)
             second_in_flight.set()
             await asyncio.sleep(600)
-        keep(usage_file, json.dumps({"models": [MODEL], "usage": ONE_CALL}))
         await second_in_flight.wait()
+        if not replied:
+            return agent_command.CommandResult("agent_error", "agent", 0.1, detail="crashed")
         reply = {"relied_on": [], "models": [MODEL], "usage": ONE_CALL}
         return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
 
@@ -1278,8 +1283,7 @@ async def _stopped_at_the_cap(monkeypatch, tmp_path: Path, cancelled: str) -> li
     saved: list[dict[str, Any]] = []
     today = agents.Served("http://answers.invalid", "today-token")
 
-    stopped = "^the agents' tasks wrote no row: stopped at the spend cap: "
-    with pytest.raises(SystemExit, match=stopped):
+    with pytest.raises(SystemExit) as stop:
         await answers.h1_agents(
             args,
             _placed_entry(3, "ns6", 60),
@@ -1288,7 +1292,10 @@ async def _stopped_at_the_cap(monkeypatch, tmp_path: Path, cancelled: str) -> li
             results,
             saved.append,
         )
-    return saved[-1]["spend"]
+    return saved[-1]["spend"], str(stop.value)
+
+
+STOPPED = "the agents' tasks wrote no row: stopped at the spend cap: "
 
 
 async def test_the_runs_a_stop_at_the_cap_cancels_leave_their_dollars_in_the_saved_spend(
@@ -1297,10 +1304,14 @@ async def test_the_runs_a_stop_at_the_cap_cancels_leave_their_dollars_in_the_sav
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
 
     usage = json.dumps({"models": [MODEL], "usage": ONE_CALL})
-    spend = await _stopped_at_the_cap(monkeypatch, tmp_path, usage)
+    spend, why = await _stopped(monkeypatch, tmp_path, usage)
 
     # The reply that reached the cap, and the call the cancelled run's usage file holds.
+    assert why.startswith(STOPPED)
     assert [e["dollars"] for e in spend] == pytest.approx([2 * one])
+
+
+ESTIMATED = "agent runs with no priced usage, at --agent-run-usd 7.5 each"
 
 
 async def test_a_cancelled_run_whose_usage_file_prices_nothing_is_saved_at_the_bound(
@@ -1308,16 +1319,16 @@ async def test_a_cancelled_run_whose_usage_file_prices_nothing_is_saved_at_the_b
 ) -> None:
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
 
-    spend = await _stopped_at_the_cap(monkeypatch, tmp_path, "{")
+    spend, why = await _stopped(monkeypatch, tmp_path, "{")
 
     # The reply that reached the cap is measured; the cancelled run is saved at the bound in
     # an entry of its own, marked estimated.
+    assert why.startswith(STOPPED)
     measured, estimate = spend
     assert measured["what"] == "rung H1's answers, run r1: the agents' model calls"
     assert measured["dollars"] == pytest.approx(one)
     assert estimate == {
-        "what": "rung H1's answers, run r1: agent runs no usage prices, at --agent-run-usd "
-        "$7.50 each",
+        "what": f"rung H1's answers, run r1: {ESTIMATED}",
         "hours": 0.0,
         "dollars": BOUND,
         "estimated": True,
@@ -1326,8 +1337,25 @@ async def test_a_cancelled_run_whose_usage_file_prices_nothing_is_saved_at_the_b
     # Every meter counts it, and the judged spend names it.
     assert hosted.metered({}, [{"spend": spend}], 0.0) == pytest.approx(one + BOUND)
     found = gates.spend("H1", {"spend": spend}, gates.Model())
-    assert "agent runs no usage prices, at --agent-run-usd $7.50 each: $8" in (
-        found.checks[0].detail
+    assert f"{ESTIMATED}: $8" in found.checks[0].detail
+
+
+async def test_each_run_with_no_priced_usage_is_counted_in_the_one_estimated_entry(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    spend, why = await _stopped(monkeypatch, tmp_path, "{", replied=False)
+
+    # The run that stops the tasks and the run the stop cancels, both at the bound.
+    unread = "'s run on the shard path ended with no reply and no usage file: its spend cannot"
+    assert why.endswith(f"{unread} be counted")
+    measured, estimate = spend
+    assert measured["dollars"] == 0.0
+    assert (estimate["estimated"], estimate["runs"], estimate["dollars"]) == (True, 2, 2 * BOUND)
+    assert hosted.metered({}, [{"spend": spend}], 0.0) == 2 * BOUND
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 2
+    assert all(
+        line.startswith("model dollars estimated at --agent-run-usd 7.5: ") for line in lines
     )
 
 
@@ -1394,7 +1422,7 @@ async def test_the_agents_read_a_drop_before_they_start_and_once_they_end(
         del found["kept"]
         run.write_text(json.dumps(found))
 
-    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
+    async def ran(tasks, want, served, args, spent, record, estimated) -> dict[str, Any]:
         # A drop after its last run's `spent` read the meter.
         started.append("tasks")
         drop_all()

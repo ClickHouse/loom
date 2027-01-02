@@ -2838,13 +2838,14 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     its reply's usage or, for a run that ended with no reply, from the usage file its
     request names (`usage_file`); the row's `unreplied_runs` counts those runs. A run with
     no reply and no usage file, usage with no price, or usage by model that holds fewer
-    tokens than its totals stops the run. The agent run that stops it, and each run the stop
-    cancels whose usage file prices nothing (missing, unreadable, outside the contract or
-    unpriced), is saved at `--agent-run-usd`, the most one run's model calls cost, in a
-    spend entry of its own marked `estimated`, never as nothing: a run cancelled before it
-    wrote its file cannot be told from one that lost it. The answers refuse to start without
-    a finite `--agent-run-usd` above 0. The usage files are in a temporary directory,
-    removed once the tasks end or stop.
+    tokens than its totals stops the run. The agent run that stops it and the runs the stop
+    cancels whose usage files price nothing (missing, unreadable, outside the contract or
+    unpriced) are saved at `--agent-run-usd` each, the most one run's model calls cost,
+    summed in one spend entry marked `estimated` that counts them (`runs`), never as
+    nothing: a run cancelled before it wrote its file cannot be told from one that lost it.
+    A run that cost more than `--agent-run-usd` stops the run too, as the spend cap's margin
+    is set by it. The answers refuse to start without a finite `--agent-run-usd` above 0.
+    The usage files are in a temporary directory, removed once the tasks end or stop.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -3139,13 +3140,13 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   spend can pass the cap by up to `--agent-concurrency` runs at `--agent-run-usd` each, the
   most one run's calls cost within `--agent-seconds`: the run whose dollars reached it and
   the runs in flight beside it, whose completed calls are added after the stop (at
-  `--agent-run-usd` for a run whose usage file prices nothing). When the guard reads other
-  spend files, the answers also run on until its next reading saves `reached`, up to a
-  minute of the agents' spend. Set `--spend-cap-usd` below the hard limit by at least that
-  much. Apart from that, a run killed in flight, at the stop or at `--agent-seconds`, is
-  priced from its usage file, which misses the model call it was in: the results' spend
-  misses one call for each such run, and those killed at `--agent-seconds` before the stop
-  widen the margin by that call.
+  `--agent-run-usd` for a run whose usage file prices nothing; a run that cost more stops
+  the agents and names both figures). When the guard reads other spend files, the answers
+  also run on until its next reading saves `reached`, up to a minute of the agents' spend.
+  Set `--spend-cap-usd` below the hard limit by at least that much. Apart from that, a run
+  killed in flight, at the stop or at `--agent-seconds`, is priced from its usage file,
+  which misses the model call it was in: the results' spend misses one call for each such
+  run, and those killed at `--agent-seconds` before the stop widen the margin by that call.
 
 #### Rung H2
 
