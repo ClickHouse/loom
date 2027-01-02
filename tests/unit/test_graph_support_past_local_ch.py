@@ -272,7 +272,9 @@ def test_a_past_time_read_counts_no_link_of_a_redacted_version_or_up_to_an_anony
     assert reached == served | (set() if reason in EXPIRED else below_a_stamp)
 
 
-# The versions of a linked key that holds no mark, enough to fill several granules.
+# The versions of a linked key that holds no mark. Half of them is more than a read takes
+# from the granules at the key's two ends, at this table's 128 rows a granule and at
+# ClickHouse's default of 8,192 alike.
 LONG = 60_000
 
 
@@ -291,8 +293,8 @@ def _long_rows() -> list[str]:
 
 def test_the_links_read_of_the_versions_reaches_the_marked_keys_alone(tmp_path: Path) -> None:
     # Fails when the read of the versions a link names reaches a linked key that holds no
-    # mark: the `IN` over `marked` cuts it to the marked keys' granules without the
-    # server's join runtime filters, so it reads the long key's versions only once an
+    # mark: the `IN` over `marked` cuts it to the marked keys' granules without
+    # ClickHouse's join runtime filters, so it reads the long key's versions only once an
     # expiry's stamp marks the key.
     run([*TABLES, *_rows(ANONYMIZED_REASON), *_long_rows()], "SELECT 1", path=tmp_path)
     sql, column = READS["list"]

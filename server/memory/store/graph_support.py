@@ -167,10 +167,11 @@ _MARKED_SQL = f"""
 # read by the rows' sort keys: of the keys in `marked`, the versions a link names that
 # are redacted, which a redaction rewrites in place with its hash kept, or at or below
 # the key's newest version an expiry anonymized. The `IN` over `marked` cuts the read to
-# those keys' granules, with or without the server's join runtime filters; the join
-# brings each key's `anonymized_through`. `memory.history` lists both kinds without their
-# text. A link names its row's value by hash, so a later version that holds the text of
-# one of these versions again shares its link, which then counts for neither.
+# those keys' granules, with or without ClickHouse's join runtime filters
+# (`enable_join_runtime_filters`); the join brings each key's `anonymized_through`.
+# `memory.history` lists both kinds without their text. A link names its row's value by
+# hash, so a later version that holds the text of one of these versions again shares its
+# link, which then counts for neither.
 _REDACTED_SQL = f"""
         SELECT DISTINCT {", ".join(_LINK_KEY)}
         FROM loom.memory_versions AS v
