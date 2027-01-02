@@ -136,6 +136,10 @@ _AUX_PENALTY = 0.25
 _ORIENT_AUX = 0.1
 _ENTRY_LIFT = 0.2
 _SYMBOL_LIFT = 0.35
+_BUNDLE_INTENT = frozenset(
+    "bundle bundles bundled bundler compiled generated minify minified minifier minification "
+    "dist distribution".split()
+)
 _BENCH_INTENT = frozenset({"bench", "benches", "benchmark", "benchmarks", "benchmarking"})
 _LOCK_INTENT = frozenset({"lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
 # Read from the text: `code_tokens` drops "a" and repeated words, so "lock a file" would match.
@@ -423,6 +427,84 @@ def is_orientation_query(query: str) -> bool:
     return _project_question(query) and asks_for_implementation(query)
 
 
+def _minified_ranges(ranked: list[CodeUnit]) -> set[tuple[str, int, int]]:
+    """A split line shares its range across pieces, including its short last piece."""
+    from server.code.app.search.script_evidence import _MAX_BODY, _NON_CODE
+    from server.code.domain.extract.chunker import continuation_prefixes
+
+    packed = set()
+    literal_ranges = set()
+    for u in ranked:
+        if (
+            u.symbol
+            or u.kind != "other"
+            or not 0 < u.start_line <= u.end_line
+            or not 512 <= len(u.body) <= _MAX_BODY
+            or detect_by_extension(u.path) != "javascript"
+            or u.body.count(";") < 8
+        ):
+            continue
+        # A stylesheet literal can also contain braces and semicolons.
+        # The packed line itself must contain code, even under a module header.
+        code = _NON_CODE.sub(" ", u.body)
+        # A continuation can start inside a script assigned as text.
+        opening = code
+        for marker in continuation_prefixes():
+            if u.body.startswith(marker):
+                opening = _NON_CODE.sub(" ", u.body[len(marker) :].partition("\n")[0])
+                break
+        if re.fullmatch(
+            r"\s*(?:(?:const|var|let)\s+)?[\w$.]+\s*(?:=\s*\[?|\()\s*;?\s*",
+            opening,
+        ):
+            literal_ranges.add((u.path, u.start_line, u.end_line))
+        if any(
+            len(line) >= 512
+            and line.count(";") >= 8
+            and "}" in line
+            and len(re.findall(r"\b(?:function|if)\b|=>", line)) >= 2
+            for line in code.split("\n")
+        ):
+            packed.add((u.path, u.start_line, u.end_line))
+    packed.difference_update(literal_ranges)
+    # A project can ship only the bundle. Keep it ahead of unrelated prose.
+    paths = {path for path, _, _ in packed}
+    if paths and any(
+        u.kind == "function"
+        and u.symbol
+        and u.path not in paths
+        and detect_by_extension(u.path) in {"javascript", "typescript"}
+        and _source_mention(u.path)
+        and not is_generated_file(u.path)
+        for u in ranked
+    ):
+        # A short factory between packed modules need not itself be long.
+        # Require the boundary of a numbered array of module factories.
+        packed.update(
+            (u.path, u.start_line, u.end_line)
+            for u in ranked
+            if u.path in paths
+            and u.kind == "other"
+            and not u.symbol
+            and re.match(r"^},\{[^{};\r\n]{0,256}\}\],\d+:\[function\([\w$,]+\)\{\r?\n", u.body)
+        )
+        return packed
+    return set()
+
+
+def _stem_factor(
+    path: str, keywords: frozenset[str], path_parts: dict[str, frozenset[str]]
+) -> float:
+    parts = path_parts.get(path)
+    if parts is None:
+        head, _, name = path.rpartition("/")
+        stem = name.rsplit(".", 1)[0]
+        parent = head.rsplit("/", 1)[-1]
+        parts = frozenset(code_tokens(f"{parent} {stem}"))
+        path_parts[path] = parts
+    return 1.0 + _STEM_BOOST_CAP * len(keywords & parts) / len(keywords)
+
+
 def _implementation_factor(
     unit: CodeUnit, keywords: frozenset[str], entry_paths: frozenset[str], *, orient: bool
 ) -> float:
@@ -471,6 +553,15 @@ def _apply_fusion_signals(
     # A traceback can name both the source and the test that called it.
     penalize_test_files = implementation or any(_source_mention(name) for name in mentions)
     orient = implementation and _project_question(query)
+    # Attached file references can include an editor prefix or a line anchor.
+    script_query = (
+        query
+        if implementation
+        and q_tokens.isdisjoint(_BUNDLE_INTENT)
+        and not re.search(r"[\w-]\.[mc]?[jt]sx?\b", query, re.I)
+        else ""
+    )
+    minified = _minified_ranges(ranked) if script_query else set()
     # A preview chooses files before declarations. A common word matching one
     # symbol can otherwise displace a better match for the whole question.
     compare_files = file_preview and implementation and not orient
@@ -487,7 +578,10 @@ def _apply_fusion_signals(
         if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
             s *= _ORIENT_AUX if orient else _NOISE_PENALTY
         if implementation and not noisy:
-            s *= _implementation_factor(u, symbol_keywords, entry_paths, orient=orient)
+            factor = _implementation_factor(u, symbol_keywords, entry_paths, orient=orient)
+            if not u.symbol and (u.path, u.start_line, u.end_line) in minified:
+                factor = min(factor, _AUX_PENALTY)
+            s *= factor
         if catalogue_penalty != 1.0 and _CATALOGUE_FILE_RE.search(u.path):
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):
@@ -497,26 +591,19 @@ def _apply_fusion_signals(
         if max_fan_in and u.fan_in > 0 and not test_intent and not noisy:
             s *= code_fan_in.prior_factor(u.fan_in, max_fan_in, prior_cap)
         if keywords:
-            parts = path_parts.get(u.path)
-            if parts is None:
-                head, _, name = u.path.rpartition("/")
-                stem = name.rsplit(".", 1)[0]
-                parent = head.rsplit("/", 1)[-1]
-                parts = frozenset(code_tokens(f"{parent} {stem}"))
-                path_parts[u.path] = parts
-            hits = sum(1 for k in keywords if k in parts)
-            if hits:
-                s *= 1.0 + _STEM_BOOST_CAP * hits / len(keywords)
+            s *= _stem_factor(u.path, keywords, path_parts)
         if embedded and u.symbol:
             comps = {c.lstrip("~").lower() for c in u.symbol.split("::")}
             if comps & embedded:
                 s *= 1.0 + _EMBEDDED_SYMBOL_BOOST
         scored.append((u, s))
-    return _with_file_coherence(scored)
+    return _with_file_coherence(scored, script_query="" if file_preview else script_query)
 
 
-def _with_file_coherence(scored: list[tuple[CodeUnit, float]]) -> list[CodeUnit]:
-    """The units at their adjusted scores, each file's best unit raised by its file's
+def _with_file_coherence(
+    scored: list[tuple[CodeUnit, float]], *, script_query: str
+) -> list[CodeUnit]:
+    """The units at their adjusted scores, each file's leading unit raised by its file's
     share of the evidence, sorted. Coherence reads the penalty/affinity-adjusted scores,
     so a saturated test file cannot buy its way back in through chunk count."""
     max_s = max(s for _, s in scored)
@@ -526,6 +613,10 @@ def _with_file_coherence(scored: list[tuple[CodeUnit, float]]) -> list[CodeUnit]
         file_sum[u.path] = file_sum.get(u.path, 0.0) + s
         if u.path not in best_idx or s > scored[best_idx[u.path]][1]:
             best_idx[u.path] = i
+    if "{" in script_query:
+        from server.code.app.search.script_options import prefer_option_checks
+
+        prefer_option_checks(scored, best_idx, script_query)
     max_file_sum = max(file_sum.values()) or 1.0
 
     out: list[CodeUnit] = []

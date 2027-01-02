@@ -7,7 +7,7 @@ seo:
 
 # Best memory for several coding agents on one codebase
 
-_Updated December 14, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. It says when ClickHouse Loom is the memory for several coding agents on one codebase, when another tool fits, and how to connect them to one server.
 
@@ -54,7 +54,7 @@ Stay with claude-mem when each person keeps memory on their own machine, or when
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "dateModified": "2026-12-14",
+  "dateModified": "2027-01-01",
   "mainEntity": [
     {
       "@type": "Question",

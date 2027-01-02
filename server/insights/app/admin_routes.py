@@ -1364,21 +1364,19 @@ async def admin_fleet_cost(
     input: FleetCostInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> FleetCostOutput:
     """Top-N tenants by attributed cost over a window, over the orgs the caller may read
-    and, grouped by namespace or agent, the namespaces the caller may read.
+    and the namespaces the caller may read there.
 
-    Grouped by namespace or agent, the events of a restricted namespace the caller may
-    not read are left out before any sum or `top_n`, and a restricted set that cannot be
-    read in an org the call reads answers 503. Grouped by org, each row is the org's
-    whole cost, its restricted namespaces included, and no restricted set is asked for."""
+    In every grouping the events of a restricted namespace the caller may not read are
+    left out before any sum or `top_n`, and a restricted set that cannot be read in an org
+    the call reads answers 503. An org's row is the cost of its namespaces the caller may
+    read: one that took the others would tell their cost beside its namespace rows."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by
     # An org's agents and namespaces, with their cost, are its data as much as its own
     # row, so a refused org's events are left out before any grouping.
     orgs = await _orgs_to_read(auth, None, "", lambda: admin_repo.event_orgs(since_seconds))
-    # An org's own row is its whole cost: a total that lacked some namespaces would be a
-    # wrong number. A namespace's or an agent's row is the namespace's data.
-    hidden = [] if group_by == "org" else await hidden_namespaces(auth, orgs)
+    hidden = await hidden_namespaces(auth, orgs)
     rows = await admin_repo.fleet_cost(
         since_seconds,
         top_n,
