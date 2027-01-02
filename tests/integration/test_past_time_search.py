@@ -825,11 +825,11 @@ async def test_vector_leg_keeps_its_distance_read(client, me, ch_client) -> None
     full vectors of the shortlist alone. Fails when the semi-join on the set searched,
     or another change to the statement, makes the plan read every vector."""
     from server.core.vectors import patch_parts
+    from server.memory.app.retrieval import vector_search
+    from server.memory.store import past_time_search as store
 
     # The plan of a table that holds no part has no read to order: store one vector first.
     await _set(client, me, "planned", "the staging cluster runs in Frankfurt")
-    from server.memory.app.retrieval import vector_search
-    from server.memory.store import past_time_search as store
 
     class _NoPatchParts(StubCH):
         async def query_all(self, sql: str, params: Any = None) -> Any:
