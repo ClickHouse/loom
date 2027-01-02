@@ -419,7 +419,9 @@ class Entry:
     its org's embedding cap reads (`embed_controls`); None for a direct write, changed when
     it is written. `retiring`: the live documents its op deletes after it (a move's copy,
     its source), which the documents quota counts against what it adds, as main's
-    `org_quota.retiring` does."""
+    `org_quota.retiring` does. `quota_exempt`: a speaker erasure's rewrite, which the org's
+    quotas never refuse, as they never refuse an erasure step's entries
+    (`content_quotas.refused`)."""
 
     source_uri: str
     op: Op
@@ -441,6 +443,7 @@ class Entry:
     erasure: bool = False
     changed_at: datetime | None = None
     retiring: int = 0
+    quota_exempt: bool = False
 
     def __post_init__(self) -> None:
         unknown = set(self.head) - HEAD_COLUMNS
@@ -1053,6 +1056,7 @@ def entry_to_wire(e: Entry) -> Any:
             "erasure": e.erasure,
             "changed_at": e.changed_at,
             "retiring": e.retiring,
+            "quota_exempt": e.quota_exempt,
         }
     )
 
@@ -1137,4 +1141,5 @@ def entry_from_wire(value: Any) -> Entry:
         erasure=bool(d["erasure"]),
         changed_at=d["changed_at"],
         retiring=int(d["retiring"]),
+        quota_exempt=bool(d["quota_exempt"]),
     )

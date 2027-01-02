@@ -1398,6 +1398,13 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_search.py", "held_on"): "search",
     ("server/knowledge/store/shard_segments.py", "_held"): "search",
     ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
+    # A speaker erasure reads the heads, turns and groups its rewrite is checked against on
+    # the writer service, as the writer reads them.
+    ("server/knowledge/app/content_speaker.py", "found"): "writer",
+    ("server/knowledge/app/content_speaker.py", "load"): "writer",
+    ("server/knowledge/app/content_speaker.py", "_turn_maps"): "writer",
+    ("server/knowledge/app/content_speaker.py", "_access_lists"): "writer",
+    ("server/knowledge/app/content_speaker.py", "held"): "writer",
     ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
     ("server/knowledge/app/content_move.py", "_check_target"): "writer",
     # The placement rows of each shard the namespace spans, which the flip moves to the

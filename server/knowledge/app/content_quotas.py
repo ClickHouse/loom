@@ -161,9 +161,10 @@ def refused(
 ) -> dict[int, Refusal]:
     """The refusal of each of `entries` that the org's quotas refuse, by index
     (`content_metering.past_quota`), of those `refusals` leaves admitted; erasure steps
-    never. Checked against the usage this process last read plus what its batches committed
-    since (`committed`); the check itself counts nothing. The org's next read starts here
-    when it is due, with no wait: nothing is refused while the org was never read."""
+    and a speaker erasure's rewrites (`Entry.quota_exempt`) never. Checked against the
+    usage this process last read plus what its batches committed since (`committed`); the
+    check itself counts nothing. The org's next read starts here when it is due, with no
+    wait: nothing is refused while the org was never read."""
     state = _of(org)
     if time.monotonic() >= state.due:
         _refreshing(org, state)
@@ -172,7 +173,7 @@ def refused(
         return {}
     adds = [
         None
-        if r is not None or e.erasure
+        if r is not None or e.erasure or e.quota_exempt
         else (cm.entry_documents(e, docs.get(e.doc_key, [])), cm.entry_bytes(e))
         for e, r in zip(entries, refusals, strict=True)
     ]
