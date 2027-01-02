@@ -480,9 +480,14 @@ async def test_dry_run_counts_but_writes_nothing(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sensitivity", ["", "medium"])
 async def test_update_by_id_refuses_an_expired_row_unless_revived(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, sensitivity: str
 ) -> None:
+    """The update reads its row by id whatever its expiry, so a row of either level past
+    its expiry, which a read by id answers as missing, is refused `EXPIRED` without
+    `revive` and revised with it."""
+
     class _StubCH:
         def __init__(self) -> None:
             self.inserts: list[Any] = []
@@ -503,7 +508,7 @@ async def test_update_by_id_refuses_an_expired_row_unless_revived(
     monkeypatch.setattr(_restore_mod, "get_client", lambda: ch)
     monkeypatch.setattr("server.memory.app.write.get_client", mem_handlers.get_client)
     monkeypatch.setattr("server.memory.app.update.get_client", mem_handlers.get_client)
-    row = _row(on_expire="demote")
+    row = _row(on_expire="demote", sensitivity=sensitivity)
 
     async def _get_by_id(*_: Any, **__: Any) -> MemoryRow:
         return row
