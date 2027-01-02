@@ -134,7 +134,9 @@ class Labelled(NamedTuple):
 async def handle_memory_bulk_set_op(input: MemoryBulkSetInput) -> MemoryBulkSetOutput:
     """memory.bulk_set over the wire: each entry labelled on its own. The refusal of a write
     not yet published names every entry that was not stored, or may not be."""
-    wrote = await write_labelled(input, op=MEMORY_BULK_SET)
+    # A long searchable value is chunked as memory.set chunks one. Extraction and
+    # memory.append_batch leave the option off.
+    wrote = await write_labelled(input, op=MEMORY_BULK_SET, chunk_long_values=True)
     if wrote.unpublished is not None:
         raise wrote.unpublished.naming(
             (i, r.memory_key, r._refusal_word or r.conflict_verdict)
@@ -650,7 +652,10 @@ def _answer_alone(
     if isinstance(done, HTTPException | LoomServerError):
         return _write_refused(entry.memory_key, done, out, label)
     if done._refusal is not None:
-        return _answer_refusal(entry.memory_key, done._refusal, out, label)
+        refused = _answer_refusal(entry.memory_key, done._refusal, out, label)
+        if done.advisories:
+            refused.advisories = [*refused.advisories, *done.advisories]
+        return refused
     _list(out, entry.memory_key, done)
     dropped = [*skipped, *(f for f, unset in _BATCH_ONLY.items() if getattr(entry, f) != unset)]
     note = f"stored alone for its label, without {', '.join(dropped)}" if dropped else ""
@@ -663,6 +668,7 @@ def _answer_alone(
         peers=done.peers,
         ontology_notes=done.ontology_notes,
         next=" ".join(n for n in (done.next, note) if n),
+        advisories=list(done.advisories),
         **labels.row_fields(done._label or label, stored=not done.noop),
     )
     if version:

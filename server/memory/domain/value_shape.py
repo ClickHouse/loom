@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from server.memory.domain.memory_types import is_searchable_type
+from server.memory.domain.memory_types import NOT_SEARCHABLE_ADVISORIES, is_searchable_type
 from server.memory.domain.value_encoding import encoded_value_advisory
 from server.settings import settings
 
@@ -88,3 +88,13 @@ def value_shape_advisories(value: Any, memory_type: str) -> list[str]:
         oversized_value_advisory(value, memory_type),
     ]
     return [line for line in lines if line]
+
+
+def write_shape_advisories(value: Any, memory_type: str) -> list[str]:
+    """The lines `memory.set` returns for a value stored as given and for a type
+    `memory.search` leaves out: base64, double-encoded JSON, oversized, then
+    `not_searchable` when the type is one. One line each."""
+    advice = value_shape_advisories(value, memory_type)
+    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(memory_type):
+        advice.append(unsearchable)
+    return advice

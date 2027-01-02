@@ -60,6 +60,7 @@ from server.memory.domain.procedural_contract import retype_for as _procedural_r
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.sensitive_retention import sensitive_retention
 from server.memory.domain.temporal_sql import past_end
+from server.memory.domain.value_shape import write_shape_advisories
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.pg_memory import policy_part
@@ -1148,17 +1149,33 @@ def entry_outcomes(state: _BulkWriteState, *, lost: bool = False) -> list[str]:
     return outcomes
 
 
+def advise_value_shapes(
+    entries: Sequence[_BulkSetEntry], results: Sequence[_BulkSetResult]
+) -> None:
+    """Each result carries the lines `memory.set` returns for that entry's value and type
+    (`write_shape_advisories`): a base64, double-encoded or oversized value, and a type
+    `memory.search` leaves out. A refusal and a dry run say so too, as `memory.set` does.
+    A procedural value stored as semantic is advised as semantic."""
+    for entry, result in zip(entries, results, strict=True):
+        retype = _procedural_retype(entry.memory_type, entry.value)
+        memory_type = retype.memory_type if retype is not None else entry.memory_type
+        lines = write_shape_advisories(entry.value, memory_type)
+        if lines:
+            result.advisories = [*result.advisories, *lines]
+
+
 def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) -> None:
     """Each result of an entry for a branch nobody named says that it is kept for its
     session (`fact_scope.branch_advisory`), but one a refusal left out and one that keeps
-    the branch its key's row is kept for (`_scoped_tags`). Once the replay is done."""
+    the branch its key's row is kept for (`_scoped_tags`). Once the replay is done.
+    Appended after the value-shape lines, the order `memory.set` uses."""
     settled = {id(step.result): step.row["tags"] for step in state.steps}
     for entry, result in zip(entries, state.results, strict=True):
         if not entry._branch_unknown or result.conflict_verdict in REFUSED:
             continue
         tags = settled.get(id(result)) or _stored_held(state, entry.memory_key).tags
         if fact_scope.fact_scope_of(tags) != "branch":
-            result.advisories = [entry._branch_unknown]
+            result.advisories = [*result.advisories, entry._branch_unknown]
 
 
 def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) -> None:

@@ -904,6 +904,19 @@ blacklisted entry is skipped, not raised; pinned, locked and protected keys come
 `skipped_pinned`, `skipped_locked` and `skipped_protected`. One hash-only
 `memory.bulk_set` audit row records the write.
 
+The wire op (`handle_memory_bulk_set_op`) passes `chunk_long_values=True`. Each row
+the batch stores whose stored JSON runs past the 1,200-character excerpt, less the
+excerpt's ` (#<key>)` suffix where it has one, is also cut into `memory_chunks` under
+the key's `memory.set:<key>` session, as `memory.set` and `memory.import` cut a long
+value, so search's chunk plane lifts the row by a passage past its excerpt. An entry
+written alone is a `memory.set`, which writes its own chunks. The extraction batch
+and `memory.append_batch` do not pass the option. Each result's `advisories` carries
+the lines `memory.set` returns for the entry's value and the type it is stored as
+(`value_shape.write_shape_advisories`): base64, double-encoded JSON, a value past
+`memory_value_advisory_chars`, and `not_searchable` for `episodic` and `profile`.
+A dry run and a refused entry carry them too. `branch_unknown` follows those lines,
+as it does on `memory.set`.
+
 An entry that repeats a key's stored bytes writes a version only when it names a new
 sensitivity, adds a pin or sets `ttl_seconds`; otherwise it counts in `skipped_unchanged`.
 Other fields, status and the stored row's end among them, are not compared: a replayed
