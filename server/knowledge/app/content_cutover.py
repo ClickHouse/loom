@@ -24,9 +24,10 @@ For a namespace it:
    whose head's segments would not hold main's text is left out, and once every page is
    copied `CutoverMismatch` names those documents. It counts, apart from those reads, what
    main holds of the page (`Expected`). Then the rows of each per-document table the guard
-   names (`CARRIED_TABLES`), a page of `content_cutover_page_members` at a time, each under
-   the copied version it belongs to (`content_cutover.carried_version`) with its text sealed
-   under that version's document key; a row of a document with no copied head is left out;
+   names whose key starts with the namespace (`NAMESPACE_KEYED`), a page of
+   `content_cutover_page_members` at a time, each under the copied version it belongs to
+   (`content_cutover.carried_version`) with its text sealed under that version's document
+   key; a row of a document with no copied head is left out;
 3. copies the source sync consumer's members into `sync_entries`, the heads staying in
    `loom.cursors`;
 4. trains each slice above `content_exhaustive_rows` and codes every live vector
@@ -54,6 +55,10 @@ namespace refused under one served model copies under the next. A verified one i
 namespace that does not verify does not stop the org's others: its refusal is logged as it
 is found, and once every namespace is tried, one `CutoverMismatch` counts the namespaces
 that did not verify and names the leading ones, within the bound on listed names.
+
+Once every namespace of an org verified, the other carried tables (`ORG_KEYED`), whose key
+puts other columns before the namespace, are read once for the org and each row carried to
+its namespace's shard (`_carry_org`), each table's pass verified and recorded on its own.
 """
 
 from __future__ import annotations
@@ -125,6 +130,11 @@ log = logging.getLogger(__name__)
 CARRIED_TABLES: Final = tuple(
     t for t in cb.PER_DOCUMENT if f"{ch_names.SCHEMA}.{t}" in shard_replaced_tables.GUARDED
 )
+# The carried tables whose sort key puts other columns between `org` and `namespace`: a
+# namespace's rows lie across its org's key range, so a read of one namespace reads the
+# org's. The copy reads each once an org (`_carry_org`), the others a namespace at a time.
+ORG_KEYED: Final = ("document_anchors", "document_link_targets", "document_mark_events")
+NAMESPACE_KEYED: Final = tuple(t for t in CARRIED_TABLES if t not in ORG_KEYED)
 # The dataset catalog, which Postgres holds beside ClickHouse's projection of it.
 _DATASETS = "datasets"
 # The one writer bucket a namespace's directory row starts with.
@@ -162,9 +172,9 @@ class Expected:
     main apart from the rows the copy builds: the heads by state, the checksum of the live
     and deleted heads under main's content hashes, the documents, the segments (a chunk of
     each version copied), the vectors by model (the chunks of the live and deleted versions
-    that hold one), a code row for each live one, the sync entries, each per-document
-    table's rows less those left out, the originals with their bytes, and the waits by
-    scope."""
+    that hold one), a code row for each live one, the sync entries, the rows of each table
+    of `NAMESPACE_KEYED` less those left out, the originals with their bytes, and the waits
+    by scope."""
 
     heads: Counter[str] = field(default_factory=Counter)
     checksum: int = 0
@@ -187,7 +197,8 @@ class _Groups:
 
 
 async def cutover_org(org: str) -> list[str]:
-    """Copy and verify each namespace of `org` not verified yet; the namespaces copied. A
+    """Copy and verify each namespace of `org` not verified yet, then, once every one has,
+    the org's rows of the org-keyed tables (`_carry_org`); the namespaces copied. A
     namespace that does not verify does not stop the others: its refusal is logged as it is
     found, and once every namespace is tried, one CutoverMismatch counts the namespaces that
     did not and names the leading ones (`leading_names`). Any other failure ends the run at
@@ -211,6 +222,7 @@ async def cutover_org(org: str) -> list[str]:
             f"namespaces that did not verify, {len(refused)} in all, each refusal logged: "
             f"{listed}{more}"
         )
+    await _carry_org(org)
     return copied
 
 
@@ -743,38 +755,40 @@ async def _code(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> N
 async def _carry(
     c: ch.ContentShardClient, entry: Entry, speaker: SpeakerKey, expected: Expected
 ) -> None:
-    """Copy the namespace's rows of each table of `CARRIED_TABLES`, a page of
+    """Copy the namespace's rows of each table of `NAMESPACE_KEYED`, a page of
     `content_cutover_page_members` at a time in the table's sort key order, each under the
     copied version it belongs to (`content_cutover.carried_version`) with its text sealed
     under that version's document key (`content_batch.seal_carried`), and a turn's speaker
     keys and a text facet's value kept as their HMACs under the org's `speaker` key. A row
     of a document with no copied head is left out, and the count the verify expects leaves
     it out too."""
-    tables = await store.cell_tables(CARRIED_TABLES)
+    tables = await store.cell_tables(NAMESPACE_KEYED)
     hmacs = partial(content_seal.speaker_hmacs, speaker)
     limit = settings.content_cutover_page_members
     org, namespace = entry.org, entry.namespace
-    for name in CARRIED_TABLES:
+    for name in NAMESPACE_KEYED:
         table = tables[name]
         left_out = 0
         if name == _DATASETS:
             pages = _dataset_pages(entry, table, limit)
             main = await store.dataset_count(org, namespace, table, limit)
         else:
-            pages = _pages(entry, table, limit)
+            pages = _pages(org, namespace, table, limit)
             main = await store.row_count(org, namespace, table)
         async for page in pages:
-            left_out += await _carry_page(c, entry, name, page, hmacs)
+            dropped = await _carry_page(c, name, [(entry, r) for r in page], hmacs)
+            left_out += dropped.total()
         expected.carried[name] = main - left_out
 
 
 async def _pages(
-    entry: Entry, table: store.CellTable, limit: int
+    org: str, namespace: str | None, table: store.CellTable, limit: int
 ) -> AsyncIterator[Sequence[Mapping[str, Any]]]:
-    """The namespace's rows of `table`, a page of `limit` at a time in its key order."""
+    """The namespace's rows of `table`, or with `namespace` None the org's, a page of
+    `limit` at a time in its key order."""
     after = None
     while True:
-        page = await store.rows_page(entry.org, entry.namespace, table, after, limit)
+        page = await store.rows_page(org, namespace, table, after, limit)
         if page:
             yield page
         if len(page) < limit:
@@ -798,68 +812,208 @@ async def _dataset_pages(
             key = (str(last["source_uri"]), int(last["doc_version"]), str(last["dataset_id"]))
         if len(held) < limit:
             break
-    async for page in _pages(entry, table, limit):
+    async for page in _pages(org, namespace, table, limit):
         if rows := await store.clickhouse_only_datasets(org, namespace, page):
             yield rows
 
 
 async def _carry_page(
     c: ch.ContentShardClient,
-    entry: Entry,
     table: str,
-    page: Sequence[Mapping[str, Any]],
+    rows: Sequence[tuple[Entry, Mapping[str, Any]]],
     hmacs: Callable[[Sequence[str]], list[str]],
-) -> int:
-    """Insert one page of `table`'s rows; the rows left out, whose document has no copied
+) -> Counter[str]:
+    """Insert `rows` of `table`, each (namespace, row) of one org on the shard behind `c`,
+    in one insert. The rows left out per namespace: those whose document has no copied
     head."""
-    doc_keys = {str(r["source_uri"]): content_seal.doc_address(str(r["source_uri"])) for r in page}
-    versions = await store.version_keys(c, entry.org_id, entry.ns_id, list(doc_keys.values()))
+    org, org_id = rows[0][0].org, rows[0][0].org_id
+    keyed = [(e, r, content_seal.doc_address(str(r["source_uri"]))) for e, r in rows]
+    versions = await store.org_version_keys(c, org_id, {(e.ns_id, k) for e, _, k in keyed})
     placed = []
-    for r in page:
-        doc_key = doc_keys[str(r["source_uri"])]
-        found = versions.get(doc_key, [])
+    left_out: Counter[str] = Counter()
+    for entry, r, doc_key in keyed:
+        found = versions.get((entry.ns_id, doc_key), [])
         cv = cc.carried_version(r, [(v.content_version, v.revision) for v in found])
-        if cv is not None:
-            placed.append((r, doc_key, next(v for v in found if v.content_version == cv)))
+        if cv is None:
+            left_out[entry.namespace] += 1
+        else:
+            placed.append((entry, r, doc_key, next(v for v in found if v.content_version == cv)))
     keys = (
-        await _document_keys(entry, [v for _, _, v in placed]) if table in cc.SEALED_COLUMNS else {}
+        await _document_keys(org, [(e, v) for e, _, _, v in placed])
+        if table in cc.SEALED_COLUMNS
+        else {}
     )
-    ids = {
-        "org_id": entry.org_id,
-        "ns_id": entry.ns_id,
-        "org": entry.org,
-        "namespace": entry.namespace,
-    }
-    rows = []
-    for r, doc_key, version in placed:
+    out = []
+    for entry, r, doc_key, version in placed:
         row = {
             **cc.carried_row(table, r, hmacs),
-            **ids,
+            "org_id": entry.org_id,
+            "ns_id": entry.ns_id,
+            "org": entry.org,
+            "namespace": entry.namespace,
             "doc_key": doc_key,
             "content_version": version.content_version,
         }
-        key = keys.get((version.source_id, version.key_no, version.wrapped_key))
-        rows.append(cb.seal_carried(table, row, key, entry.org_id, entry.ns_id))
-    await shard_writes.insert(c, table, rows)
-    return len(page) - len(placed)
+        key = keys.get((entry.namespace, version.source_id, version.key_no, version.wrapped_key))
+        out.append(cb.seal_carried(table, row, key, entry.org_id, entry.ns_id))
+    await shard_writes.insert(c, table, out)
+    return left_out
 
 
 async def _document_keys(
-    entry: Entry, versions: Sequence[store.VersionKey]
-) -> dict[tuple[UUID, int, bytes], content_seal.DocumentKey]:
-    """The document key of each of `versions`, unwrapped under the source key it names, by
-    (source, key number, wrap)."""
-    refs = {(entry.namespace, v.source_id, v.key_no) for v in versions}
+    org: str, versions: Sequence[tuple[Entry, store.VersionKey]]
+) -> dict[tuple[str, UUID, int, bytes], content_seal.DocumentKey]:
+    """The document key of each of `versions`, each a version of a namespace of `org`,
+    unwrapped under the source key it names, by (namespace, source, key number, wrap)."""
+    refs = {(e.namespace, v.source_id, v.key_no) for e, v in versions}
     async with pg.connection() as conn:
-        found = await source_keys.read_keys(conn, entry.org, refs)
+        found = await source_keys.read_keys(conn, org, refs)
     out = {}
-    for v in versions:
-        source = found.get((entry.namespace, v.source_id, v.key_no))
+    for e, v in versions:
+        source = found.get((e.namespace, v.source_id, v.key_no))
         if source is None:
-            raise CutoverMismatch(f"{entry.quoted()}: no key of source {v.source_id}")
+            raise CutoverMismatch(f"{e.quoted()}: no key of source {v.source_id}")
         wrap_key, _ = content_seal.subkeys(source)
-        out[(v.source_id, v.key_no, v.wrapped_key)] = content_seal.unwrap(wrap_key, v.wrapped_key)
+        key = content_seal.unwrap(wrap_key, v.wrapped_key)
+        out[(e.namespace, v.source_id, v.key_no, v.wrapped_key)] = key
     return out
+
+
+# -- step 2's org-keyed tables, once an org ------------------------------------------------
+
+
+async def _carry_org(org: str) -> None:
+    """Carry `org`'s rows of each table of `ORG_KEYED`, once every namespace of the org
+    verified: each table read once for the org (`_carry_org_table`), each row to the shard
+    of its namespace, of those whose copy verified. A table's pass is recorded `COPYING`
+    before it writes and `DONE` once it verified, in `loom.cursors`: a run skips a table
+    done, and deletes what a stopped pass wrote before it copies the table again. Its reads
+    of main's tables pass the guard on them (`shard_replaced_tables.migrating`)."""
+    with shard_replaced_tables.migrating():
+        placed = {e.namespace: e for e in await verified_entries(org)}
+        tables = await store.cell_tables(ORG_KEYED)
+        hmacs = await _org_hmacs(org)
+        for name in ORG_KEYED:
+            state = await store.record(store.ORG_TABLES, name, org=org)
+            if state == pg_cursors.DONE:
+                continue
+            if state == store.COPYING:
+                await _delete_carried(name, placed.values())
+            else:
+                await store.set_record(store.ORG_TABLES, store.COPYING, name, org=org)
+            unplaced = await _carry_org_table(org, tables[name], placed, hmacs)
+            if unplaced:
+                log.info(
+                    "content cutover: org %s: %s rows of namespaces not copied, left out: %d",
+                    quoted_name(org),
+                    name,
+                    unplaced,
+                )
+            await store.set_record(store.ORG_TABLES, pg_cursors.DONE, name, org=org)
+
+
+async def carry_rebuilt(org: str, entries: Sequence[Entry]) -> None:
+    """A rebuild's rows of `entries`, namespaces of `org` copied again onto a new shard, of
+    each table of `ORG_KEYED`, each read once for the org. Nothing is recorded: a stopped
+    rebuild makes its shard again from nothing."""
+    placed = {e.namespace: e for e in entries}
+    tables = await store.cell_tables(ORG_KEYED)
+    hmacs = await _org_hmacs(org)
+    for name in ORG_KEYED:
+        await _carry_org_table(org, tables[name], placed, hmacs)
+
+
+async def _org_hmacs(org: str) -> Callable[[Sequence[str]], list[str]]:
+    """The keyed HMAC a shard keeps of a turn's speaker keys and a text facet's value, under
+    `org`'s speaker key, which the copy of each of its namespaces required. CutoverMismatch
+    when the org has none."""
+    async with pg.connection() as conn:
+        speaker = await source_keys.speaker_key(conn, org)
+    if speaker is None:
+        raise CutoverMismatch(f"the org {quoted_name(org)} has no speaker key")
+    return partial(content_seal.speaker_hmacs, speaker)
+
+
+async def verified_entries(org: str) -> list[Entry]:
+    """The directory rows of `org`'s namespaces whose copy verified."""
+    verified = await store.verified(org)
+    async with pg.connection() as conn:
+        rows = await content_directory.org_rows(conn, org)
+    return [e for e in rows if e.namespace in verified]
+
+
+def _shard(entry: Entry) -> int:
+    """The one shard the copy places a namespace on."""
+    [shard] = entry.shard_ids()
+    return shard
+
+
+async def _clients(entries: Iterable[Entry]) -> dict[int, ch.ContentShardClient]:
+    """The writer client of each shard that holds one of `entries`."""
+    return {
+        s: await content_directory.writer_client(s) for s in sorted({_shard(e) for e in entries})
+    }
+
+
+async def _delete_carried(table: str, entries: Collection[Entry]) -> None:
+    """Delete every row of `table` of each of `entries` from its shard: what a stopped pass
+    over the table wrote."""
+    by_shard: defaultdict[int, set[tuple[int, int]]] = defaultdict(set)
+    for e in entries:
+        by_shard[_shard(e)].add((e.org_id, e.ns_id))
+    clients = await _clients(entries)
+    for shard, pairs in by_shard.items():
+        await content_restores.delete_pairs(
+            clients[shard], (table,), pairs, content_masking.PATCHED_TABLES
+        )
+
+
+async def _carry_org_table(
+    org: str,
+    table: store.CellTable,
+    placed: Mapping[str, Entry],
+    hmacs: Callable[[Sequence[str]], list[str]],
+) -> int:
+    """Carry `org`'s rows of `table`, read once for the org a page of
+    `content_cutover_page_members` at a time in its key order, each page's rows of one shard
+    in one insert (`_carry_page`), then verify that each namespace of `placed` holds what
+    main holds of it, counted apart from the pages, less what was left out
+    (`_verify_org_table`). A row of a namespace not in `placed` is left out. How many were."""
+    main = await store.org_row_counts(org, table)
+    clients = await _clients(placed.values())
+    left_out: Counter[str] = Counter()
+    async for page in _pages(org, None, table, settings.content_cutover_page_members):
+        by_shard: defaultdict[int, list[tuple[Entry, Mapping[str, Any]]]] = defaultdict(list)
+        for r in page:
+            if (e := placed.get(str(r["namespace"]))) is not None:
+                by_shard[_shard(e)].append((e, r))
+        for shard, rows in by_shard.items():
+            left_out += await _carry_page(clients[shard], table.name, rows, hmacs)
+    expected = {ns: main.get(ns, 0) - left_out[ns] for ns in placed}
+    await _verify_org_table(table.name, placed, clients, expected)
+    return sum(n for ns, n in main.items() if ns not in placed)
+
+
+async def _verify_org_table(
+    table: str,
+    placed: Mapping[str, Entry],
+    clients: Mapping[int, ch.ContentShardClient],
+    expected: Mapping[str, int],
+) -> None:
+    """CutoverMismatch naming the namespaces of `placed` whose shard holds other than
+    `expected` of their rows of `table`."""
+    differs = []
+    for shard, c in clients.items():
+        on = [e for e in placed.values() if _shard(e) == shard]
+        found = await store.namespace_counts(c, on[0].org_id, table, [e.ns_id for e in on])
+        differs += [e.quoted() for e in on if found.get(e.ns_id, 0) != expected.get(e.namespace, 0)]
+    if differs:
+        listed, unlisted = leading_names(differs)
+        more = ", ..." if unlisted else ""
+        raise CutoverMismatch(
+            f"namespaces whose rows of {table} did not verify, {len(differs)} in all: "
+            f"{listed}{more}"
+        )
 
 
 # -- step 6: the holds, the originals and the waits ----------------------------------------
@@ -1011,10 +1165,10 @@ async def _waits(
     for start in range(0, len(docs), limit):
         page = docs[start : start + limit]
         whole = [k for k in page if any(r["scope_type"] in _WHOLE_SCOPES for r in by_doc[k])]
-        copied = await store.version_keys(c, entry.org_id, entry.ns_id, whole)
+        copied = await store.org_version_keys(c, entry.org_id, [(entry.ns_id, k) for k in whole])
         rows = []
         for doc_key in page:
-            versions = [v.content_version for v in copied.get(doc_key, [])]
+            versions = [v.content_version for v in copied.get((entry.ns_id, doc_key), [])]
             for r in by_doc[doc_key]:
                 rows += _wait_rows(entry, doc_key, r, versions)
         await shard_writes.insert(c, "hold_waits", rows)
@@ -1060,10 +1214,10 @@ def _carried_versions(row: Mapping[str, Any], copied: Collection[int]) -> Collec
 async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
     """Compare the namespace's rows on its shard with what main holds (`Expected`): the
     heads by state, the checksum of the live and deleted heads, the documents, the
-    segments, the vectors by model, a code row for each live vector, the sync entries, each
-    per-document table's rows, the originals with their bytes and the waits by scope.
-    CutoverMismatch names what differs."""
-    found = await store.counts(c, entry.org_id, entry.ns_id, CARRIED_TABLES)
+    segments, the vectors by model, a code row for each live vector, the sync entries, the
+    rows of each table of `NAMESPACE_KEYED`, the originals with their bytes and the waits by
+    scope. CutoverMismatch names what differs."""
+    found = await store.counts(c, entry.org_id, entry.ns_id, NAMESPACE_KEYED)
     wanted = {
         "heads": dict(+expected.heads),
         "checksum": expected.checksum,
@@ -1072,7 +1226,7 @@ async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> 
         "vectors": dict(+expected.vectors),
         "vector_codes": dict(+expected.coded),
         "sync_entries": expected.sync_entries,
-        "carried": {t: expected.carried.get(t, 0) for t in CARRIED_TABLES},
+        "carried": {t: expected.carried.get(t, 0) for t in NAMESPACE_KEYED},
         "originals": expected.originals,
         "hold_waits": expected.hold_waits,
     }
@@ -1083,11 +1237,15 @@ async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> 
 
 __all__ = [
     "CARRIED_TABLES",
+    "NAMESPACE_KEYED",
+    "ORG_KEYED",
     "CutoverMismatch",
     "Expected",
     "carried_waits",
+    "carry_rebuilt",
     "copy_namespace",
     "cutover_namespace",
     "cutover_org",
+    "verified_entries",
     "verify",
 ]

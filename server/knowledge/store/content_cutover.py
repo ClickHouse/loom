@@ -39,6 +39,10 @@ CONSUMER: Final = "content_cutover"
 COPIED: Final = "content_cutover.copied"
 BACKED_UP: Final = "content_cutover.backed_up"
 FINISHED: Final = "content_cutover.finished"
+# An org's pass over an org-keyed table, under the table's name and the org: `COPYING` once
+# it may have written rows to a shard, `DONE` once every namespace's rows verified.
+ORG_TABLES: Final = "content_cutover.org_tables"
+COPYING: Final = "copying"
 
 # The (org, namespace) pairs of main's document heads for the statements that read every
 # org's: a skip scan, one primary key probe a pair, not a read of every head.
@@ -172,6 +176,10 @@ _ROWS = (
     "/* content:cutover_verify */ SELECT count() AS n FROM {table:Identifier} "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
 )
+_ROWS_BY_NAMESPACE = (
+    "/* content:cutover_verify */ SELECT ns_id, count() AS n FROM {table:Identifier} "
+    "WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)} GROUP BY ns_id"
+)
 _BY_MODEL = (
     "/* content:cutover_verify */ SELECT model, count() AS n FROM {table:Identifier} "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY model"
@@ -196,17 +204,17 @@ async def set_done(org: str, namespace: str) -> None:
         await pg_cursors.set_record(conn, CONSUMER, pg_cursors.DONE, org=org, namespace=namespace)
 
 
-async def record(name: str, key: str = "") -> str:
+async def record(name: str, key: str = "", *, org: str = "") -> str:
     """The position of the run's record `name`, under `key` where it keeps one a key: a
-    shard's number for `BACKED_UP`, kept in the `namespace` column of its `loom.cursors`
-    row, which keys a consumer's positions."""
+    shard's number for `BACKED_UP`, a table's name of `org` for `ORG_TABLES`, kept in the
+    `namespace` column of its `loom.cursors` row, which keys a consumer's positions."""
     async with pg.connection() as conn:
-        return await pg_cursors.copy_position(conn, name, namespace=key)
+        return await pg_cursors.copy_position(conn, name, org=org, namespace=key)
 
 
-async def set_record(name: str, position: str, key: str = "") -> None:
+async def set_record(name: str, position: str, key: str = "", *, org: str = "") -> None:
     async with pg.transaction() as conn:
-        await pg_cursors.set_record(conn, name, position, namespace=key)
+        await pg_cursors.set_record(conn, name, position, org=org, namespace=key)
 
 
 async def verified(org: str) -> set[str]:
@@ -503,6 +511,19 @@ async def counts(
     }
 
 
+async def namespace_counts(
+    c: ch.ContentShardClient, org_id: int, table: str, ns_ids: Collection[int]
+) -> dict[int, int]:
+    """The rows of `table` on the shard behind `c` of each namespace `ns_ids` names that
+    holds any, every row as inserted (no FINAL), by `ns_id`."""
+    out = {}
+    for part in ch_params.chunks(sorted(ns_ids)):
+        params = {"org_id": org_id, "table": table, "ns_ids": part}
+        for r in await c.query_all(_ROWS_BY_NAMESPACE, params):
+            out[int(r["ns_id"])] = int(r["n"])
+    return out
+
+
 # -- the per-document tables, originals, holds and waits (steps 2 and 6) ------------------
 
 _ORGS = f"""
@@ -580,13 +601,14 @@ _WAITING_COUNTS = (
 )
 # not a setting: waits written back `done` in one insert
 _WRITE_BATCH: Final = 1_000
-# Every version of the documents asked for on a shard, with the key it is sealed under.
+# Every version of the documents asked for on a shard, each (ns_id, doc_key), with the key
+# it is sealed under.
 _VERSION_KEYS = (
-    "/* content:cutover_keys */ SELECT hex(doc_key) AS doc_key_hex, content_version, "
+    "/* content:cutover_keys */ SELECT ns_id, hex(doc_key) AS doc_key_hex, content_version, "
     "revision, source_id, key_no, base64Encode(wrapped_key) AS wrapped_key_base64 FROM heads "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    "AND doc_key IN {doc_keys:Array(FixedString(16))} "
-    "LIMIT 1 BY doc_key, content_version"
+    "WHERE org_id = {org_id:UInt64} "
+    "AND (ns_id, doc_key) IN {keys:Array(Tuple(UInt64, FixedString(16)))} "
+    "LIMIT 1 BY ns_id, doc_key, content_version"
 )
 _ORIGINALS = (
     "/* content:cutover_verify */ SELECT uniqExact(sha256, hold_no) AS n, "
@@ -659,6 +681,15 @@ async def cell_tables(names: Sequence[str]) -> dict[str, CellTable]:
     return out
 
 
+# The settings of a page of an org's rows: FINAL's split of intersecting ranges into layers
+# and the skip indexes each cost a page every mark past it, the rest of the org's rows; with
+# both off a page costs its own marks.
+ORG_PAGE_SETTINGS: Final = {
+    "split_intersecting_parts_ranges_into_layers_final": 0,
+    "use_skip_indexes": 0,
+}
+
+
 def _after(table: CellTable, after: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """The predicate of the rows past `after` in `table`'s key order, as ORs of the key's
     prefixes, which ClickHouse prunes by the key, and its parameters."""
@@ -676,19 +707,24 @@ def _after(table: CellTable, after: Mapping[str, Any]) -> tuple[str, dict[str, A
 
 async def rows_page(
     org: str,
-    namespace: str,
+    namespace: str | None,
     table: CellTable,
     after: Mapping[str, Any] | None,
     limit: int,
     *,
     columns: str = "*",
 ) -> list[dict[str, Any]]:
-    """Up to `limit` of the namespace's rows of `table` past the row `after` in its key
+    """Up to `limit` of the namespace's rows of `table`, or with `namespace` None of every
+    namespace of the org (under `ORG_PAGE_SETTINGS`), past the row `after` in its key
     order, each a key's newest where its engine keeps one, and every row that ties the last
     one's key, which the next page would skip; from the first with no `after`. Each row
     holds `columns`, which name the key's."""
-    where = "org = {org:String} AND namespace = {ns:String}"
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
+    where = "org = {org:String}"
+    params: dict[str, Any] = {"org": org, "limit": limit}
+    settings = None if namespace is not None else dict(ORG_PAGE_SETTINGS)
+    if namespace is not None:
+        where += " AND namespace = {ns:String}"
+        params["ns"] = namespace
     if after is not None:
         past, bound = _after(table, after)
         where += f" AND {past}"
@@ -699,7 +735,7 @@ async def rows_page(
         f"/* cutover:main_rows */ SELECT {columns} FROM loom.{table.name}{final} WHERE {where} "
         f"ORDER BY {order} LIMIT {{limit:UInt32}} WITH TIES"
     )
-    return list(await ch.get_client().query_all(sql, params))
+    return list(await ch.get_client().query_all(sql, params, settings=settings))
 
 
 async def row_count(org: str, namespace: str, table: CellTable) -> int:
@@ -714,6 +750,18 @@ async def row_count(org: str, namespace: str, table: CellTable) -> int:
     return int((row or {"n": 0})["n"])
 
 
+async def org_row_counts(org: str, table: CellTable) -> dict[str, int]:
+    """`row_count` of each namespace of `org` that holds rows of `table`, in one statement:
+    what the org pass's verify expects, counted apart from its pages."""
+    final = " FINAL" if table.final else ""
+    sql = (
+        f"/* cutover:main_tally */ SELECT namespace, count() AS n FROM loom.{table.name}{final} "
+        "WHERE org = {org:String} GROUP BY namespace"
+    )
+    rows = await ch.get_client().query_all(sql, {"org": org})
+    return {str(r["namespace"]): int(r["n"]) for r in rows}
+
+
 class VersionKey(NamedTuple):
     """A version on a shard: its revision, and the source key its document key is wrapped
     under with the wrap."""
@@ -725,24 +773,25 @@ class VersionKey(NamedTuple):
     wrapped_key: bytes
 
 
-async def version_keys(
-    c: ch.ContentShardClient, org_id: int, ns_id: int, doc_keys: Sequence[bytes]
-) -> dict[bytes, list[VersionKey]]:
-    """Every version the shard behind `c` holds of the documents `doc_keys`, by document."""
-    out: dict[bytes, list[VersionKey]] = {}
-    if not doc_keys:
-        return out
-    params = {"org_id": org_id, "ns_id": ns_id, "doc_keys": sorted(set(doc_keys))}
-    for r in await c.query_all(_VERSION_KEYS, params):
-        out.setdefault(bytes.fromhex(str(r["doc_key_hex"])), []).append(
-            VersionKey(
-                int(r["content_version"]),
-                int(r["revision"]),
-                UUID(str(r["source_id"])),
-                int(r["key_no"]),
-                base64.b64decode(str(r["wrapped_key_base64"])),
+async def org_version_keys(
+    c: ch.ContentShardClient, org_id: int, keys: Collection[tuple[int, bytes]]
+) -> dict[tuple[int, bytes], list[VersionKey]]:
+    """Every version the shard behind `c` holds of the documents `keys` names, each
+    (ns_id, doc_key) of the org `org_id`, by that pair; read in lists that fit a field
+    (`ch_params.chunks`)."""
+    out: dict[tuple[int, bytes], list[VersionKey]] = {}
+    for part in ch_params.chunks(sorted(set(keys))):
+        for r in await c.query_all(_VERSION_KEYS, {"org_id": org_id, "keys": part}):
+            key = (int(r["ns_id"]), bytes.fromhex(str(r["doc_key_hex"])))
+            out.setdefault(key, []).append(
+                VersionKey(
+                    int(r["content_version"]),
+                    int(r["revision"]),
+                    UUID(str(r["source_id"])),
+                    int(r["key_no"]),
+                    base64.b64decode(str(r["wrapped_key_base64"])),
+                )
             )
-        )
     return out
 
 
@@ -951,10 +1000,13 @@ __all__ = [
     "BACKED_UP",
     "CONSUMER",
     "COPIED",
+    "COPYING",
     "DROPPED_PG",
     "FINISHED",
     "HEADLESS_PAGE",
     "HEAD_SUMS",
+    "ORG_PAGE_SETTINGS",
+    "ORG_TABLES",
     "CellTable",
     "PageHead",
     "VersionKey",
@@ -976,7 +1028,10 @@ __all__ = [
     "heads_dropped",
     "migrated_orgs",
     "named_originals",
+    "namespace_counts",
     "namespaces",
+    "org_row_counts",
+    "org_version_keys",
     "orgs",
     "pg_datasets_page",
     "record",
@@ -992,7 +1047,6 @@ __all__ = [
     "uploaders",
     "vectors",
     "verified",
-    "version_keys",
     "wait_keys",
     "waiting",
     "waiting_counts",

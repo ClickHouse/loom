@@ -1305,7 +1305,7 @@ async def test_a_cutover_that_does_not_verify_names_the_namespace(
         "vectors": {},
         "vector_codes": {},
         "sync_entries": 0,
-        "carried": dict.fromkeys(content_cutover.CARRIED_TABLES, 0),
+        "carried": dict.fromkeys(content_cutover.NAMESPACE_KEYED, 0),
         "originals": (0, 0),
         "hold_waits": {},
     }
@@ -1373,6 +1373,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
     ("server/knowledge/app/content_capacity.py", "_namespace_chunks"): "writer",
     ("server/knowledge/app/content_shard_add.py", "add"): "writer",
+    ("server/knowledge/app/content_cutover.py", "_clients"): "writer",
     ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/knowledge/app/content_cutover_run.py", "_check_held"): "writer",
     ("server/knowledge/app/content_cutover_run.py", "_copy_onto"): "writer",
