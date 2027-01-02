@@ -2675,8 +2675,8 @@ LOOM_ANSWERS_AGENT_TOKEN="$(loom mint-token --subject <agent> --org bench \
     --namespaces beir-arguana,beir-scidocs --roles viewer)" PYTHONPATH=$PWD .venv/bin/python \
     -m bench.content_scale_answers --rung H1 --results bench/out/content_scale/h1.json \
     --set arguana=bench/out/beir/arguana.json --set scidocs=bench/out/beir/scidocs.json \
-    --agent-command "<agent command>" --today-url http://localhost:7790 \
-    --out bench/out/content_scale/h1-answers.json
+    --agent-command "<agent command>" --agent-run-usd <dollars> \
+    --today-url http://localhost:7790 --out bench/out/content_scale/h1-answers.json
 # The migration suite, on a fresh Postgres and with main's tables in a database of their
 # own on the kept writer service, which it needs alone: the search service goes first.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
@@ -2838,8 +2838,15 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     its reply's usage or, for a run that ended with no reply, from the usage file its
     request names (`usage_file`); the row's `unreplied_runs` counts those runs. A run with
     no reply and no usage file, usage with no price, or usage by model that holds fewer
-    tokens than its totals stops the run. The usage files are in a temporary directory,
-    removed once the tasks end or stop.
+    tokens than its totals stops the run. The agent run that stops it and the runs the stop
+    cancels whose usage files price nothing (missing, unreadable, outside the contract or
+    unpriced) are saved at `--agent-run-usd` each, the most one run's model calls cost,
+    summed in one spend entry marked `estimated` that counts them (`runs`), never as
+    nothing: a run cancelled before it wrote its file cannot be told from one that lost it.
+    A run that cost more than `--agent-run-usd` stops the run too, as the spend cap's margin
+    is set by it, and from then on an estimate is the most a run cost. The answers refuse to
+    start without a finite `--agent-run-usd` above 0. The usage files are in a temporary
+    directory, removed once the tasks end or stop.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -3131,15 +3138,17 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   once they end. They stop without writing their row at the cap, as soon as the guard has
   saved `reached` (whatever spend files either meter reads), or once a drop took a service
   they run on. The meter reads a run's model dollars only once the run ends, so the agents'
-  spend can pass the cap by up to `--agent-concurrency` whole runs' model dollars, each up
-  to `--agent-seconds` of calls: the run whose dollars reached it and the runs in flight
-  beside it, whose completed calls are added after the stop. When the guard reads other
-  spend files, the answers also run on until its next reading saves `reached`, up to a
-  minute of the agents' spend. Set `--spend-cap-usd` below the hard limit by at least that
-  much. Apart from that, a run killed in flight, at the stop or at `--agent-seconds`, is
-  priced from its usage file, which misses the model call it was in: the results' spend
-  misses one call for each such run, and those killed at `--agent-seconds` before the stop
-  widen the margin by that call.
+  spend can pass the cap by up to `--agent-concurrency` runs at `--agent-run-usd` each, the
+  most one run's calls cost within `--agent-seconds`: the run whose dollars reached it and
+  the runs in flight beside it, whose completed calls are added after the stop; a run whose
+  usage file prices nothing is added at `--agent-run-usd`, or at the most a run cost if
+  more. A finished run that cost more than `--agent-run-usd` stops the agents; a cancelled
+  one is named on stderr. When the guard reads other spend files, the answers also run on
+  until its next reading saves `reached`, up to a minute of the agents' spend. Set
+  `--spend-cap-usd` below the hard limit by at least that much. Apart from that, a run
+  killed in flight, at the stop or at `--agent-seconds`, is priced from its usage file,
+  which misses the model call it was in: the results' spend misses one call for each such
+  run, and those killed at `--agent-seconds` before the stop widen the margin by that call.
 
 #### Rung H2
 
