@@ -414,7 +414,7 @@ async def uris_by_link(
     (`_admitted_heads`), before the bound: a document whose newest row the condition hides
     takes no row of a link's bound. A document the withhold bound leaves out, the same for
     every reader, can still take one, which the caller's `more` then counts, though the
-    caller names it not. The links are bound a part that fits one value at a time
+    answer does not name it. The links are bound a part that fits one value at a time
     (`ch_params.chunks`), a statement each. Each scans the namespace by its name, so the
     read holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""

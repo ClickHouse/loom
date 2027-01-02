@@ -464,7 +464,7 @@ removal entry the caller lacks stays readable: where the caller's label scope le
 of the namespace out, the read also judges each address's newest row, deleted or not,
 under `FINAL` at the addresses it finds, before its bound of 17 rows a link, so such a
 document takes no place in the bound. A document the withhold bound leaves out, the same
-for every reader, can still take a place and set `more`, though the answer names it not.
+for every reader, can still take a place and set `more`, though the answer does not name it.
 
 Each address answers the first state that holds:
 
