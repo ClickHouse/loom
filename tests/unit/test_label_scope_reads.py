@@ -1256,14 +1256,22 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.knowledge.store.item_links:co_mentions",
             # the code plane's closing catch-up (`closing.catch_up`, in the PR history
             # worker), over records under `code:closing/` that carry no label columns
             "server.knowledge.store.item_links:derivation_totals",
             "server.knowledge.store.item_links:derivations_by_prefix",
-            "server.knowledge.store.item_links:mention_forms_since",
         ),
         _BACKGROUND,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.item_links:co_mentions",
+            "server.knowledge.store.item_links:mention_forms_since",
+        ),
+        "the entity suggestion pass's reads, whose one row per pair every admin of the "
+        "namespace is served: each reads only the namespace's own links that carry no label "
+        "set and no removal entry (`item_links._EVERY_READER`), which every reader of it "
+        "reads whatever grants or settings change later",
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,

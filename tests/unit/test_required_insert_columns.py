@@ -117,7 +117,7 @@ async def test_retry_after_schema_change_never_downgrades_marker_or_changes_batc
     assert world.driver.committed == []
     assert len(world.driver.attempts) == 2
     assert all(a["columns"] == ["id", "mirror_marked"] for a in world.driver.attempts)
-    assert all(a["data"] == [[7, 1]] for a in world.driver.attempts)
+    assert all(a["data"] == [(7, 1)] for a in world.driver.attempts)
     tokens = {a["settings"]["insert_deduplication_token"] for a in world.driver.attempts}
     assert len(tokens) == 1
 

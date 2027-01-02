@@ -1964,11 +1964,11 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
-    `.removed` and `.deferred` rows name, the page of rows about one document, the page of
-    one document's purges in a namespace's mirrors, the ids of the sources whose copies
-    live in a mirror, and the team ids its Slack links resolve through (in Postgres mode
-    the source rows and the sync states' copies are read from Postgres, which this drive
-    answers with none)."""
+    `.removed` and `.deferred` rows name, the page of rows about one document, with and
+    without the rows that list their addresses, the page of one document's purges in a
+    namespace's mirrors, the ids of the sources whose copies live in a mirror, and the
+    team ids its Slack links resolve through (in Postgres mode the source rows and the
+    sync states' copies are read from Postgres, which this drive answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1981,6 +1981,12 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
     document = A.DocumentMatch(["1" * 64], ["0" * 64], ["doc://a"], {"1" * 64: "0" * 64})
     await A.list_page(ORG, **scope, document=document, limit=101, ch=ch)
+    # For a reader whose label scope leaves a row out: no retirement row that lists its
+    # addresses.
+    await A.list_page(ORG, **scope, document=document, listed_deletes=False, limit=101, ch=ch)
+    # For a reader served the counts: no retirement row that names a removal entry it does
+    # not hold.
+    await A.list_page(ORG, **scope, document=document, listed_held=["a" * 16], limit=101, ch=ch)
     mirrors = {
         "scope_where": " AND namespace IN {mirrors:Array(String)}",
         "scope_params": {"mirrors": ["acl-" + "a" * 24]},

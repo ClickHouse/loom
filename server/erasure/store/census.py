@@ -1531,7 +1531,6 @@ CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
 CONTENT_DAILY_MASK = "content.daily_mask"
-CONTENT_COMPACT = "content.compact"
 _OF_USER_HEADS = (
     "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key, "
     f"content_version FROM heads WHERE org_id = {{org_id:UInt64}} AND {UID})"
@@ -1623,9 +1622,10 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     # count under an id no namespace takes again.
     dataclasses.replace(_content_row("placement", None), not_residue="state = 'dropped'"),
     *(_content_row(t, None) for t in ("metering", "writer_epochs", "pass_marks", "pass_sets")),
-    # The documents a user erasure skipped under a legal hold, by the erased user's id: the
-    # compaction pass deletes a wait's rows once its done row is past `DONE_KEPT_DAYS`.
-    dataclasses.replace(_content_row("hold_waits", UID), user_step=CONTENT_COMPACT),
+    # The documents a user erasure skipped under a legal hold, by the erased user's id: a
+    # wait's rows go once its done row is past `DONE_KEPT_DAYS`, as often as the daily step
+    # runs, by the compaction pass with reclaim on and by the masking pass with it off.
+    dataclasses.replace(_content_row("hold_waits", UID), user_step=CONTENT_DAILY_MASK),
     *(_moved_row(s) for s in _CENSUS if s.table.removeprefix("loom.") in CONTENT_MOVED),
 )
 

@@ -79,11 +79,17 @@ class _Function(NamedTuple):
         return name if receiver in objects else ""
 
 
-def _parse(unit: CodeUnit, index: int, deadline: Budget | None) -> _Function | None:
+def _parse(
+    unit: CodeUnit, index: int, deadline: Budget | None, *, previous_chunk: CodeUnit | None = None
+) -> _Function | None:
     if deadline is not None and not deadline.left_ms():
         return None
     if unit.kind != "function" or not (lines := _lines(unit)):
         return None
+    if previous_chunk is not None:
+        if not (prefix := _lines(previous_chunk)):
+            return None
+        lines = prefix + lines
     # Allow the first grammar import before limiting time waiting for a busy indexer.
     try:
         source = "".join(lines).encode()

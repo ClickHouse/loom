@@ -6752,9 +6752,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     decisions: DecisionSwitchPreview | None = Field(
         None,
         description="With a switch: the decisions mined from the source's copies that move "
-        "and those that retire and, with a narrowing, the kept decisions with a version that "
-        "moves or is stated again, as of this preview and outside `preview_sha256`; null "
-        "otherwise.",
+        "or retire and, with a narrowing, the kept decisions with a version that moves or is "
+        "restated, outside `preview_sha256`; null otherwise or when your labels may hide a "
+        "row.",
     )
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,

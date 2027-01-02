@@ -2338,9 +2338,8 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
             "the content compaction is off (LOOM_ERASURE_RECLAIM_ENABLED is false): no "
             "content shard runs the compaction pass "
             "(docs/architecture/content-shards.md#the-compaction-pass): masked rows stay in "
-            "their parts until merges, and erased heads, finished hold waits, unreferenced "
-            "access groups and the centres of slices with an erased version are kept; set it "
-            "true to run the pass"
+            "their parts until merges, and erased heads, unreferenced access groups and the "
+            "centres of slices with an erased version are kept; set it true to run the pass"
         )
         return [("content_compaction", WARN, off)]
     from server.core import content_directory
