@@ -487,13 +487,47 @@ _OLDEST_HANDED = (
     "/* content:handed_oldest */ SELECT ins_time FROM pass_sets "
     f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY ins_time LIMIT 1"
 )
-# A run's page past the key `after` binds: the page's last key and the key after it. No
-# second row means the page runs to the end of the run.
-_PAGE_END = f"""/* content:handed_page */
-SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM pass_sets
+# The namespace of the key after a page of run `run`'s keys past the key `after` binds,
+# `page` keys on: the page ends in it or just before it. The keys are read in the table's
+# order, so ClickHouse reads about a page of them and stops. No row means the page takes
+# the rest of the run.
+_PAGE_NAMESPACE = f"""/* content:handed_page_namespace */
+SELECT org_id, ns_id FROM pass_sets
 WHERE run = {{run:UInt64}} AND kind IN {{states:Array(String)}} AND {_key_bound("after", ">")}
-ORDER BY org_id, ns_id, doc_key, content_version LIMIT 2 OFFSET {{skip:UInt64}}
+ORDER BY org_id, ns_id LIMIT 1 OFFSET {{page:UInt64}}
 """
+# The parameter of each state of `DAILY_STATES` in `_PAGE_END`.
+_PAGE_STATES: Final = {f"state_{i}": state for i, state in enumerate(sorted(DAILY_STATES))}
+
+
+def _namespace_keys(param: str) -> str:
+    """The first `page` keys past `after` of namespace `ns` of org `org` in run `run`, of
+    the state `param` binds. With every column before the document key fixed, ClickHouse
+    reads them in the table's order and stops at the limit."""
+    return f"""(SELECT org_id, ns_id, doc_key, content_version FROM pass_sets
+    WHERE org_id = {{org:UInt64}} AND ns_id = {{ns:UInt64}} AND run = {{run:UInt64}}
+    AND kind = {{{param}:String}} AND {_key_bound("after", ">")}
+    ORDER BY doc_key, content_version LIMIT {{page:UInt64}})"""
+
+
+# The page's last key, given the namespace `_PAGE_NAMESPACE` read, `ns` of org `org`: of the
+# run's keys past `after` in the namespaces before it, fewer than a page, and each state's
+# first keys in it. A namespace's keys lie state by state, so sorting all of them by key
+# reads every one: each page of a namespace of more keys than a page read it to its end.
+_PAGE_END = f"""/* content:handed_page */
+SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM (
+    (SELECT org_id, ns_id, doc_key, content_version FROM pass_sets
+    WHERE run = {{run:UInt64}} AND kind IN {{states:Array(String)}} AND {_key_bound("after", ">")}
+    AND (org_id < {{org:UInt64}} OR (org_id = {{org:UInt64}} AND ns_id < {{ns:UInt64}})))
+    UNION ALL {" UNION ALL ".join(_namespace_keys(p) for p in _PAGE_STATES)}
+)
+ORDER BY org_id, ns_id, doc_key, content_version LIMIT 1 OFFSET {{skip:UInt64}}
+"""
+# How `_PAGE_NAMESPACE` and `_PAGE_END` read: in blocks of one granule of `pass_sets` (its
+# index_granularity, the default), with no read-ahead buffer. With the defaults, a read in
+# key order of a namespace whose keys lie in several parts read ahead in each part about
+# as far as the run's end.
+_PAGE_READ: Final = {"max_block_size": 8192, "read_in_order_use_buffering": 0}
 # The last key of the last page of a run the daily step deleted.
 _PAGED_TO = f"""/* content:handed_paged */
 SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM pass_sets
@@ -604,11 +638,15 @@ async def page_end(c: ch.ContentShardClient, run: int, after: Key) -> Key | None
     params = {
         "run": run,
         "states": sorted(DAILY_STATES),
-        "skip": HANDED_PAGE_ROWS - 1,
+        "page": HANDED_PAGE_ROWS,
         **_key_params("after", after),
     }
-    rows = await c.query_all(_PAGE_END, params)
-    return _key(rows[0]) if len(rows) == 2 else None
+    found = await c.query_all(_PAGE_NAMESPACE, params, settings=_PAGE_READ)
+    if not found:
+        return None
+    last = {"org": found[0]["org_id"], "ns": found[0]["ns_id"], "skip": HANDED_PAGE_ROWS - 1}
+    rows = await c.query_all(_PAGE_END, {**params, **_PAGE_STATES, **last}, settings=_PAGE_READ)
+    return _key(rows[0]) if rows else None
 
 
 async def paged_to(c: ch.ContentShardClient, run: int) -> Key:
