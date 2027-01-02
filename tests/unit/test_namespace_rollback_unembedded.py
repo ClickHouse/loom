@@ -111,8 +111,13 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         seen["retired"].extend(items)
         return len(items)
 
+    async def _no_expiry(org: str, ns: str, keys: list[Any], **_: Any) -> dict[Any, int]:
+        # no key holds a version an `anonymize` expiry wrote, under either of its names
+        return {}
+
     monkeypatch.setattr(store, "fetch_version_rows", _fetch)
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _live_heads)
+    monkeypatch.setattr(store, "anonymized_through", _no_expiry)
     monkeypatch.setattr(store, "insert_embedding_rows", _stubs)
 
     async def _fence(items: list[tuple[Any, int]], *, model: str, **_: Any) -> int:

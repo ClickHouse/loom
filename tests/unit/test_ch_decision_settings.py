@@ -4023,6 +4023,14 @@ async def _rollback_seen_notes(client: _SettingsRecorder) -> None:
     )
 
 
+async def _rollback_expiries(client: _SettingsRecorder) -> None:
+    """A rollback's reads of the `anonymize` expiries its plan did not read: the head of
+    the key's other name and the versions that carry the marker under both names, which
+    decide the keys the apply leaves."""
+    written_since = _HEAD.model_copy(update={"version": 3})
+    await namespace_rollback._covered_since("acme", "team", [(_HEAD, written_since)], ch=client)
+
+
 async def _viewer_compute(client: _SettingsRecorder) -> None:
     """A compute read by a caller who is not an org admin: the compute statement, which
     leaves the held and marked rows out, so its answer decides which calls the caller reads
@@ -4391,6 +4399,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "rollback label notes": _rollback_label_notes,
     # The same for the versions within its bound, read by identity.
     "rollback seen notes": _rollback_seen_notes,
+    # Which keys a rollback leaves for an `anonymize` expiry its plan did not read.
+    "rollback expiries since the plan": _rollback_expiries,
     # What a copy rule's copy replaces, and whose links it retires.
     "copy heads": lambda c: copy_ops.copy_heads(
         [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c

@@ -336,6 +336,8 @@ def _rollback_of(
     batches = AsyncMock()
     monkeypatch.setattr(namespace_rollback, "_INSERT_BATCH", 2)
     monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)
+    # No `anonymize` expiry covers a key: its read is stood in for, as the heads' is.
+    monkeypatch.setattr(namespace_rollback, "_covered_since", AsyncMock(return_value=set()))
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="fake"))
     monkeypatch.setattr(namespace_rollback.protection_gate, "rejudged", batches)
     return batches
@@ -449,6 +451,8 @@ def _shadow_rollback(
 
     readable = label_scope.LabelScope(targets=("n",), shadows={SHADOW: (MINE,)})
     monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)
+    # No `anonymize` expiry covers a key: its read is stood in for, as the heads' is.
+    monkeypatch.setattr(namespace_rollback, "_covered_since", AsyncMock(return_value=set()))
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=readable))
 
 

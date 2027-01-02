@@ -41,6 +41,7 @@ from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import from_outside, past_rate_limit, unique_org
 from tests.integration._review_rule import rules_off
+from tests.integration._rollback_moved_key import assert_left, rolled_back_to_before_the_move
 from tests.integration._stored_memory import (
     clickhouse_column,
     seal_as_boot,
@@ -10874,6 +10875,19 @@ async def test_a_rollback_to_before_an_anonymize_expiry_writes_the_expirys_versi
     history = await eventually(_listed, description="the history lists the rollback's version")
     assert {r["value"] for r in history.json()["rows"]} == {None}, history.text
     assert "a private note" not in history.text and "written again" not in history.text
+
+
+async def test_a_rollback_leaves_a_key_an_expiry_under_its_other_name_covers(
+    pg_authority: str, monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> None:
+    """namespace.rollback under Postgres: a key written in a namespace, then stored in the
+    namespace's derived shadow by a labelled write and anonymized there by its timer. A
+    rollback to the recorded time of the first version puts that version back under
+    neither name: the authority's head of the key in the namespace stays the delete the
+    labelled write left, and `memory.history` serves no text of the key. The operations
+    run in this process, which requires the sign-in a labelled write needs
+    (`_rollback_moved_key`)."""
+    assert_left(await rolled_back_to_before_the_move(monkeypatch, mint_test_token))
 
 
 async def test_a_rollback_to_a_high_version_retires_the_embedded_heads_vectors(

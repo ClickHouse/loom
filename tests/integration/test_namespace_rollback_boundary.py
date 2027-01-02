@@ -1,6 +1,7 @@
 """The instant of `namespace.rollback`, against a live Loom + ClickHouse. It is inclusive
 to the microsecond: a rollback to the recorded time of a version keeps that version. A key
-an `anonymize` expiry rewrote after it goes back to the version the expiry wrote."""
+an `anonymize` expiry rewrote after it goes back to the version the expiry wrote, and a key
+whose version then such an expiry covers under the key's other name is left as it is."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import pytest
 
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.integration._rollback_moved_key import assert_left, rolled_back_to_before_the_move
 
 pytestmark = pytest.mark.asyncio
 
@@ -214,3 +216,13 @@ async def test_rollback_to_before_an_anonymize_expiry_writes_the_expirys_version
         assert "a private note" not in served and "written again" not in served, rows
         again = await call("namespace.rollback", as_of=as_of, memory_keys=[key])
         assert (again["reinstate"], again["remove"], again["sample"]) == (0, 0, []), again
+
+
+async def test_a_rollback_leaves_a_key_an_expiry_under_its_other_name_covers(
+    monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> None:
+    """A key written in a namespace, then stored in the namespace's derived shadow by a
+    labelled write and anonymized there by its timer: a rollback to the recorded time of
+    the first version puts that version back under neither name, and `memory.history`
+    serves no text of the key (`_rollback_moved_key`)."""
+    assert_left(await rolled_back_to_before_the_move(monkeypatch, mint_test_token))

@@ -5645,8 +5645,10 @@ precedents that list their rows (`scope_reads.user_hit_keys`,
 namespace rollback (`namespace_rollback.change_rows`), which names the version each key
 goes back to, the one an `anonymize` expiry wrote where a short answer would name a
 version a read of the past withholds, with its read of the labels its audit rows are kept
-under (`namespace_rollback.note_seen`)
-(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+under (`namespace_rollback.note_seen`) and the apply's reads of the `anonymize` expiries
+that plan did not read (`namespace_rollback._covered_since`), which decide the keys it
+leaves (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its
+own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the
 Postgres authority):

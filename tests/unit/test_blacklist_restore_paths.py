@@ -143,6 +143,8 @@ async def test_rollback_checks_later_batches_before_writing_the_first(
         return [(historical[int(a.memory_key)], row("head")) for a in actions]
 
     monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)
+    # No `anonymize` expiry covers a key: its read is stood in for, as the heads' is.
+    monkeypatch.setattr(namespace_rollback, "_covered_since", AsyncMock(return_value=set()))
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="fake"))
     written = AsyncMock()
     monkeypatch.setattr(namespace_rollback, "_write", written)

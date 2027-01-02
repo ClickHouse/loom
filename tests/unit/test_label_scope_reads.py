@@ -1125,6 +1125,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "takes only where its caller administers the version's namespace; neither serves "
         "the row"
     ),
+    "server.memory.store.history:anonymized_through": (
+        "a rollback's read of the newest version an `anonymize` expiry wrote at the keys it "
+        "is about to put back, under both names of each key: every such version counts, "
+        "whoever it is kept for, it serves no row, and the rollback leaves a key one covers "
+        "as it is (`namespace_rollback._covered_since`)"
+    ),
     "server.memory.store.declassify:target_counts": _STATISTICS,
     "server.memory.store.declassify:waiting_runs": _STATISTICS,
     # A thread's metadata row and head, which writes rewrite and the titler re-checks:

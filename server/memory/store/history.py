@@ -27,7 +27,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.protection import protected_sql
-from server.memory.domain.rollback import Page
+from server.memory.domain.rollback import Key, Page
 from server.memory.store import pg_memory
 from server.memory.store.rows import (
     MEMORY_PERSISTED_COLS,
@@ -652,8 +652,11 @@ _UNSEEN_HEAD = "(version_now != 0 AND NOT seen_now)"
 # bound, since whether the pass writes it depends on the head the caller does not read, and
 # every one is counted on each row (`seen_reinstate`). A key that goes out of its reads, the
 # head read and the version then not, is one a key created since is to the caller, and
-# sorts and takes its place in the bound as one does.
-_ONE_ROW = ", toUInt8(version_now != 0 AND seen_at AND NOT seen_now) AS one_row"
+# sorts and takes its place in the bound as one does. A key whose version then no rollback
+# puts back (`_WITHHELD`) does not come into the caller's reads.
+_ONE_ROW = (
+    ", toUInt8(version_now != 0 AND seen_at AND NOT seen_now AND NOT withheld_then) AS one_row"
+)
 _SEEN_REINSTATE = ", sum(one_row) OVER () AS seen_reinstate"
 # The label columns of the version then, for the read of the labels of the keys that come
 # into the caller's reads (`rollback_incoming_labels`).
@@ -725,11 +728,14 @@ _REINSTATED_STATE = "cityHash64(tuple({}))".format(
 
 
 # A version an `anonymize` expiry wrote, or one that carries its marker since: a read of
-# the past withholds every version of the key at or below the newest of them
-# (`past_time._BOUNDS_SQL`), so that one is the key's version as of any earlier instant.
+# the past withholds every version of the key at or below the newest of them, under either
+# of the key's names for a reader of both (`past_time._BOUNDS_SQL`), so under the name that
+# stores it that one is the key's version as of any earlier instant.
 # Every version stored at the key under the name counts, whoever reads it, as the newest at
 # or before the instant is the version then whoever reads it: a plan takes one history for
-# each stored key, where a read leaves out another person's kept version.
+# each stored key, where a read leaves out another person's kept version. Under the key's
+# other name a version then that holds text at or below that one is not put back: the key
+# is left as it is there (`_WITHHELD`).
 _ANONYMIZED: Final = "startsWith(redaction_reason, {rb_anonymized:String})"
 # Whether a group of the `at` leg is of a key with a version then. A key has none with no
 # version at or before the instant, a key created since, whatever an expiry wrote of it;
@@ -739,6 +745,25 @@ _ANONYMIZED: Final = "startsWith(redaction_reason, {rb_anonymized:String})"
 _HAD_A_VERSION: Final = (
     "min(version) <= {v:UInt64} AND (max(version) <= {v:UInt64}"
     " OR NOT argMaxIf(tombstoned_at IS NOT NULL, version, version <= {v:UInt64}))"
+)
+# A key is held under two names, the namespace and its derived shadow (`naming.key_names`),
+# and an expiry writes its version under the name of the row it anonymizes alone, while a
+# read of the past withholds every version of the key at or below that one under either
+# name from a reader of both: it folds the marker over the names whose head its request
+# reads (`past_time._key_wide`). `marked_other` is the newest version that carries the
+# marker under the key's other name, 0 for none, whoever's kept version it is, whatever
+# its label and whoever reads that name's head: a version put back is read by everyone its
+# name admits, so the plan counts every such version where a read counts those its reader
+# reads. It is read as the guard reads it, by the key's columns and with no retention
+# window.
+# A key whose version then no rollback puts back under the name planned: a live version
+# without the marker at or below `marked_other`. The key is left as it is, its head a
+# delete or a value written since. A version then that carries the marker holds no text
+# and is put back as any other, and so is a delete; a key with no head is not brought
+# back, and a head only a person may change stays counted as one.
+_WITHHELD: Final = (
+    "version_now != 0 AND version_at != 0 AND NOT tombstoned_then AND NOT marked_then"
+    " AND version_at <= marked_other AND NOT protected_now"
 )
 
 
@@ -759,6 +784,7 @@ async def rollback_change_rows(
     keep_protected: bool = False,
     terms: LabelTerms | None = None,
     page: Page | None = None,
+    count_withheld: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their version as of `version_at`.
@@ -801,7 +827,17 @@ async def rollback_change_rows(
 
     `page`: the keys of that range alone, in the table's key order, protected and
     settled keys among the rest, so a pass that reads range after range goes past
-    the keys it leaves and reads each key's rows once."""
+    the keys it leaves and reads each key's rows once.
+
+    A key whose version then is live, carries no marker and is at or below a
+    version that carries one under the key's other name is put back by no plan
+    (`_WITHHELD`): it is left out, whatever its head holds, but a head only a
+    person may change, which stays marked as one. With `count_withheld` it is
+    returned instead, marked (`withheld_then`) and after the others as a key no
+    plan writes is (`settled`), for a caller the plan counts it for
+    (`namespace_rollback.change_rows`). With `terms`, the caller's read leaves
+    such a key only where it reads the version then: one whose head alone it
+    reads is removed as a key created since is."""
     ch = ch or _default_client()
     select, params, order = _change_statement(
         org,
@@ -813,6 +849,7 @@ async def rollback_change_rows(
         keep_protected=keep_protected,
         terms=terms,
         page=page,
+        count_withheld=count_withheld,
     )
     return await ch.query_all(
         f"""
@@ -877,6 +914,7 @@ def _change_statement(
     terms: LabelTerms | None = None,
     page: Page | None = None,
     labels: bool = False,
+    count_withheld: bool = False,
 ) -> tuple[str, dict[str, Any], str]:
     """The change read of `rollback_change_rows` before its order and bound, its
     parameters, and its order. With `labels`, the caller's read (`terms`, not
@@ -885,12 +923,17 @@ def _change_statement(
     with a version then (`_HAD_A_VERSION`), its versions at or before `version_at` and the
     ones that carry an `anonymize` expiry's marker (`_ANONYMIZED`): the newest of the group
     is the key's version then, and every column of the leg, its state and its label among
-    them, is that version's, the row a reinstatement writes."""
+    them, is that version's, the row a reinstatement writes. The `other` leg reads, for
+    each key of the same filter and page, the newest version that carries the marker under
+    the key's other name (`marked_other`), which decides the keys no plan puts back
+    (`_WITHHELD`): left out, or with `count_withheld` returned marked and settled."""
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "v": version_at,
+        "rb_other": naming.other_key_name(namespace),
+        "rb_withheld": int(count_withheld),
         **_TRACE_MARKS,
     }
     if memory_keys:
@@ -903,6 +946,7 @@ def _change_statement(
         key_filter += f" AND {upto_key_sql(_PAGE_KEY, _PAGE_TYPES)}"
         params |= upto_key_params(page.upto)
     head_label = version_label = seen = reach = shown = ""
+    withheld = _WITHHELD
     settled, order = (
         _SETTLED,
         "greatest(protected_now, settled), memory_key, agent, user_id, session_id",
@@ -913,6 +957,8 @@ def _change_statement(
         reach = f" AND {_UNSEEN_HEAD if terms.unread else _SEEN_KEY}"
         if not terms.unread:
             shown, settled, seen = " AND seen_now", _SETTLED_SEEN, seen + _ONE_ROW
+            # The caller's plan puts back a version then it reads alone.
+            withheld += " AND seen_at"
             if labels:
                 version_label += _INPUTS_THEN
                 seen += _LABEL_THEN
@@ -939,7 +985,8 @@ def _change_statement(
         SELECT agent, user_id, session_id, memory_key,
                version_now, tombstoned_now, version_at, tombstoned_then,
                toUInt8(protected_head{shown}) AS protected_now, {protected} AS protected,
-               {settled} AS settled{seen}
+               toUInt8({withheld}) AS withheld_then,
+               greatest({settled}, withheld_then) AS settled{seen}
         FROM (
             SELECT agent, user_id, session_id, memory_key,
                    version AS version_now,
@@ -954,6 +1001,7 @@ def _change_statement(
             SELECT agent, user_id, session_id, memory_key,
                    max(version) AS version_at,
                    argMax(toUInt8(tombstoned_at IS NOT NULL), version) AS tombstoned_then,
+                   argMax(toUInt8({_ANONYMIZED}), version) AS marked_then,
                    argMax(state, version) AS state_then{version_label}
             FROM (
                 -- Each version's state, before the label columns are named for the group.
@@ -965,11 +1013,63 @@ def _change_statement(
             GROUP BY agent, user_id, session_id, memory_key
             HAVING {_HAD_A_VERSION}
         ) AS at USING (agent, user_id, session_id, memory_key)
+        LEFT JOIN (
+            SELECT agent, user_id, session_id, memory_key, max(version) AS marked_other
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND namespace = {{rb_other:String}}
+              AND {_ANONYMIZED}{key_filter}
+            GROUP BY agent, user_id, session_id, memory_key
+        ) AS other USING (agent, user_id, session_id, memory_key)
         WHERE version_now != version_at{kept}
           AND NOT (version_now != 0 AND version_at != 0
                    AND (state_now = state_then OR tombstoned_now AND tombstoned_then)){reach}
+          AND (NOT withheld_then OR {{rb_withheld:UInt8}})
     """
     return select, params, order
+
+
+async def anonymized_through(
+    org: str, namespace: str, keys: Sequence[Key], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str, str, str], int]:
+    """The newest version that carries an `anonymize` expiry's marker (`_ANONYMIZED`) of
+    each of `keys`, (agent, user_id, session_id, memory_key), under each of the two names
+    a key of `namespace` is held under (`naming.key_names`), by the name then the key; a
+    key with no such version under a name is absent there. Every version stored at the key
+    counts, whatever its label, as for a plan (`_WITHHELD`). Read with sequential
+    consistency, for a version below a head another read just saw, a slice of keys at a
+    time."""
+    ch = ch or _default_client()
+    settings = _SEQUENTIAL if read_your_writes_enabled() else ""
+    rows = await query_all_sliced(
+        ch,
+        f"""
+        SELECT namespace, agent, user_id, session_id, memory_key, max(version) AS marked
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
+          AND (agent, user_id, session_id, memory_key)
+              IN {{ids:Array(Tuple(String, String, String, String))}}
+          AND {_ANONYMIZED}
+        GROUP BY namespace, agent, user_id, session_id, memory_key
+        {settings}
+        """,
+        {
+            "org": org,
+            "names": naming.key_names(namespace),
+            "ids": [tuple(k) for k in keys],
+            "rb_anonymized": ANONYMIZED_REASON,
+        },
+        "ids",
+    )
+    return {
+        (
+            str(r["namespace"]),
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+        ): int(r["marked"])
+        for r in rows
+    }
 
 
 async def fetch_version_rows(

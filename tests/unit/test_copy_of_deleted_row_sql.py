@@ -350,7 +350,8 @@ async def test_a_touch_of_one_row_deleted_after_it_read_it_can_be_sent_again(
 
 async def _roll_back(world: _World) -> tuple[Any, namespace_rollback.Applied]:
     """`gone` back at the version stored before its value changed, with the delete between the
-    read and the insert of the pass that writes, not in the check before it."""
+    read and the insert of the pass that writes, not in the check before it, whose two reads
+    are the heads under each of the key's names."""
     await world.store()
     then = (await world.heads())["gone"]
     await world.ch.insert(
@@ -358,7 +359,7 @@ async def _roll_back(world: _World) -> tuple[Any, namespace_rollback.Applied]:
         [memory_repo.build_memory_version_row(then, version=then.version + 1, value="later")],
     )
     world.monkeypatch.setattr("server.embedding.get_embedder", _Embedder)
-    world.reads = -1
+    world.reads = -2
     world.deleted_after((memory_repo, "memory_rows_by_identity_keys"))
     action = RollbackAction(
         agent=_ID["agent"],
@@ -384,7 +385,8 @@ async def _roll_back(world: _World) -> tuple[Any, namespace_rollback.Applied]:
 async def test_a_rollback_reinstates_a_row_deleted_after_it_read_it(world: _World) -> None:
     """Fails when the deletion refuses the rollback, whose version is asked for by name."""
     then, applied = await _roll_back(world)
-    assert (applied.reinstated, world.reads) == (1, 2)
+    # The pass reads both names once more to write its batch again.
+    assert (applied.reinstated, world.reads) == (1, 4)
     head = (await world.heads())["gone"]
     assert (head.tombstoned_at, head.value_text) == (None, then.value_text)
 

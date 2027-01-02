@@ -1480,11 +1480,13 @@ To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#e
 
 `namespace.rollback(as_of)` re-inserts, for each key, the highest version at or before
 `as_of` as the new head, or the version an `anonymize` expiry wrote of the key since
-(below), and tombstones keys created after it. The rollback is itself new versions, so it
-can be undone the same way, except for a key it set back to an anonymized version. A
-version it reinstates carries the `actor` of the version it reinstates, the tombstone of a
-key it removes carries that of the version it was written over, and the rollback's audit
-row names who rolled back ([who removed a memory](#who-removed-a-memory)).
+(below), and tombstones keys created after it. It leaves a key whose version at `as_of`
+such an expiry covers under the key's other name (below). The rollback is itself new
+versions, so it can be undone the same way, except for a key it set back to an anonymized
+version. A version it reinstates carries the `actor` of the version it reinstates, the
+tombstone of a key it removes carries that of the version it was written over, and the
+rollback's audit row names who rolled back
+([who removed a memory](#who-removed-a-memory)).
 
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`
   applies it.
@@ -1520,13 +1522,41 @@ row names who rolled back ([who removed a memory](#who-removed-a-memory)).
   its insert is not seen and the planned version is written: the same rollback sent again
   sets the key back to the expiry's version. Under the Postgres authority that write is
   refused.
+- A key of an agent, user and session is stored under two names, the namespace and its
+  derived shadow, and an `anonymize` expiry writes its version under the name of the row
+  it anonymizes alone, while a read of the past answers every version of the key at or
+  below that one as its redaction marker under either name, for a reader of both names. So
+  a key's version at `as_of` is not put back under one name where it holds text and the
+  key's other name holds a version that carries the expiry's `redaction_reason` at or
+  above it, at any `as_of`: the key is left as it is under that name, its live row a
+  delete or a value written since, and the rollback writes and deletes no row of it there.
+  Under its other name the key is set back by that name's own history, as any key is.
+  Every such version of the other name counts, whoever it is kept for, whatever its label
+  and whoever reads it: a read of the past counts those under the names whose live row its
+  reader reads, and the rollback counts every one, as the version put back would be read
+  by every reader of its name. A version at `as_of` that is an anonymized version or a
+  delete is written as any other, a key created after `as_of` is tombstoned as any other,
+  and a live row a person protected counts under `skipped_protected`. The key takes no
+  place in `max_keys`. It counts under `skipped_already_gone` for a caller who reads every
+  row of the namespace, and is in no count for a caller from whom a lapsed removal hides
+  rows of the namespace (below). Where the caller reads one row of such a key (below), a
+  key whose live row alone it reads is deleted as a key created after `as_of` is, and one
+  whose version at `as_of` alone it reads does not count as coming into its reads and is
+  not written after the call. A key to reinstate that an expiry covers after the plan read
+  it is left too and counts under `skipped_already_gone`, whoever the caller is: one that
+  holds a version with the expiry's `redaction_reason` above the version planned under its
+  own name, or at or above it under its other name, whether or not a value was written
+  over that version since. An expiry under the key's other name that lands after a batch
+  read the key and before its insert is not seen, and the planned version is written, as
+  it is by a rollback that ends before the expiry.
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers
   who read that version read it again. Nothing the caller read is added to its label, and
   no row moves between the namespace and its shadow: each name's version of a key is set
-  back by that name's own history, and under the Postgres authority each version is read
-  back as the authority holds it under the name that stores it.
+  back by that name's own history, but for a version an expiry under the key's other name
+  covers (above), and under the Postgres authority each version is read back as the
+  authority holds it under the name that stores it.
 - The shadow's history is read by the shadow's own
   [retention window](./retention-and-erasure.md#configured-retention): a row of the shadow
   keeps the retention of the name that stores it, its organization's default, else the
