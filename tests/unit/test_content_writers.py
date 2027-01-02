@@ -706,7 +706,7 @@ def test_a_chunks_terms_row_keeps_its_keys_hmacs_and_a_keyed_chunk_with_no_term_
         (2, [b], 0),
     ]
     assert rows[2] == {**ident, "chunk": 2, "terms": [], "tfs": [], "chunk_length": 0, "keys": [b]}
-    with pytest.raises(ValueError, match="no speaker key"):
+    with pytest.raises(ValueError, match="org 7: .* no speaker key"):
         cb.chunk_terms(ident, postings, segments, None)
 
 

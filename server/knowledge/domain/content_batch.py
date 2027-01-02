@@ -736,7 +736,7 @@ def chunk_terms(
     `content_version`, a row a chunk in chunk order: of its postings
     (`content_postings.Posting`) among `rows`, the low 32 bits of each of its term ids, the
     term's count in it at the same position, and its length; and the HMACs of its keys, as
-    its segment of `segments` holds them, under the org's `speaker` key
+    its segment of `segments` holds them, under a subkey of the org's `speaker` key
     (`content_seal.lookup_key_hmacs`). The corpus posting names no term. A chunk with keys
     and no term takes a row of no term and length 0, so its keys are kept: no completion
     reads it, as no posting names it. ValueError for keys and no speaker key."""
@@ -752,7 +752,8 @@ def chunk_terms(
         if not s.keys:
             continue
         if speaker is None:
-            raise ValueError("a chunk holds keys, and its org has no speaker key")
+            org_id = ident["org_id"]
+            raise ValueError(f"org {org_id}: a chunk holds keys, and the org has no speaker key")
         keys[s.chunk] = lookup_key_hmacs(speaker, s.keys)
         chunks.setdefault(s.chunk, {"terms": [], "tfs": [], "chunk_length": 0})
     return [

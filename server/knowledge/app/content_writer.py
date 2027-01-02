@@ -1692,8 +1692,9 @@ def _index(
 ) -> None:
     """The postings, pairs, `chunk_terms` rows and `term_df` deltas of version
     `content_version` of `e`'s document, from `e`'s segments and contexts, under its group's
-    `index`, each chunk's keys hashed under the org's `speaker` key, which a batch whose
-    chunks hold keys reads (`_keys`). `chunk_terms` and `term_df` count words alone."""
+    `index`, each chunk's keys hashed under a subkey of the org's `speaker` key
+    (`content_seal.lookup_key_hmacs`), which a batch whose chunks hold keys reads (`_keys`).
+    `chunk_terms` and `term_df` count words alone."""
     postings, pairs = cb.postings_and_pairs(
         org_id=b.entry.org_id,
         ns_id=b.entry.ns_id,

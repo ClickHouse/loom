@@ -539,6 +539,31 @@ async def test_a_restarted_copy_logs_its_namespace_quoted(
     ]
 
 
+async def test_a_copy_whose_org_has_no_speaker_key_is_refused_before_it_copies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org with no speaker key ends the cutover run, or lets the copy start:
+    the namespace is refused as a mismatch, which `cutover_org` logs before it tries the
+    rest, whichever table would first need the key."""
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[object]:
+        yield object()
+
+    async def no_speaker_key(_conn: object, org: str) -> None:
+        assert org == "acme"
+
+    async def copy(*_: Any) -> None:
+        raise AssertionError("the copy started")
+
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(source_keys, "speaker_key", no_speaker_key)
+    monkeypatch.setattr(content_cutover, "_copy_documents", copy)
+    shard: Any = object()
+    with pytest.raises(content_cutover.CutoverMismatch, match="its org has no speaker key"):
+        await content_cutover.copy_namespace(shard, _row(()), 3, [])
+
+
 def _made_before(
     monkeypatch: pytest.MonkeyPatch, row: Entry, written: Entry | None
 ) -> dict[str, list[Any]]:

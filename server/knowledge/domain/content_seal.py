@@ -271,7 +271,7 @@ def lookup_key_hmacs(key: SpeakerKey, lookup_keys: Iterable[str]) -> list[str]:
     """The HMAC-SHA-256, in hex, of each of a chunk's exact lookup keys (`Chunk.keys`) under
     a subkey of the org's speaker key, derived under a label of its own, so a lookup key
     spelled as a speaker key (`email:ann@example.com`) never takes that speaker's HMAC: what
-    a content shard's `chunk_terms.keys` holds, and what a search naming keys asks it for."""
+    a content shard's `chunk_terms.keys` holds, and what a search naming keys asks for."""
     _expect(key, SpeakerKey)
     subkey = _derive(key.secret, _LOOKUP_KEYS_LABEL)
     return [hmac.new(subkey, k.encode(), hashlib.sha256).hexdigest() for k in lookup_keys]

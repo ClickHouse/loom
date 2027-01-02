@@ -63,6 +63,7 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import batched
 from typing import Any, Final
 from uuid import UUID
@@ -247,12 +248,14 @@ async def copy_namespace(
     c: ch.ContentShardClient, entry: Entry, shard: int, waiting: Sequence[Mapping[str, Any]]
 ) -> None:
     """Steps 2-7 of one namespace onto `shard`, behind `c`, with main's waiting erasures of
-    it `waiting` (`carried_waits`)."""
+    it `waiting` (`carried_waits`). CutoverMismatch when its org has no speaker key."""
     expected = Expected()
     async with pg.connection() as conn:
         speaker = await source_keys.speaker_key(conn, entry.org)
+    if speaker is None:
+        raise CutoverMismatch(f"{entry.quoted()}: its org has no speaker key")
     await _copy_documents(c, entry, speaker, expected)
-    await _carry(c, entry, _hmacs(entry.org, speaker), expected)
+    await _carry(c, entry, speaker, expected)
     expected.sync_entries = await _copy_sync_state(c, entry)
     await _code(c, entry, expected)
     await content_recount.recount_now(c, entry.org_id, entry.ns_id, "cutover")
@@ -318,11 +321,11 @@ async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
 
 
 async def _copy_documents(
-    c: ch.ContentShardClient, entry: Entry, speaker: SpeakerKey | None, expected: Expected
+    c: ch.ContentShardClient, entry: Entry, speaker: SpeakerKey, expected: Expected
 ) -> None:
     """Copy the namespace's documents a page at a time, in address order, their chunks' keys
-    hashed under the org's `speaker` key. CutoverMismatch, once every page is copied, when a
-    head's segments would not hold main's text."""
+    hashed under a subkey of the org's `speaker` key. CutoverMismatch, once every page is
+    copied, when a head's segments would not hold main's text."""
     sources = await store.sources(entry.org, entry.namespace)
     groups = _Groups()
     count = 0
@@ -351,12 +354,12 @@ async def _copy_documents(
 @dataclass
 class _Page:
     """A page's or one document's rows by table, the namespace's identity they carry, and
-    the org's speaker key its chunks' keys are hashed under."""
+    the org's speaker key, a subkey of which its chunks' keys are hashed under."""
 
     entry: Entry
     model: str
     dims: int
-    speaker: SpeakerKey | None
+    speaker: SpeakerKey
     rows: defaultdict[str, list[dict[str, Any]]] = field(default_factory=lambda: defaultdict(list))
 
     def ids(self) -> dict[str, Any]:
@@ -381,15 +384,15 @@ async def _copy_page(
     entry: Entry,
     page: Sequence[store.PageHead],
     sources: cc.Sources,
-    speaker: SpeakerKey | None,
+    speaker: SpeakerKey,
     groups: _Groups,
     expected: Expected,
 ) -> list[str]:
     """Copy one page of documents: their text, kept chunks and the live and deleted heads'
     vectors read from main, their sources' keys made or read, and each table's rows
-    inserted, the heads last, the chunks' keys hashed under `speaker`; then count what main
-    holds of the page (`_expect`). The documents left out, whose heads' segments would
-    not hold main's text, by address."""
+    inserted, the heads last, the chunks' keys hashed under a subkey of `speaker`; then
+    count what main holds of the page (`_expect`). The documents left out, whose heads'
+    segments would not hold main's text, by address."""
     org, namespace = entry.org, entry.namespace
     model, dims, served = _models(entry)
     uris = [h.source_uri for h in page]
@@ -738,17 +741,17 @@ async def _code(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> N
 
 
 async def _carry(
-    c: ch.ContentShardClient,
-    entry: Entry,
-    hmacs: Callable[[Sequence[str]], list[str]],
-    expected: Expected,
+    c: ch.ContentShardClient, entry: Entry, speaker: SpeakerKey, expected: Expected
 ) -> None:
     """Copy the namespace's rows of each table of `CARRIED_TABLES`, a page of
     `content_cutover_page_members` at a time in the table's sort key order, each under the
     copied version it belongs to (`content_cutover.carried_version`) with its text sealed
-    under that version's document key (`content_batch.seal_carried`). A row of a document
-    with no copied head is left out, and the count the verify expects leaves it out too."""
+    under that version's document key (`content_batch.seal_carried`), and a turn's speaker
+    keys and a text facet's value kept as their HMACs under the org's `speaker` key. A row
+    of a document with no copied head is left out, and the count the verify expects leaves
+    it out too."""
     tables = await store.cell_tables(CARRIED_TABLES)
+    hmacs = partial(content_seal.speaker_hmacs, speaker)
     limit = settings.content_cutover_page_members
     org, namespace = entry.org, entry.namespace
     for name in CARRIED_TABLES:
@@ -798,18 +801,6 @@ async def _dataset_pages(
     async for page in _pages(entry, table, limit):
         if rows := await store.clickhouse_only_datasets(org, namespace, page):
             yield rows
-
-
-def _hmacs(org: str, key: SpeakerKey | None) -> Callable[[Sequence[str]], list[str]]:
-    """The keyed HMAC a shard keeps of a turn's speaker keys and a text facet's value, under
-    the org's speaker key `key`."""
-
-    def hmacs(values: Sequence[str]) -> list[str]:
-        if key is None:
-            raise CutoverMismatch(f"the org {quoted_name(org)} has no speaker key")
-        return content_seal.speaker_hmacs(key, values)
-
-    return hmacs
 
 
 async def _carry_page(

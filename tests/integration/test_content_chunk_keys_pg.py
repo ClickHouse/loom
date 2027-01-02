@@ -1,5 +1,5 @@
-"""A chunk's exact lookup keys on a content shard, on a Postgres database and content shards of
-the test's own (LOOM_PG_DSN, LOOM_CH_*)
+"""A chunk's exact lookup keys on a content shard, on a Postgres database and content shards
+of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#postings-and-term-counts): a write whose chunks hold
 keys keeps on each chunk's `chunk_terms` row the keyed HMAC of each under a subkey of the
 org's speaker key, never the key, and a chunk that holds a held value's placeholder keeps
