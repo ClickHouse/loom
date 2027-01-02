@@ -529,7 +529,7 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       # The cl100k file into tiktoken's cache: a unit session does not start without it.
       - name: Fetch the cl100k encoding
-        run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+        run: make cl100k
       # The unit job has no chDB: the engine's own cases (kills, streams, the guard) and
       # the harness's on the engine run here.
       - name: pytest the chDB engine's and the Lite harness's unit cases

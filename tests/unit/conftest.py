@@ -87,25 +87,27 @@ if TYPE_CHECKING:
 _REPO = Path(__file__).resolve().parents[2]
 _BUDGETS: pytest.StashKey[FakeBudgets] = pytest.StashKey()
 _WAITS: pytest.StashKey[list[float]] = pytest.StashKey()
-# Puts the cl100k file in tiktoken's cache, as `make test-unit` and CI do before a session.
-_CL100K_FETCH = "python -c \"import tiktoken; tiktoken.get_encoding('cl100k_base')\""
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """A session without the cl100k file the hosted embedders count with stops before any
-    test, naming the fetch: unit tests reach no network, so each case that counts would fail
-    on its own, and none says what to do. The check hashes the file and loads nothing; under
-    xdist the controller runs it before it starts a worker."""
+    """Without the cl100k file the hosted embedders count with, a session stops before any
+    test, naming the fix: unit tests reach no network, so each case that counts would fail
+    on its own. pytest calls this hook only where it loads this conftest at startup (a path
+    under tests/unit, or `-p tests.unit.conftest`); a wider run such as `pytest tests` loads
+    it later and does not stop. The check hashes the file and loads nothing; under xdist the
+    controller runs it before it starts a worker."""
     if _provider.cl100k_cached():
         return
     if (path := _provider.cl100k_path()) is None:
+        # tiktoken reads DATA_GYM_CACHE_DIR only where TIKTOKEN_CACHE_DIR is not set.
+        name = "TIKTOKEN_CACHE_DIR" if "TIKTOKEN_CACHE_DIR" in os.environ else "DATA_GYM_CACHE_DIR"
         raise pytest.UsageError(
-            "TIKTOKEN_CACHE_DIR is set empty, so tiktoken keeps no cl100k file, and unit "
-            "tests reach no network to fetch it: unset it or name a directory"
+            f"{name} is set empty, so tiktoken keeps no cl100k file, and unit tests reach no "
+            "network to fetch it: unset it or name a directory"
         )
     raise pytest.UsageError(
-        f"the pinned cl100k file is not at {path}, and unit tests reach no network: run "
-        f"`make test-unit`, which fetches it first, or {_CL100K_FETCH}"
+        f"no file matching the cl100k pin at {path}, and unit tests reach no network: run "
+        "`make cl100k` to fetch it"
     )
 
 

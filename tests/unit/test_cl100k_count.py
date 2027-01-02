@@ -147,8 +147,7 @@ def test_a_unit_session_without_the_file_stops_at_its_start_naming_the_fetch(
     tmp_path: Path,
 ) -> None:
     """One line before any test runs, under xdist too, whose controller checks before it
-    starts a worker. Without the check each case that counts fails on its own, through the
-    network guard or the failed load answered from memory, and none names the fetch."""
+    starts a worker."""
     env = {**os.environ, "TIKTOKEN_CACHE_DIR": str(tmp_path)}
     env.pop("PYTEST_ADDOPTS", None)
     case = "tests/unit/test_embedder_key_refusal.py::test_an_environment_key_lets_it_start"
@@ -157,18 +156,34 @@ def test_a_unit_session_without_the_file_stops_at_its_start_naming_the_fetch(
     assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
     (line,) = [line for line in result.stderr.splitlines() if line.startswith("ERROR: ")]
     assert str(tmp_path / _provider.CL100K_FILE) in line
-    assert "`make test-unit`" in line and "tiktoken.get_encoding('cl100k_base')" in line
+    assert "`make cl100k`" in line
     assert not re.search(r"\b(passed|failed|errors?)\b", result.stdout), result.stdout
 
 
-def test_a_cache_directory_set_empty_stops_the_session_naming_the_variable(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+def test_a_file_that_does_not_match_the_pin_stops_the_session_naming_the_fetch(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:
-    """tiktoken then keeps no file and fetches it at each load, so no fetch first helps."""
-    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", "")
-    with pytest.raises(pytest.UsageError, match="TIKTOKEN_CACHE_DIR is set empty") as stopped:
+    """A truncated download or another file at the path is not the file tiktoken loads."""
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    (tmp_path / _provider.CL100K_FILE).write_bytes(b"not the encoding")
+    with pytest.raises(pytest.UsageError, match="no file matching the cl100k pin") as stopped:
         unit_conftest.pytest_sessionstart(request.session)
-    assert "make test-unit" not in str(stopped.value)
+    assert str(tmp_path / _provider.CL100K_FILE) in str(stopped.value)
+    assert "`make cl100k`" in str(stopped.value)
+
+
+@pytest.mark.parametrize("variable", ["TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"])
+def test_a_cache_directory_set_empty_stops_the_session_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, variable: str
+) -> None:
+    """tiktoken then keeps no file and fetches it at each load, so no fetch first helps. It
+    reads DATA_GYM_CACHE_DIR only where TIKTOKEN_CACHE_DIR is not set."""
+    monkeypatch.delenv("TIKTOKEN_CACHE_DIR", raising=False)
+    monkeypatch.setenv(variable, "")
+    with pytest.raises(pytest.UsageError) as stopped:
+        unit_conftest.pytest_sessionstart(request.session)
+    assert str(stopped.value).startswith(f"{variable} is set empty")
+    assert "make cl100k" not in str(stopped.value)
 
 
 @pytest.fixture

@@ -249,7 +249,7 @@ jobs:
       # The cl100k file the hosted embedders count with, into tiktoken's cache: a unit test
       # reaches no network to fetch it.
       - name: Fetch the cl100k encoding
-        run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+        run: make cl100k
       # The clickhouse binary (as clickhouse-local and clickhouse-format) for the
       # unit tests that run production SQL locally, such as the pending-grant
       # checks. The run's release, so the parser and engine are the
@@ -475,7 +475,7 @@ jobs:
       # The cl100k file the hosted embedders count with, into tiktoken's cache: a unit test
       # reaches no network to fetch it.
       - name: Fetch the cl100k encoding
-        run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+        run: make cl100k
       - name: pytest hostile sandbox suite and the sandboxed JVM build
         env:
           LOOM_TEST_REQUIRE_SANDBOX: "1"
@@ -518,7 +518,7 @@ jobs:
       # The cl100k file the hosted embedders count with, into tiktoken's cache: a unit test
       # reaches no network to fetch it.
       - name: Fetch the cl100k encoding
-        run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+        run: make cl100k
       - name: pytest the local_model cases
         env:
           LOOM_TEST_REQUIRE_LOCAL_MODEL: "1"
