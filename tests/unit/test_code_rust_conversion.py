@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
+from unittest.mock import Mock
+
 import pytest
 
+from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _POOL_KEEP
 from server.code.domain.units import CodeUnit, budget_units
 from tests.unit.test_code_related_methods import _order, _state
@@ -49,6 +53,40 @@ def _rows() -> list[CodeUnit]:
     # The outline omits the method body but retains the source range.
     rows[12].end_line = rows[13].end_line + 1
     return rows
+
+
+@pytest.mark.parametrize(("k", "budget"), [(4, 425), (5, 500)])
+async def test_both_formatters_keep_priority_over_supporting_source(k: int, budget: int) -> None:
+    rows, st = _rows(), _state()
+    rows[0].body = "/// " + "x" * 480 + "\n" + rows[0].body
+    rows[0].end_line += 1
+    for i in (7, 10):
+        rows[i].body = rows[i].body.replace(
+            "f.write_str(", 'if f.alternate() { return f.write_str("long"); } f.write_str('
+        )
+    query = (
+        "I use Ticket::issue and to_string(). I use Pass::issue followed by to_string(). "
+        "What does each print?"
+    )
+    order = await _order(st, rows, query, k=k)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=k,
+        token_budget=budget,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert [u.unit_id for u in st.result.units if "f.alternate()" in u.body] == [
+        "text.13",
+        "text.9",
+    ]
+    assert st.result.tokens_returned <= budget
 
 
 @pytest.mark.parametrize("binding", ["take", "parsed"])

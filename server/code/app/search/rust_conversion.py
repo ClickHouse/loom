@@ -112,12 +112,18 @@ def include_parsed_value(
     i = placed.index(helper)
     order[_FIRST_PAGE - 1] = candidate
     order[i] = last.model_copy(update={"score": helper.score})
-    # Preserve the requested types and constructors. Otherwise the body
-    # budget could put the helper ahead of a type named in the question.
-    entries = [pool.one(f"{typ}::{called}") for typ, called in calls]
-    entries.extend(pool.one(typ) for typ, _ in calls)
-    st.body_group = tuple(
-        u.unit_id for u in page[:-1] if u.unit_id in group or any(u is entry for entry in entries)
-    )
+    from server.code.app.search.function_question import group_subject
+
+    # A setup call leaves the formatter pair in charge of a short page.
+    # If the request also names a constructor, preserve the type and
+    # constructor with the formatters before budgeting their helper.
+    if not group_subject(st.group_question or query, page[:-1], group):
+        entries = [pool.one(f"{typ}::{called}") for typ, called in calls]
+        entries.extend(pool.one(typ) for typ, _ in calls)
+        st.body_group = tuple(
+            u.unit_id
+            for u in page[:-1]
+            if u.unit_id in group or any(u is entry for entry in entries)
+        )
     st.supporting_ids += (candidate.unit_id,)
     return order
