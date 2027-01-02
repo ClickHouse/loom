@@ -18,7 +18,13 @@ cover every namespace of the org. Either way how long a walk takes, and whether 
 out of time, can follow namespaces the caller is shown no row in: those it does not read,
 and past the bound those it reads where nothing shows it a row. A listed token's list
 holds repositories and collections it may hold no grant on, and those still fill pages.
-Each page holds up to a bound of namespaces, whatever rows each holds."""
+Each page holds up to a bound of namespaces, whatever rows each holds.
+
+Of the runs `session.receipt` reads, one a later `run.begin` moved out of the session still
+takes a place among the 257 one read lists until ClickHouse merges its old row away, so it
+can set the cut, and the check over every run past the bound (`session_sql.BY_ANY_RUN`,
+which reads without `FINAL`) can match a request that names it. Every row either reads lies
+in a namespace the caller reads."""
 
 from __future__ import annotations
 
@@ -112,8 +118,8 @@ class Reach:
 
 def deadline(op: str, *, share: float = 1.0) -> float:
     """When a walk's pages past the first stop: `share` of what is left of the op's budget,
-    or of `_MIN_WALK_S` where less is left, and with no request's budget bound of the op's
-    own budget. A walk that leaves reads of the same budget to follow takes a share."""
+    or of `_MIN_WALK_S` where less is left, or, where the request carries no budget, of the
+    op's own budget. A walk that leaves reads of the same budget to follow takes a share."""
     left = request_time_left_s(op)
     if math.isinf(left):
         left = judged_budget_ms(op, OP_BUDGETS_P99_MS[op]) / 1000.0

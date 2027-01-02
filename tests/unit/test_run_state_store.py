@@ -252,6 +252,7 @@ async def test_the_namespaces_of_a_repository_are_paged_the_callers_own_first(
     listed = await coding_sessions.repo_run_namespaces(*asked)
     assert listed == [(1, "zz"), *keys]
     assert await coding_sessions.repo_run_namespaces(*asked, after=(1, "zz")) == keys
+    assert await coding_sessions.repo_run_namespaces(*asked, after=keys[1]) == keys[2:]
     assert await coding_sessions.repo_run_namespaces(*asked, after=listed[-1]) == []
     among = await coding_sessions.repo_run_namespaces(*asked, among=["n0001", "zz", "other"])
     assert among == [(1, "zz"), (0, "n0001")]

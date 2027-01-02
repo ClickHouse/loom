@@ -178,8 +178,8 @@ RUNS_ROUTE = re.compile(r"\A(?![\s\S]*AS own_call)[\s\S]*FROM loom\.agent_runs")
 def _runs_read(runs: list[dict[str, Any]], sql: str, params: Any) -> list[dict[str, Any]]:
     """A read of `loom.agent_runs` as the store makes it: a page of the namespaces the
     session's runs lie in, in name order past the cursor, among the names it is bounded
-    to; the runs of some namespaces in `(namespace, run_id)` order; the pairs still in the
-    session; or the rows of a run."""
+    to; the runs in `(namespace, run_id)` order, of the namespaces it names or of every
+    namespace; the pairs still in the session; or the rows of a run."""
 
     def pair(r: dict[str, Any]) -> tuple[str, str]:
         return r["namespace"], r["run_id"]
@@ -197,8 +197,9 @@ def _runs_read(runs: list[dict[str, Any]], sql: str, params: Any) -> list[dict[s
         listed = [{"namespace": ns, "began": began[ns]} for ns in sorted(began)]
         return listed[: params["lim"]]
     if RUNS_PAGE in sql:
-        names = bound("ns") or set()
-        return sorted((r for r in runs if r["namespace"] in names), key=pair)[: params["lim"]]
+        names = bound("ns")
+        named = (r for r in runs if names is None or r["namespace"] in names)
+        return sorted(named, key=pair)[: params["lim"]]
     if "pairs" in params:
         return [r for r in runs if pair(r) in {tuple(p) for p in params["pairs"]}]
     return runs

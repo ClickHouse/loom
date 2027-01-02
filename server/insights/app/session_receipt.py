@@ -430,17 +430,12 @@ async def _halves(
 async def _tried[T](read: Awaitable[T], effect: str) -> T | Exception:
     try:
         return await read
-    except Exception as e:  # noqa: BLE001 — the other reads still answer; `_noted` logs it
-        _noted(e, effect)
+    except Exception as e:  # the other reads still answer
+        if not isinstance(e, LoomServerError):
+            # A program's own error: the answer degrades and the traceback is kept.
+            log.error("%s: %s failed", OP, effect, exc_info=e)
+        degradations.partial("session", effect, e)
         return e
-
-
-def _noted(e: Exception, effect: str) -> None:
-    """Notes `e`, the error of a read the answer goes without, as `session: <effect>`."""
-    if not isinstance(e, LoomServerError):
-        # A program's own error: the answer degrades and the traceback is kept.
-        log.error("%s: %s failed", OP, effect, exc_info=e)
-    degradations.partial("session", effect, e)
 
 
 async def _cost(

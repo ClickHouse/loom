@@ -40259,15 +40259,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       503 where a failed wait withheld the only servings it would show. Where the reads
       half fails for an administrator the session reached only through receipts, N answers
       that half's error, where N-1 answers a degraded receipt, whether or not a label hides
-      a row. For `session.receipt` past 512 namespaces served, the cut and the 513th
-      namespace differ for every caller: N marks the receipt `truncated` only where the
-      caller reads each of the 513 found and sees a receipt it is served in each, sending a
-      private count statement beside the halves, under their statement timeout, unless it
-      does not read all 513, its runs or calls are already cut, or it administers all 513
-      and its scope hides no row there, and marking no cut, noted `session: cut_unread`,
-      where that count fails; N-1 marks it whenever a 513th namespace holds a receipt and
-      sends no statement; and N lists the servings of the 513th namespace where the caller
-      reads it, where N-1 leaves that namespace out. N counts the health summary
+      a row. N counts the health summary
       `context.pack` renders and the live-row count of a `breadth_within` fraction over the
       rows every reader of the namespace reads, where N-1 counts every row of the
       namespace's own name, a row under a lapsed removal entry too, so N's summary can
@@ -41008,24 +41000,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       send one such check, as private work, over the namespaces the runs past the bound lie
       in. A page or check past the first that fails or runs out of time, or a check whose
       wait fails, marks no cut and notes `session: cut_unread` (the memory half:
-      `memory_sessions_capped`). N-1 reads at most 257 runs and 513 namespaces of each kind
-      in no key order, whoever reads them: it marks the cut for more than 256 runs or 512
-      namespaces of calls, and notes `memory_sessions_capped` for more than 512 namespaces
-      of the scope's runs, even where the caller reads none of those past its reads; it
-      leaves out a namespace the caller reads that it did not find; it matches the run ids,
-      and reads from the earliest start, of runs in namespaces the caller does not read
-      too; and past 512 namespaces served it marks the cut only where the caller reads each
-      of the 513 it found and is served a receipt in each, with one private count
-      statement. So for a session with more runs or namespaces than those bounds, the cut,
-      the note, the window, which runs a read matches and which namespaces' rows are listed
-      can differ by the replica that serves it. Under the Postgres memory authority, where
-      the caller's labels may hide a row of a namespace, `session.list`,
-      `code.agent_sessions` and `session.receipt` on N wait, as private work, for
-      ClickHouse to hold every memory row committed in the namespace and its shadow,
-      whoever reads it, and withhold the namespace while a delivery owing one is parked;
-      N-1 waits for the revisions the caller's label scope admits alone. So while a row the
-      caller does not read is in flight, N-1 counts and lists the receipts of its key,
-      where N leaves them out, and N withholds the namespace and notes
+      `memory_sessions_capped`). Where the receipt then shows nothing else, N answers that
+      error (a 504 `BackendTimeoutError` where the walk ran out of time, a 503 where a
+      grant check could not be verified, a 500 for a program's own error, else the failed
+      read's own), where N-1 answers `no_such_session`. N-1 reads at most 257 runs and 513
+      namespaces of each kind in no key order, whoever reads them: it marks the cut for
+      more than 256 runs or 512 namespaces of calls, and notes `memory_sessions_capped` for
+      more than 512 namespaces of the scope's runs, even where the caller reads none of
+      those past its reads; it leaves out a namespace the caller reads that it did not
+      find; it matches the run ids, and reads from the earliest start, of runs in
+      namespaces the caller does not read too; and past 512 namespaces served it marks the
+      cut only where the caller reads each of the 513 it found and is served a receipt in
+      each, with one private count statement. So for a session with more runs or namespaces
+      than those bounds, the cut, the note, the window, which runs a read matches and which
+      namespaces' rows are listed can differ by the replica that serves it. Under the
+      Postgres memory authority, where the caller's labels may hide a row of a namespace,
+      `session.list`, `code.agent_sessions` and `session.receipt` on N wait, as private
+      work, for ClickHouse to hold every memory row committed in the namespace and its
+      shadow, whoever reads it, and withhold the namespace while a delivery owing one is
+      parked; N-1 waits for the revisions the caller's label scope admits alone. So while a
+      row the caller does not read is in flight, N-1 counts and lists the receipts of its
+      key, where N leaves them out, and N withholds the namespace and notes
       `session: servings_unpublished` when that wait fails, a backlog or a parked delivery
       of revisions the caller does not read included. Neither build stores anything, so a
       rollback needs no step. `tests/unit/test_session_receipt.py`,

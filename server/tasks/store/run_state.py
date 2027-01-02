@@ -261,12 +261,15 @@ async def repo_namespaces(
     # `own` is 0 or 1, so a page with no `after` starts past 2: before every pair.
     after_own, after_ns = after or (2, "")
     bound, bound_params = session_sql.among_bound(among)
+    # Past the own namespaces a page's names sort after the cursor's, so the key skips the
+    # rows up to it before they are grouped.
+    past = " AND namespace > {after_ns:String}" if after_own == 0 else ""
     rows = await ch.query_all(
         f"""
         SELECT namespace, max(actor IN {{own_actors:Array(String)}}) AS own
         FROM loom.run_state
         WHERE org = {{org:String}} AND repo_id IN {{repo_ids:Array(String)}}
-          {bound}
+          {bound}{past}
         GROUP BY namespace
         HAVING own < {{after_own:UInt8}}
             OR (own = {{after_own:UInt8}} AND namespace > {{after_ns:String}})

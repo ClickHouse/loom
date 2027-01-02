@@ -7240,7 +7240,12 @@ statement, the count and the list alike.
   Another person's run where the caller only views, a namespace where it sees only
   another person's receipts, or one where the judgment keeps none marks no cut however
   many there are, so a cut always shows the caller a row, and a session it sees nothing
-  of answers `no_such_session`. How many runs the session has costs the walk no page. The
+  of answers `no_such_session`. One exception: a run a later `run.begin` moved out of the
+  session still takes a place among the 257 runs one read lists until ClickHouse merges its
+  old row away, so it can set the cut, and the check over every run
+  (`session_sql.BY_ANY_RUN`, which reads without `FINAL`) can match a request that names
+  it. Every row either reads lies in a namespace the caller reads. How many runs the
+  session has costs the walk no page. The
   first page of each walk, and the read of the runs, is the request's own read. Each page
   past it, its grant checks and the checks past a bound run as private work within what
   is left of the op's latency budget, and a grant check there notes nothing, since
