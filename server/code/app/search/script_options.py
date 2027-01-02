@@ -32,6 +32,11 @@ from server.code.domain.units import CodeUnit
 _OPTION_KEY = re.compile(r"[,{]\s*([a-z]\w*)\s*:")
 _RECEIVER_FIELD = re.compile(r"(?<![.\w$])([a-zA-Z_$][\w$]*)\.([a-z]\w*)")
 _MEMBER_READ = re.compile(r"\.([a-z]\w*)")
+_MEMBER_WRITE = re.compile(
+    r"\.([a-z]\w*)\s*(?:\+\+|--|(?:\?\?|\|\||&&|\*\*|<<|>>>?|[-+*/%&|^])?=(?![=>]))"
+    r"|(?:\+\+|--|\bdelete\b)\s*[\w$]+\.([a-z]\w*)"
+)
+_DIRECT_CALL = re.compile(r"(?:^|[;{}(=,:]|\b(?:return|await)\b)\s*([a-zA-Z_$][\w$]*)(?=\s*\()")
 _CONDITION = re.compile(r"\bif\s*\(((?:[^();{}\n]|\([^();{}\n]*\))*)\)")
 _OPTIONS_TABLE = re.compile(
     r"\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*"
@@ -62,9 +67,38 @@ def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
     )
 
 
+def _checks_named_call(
+    scored: list[tuple[CodeUnit, float]], unit: CodeUnit, requested: set[str]
+) -> bool:
+    """A sibling can use the same options for a different operation."""
+    scope, _, check = unit.symbol.rpartition("::")
+    named, exports = [], []
+    for other, _ in scored:
+        if other.path != unit.path or other.kind != "function" or other is unit:
+            continue
+        owner, _, name = unnumbered(other.symbol).rpartition("::")
+        if owner != scope:
+            continue
+        if name in requested:
+            named.append(other)
+        elif name == "default":
+            exports.append(other)
+    if not named:
+        return True
+    if len(named) == 1 and check in _DIRECT_CALL.findall(_code(named[0])):
+        return True
+    # A default export can check the options before calling a private worker.
+    if len(exports) != 1:
+        return False
+    calls = set(_DIRECT_CALL.findall(_code(exports[0])))
+    return check in calls and all(bare_name(unnumbered(u.symbol)) in calls for u in named)
+
+
 def _checks_again(lead: CodeUnit, unit: CodeUnit, names: set[str]) -> bool:
     """A later condition can concern a different object with the same property."""
     prefix = _code(lead)
+    if any(key in names for pair in _MEMBER_WRITE.findall(prefix) for key in pair):
+        return False
     if any(
         key in names for test in _CONDITION.findall(prefix) for key in _MEMBER_READ.findall(test)
     ):
@@ -83,15 +117,22 @@ def prefer_option_checks(
     scored: list[tuple[CodeUnit, float]], leaders: dict[str, int], query: str
 ) -> None:
     """A close match that checks supplied options can earn the file's coherence lift."""
+    from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import asks_for_behavior_source
 
-    if len(query) > 2048 or not query.rstrip().endswith("?") or "}" not in query:
+    if (
+        len(query) > 2048
+        or not query.rstrip().endswith("?")
+        or "}" not in query
+        or re.search(r"\bdefaults?\b", query, re.I)
+    ):
         return
     names = set(_OPTION_KEY.findall(query))
     if not 1 <= len(names) <= 8 or not asks_for_behavior_source(query):
         return
     mentioned = set(re.findall(r"[a-zA-Z_$][\w$]*", query))
     supplied = set(re.findall(r"\b([a-z]\w*)\s*:", query))
+    targets = called_names(query) or mentioned - supplied
     choices: dict[str, list[int]] = {}
     tables: dict[str, set[str]] = {}
     reads = 0
@@ -111,11 +152,7 @@ def prefer_option_checks(
             if lead.path not in tables:
                 fields = _table_fields(lead)
                 # The declaration can be the only evidence for an omitted field.
-                requested = (
-                    bare_name(lead.symbol) in mentioned
-                    or re.search(r"\bdefaults?\b", query, re.I)
-                    or (fields - supplied) & mentioned
-                )
+                requested = bare_name(lead.symbol) in mentioned or (fields - supplied) & mentioned
                 tables[lead.path] = set() if requested else names.intersection(fields)
             shared = tables[lead.path]
             if (
@@ -149,8 +186,11 @@ def prefer_option_checks(
         if checked:
             choices.setdefault(unit.path, []).append(i)
     for path, candidates in choices.items():
-        if len(candidates) == 1:
-            leaders[path] = candidates[0]
+        if len(candidates) != 1:
+            continue
+        index = candidates[0]
+        if path not in tables or _checks_named_call(scored, scored[index][0], targets):
+            leaders[path] = index
 
 
 def option_fields(root: CodeUnit, query: str) -> set[str]:

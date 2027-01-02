@@ -387,6 +387,52 @@ def test_checks_in_a_different_class_cannot_replace_an_option_table() -> None:
     assert _first_script_hit([table, method, owner], query).body == table.body
 
 
+@pytest.mark.parametrize(
+    "use",
+    [
+        "return { ...options, ...opts };",
+        "return { ...options, ...opts }; // write(opts)",
+        "log('write(opts)'); return { ...options, ...opts };",
+        "audit.write(opts); return { ...options, ...opts };",
+    ],
+)
+def test_a_named_reader_keeps_its_options_ahead_of_a_separate_writer(use: str) -> None:
+    table, reader, writer = _script_chunks(
+        "export const options = { limit: 1, fast: false, size: 20 };\n"
+        f"export function read(opts) {{\n    {use}\n}}\n"
+        "export function write(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+    )
+    table.score, reader.score, writer.score = 0.030, 0.019, 0.026
+    for query in (
+        "What does read({limit: 3, fast: true}) return?",
+        "What does api.read({limit: 3, fast: true}) return?",
+        "I call read with {limit: 3, fast: true}. What does it return?",
+    ):
+        assert _first_script_hit([table, reader, writer], query).body == table.body
+
+
+def test_a_named_reader_can_check_options_directly_or_through_its_export() -> None:
+    source = (
+        "const options = {\n    limit: 1, fast: false\n};\n"
+        "function validate(opts) { if (opts.limit && opts.fast) throw Error(); return opts; }\n"
+    )
+    query = "What does api.read({limit: 3, fast: true}) return?"
+    table, guard, reader = _script_chunks(
+        source + "export function read(opts) { validate(opts); return opts.limit; }\n"
+    )
+    table.score, guard.score, reader.score = 0.030, 0.026, 0.019
+    assert _first_script_hit([table, reader, guard], query).body == guard.body
+    table, guard, reader, wrapper = _script_chunks(
+        source + "function read(opts) { return opts.limit; }\n"
+        "module.exports = function (opts) { return read(validate(opts)); };\n"
+    )
+    table.score, guard.score, reader.score, wrapper.score = 0.030, 0.026, 0.019, 0.014
+    assert _first_script_hit([table, reader, guard, wrapper], query).body == guard.body
+    wrapper.body = "module.exports = function (opts) { validate(opts); return opts; };\n"
+    assert _first_script_hit([table, reader, guard, wrapper], query).body == table.body
+    assert _first_script_hit([table, reader, guard], query).body == table.body
+
+
 @pytest.mark.parametrize("repetitions", [100, 400])
 def test_script_literals_keep_their_score_and_the_next_handler(repetitions: int) -> None:
     css = ".button{color:green;opacity:0.8;}" * repetitions
@@ -580,6 +626,24 @@ def test_a_split_script_function_keeps_the_part_that_checks_an_option() -> None:
     query = "I call api.read with {limit: 3}. What value does it return?"
     ranked = _apply_fusion_signals([_packed_script(), head, tail], query)
     assert ranked[0].start_line == tail.start_line
+
+
+@pytest.mark.parametrize(
+    "write",
+    ["t.limit = t.limit || 3", "t.limit ??= 3", "t.limit += 3", "t.limit++", "++t.limit"],
+)
+def test_a_later_check_keeps_the_assignment_that_determines_the_option(write: str) -> None:
+    head, tail = _split_script()
+    head.body = f"function cap(t) {{\n    {write};\n    let next;\n"
+    query = "What does cap({limit: 0}) return?"
+    assert _first_script_hit([head, tail], query).body == head.body
+
+
+def test_a_question_about_a_default_keeps_the_leading_function_part() -> None:
+    head, tail = _split_script()
+    head.body = "function cap(t) {\n    const first = t.limit || 3;\n    let next;\n"
+    query = "What default does cap({limit: 0}) use?"
+    assert _first_script_hit([head, tail], query).body == head.body
 
 
 @pytest.mark.parametrize(
