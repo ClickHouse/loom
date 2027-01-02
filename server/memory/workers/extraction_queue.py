@@ -9,18 +9,19 @@ A failure goes back to `pending` with `attempts+1`, claimed again after a
 backoff (15 s, 1, 5, then 30 minutes), until `max_attempts`, then `failed`
 with `last_error` for `memory.extraction_status` to show. A model provider or
 gateway that cannot be reached (no connection, a timeout, 502/503/504) spends
-no attempt: the row waits the same backoff. The pass then probes the deployment's
-embedder once, since the bulk write embeds after the model call: while this process's
-probe goes unanswered, a replay that would embed with it goes back the same way with no
-model call, and each pass probes once more before the first such replay. An outage of
-that embedder neither holds nor delays a namespace its org's embedding route carries,
-unless the cl100k file did not load, which a routed call counts with too. On a
-deployment whose `LOOM_LLM_PROVIDER` is `local`, a read timeout from that model server,
-and a replay cancelled mid-way (the pass deadline, a shutdown), spend one: the machine
-is too slow for that row, and a long capture would otherwise be claimed again forever. A
-held call (the org switched off, the enqueuer's identity refused, asked to wait or
-unread) or an org found with no room for a memory before the model call marks the row
-`held` until the hold ends, no attempt spent.
+no attempt: the row waits the same backoff. After a replay that embeds with the deployment's
+embedder could not reach a provider, or any replay failed on cl100k, the pass probes that
+embedder once, since the bulk write embeds after the model call: while this process's probe
+goes unanswered, a replay that would embed with it goes back the same way with no model
+call, and each pass probes once more before the first such replay. An outage of that
+embedder neither holds nor delays a namespace its org's embedding route carries, unless the
+cl100k file did not load, which a routed call counts with too. On a deployment whose
+`LOOM_LLM_PROVIDER` is `local`, a read timeout from that model server, and a replay
+cancelled mid-way (the pass deadline, a shutdown), spend one: the machine is too slow for
+that row, and a long capture would otherwise be claimed again forever. A held call (the org
+switched off, the enqueuer's identity refused, asked to wait or unread) or an org found with
+no room for a memory before the model call marks the row `held` until the hold ends, no
+attempt spent.
 
 On by default: `defer` is opt-in per call, so an enabled worker with an
 empty queue costs one indexed SELECT per interval and no LLM call. Turning
@@ -212,8 +213,8 @@ async def _routed(row: dict[str, Any]) -> bool:
 class _PassProbe:
     """One pass's probe of the embedder, sent at most once: before the pass's first replay
     that embeds with it while this process holds it down, else once such a replay finds a
-    provider unreachable or any replay fails on cl100k. Replays that start while it runs
-    wait for its answer."""
+    provider unreachable or any replay fails on cl100k. Replays that embed with it and start
+    while it runs wait for its answer, as routed ones do while it is held down on cl100k."""
 
     def __init__(self) -> None:
         self._sent: asyncio.Task[ProviderUnavailableError | None] | None = None
