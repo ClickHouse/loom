@@ -15,7 +15,7 @@ from typing import Any, Final
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_names, ch_params, pg_mirrors, shard_replaced_tables
-from server.core.event_source import STORE_PARTS_WITHHELD, event_source
+from server.core.event_source import ROW_LABELS, STORE_PARTS_WITHHELD, event_source, served_sql
 from server.core.replicas import CPU_SQL, on_every_replica
 from server.core.repo_base import _CHClient
 from server.core.request_ids import CALL_TAG_CHARS
@@ -38,8 +38,10 @@ ORDER BY name
 """
 
 # The ledger streams with the tag the server minted for each row's call
-# (`request_ids.bind_request`, a source turn's `source_context.for_source`).
-_CALL_EVENTS: Final = event_source(extra=("call_tag",))
+# (`request_ids.bind_request`, a source turn's `source_context.for_source`), and the labels
+# a row carries (`ROW_LABELS`): a call filed through a row the caller may not read counts
+# only for a caller that row is served to (`served_sql`, bound by the summary).
+_CALL_EVENTS: Final = event_source(extra=("call_tag", ROW_LABELS))
 
 # The CPU of each call tag a statement carries, the third word of its `log_comment`
 # (`<op> <request id> <call tag>`, a source turn's `worker.<name>[.turn] st_<hex> <call
@@ -175,6 +177,7 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
                   AND notEmpty(call_tag)
                   {left_out}
                   {where}
+                  AND {served_sql()}
             )
         ) AS r USING (call_tag, operation)
         {grouping}

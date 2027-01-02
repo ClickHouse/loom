@@ -1733,6 +1733,29 @@ whether the name is taken, so a free name and a taken one get the same answer. A
 writes a grant for the token's subject and leaves the token as it was: its map stays its
 ceiling.
 
+### Inbox names
+
+A task inbox is addressed by its name alone from every namespace of its org: a poster of
+another namespace posts to it, and `question.ask` asks in it with `to`, by that name. So an
+inbox name is unique in the org, as a collection name and a
+[repository group's name](repository-groups.md) are, and `inbox.register` of a name another
+namespace holds must fail: its 409 `INBOX_OWNED_ELSEWHERE` tells an admin of any namespace
+in the org that the name is taken. This is a deliberate exception to answering as for a
+missing row. The refusal names the owner namespace only to a caller who may read it, and
+"another namespace" to anyone else, and the name is all it tells: it carries none of the
+inbox's settings or tasks. Per-namespace names would make every poster name the owner
+namespace as well, and give one name two inboxes in the org. The reads addressed by an
+inbox name answer an inbox the caller may not read as an unregistered name
+(`common._load_readable_inbox`), and so do a post, a reassignment and a question to it by a
+caller who may neither post there nor read its namespace (`trust._require_poster`).
+
+A name that starts with `questions-` spells the namespace whose question inbox it is, and
+that namespace's first question registers it. `inbox.register` refuses such a name, other
+than the caller's namespace's own, with one 422 `VALIDATION_FAILED` whether or not it is
+registered and whoever else holds it, so the refusal tells nothing of whether the namespace
+it spells exists or has asked a question. A `questions-` inbox the caller's namespace
+already holds stays its to edit.
+
 ### Presence across namespaces
 
 `run.active` and `run.intent` are the reads that cross namespaces by repository: they
@@ -3383,16 +3406,21 @@ read in one org answers 503 for the whole read, and so does a restricted set or 
 state a diagnostic cannot read in an org it reads; `workers.status` leaves its
 repositories out instead and answers the rest. It also leaves out the repositories a
 diagnostic leaves out of an org it reads: a restricted one the caller may not read and one
-whose default label it does not hold. The document anchor worker's pass outcome counts the
-repositories it skipped and names none of them; the server log names them.
+whose default label it does not hold. The document anchor, memory link and vocabulary ref
+workers' pass outcomes count the repositories they skipped and name none of them; the
+server log names them.
 
 What names no org and holds for every org is served or set only where every org of the
 namespace directory, and on a cell every org the cell holds
 ([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
 (and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
-strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
-every token caller while the orgs or one decision cannot be read, gets each worker with
+strings of `last_outcome` and `detail`) to such a caller alone, and only where it may read
+every namespace of those orgs: the text can name any namespace or repository, and the
+route cannot tell which it names, so a restricted namespace the caller may not read, or
+one whose default label it does not hold, in any org cuts it. Any other caller, and every
+token caller while the orgs, one decision, a restricted set or a label state cannot be
+read, gets each worker with
 its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
 of its outcome. The error's text is in the server log, and the outcome's strings and the
 namespace are in `loom.worker_status` for an operator with database access. A figure that
@@ -5651,6 +5679,16 @@ rewritten:
   asks its model once more and marks the thread again.
 - Read by key and audited: `memory.get` on the `chunk:` key of a chunk that reads as high
   serves it and writes a `memory.sensitive_read` row.
+- Answered as missing: a chunk of a long `memory.set` value whose writer's memory of the
+  key is live and labelled `high`. Each path that labels a key `high` retires the key's
+  chunks, and a writer that holds a `high` memory of a key under one session keeps no
+  chunk of a long value it sets at the key under another, so such a chunk is a broken
+  invariant, which `loom.integrity.high_with_chunk` counts (below). `memory.get` on its
+  `chunk:` key answers as for a chunk that does not exist and writes no
+  `memory.sensitive_read` row, the read of a neighbouring chunk does not stitch it in, and
+  no `memory.ask` chunk lookup puts it in its pool. Each of these reads asks for the heads
+  of its long-value chunks' writers in one statement, and sends none when it holds no such
+  chunk.
 - `memory.export_evidence` leaves out the chunks and digests linked to a key with any `high`
   version, those whose text reads as high and chunks stored without a vector (which
   includes a chunk holding only part of a key), unless asked with `include_high` (each one
@@ -5711,14 +5749,18 @@ which pages through its whole scope until `--limit` candidates are found, in pag
 least `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys. The sweep reads unlabelled rows
 only: a row already labelled `medium` that also holds a `high` shape stays `medium` until
 it is set again with `sensitivity: "high"`. For a live `high` memory whose key still has a
-live embedding row, which `loom.integrity.high_with_embedding` counts, the command with
-`--apply` also retires each live chunk, entity vector and embedding row the key has, in
-that order, and then writes the fence row a `high` write leaves in
-`loom.memory_embeddings`. A key whose retire fails before its embedding rows stays
-counted, and the next run takes it again. A fence row that fails is recorded in
-`loom.memory_drops` (stage `sensitivity_sweep`, reason `fence_failed`), as a write's is,
-so `loom drops` shows it, and the run reports the key as an error. A worker pass does the
-same where the integrity census gives a reading of that count above 0.
+live embedding row, which `loom.integrity.high_with_embedding` counts, or whose writer
+still has a live chunk of the key's long value, which `loom.integrity.high_with_chunk`
+counts, the command with `--apply` also retires each live chunk, entity vector and
+embedding row the key has, in that order, and then writes the fence row a `high` write
+leaves in `loom.memory_embeddings`. A key whose retire fails before its embedding rows
+stays counted, and the next run takes it again. A key counted for its chunks alone is
+counted no more once they are retired, so a later step that fails for it is reported and
+not taken again. A fence row that fails is recorded in `loom.memory_drops` (stage
+`sensitivity_sweep`, reason `fence_failed`), as a write's is, so `loom drops` shows it,
+and the run reports the key as an error. The command ends with both counts over its scope
+and exits non-zero while either is above 0. A worker pass does the same retire where the
+integrity census gives a reading of either count above 0.
 
 A worker pass is bounded:
 
@@ -5767,22 +5809,24 @@ A worker pass is bounded:
   prose that names a credential word (`I forgot my password`) and postal codes
   (`PIN: 560001`) are not selected.
 - Once its cursor is stored, it retires what live `high` memories with a live embedding
-  row still have, only where the integrity census gives a reading of
-  `loom.integrity.high_with_embedding` above 0: the list of their keys reads both tables
-  whole, and the census has counted them in slices. Where the census gives no reading (no
-  walk is stored, its first walk has counted none yet, or it has stopped), the pass looks
-  under no `high` row and its outcome says so (`under_high_census` false). It tries up to
-  `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys of the orgs this process takes work for,
-  in the table's sort key order from the first and whatever the window, within half the
-  time the pass has left; a pass that either cap ended before the list did reports
-  `under_high_truncated`. A key whose head was deleted, relabelled or written again since
-  the pass listed it is counted as left and its vectors are not retired. The pass keeps no
-  cursor for these keys, so keys behind that many that fail or are left every time wait
-  for `loom sensitivity-sweep --apply`, which reads every such key in its scope. The
-  command is also the repair where the census gives no reading and, with `--org` (and
-  `--namespace`) to list one scope's keys, where the list of every org's keys does not
-  finish within the read deadline (`LOOM_CH_TIMEOUT_READ_S`): the pass then reports the
-  read as failed and keeps the counts of the keys it had retired.
+  row or a live chunk still have, only where the integrity census gives a reading of
+  `loom.integrity.high_with_embedding` or `loom.integrity.high_with_chunk` above 0: the
+  list of their keys reads the memory and embedding tables whole and the chunks of every
+  key that holds a `high` version, and the census has counted them in slices. Where the
+  census gives no reading (no walk is stored, its first walk has counted none yet, or it
+  has stopped), the pass looks under no `high` row and its outcome says so
+  (`under_high_census` false). It tries up to `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS`
+  keys of the orgs this process takes work for, in the table's sort key order from the
+  first and whatever the window, within half the time the pass has left; a pass that
+  either cap ended before the list did reports `under_high_truncated`. A key whose head
+  was deleted, relabelled or written again since the pass listed it is counted as left and
+  its vectors are not retired. The pass keeps no cursor for these keys, so keys behind
+  that many that fail or are left every time wait for `loom sensitivity-sweep --apply`,
+  which reads every such key in its scope. The command is also the repair where the census
+  gives no reading and, with `--org` (and `--namespace`) to list one scope's keys, where
+  the list of every org's keys does not finish within the read deadline
+  (`LOOM_CH_TIMEOUT_READ_S`): the pass then reports the read as failed and keeps the
+  counts of the keys it had retired.
 
 A redaction (`memory.redact`) scrubs the version it names, that key's derived rows, and
 every version of the user's profiles whose trace names the memory: the structured profile

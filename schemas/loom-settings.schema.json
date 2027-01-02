@@ -3227,6 +3227,13 @@
           "type": "string",
           "description": "The conflict resolver's judge (memory_conflict_resolver_enabled). Its confidence thresholds were set on this model; a cheaper one is only safe for clears."
         },
+        "conflict_subject_floor": {
+          "default": 0.45,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Active memories that share a write's subject phrase (the words before its copula or value) join its conflict peers down to this cosine, below `conflict_threshold`. Correction wording then supersedes the older row; undo wording restores the superseded value. 0 disables the subject peer read."
+        },
         "conflict_threshold": {
           "default": 0.85,
           "type": "number",
@@ -3450,7 +3457,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Document versions a user erasure reads from a content shard at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
+          "description": "Document versions a user erasure reads from a content shard at a time, and those the release of a held erasure ends at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
         },
         "content_exhaustive_rows": {
           "default": 1100000,

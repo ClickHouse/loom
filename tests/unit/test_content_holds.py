@@ -123,9 +123,12 @@ async def test_a_namespace_reads_its_owners_holds_and_a_mirror_their_source_targ
     holds = await content_holds.read_on("conn", TEAM, "team")
     assert holds.owner == "team" and holds.numbers == (1, 2)
     assert holds.shard.key_holds == {1, 2} and holds.shard.doc_holds == {2}
+    assert holds.held.covers("drive", "doc://b") == (1,)
+    assert holds.held.covers((), "doc://a") == (2,)
     # A mirror holds no document or repository target: only its parent's source targets.
     mirrored = await content_holds.read_on("conn", MIRROR, "team")
     assert mirrored.shard == ShardHolds(tags=((source_tag("drive"), 1),))
+    assert mirrored.held.covers((), "doc://a") == () and mirrored.held.covers("drive", "x") == (1,)
 
 
 async def test_more_holds_than_a_namespace_may_hold_or_one_unread_hold_everything(

@@ -445,8 +445,8 @@ async def test_an_item_whose_chunks_are_not_stored_is_not_counted(
     harness, chunk_writes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The counts are of the chunks stored: an item whose chunk write stores none (its
-    embedder failed, or the key's head changed meanwhile) is neither chunked nor clipped,
-    though its dry run counts it."""
+    embedder failed, the key's head changed meanwhile, or its writer holds a `high` memory
+    of the key) is neither chunked nor clipped, though its dry run counts it."""
     monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
     lost = _UNSTORED + _LONG_ITEM
     ch = _StoreCH()

@@ -559,9 +559,11 @@ async def _source_app(
     from server.knowledge.app import source_probes
     from server.main import app
     from server.settings import settings
+    from tests.integration._spawn import BACKUP_DESTINATION
 
     set_query_tag("test.idempotency")
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "content_backup_destination", BACKUP_DESTINATION)
     monkeypatch.setattr(source_probes, "probe", probe)
     token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     async with app.router.lifespan_context(app):

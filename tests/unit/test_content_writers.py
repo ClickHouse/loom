@@ -489,6 +489,7 @@ def _forwarded_write() -> Entry:
         head={"title": "t", "tags": ["a"]},
         sync=({"entry": "e"},),
         rows={"hold_waits": ({"hold": 1, "erasure": DIRECT},)},
+        retiring=1,
     )
     return replace(entry, segments=(segment,))
 
@@ -1645,10 +1646,11 @@ async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The documents limit against the org's usage as this process last read it: a new
-    document past it is refused by its unit and nothing is written; a deletion and an
-    erasure step in the same org are admitted; a new version adds no document. The check
-    sends no statement: the batch's Postgres statements stay its key read and its lease
-    re-check, and it counts nothing in `loom.org_usage_counts`."""
+    document past it is refused by its unit and nothing is written; a deletion in the batch
+    gives its document back before the batch's additions are counted; of two new documents
+    with room for one, the second is refused; a new version adds no document and an erasure
+    step is admitted. The check sends no statement: the batch's Postgres statements stay its
+    key read and its lease re-check, and it counts nothing in `loom.org_usage_counts`."""
     sent: list[str] = []
 
     async def pg_statement(sql: str, *args: Any) -> Any:
@@ -1670,16 +1672,26 @@ async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(
     assert [n for n, _ in fakes.calls] == ["heads_of", "keys"]
     fakes.heads = [_head(100, cb.head_version(1, 1), uri="doc://b")]
     delete = Entry("doc://b", Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
-    assert await cw.run(b, [_write(), delete]) == [Refusal.QUOTA_DOCUMENTS, None]
-    assert [h["state"] for h in _inserted(fakes)["heads"]] == ["deleted"]
+    assert await cw.run(b, [_write(), delete]) == [None, None]
+    assert sorted(h["state"] for h in _inserted(fakes)["heads"]) == ["deleted", "live"]
+    # Usage 1 of 2 once that batch committed.
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 2)
     fakes.calls.clear()
-    fakes.heads = [_head(100, cb.head_version(1, 2))]
-    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
-    assert await cw.run(b, [erase]) == [None]
+    fakes.heads = []
+    assert await cw.run(b, [_write("doc://c"), _write("doc://d")]) == [
+        None,
+        Refusal.QUOTA_DOCUMENTS,
+    ]
+    assert [h["source_uri"] for h in _inserted(fakes)["heads"]] == ["doc://c"]
+    # Usage 2 of 2: a new version of a live document still fits.
     fakes.calls.clear()
     fakes.heads = [_head(200, cb.head_version(1, 3))]
     assert await cw.run(b, [_write(over=Read(200, cb.head_version(1, 3)))]) == [None]
     assert [n for n, _ in fakes.calls if n in ("keys", "recheck")] == ["keys", "recheck"]
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(1, 2))]
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    assert await cw.run(b, [erase]) == [None]
     assert sent == []
 
 
@@ -2305,6 +2317,18 @@ async def test_a_sync_entries_insert_that_fails_after_the_commit_answers_the_bat
     fakes.calls.clear()
     assert await cw.run(b, [_write("doc://b")]) == [None]
     assert [log.kind for log in _logs(fakes)] == ["batch"] and "pass_marks" not in _tables(fakes)
+
+
+async def test_a_batch_of_sync_entries_alone_raises_when_their_insert_fails(
+    fakes: _Fakes,
+) -> None:
+    """Fails when the failure is only logged: a turn that changed only its maps writes its
+    cursor head once the batch answers (`content_documents.put_sync`), and nothing else of
+    the batch landed."""
+    fakes.fail = "sync_entries"
+    turn = ({"source_id": DIRECT, "entry": "e", "member": "m"},)
+    with pytest.raises(RuntimeError, match="sync_entries insert failed"):
+        await cw.run(_bucket(), [Entry("sync:s", Op.SYNC, sync=turn)])
 
 
 async def test_a_release_and_a_renewal_that_fail_log_the_errors_type_and_message(
@@ -4710,6 +4734,7 @@ async def test_the_listener_refuses_vectors_without_its_secret_or_bucket_or_a_re
         {"content": b"not json"},
         {"json": {"org": "acme", "namespace": "team", "bucket": 0}},
         {"json": {**body, "vectors": [{"d": wide}]}},
+        {"json": {**body, "vectors": [{"d": []}]}},
     ]
     async with httpx.AsyncClient(transport=transport, base_url="http://writer") as client:
         wrong = {"authorization": "Bearer extractor-token"}

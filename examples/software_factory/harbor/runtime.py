@@ -37,6 +37,17 @@ def append(path, row):
         os.fsync(stream.fileno())
 
 
+def tree_sha256(root: Path) -> str:
+    """One digest of every file under `root`, by relative path and content."""
+    return digest(
+        {
+            path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        }
+    )
+
+
 def verify(protocol):
     if protocol.get("controller") != "harbor" or protocol.get("harbor_version") != "0.27.0":
         raise PermissionError("Use the pinned native Harbor controller")

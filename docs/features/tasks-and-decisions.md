@@ -2253,11 +2253,13 @@ if (q.status === "answered" || q.status === "settled_by_precedent") {
 - **Where it waits.** A question waits in the run namespace's question inbox, `questions-<namespace>` (a name past 128
   characters, or with a character an inbox name refuses, is cut and ends in 8 hex characters of its hash). The first
   question registers it, owned by the run's namespace, so the namespace's writers answer it; an admin of the namespace
-  may register it first with `inbox.register`, to set a webhook. `inbox.register` refuses any other new name that
-  starts with `questions-` (422), so no namespace takes another's question inbox. `to` names another namespace's
-  question inbox, registered by its first question or its admin, to ask that namespace's people. A question inbox
-  another namespace holds (two namespaces whose names map to one inbox) refuses a question asked without `to` (409
-  `QUESTION_INBOX_TAKEN`); a `to` that does not start with `questions-` answers 422 `NOT_A_QUESTION_INBOX`.
+  may register it first with `inbox.register`, to set a webhook. `inbox.register` refuses any other name that starts
+  with `questions-` and that the namespace does not hold (422, whether or not another namespace registered it), so no
+  namespace takes another's question inbox and the refusal tells nothing of which namespaces ask. `to` names another
+  namespace's question inbox, registered by its first question or its admin, to ask that namespace's people. A
+  question inbox another namespace holds (two namespaces whose names map to one inbox) refuses a question asked
+  without `to` (409 `QUESTION_INBOX_TAKEN`); a `to` that does not start with `questions-` answers 422
+  `NOT_A_QUESTION_INBOX`.
 - **Who may post.** The inbox's posters and policy rows apply as for `task.create`. A row that denies the kind
   `question` refuses the ask (403 `TASK_POSTER_DENIED`). In every other mode, `review` and `auto` alike, the question
   waits for a person: it never lands in triage.

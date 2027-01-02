@@ -79,7 +79,9 @@ class Resolution:
     targets: tuple[str, ...]
     strength: Literal["strong", "lead"] | None
     outcome: Outcome
-    # what chose the target: context:<attribute>, recency:<seconds> or decision:<id>
+    # what chose the target: context:<attribute>, recency:<seconds> or decision:<id>; for
+    # a tie the rule breaks none of, the rules that removed a record from its leads,
+    # comma-separated (`tie_break`)
     rule: str | None = None
 
 
@@ -470,12 +472,13 @@ async def _joins(
     }
 
 
-def _tied(by_ns: Mapping[str, Mapping[str, _Target]]) -> Resolution:
-    """Every record reached as a lead, by namespace then address, each address once."""
+def _tied(by_ns: Mapping[str, Collection[str]], rule: str | None = None) -> Resolution:
+    """Each record address of `by_ns` (namespace -> addresses) as a lead, by namespace
+    then address, each address once."""
     ordered = list(dict.fromkeys(at for ns in sorted(by_ns) for at in sorted(by_ns[ns])))
     if len(ordered) > TARGETS_MAX:
         degradations.partial("identity", "entity_targets_capped")
-    return Resolution(tuple(ordered[:TARGETS_MAX]), "lead", "tied")
+    return Resolution(tuple(ordered[:TARGETS_MAX]), "lead", "tied", rule)
 
 
 def _strong(t: _Target, rule: str | None) -> Resolution:
@@ -512,8 +515,10 @@ async def _break_ties(
     given: Mapping[str, str] | None,
 ) -> dict[tuple[str, str, str], Resolution]:
     """(address, owner namespace, owner uri) of each link to a tied address -> the
-    record its namespace's tie rule picks, `strong`, or the tie: the tie's context is
-    `given`, else the owner's facet the rule names, read once for every tied link."""
+    record its namespace's tie rule picks, `strong`, or the tie: the leads the rule keeps
+    of the records the caller reaches there, all of them when the kind has no spec there.
+    The tie's context is `given`, else the owner's facet the rule names, read once for
+    every tied link."""
     kinds = await _specs(org, (ns for a in ties for ns in found[a].by_ns))
     specs: dict[str, EntitySpec] = {}
     for a in ties:
@@ -533,18 +538,17 @@ async def _break_ties(
         field = fields.get(a)
         spot = (a, context.get(field) if field is not None else None)
         if spot not in picked:
-            [targets] = found[a].by_ns.values()
+            [(ns, targets)] = found[a].by_ns.items()
             spec = specs.get(a)
-            pick = (
-                tie_break([t.record for t in targets.values()], spec, context)
-                if spec is not None
-                else None
-            )
-            picked[spot] = (
-                _strong(targets[pick.chosen.address], pick.rule)
-                if pick is not None and pick.chosen is not None
-                else _tied(found[a].by_ns)
-            )
+            if spec is None:
+                picked[spot] = _tied(found[a].by_ns)
+            else:
+                pick = tie_break([t.record for t in targets.values()], spec, context)
+                picked[spot] = (
+                    _strong(targets[pick.chosen.address], pick.rule)
+                    if pick.chosen is not None
+                    else _tied({ns: [r.address for r in pick.leads]}, pick.rule)
+                )
         out[(a, *owner)] = picked[spot]
     return out
 
@@ -610,8 +614,9 @@ async def resolve_links(org: str, links: Sequence[MentionRef]) -> list[Resolutio
     3. lookup holders in one namespace that `verified_join` admits, holding the value
        under one match key, are each `strong`, `verified`;
     4. several records in one namespace go to the kind's tie rule, its context the
-       mentioning item's facet the rule names: a pick is `strong`, else each is a lead
-       (`tied`); records in several namespaces always tie;
+       mentioning item's facet the rule names: a pick is `strong`, else each record the
+       rule keeps is a lead (`tied`), its rule the rules that removed the others;
+       records in several namespaces always tie, every one a lead;
     5. an address no alias or record answers is a name-only mention: `suggested` when an
        open suggestion names it in a readable namespace, else `unresolved`.
 

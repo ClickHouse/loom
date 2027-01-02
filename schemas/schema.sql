@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_cost_rollup_daily
     `marked_tokens_state` AggregateFunction(sum, UInt64),
     `marked_embed_tokens_state` AggregateFunction(sum, UInt64),
     `marked_ops_state` AggregateFunction(count),
+    `labelled_ops_state` AggregateFunction(count),
     `ingested_hwm` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT toDateTime64(0, 3),
     INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
@@ -179,6 +180,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
         output UInt32,
         cost Decimal(18, 6),
         unpriced UInt16)) DEFAULT [],
+    `row_labels` String DEFAULT '',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1,
     INDEX prompt_id_bloom_idx prompt_id TYPE bloom_filter(0.01) GRANULARITY 1,
@@ -251,6 +253,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
         output UInt32,
         cost Decimal(18, 6),
         unpriced UInt16)) DEFAULT [],
+    `row_labels` String DEFAULT '',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1,
     INDEX prompt_id_bloom_idx prompt_id TYPE bloom_filter(0.01) GRANULARITY 1,
@@ -5892,6 +5895,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `verified_via` LowCardinality(String) DEFAULT '',
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
+    `seq` Nullable(Int64) DEFAULT NULL,
+    `readers` Array(String) DEFAULT [],
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -6340,6 +6345,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `warm_days` UInt16 DEFAULT 0,
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
+    `readers` Array(String) DEFAULT [],
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX conflict_checked_at_skip conflict_checked_at TYPE minmax GRANULARITY 4,
     INDEX tags_skip tags TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -7179,6 +7185,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `verified_via` LowCardinality(String) DEFAULT '',
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
+    `seq` Nullable(Int64) DEFAULT NULL,
+    `readers` Array(String) DEFAULT [],
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -9950,7 +9958,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31))) AND (row_labels = '')
         UNION ALL
         SELECT
             ts,
@@ -10009,7 +10017,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31))) AND (row_labels = '')
     ) AS raw
     WHERE NOT match(raw.namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')
 )
@@ -10585,7 +10593,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31))) AND (row_labels = '')
         UNION ALL
         SELECT
             ts,
@@ -10644,7 +10652,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31))) AND (row_labels = '')
     ) AS raw
     WHERE (((org, namespace) IN (
         SELECT
@@ -10741,6 +10749,7 @@ REFRESH EVERY 1 MINUTE APPEND TO loom.agent_cost_rollup_daily
     `marked_tokens_state` AggregateFunction(sum, UInt64),
     `marked_embed_tokens_state` AggregateFunction(sum, UInt64),
     `marked_ops_state` AggregateFunction(count),
+    `labelled_ops_state` AggregateFunction(count),
     `ts_hwm` DateTime64(3),
     `ingested_hwm` DateTime64(3)
 )
@@ -10791,17 +10800,18 @@ SELECT
     agent,
     toDate(ts, 'UTC') AS day,
     operation,
-    sumStateIf(upstream_cost_usd, mirror_marked = 0) AS cost_usd_state,
-    sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), mirror_marked = 0) AS tokens_state,
-    sumStateIf(toUInt64(embedding_tokens), mirror_marked = 0) AS embed_tokens_state,
-    countStateIf(mirror_marked = 0) AS ops_state,
-    sumStateIf(toUInt64(1), (mirror_marked = 0) AND (success = false)) AS errors_state,
-    sumStateIf(toUInt64(latency_ms), mirror_marked = 0) AS latency_sum_state,
-    quantilesStateIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS latency_quantile_state,
-    sumStateIf(upstream_cost_usd, mirror_marked != 0) AS marked_cost_usd_state,
-    sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), mirror_marked != 0) AS marked_tokens_state,
-    sumStateIf(toUInt64(embedding_tokens), mirror_marked != 0) AS marked_embed_tokens_state,
-    countStateIf(mirror_marked != 0) AS marked_ops_state,
+    sumStateIf(upstream_cost_usd, (mirror_marked = 0) AND (row_labels = '')) AS cost_usd_state,
+    sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), (mirror_marked = 0) AND (row_labels = '')) AS tokens_state,
+    sumStateIf(toUInt64(embedding_tokens), (mirror_marked = 0) AND (row_labels = '')) AS embed_tokens_state,
+    countStateIf((mirror_marked = 0) AND (row_labels = '')) AS ops_state,
+    sumStateIf(toUInt64(1), (mirror_marked = 0) AND (success = false) AND (row_labels = '')) AS errors_state,
+    sumStateIf(toUInt64(latency_ms), (mirror_marked = 0) AND (row_labels = '')) AS latency_sum_state,
+    quantilesStateIf(0.5, 0.95, 0.99)(latency_ms, (mirror_marked = 0) AND (row_labels = '')) AS latency_quantile_state,
+    sumStateIf(upstream_cost_usd, (mirror_marked != 0) AND (row_labels = '')) AS marked_cost_usd_state,
+    sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), (mirror_marked != 0) AND (row_labels = '')) AS marked_tokens_state,
+    sumStateIf(toUInt64(embedding_tokens), (mirror_marked != 0) AND (row_labels = '')) AS marked_embed_tokens_state,
+    countStateIf((mirror_marked != 0) AND (row_labels = '')) AS marked_ops_state,
+    countStateIf(row_labels != '') AS labelled_ops_state,
     least(max(ts), now64(3)) AS ts_hwm,
     toDateTime64(0, 3) AS ingested_hwm
 FROM
@@ -10819,7 +10829,8 @@ FROM
         upstream_cost_usd,
         success,
         mirror_marked,
-        ingested_at
+        ingested_at,
+        row_labels
     FROM loom.agent_events
     UNION ALL
     SELECT
@@ -10835,7 +10846,8 @@ FROM
         upstream_cost_usd,
         success,
         mirror_marked,
-        ingested_at
+        ingested_at,
+        row_labels
     FROM loom.agent_events_private
 )
 WHERE (org != '') AND (ts > since) AND (ingested_at <= fold_to) AND (((ts >= last_start) AND (ts < this_start) AND (ingested_at > last_mark)) OR ((ts >= this_start) AND (ts < next_start) AND (ingested_at > this_mark)))
@@ -10903,6 +10915,7 @@ SELECT
     sumStateIf(toUInt64(0), false) AS marked_tokens_state,
     sumStateIf(toUInt64(0), false) AS marked_embed_tokens_state,
     countStateIf(false) AS marked_ops_state,
+    countStateIf(false) AS labelled_ops_state,
     since AS ts_hwm,
     fold_to AS ingested_hwm
 FROM
@@ -12033,7 +12046,9 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `pinned_by` LowCardinality(String),
     `verified_via` LowCardinality(String),
     `confirmed_at` Nullable(DateTime),
-    `capture_demote_days` Nullable(UInt32)
+    `capture_demote_days` Nullable(UInt32),
+    `seq` Nullable(Int64),
+    `readers` Array(String)
 )
 AS SELECT
     org,
@@ -12112,7 +12127,9 @@ AS SELECT
     pinned_by,
     verified_via,
     confirmed_at,
-    capture_demote_days
+    capture_demote_days,
+    seq,
+    readers
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

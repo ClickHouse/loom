@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { rewriteAiCatalogFile } from "./ai-catalog.mjs";
+import { injectBuiltGuideHeads } from "./guide-alternates.mjs";
 import { agentRoutes, publishSiteDiscovery, siteHeaders } from "./site-discovery.mjs";
 import { englishSectionRoutes, routesMissingFromSitemap } from "./sitemap-sections.mjs";
 
@@ -61,6 +62,7 @@ const staticRoot = new URL("static/", output);
 for (const { dest } of agentRoutes) {
   if (!existsSync(new URL(dest.slice(1), staticRoot))) throw new Error(`Missing agent file: ${dest}`);
 }
+injectBuiltGuideHeads(staticRoot);
 const discoveryRoutes = publishSiteDiscovery(staticRoot, {
   root: [...publicPages.keys()],
   aliases: [...publicPages.values()],

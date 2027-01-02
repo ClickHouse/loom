@@ -19,9 +19,9 @@ shard's rows (`caps`). A loader copies each document among the load's first
 A growth, org or sweep mark is a barrier (`barriers`): each loader holding documents of the
 first namespace stops at its share of the mark once its writes drained and lets go of the
 bucket whose writer trains the slice, and the mark runs once they all have. A loader exits
-once the process that started it is gone (`exit_with_parent`). It keeps at most two glibc
-malloc arenas (`fewer_arenas`), so the memory its batches freed is used again rather than
-held by each thread's arena, and stops the load once its loop answers a wake half the
+once the process that started it is gone (`hosted.exit_with_parent`). It keeps at most two
+glibc malloc arenas (`fewer_arenas`), so the memory its batches freed is used again rather
+than held by each thread's arena, and stops the load once its loop answers a wake half the
 Postgres statement timeout late (`watched`); its figures hold the lag's p99 and its peak
 RSS.
 
@@ -49,10 +49,8 @@ import math
 import multiprocessing
 import os
 import queue
-import resource
 import struct
 import sys
-import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import (
@@ -67,7 +65,6 @@ from collections.abc import (
 )
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
-from multiprocessing.process import BaseProcess
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from typing import IO, Any, Protocol
@@ -790,24 +787,19 @@ async def watched(work: Awaitable[dict[str, Any]]) -> dict[str, Any]:
         for t in (watch, task):
             t.cancel()
         await asyncio.gather(watch, task, return_exceptions=True)
-    peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024  # KB on Linux
-    found["loader"] |= {"lag_p99_s": lag_p99_s(late), "peak_rss_mb": peak_mb}
+    found["loader"] |= {"lag_p99_s": lag_p99_s(late), "peak_rss_mb": high_water_mb()}
     found["lag_ms"] = dict(late)
     return found
 
 
-def exit_with_parent() -> None:
-    """Exit this process at once when the process that started it is gone: one killed runs
-    no exit handler that would stop its children, and a loader left running would hold its
-    buckets and write on with no one to read what it loaded."""
-    parent = multiprocessing.parent_process()
-    if parent is not None:
-        threading.Thread(target=_exit_after, args=(parent,), daemon=True).start()
-
-
-def _exit_after(parent: BaseProcess) -> None:
-    parent.join()
-    os._exit(1)
+def high_water_mb(pid: int | str = "self") -> int:
+    """Process `pid`'s resident high-water mark (VmHWM), in MB. Not `ru_maxrss`: a process
+    started by vfork and exec, as a spawned loader is, carries into it the high-water mark
+    of the process that started it."""
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1]) // 1024  # kB
+    raise ValueError(f"process {pid} has no VmHWM")
 
 
 def fewer_arenas() -> None:
@@ -837,9 +829,7 @@ def loader_process(
     its slot of `chunks` as each batch lands; once it is done what it loaded, or why it
     failed."""
     fewer_arenas()
-    exit_with_parent()
-    for name, value in configured.items():
-        setattr(settings, name, value)
+    hosted.follow_parent(configured)
     try:
         found = asyncio.run(_loader(job, reports, go, chunks))
     except BaseException as e:

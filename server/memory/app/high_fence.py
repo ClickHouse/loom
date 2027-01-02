@@ -169,8 +169,9 @@ async def recheck_live_vectors(keys: list[IdentityKey], *, ch: Any = None) -> No
 
 
 async def tombstone_chunks_of(keys: list[IdentityKey], *, ch: Any = None) -> None:
-    """Tombstone each key's live memory.set chunks, read with sequential consistency
-    so a chunk insert another replica took is seen."""
+    """Tombstone each key's live memory.set chunks, those stored with the key's user as
+    the head stores it and those stored with '-', read with sequential consistency so a
+    chunk insert another replica took is seen."""
     for key in keys:
         await tombstone_set_chunks(
             org=key[0], namespace=key[1], memory_key=key[5], user_id=key[3], ch=ch, strong=True

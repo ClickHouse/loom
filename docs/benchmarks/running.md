@@ -2638,7 +2638,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
     --cloud-org <org-id> --service <insert-id>=<usd> --service <search-id>=<usd> \
     --hourly-usd <usd> --spend-cap-usd <usd> --texts corpus.jsonl --model model.json \
-    --loaders 40 --keep-services \
+    --loaders 54 --keep-services \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
     --rung-l bench/out/content_scale/transitions.json \
@@ -2690,7 +2690,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
 # The generator's run, on services and a Postgres directory of its own (a fresh
 # LOOM_PG_DSN): `run` refuses a directory that already holds the ladder's org.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus generator \
-    --rig bench/out/content_scale/rig.json --leg growth --loaders 40 \
+    --rig bench/out/content_scale/rig.json --leg growth --loaders 54 \
     --writer <generator-insert-host:port> --search <generator-search-host:port> \
     --approve-spend --cloud-org <org-id> --service <generator-insert-id>=<usd> \
     --service <generator-search-id>=<usd> --hourly-usd <usd> --spend-cap-usd <usd> \
@@ -2763,9 +2763,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     user, so the gate reaches the services as the run did, with `LOOM_CH_USER` and
     `LOOM_CH_PASSWORD`, and adds that user to the cell's replicas, which start with the dev
     user. `LOOM_CONTENT_CLOUD_API_KEY` is a key of the ladder's organization that can view
-    the services and their backups, with which the gate finds the writer's service and the
-    servers read its backup configuration. It is not the ladder's key, which stops and
-    deletes the services, and no server gets that one.
+    the services and their backups, with which the gate finds the writer's service, matched
+    by the host's first DNS label as the run matches it, and the servers read its backup
+    configuration. It is not the ladder's key, which stops and deletes the services, and no
+    server gets that one.
 - The answers (`bench/content_scale_answers.py --rung H1`) run on the kept services too,
   under the run's `LOOM_PG_DSN`, with the ClickHouse of rung `L`'s answers server at
   `LOOM_CH_*`, whose windows they read as [rung `L`'s answers](#rung-ls-answers) do. They
@@ -2809,10 +2810,13 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     tasks stay within a tenth of those asked; past that no task starts and the verdict stays
     unresolved. No row is written when no agent searched the shard path's tool. The verdict
     passes when the paired bootstrap's lower bound of the shard path's success minus today's
-    stays above -3 points over 300 tasks or more. Each reply's model dollars, priced from
-    its usage, are saved in the results' spend as they arrive, beside the spend an earlier
-    run saved in `--out`; a reply whose usage has no price, or whose usage by model holds
-    fewer tokens than its totals, stops the run.
+    stays above -3 points over 300 tasks or more. Each run's model dollars are saved in the
+    results' spend as it ends, beside the spend an earlier run saved in `--out`: priced from
+    its reply's usage or, for a run that ended with no reply, from the usage file its
+    request names (`usage_file`); the row's `unreplied_runs` counts those runs. A run with
+    no reply and no usage file, usage with no price, or usage by model that holds fewer
+    tokens than its totals stops the run. The usage files are in a temporary directory,
+    removed once the tasks end or stop.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -2844,30 +2848,40 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   from 1 to 8: a write gives the loop up at each await, so the writes in flight each wait
   for about one block. Each loader wakes its loop every 50 ms and stops the run, naming the
   lag, once a wake comes half the timeout late: lower `--batch` or `--in-flight`.
-- On documents of about 10 windows of random words, with the fake embedder, a loader spends
-  about 60 to 66 ms of CPU a document (`cpu_s_a_document`). At the default 5-second timeout
-  and `--batch 200`, one loader's second batch held its loop up to 0.66 s at a time, so it
-  kept one batch in flight; its loop's lag p99 was 0.28 s, and it loaded about 15 documents
-  a second. At `--batch 50` the one loader's block was 0.32 s, so it also kept one in
-  flight, with lag p99 0.17 s, and four loaders of about 250 documents each measured blocks
-  of 0.13 to 0.25 s and set 2 to 4 writes in flight over the three batches each had left,
-  with lag p99 0.11 to 0.29 s. Peak RSS was 1.1 to 1.35 GB a loader at `--batch 200` and
-  about 600 MB at `--batch 50`. Rung `H1`'s 10^8 documents take about 1,700 to 1,830
-  core-hours: over 40 loaders, at which the busiest holds its even share, their CPU takes
-  about 42 to 46 hours, inside the 48-hour target, and their peak RSS up to about 54 GB at
-  `--batch 200`; over 30 loaders their CPU takes about 56 to 61 hours. Run 40 loaders on a
-  host of at least 42 vCPUs, as the commands above do: the busiest loader holds whole
-  buckets, so a nearby count is not a nearby time. At 38 loaders the busiest holds 2.78
-  million documents, 46 to 51 hours; at 41 to 46 it holds the 2.5 million it holds at 40.
+- Four loaders of 2,000 documents each ran on local stores with the fake embedder and the
+  default 5-second timeout, on real text cut into windows by cl100k token count as the
+  content endpoint does (8.84 windows a document), not by the fake embedder's own four
+  characters a token. A loader spent 65.8 ms of CPU a document at `--batch 200`
+  (`cpu_s_a_document`). The four kept 1 to 2 writes in flight, with lag p99 0.16 to 0.23 s
+  and at most 0.73 s; while all four ran, each landed 10.8 documents a second, about 0.71 of
+  a core, and peak RSS was 1.39 to 1.50 GB a loader. With `--in-flight 4` a loader stopped
+  on a 2.7 s lag. On the generator's documents (8.62 windows each) a loader spent 47.5 ms a
+  document; four kept 2 to 3 writes in flight, with lag p99 0.14 to 0.15 s, and each landed
+  12.5 documents a second, with peak RSS 1.37 to 1.44 GB. Rung `H1`'s 10^8 documents take
+  about 1,830 core-hours of real text and 1,320 of the generator's.
+- Run 54 loaders on a host of at least 64 vCPUs and 128 GB, as the commands above do: with
+  the two cores the `--loaders` default keeps for the run's own process and the rest of the
+  host, 54 loaders need 56, and 64 is the usual host size above that. A loader takes whole
+  writer buckets, and a namespace takes at most 16, so the first namespace's 30 million
+  documents put at least 1.875 million on the busiest loader, and from 54 loaders up about
+  that: more loaders add memory and no speed. At 54 the busiest loader's real text takes
+  about 48 hours at 10.8 documents a second, or about 34 at a full core, and the generator's
+  about 42 hours, with the loaders' peak RSS about 81 GB in all. Below 54 the busiest holds
+  more: 2 million documents at 50 to 53 loaders, about 51 hours of real text, and 2.5
+  million at 40 to 46, about 64 hours.
+- Each loader keeps at most two glibc malloc arenas. Without that cap glibc gives a thread
+  an arena of its own, up to eight a core, and an arena keeps what was freed in it: on
+  documents of about 10 windows, one loader's peak RSS while a batch landed grew from about
+  1.5 GB at 400 documents to 2.1 GB at 2,000. With the cap it stayed about 1.3 to 1.4 GB at
+  both.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
   takes, and at rung `H2` each neighbour org's namespace takes the same count: at 10^8
-  documents over 30 loaders, 9 for the first namespace and 3 for each other. Up to 34
-  loaders the busiest holds at most 4% more than an even share; past that the first
-  namespace's 16 buckets each hold more than a loader's share, and at 64 loaders the busiest
-  holds 20% more. One pass over `--texts` then writes each document's index and the byte
-  offset of its line, 16 bytes a document, to a file of its namespace and bucket in
+  documents over 30 loaders, 9 for the first namespace and 3 for each other. From 54 loaders
+  the first namespace's 16 buckets each hold more than a loader's share, and at 64 the
+  busiest holds 20% more. One pass over `--texts` then writes each document's index and the
+  byte offset of its line, 16 bytes a document, to a file of its namespace and bucket in
   `--deal-dir`, beside `--out` by default, and hashes the bytes it read; the generator's
   documents are dealt by index. The buckets go to the loaders largest first, each to the
   loader with the fewest documents so far. Each loader reads each document's line at its
@@ -2891,7 +2905,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   whole in the deal folder (`loaded.json`), with the load's window from its deal to its end.
   A fresh run refuses a `--deal-dir` that holds an earlier run's files: remove it or name
   another; a deal that fails removes the files it wrote.
-- A loader exits once the run's process is gone. Stop a run by killing its process group
+- A loader, the visibility leg's drain and holder, and a neighbour org's load each run in a
+  process that exits once the run's process is gone. Stop a run by killing its process group
   (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)
   before `--resume`, or a loader finds its bucket still held.
 - `--resume` continues a load that stopped with its services standing, as when the run was
@@ -2910,8 +2925,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   them, so a resumed leg ends those still live; once its masking pass started, `run` refuses
   to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
-  hours that run kept its services, at their prices, or, when it was killed before it
-  logged its spend, the hours since it started, at `--hourly-usd`.
+  hours that run kept its services, at their prices, or, when it was killed before it logged
+  its spend, the hours since it started, at the `--hourly-usd` it recorded, or at the
+  resumed run's when it recorded none.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -2986,16 +3002,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   namespace, in a group no reader is granted, placed once the latency leg is done.
 - `visibility`: this process starts a writer listener and the embedding drain runs in a
   process of its own, a pass every `content_embed_drain_interval_seconds`, as its worker
-  runs. The leg writes 2,000 documents, a synchronous write each and 8 at once, with their
-  chunks queued for embedding as a product write queues them. Each document's time runs from
-  its write's answer until a read of the search service finds a code row for each of its
-  chunks (`vector_p99_s`); a document still unread 10 minutes after the last answer counts
-  the time waited, and their count is recorded. The writes' batches are timed as rung `L`'s
-  write chain times one (`write_p99_ms`). Then a process of its own takes the lease of a
-  directory namespace bucket by writing to it, and is killed with SIGKILL: a write to that
-  bucket is timed to its first answer, `writer_starting` when the lease still names the dead
-  holder, and sent again until taken (`holder_killed`), for as long as a take of a dead
-  holder's lease runs and a minute more.
+  runs: a pass that fails is counted (`drain_failed_passes`) and the next one runs, and a
+  drain process that exits ends the leg as a harness failure. The leg writes 2,000
+  documents, a synchronous write each and 8 at once, with their chunks queued for embedding
+  as a product write queues them. Each document's time runs from its write's answer until a
+  read of the search service finds a code row for each of its chunks (`vector_p99_s`); a
+  document still unread 10 minutes after the last answer counts the time waited, and their
+  count is recorded (`unseen`). With documents unseen and a drain pass failed, the gate
+  names the drain as the cause of a vector p99 over its line, not the embedder's share; a
+  slow write or a failed holder check still names the embedder's share and the writer's
+  batch. The writes' batches are timed as rung `L`'s write chain times one (`write_p99_ms`).
+  Then a process of its own takes the lease of a directory namespace bucket by writing to
+  it, and is killed with SIGKILL: a write to that bucket is timed to its first answer,
+  `writer_starting` when the lease still names the dead holder, and sent again until taken
+  (`holder_killed`), for as long as a take of a dead holder's lease runs and a minute more.
 - `statements`: rung `L`'s counter on the rung's shard. It runs complete searches of each
   class, gets of documents the load landed in the first namespace and writes to the `ingest`
   namespace, each call under a tag of its own. A call's statements are counted from the
@@ -3005,45 +3025,69 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   recount's settle time ago, where a masking run that had just run would leave it, so the
   timed run stages the leg's own window as an hourly run stages its hour, not every version
   of the load. Then one document in 1,000 of the directory namespace has its live version
-  ended, half deleted and half superseded by a new version. Once they are past the recount's
-  settle time, the masking pass runs on the shard, then the compaction pass, and the leg
-  reads every replica's query and part logs. The hourly masking run and the daily posting
-  step are timed apart. A lightweight delete on `postings` or `pair_postings`, under either
-  pass's tag, is the daily step's: its CPU is `daily_mask_cpu_s` and its time
-  `daily_mask_s`, judged against the model's line for a shard-day. Every other statement of
-  the masking pass is the hourly run's: its CPU over the tables it deleted from is
-  `masking_cpu_s`, a (shard, table)-hour, and its time `masking_s`. A delete's CPU counts
-  its statement and its mutation's rewrites. Each table's new part versions come from the
-  parts it gained in its delete's span. The patch parts on `vectors` and `chunk_terms` count
-  as written from the part log; as applied when a read finds the superseded versions' rows
-  before the masking pass and none after; and as folded when no patch part masks a part
-  after the compaction. A read that applies no patch part after the compaction gives the
-  rows left (`compacted_left`). Once `old_parts_lifetime` and a minute have passed, the leg
-  counts the cached keys whose file segments no object names on every replica
-  (`stale_cache_keys`), then drops one cached key (`cache_drop_accepted`). The merge rates
-  of `heads` and `postings` are rows read a thread-second over every merge the part log
-  holds.
+  ended, half deleted and half superseded by a new version. A supersede counts once a new
+  version of its document is live (`superseded`), and only those versions' rows are read for
+  the patch parts; one whose write was refused leaves its old version live and is counted
+  apart (`refused`), and the leg fails when no supersede landed. The gate records a refused
+  count above 0. For a masking or daily posting step CPU that fails under its line it names
+  the refusals first and the compaction bound's cost after them: the passes masked fewer
+  versions than the model's lines price, though a few refusals move the CPU little. Any
+  other fail names the bound's cost, and a cached key that outlives its part adds the
+  support path. Once the ended versions are past the recount's settle time, the masking pass
+  runs on the shard, then the compaction pass, and the leg reads every replica's query and
+  part logs. The hourly masking run and the daily posting step are timed apart. A
+  lightweight delete on `postings` or `pair_postings`, under either pass's tag, is the daily
+  step's: its CPU is `daily_mask_cpu_s` and its time `daily_mask_s`, judged against the
+  model's line for a shard-day. Every other statement of the masking pass is the hourly
+  run's: its CPU over the tables it deleted from is `masking_cpu_s`, a (shard, table)-hour,
+  and its time `masking_s`. A delete's CPU counts its statement and its mutation's rewrites.
+  Each table's new part versions come from the parts it gained in its delete's span. The
+  patch parts on `vectors` and `chunk_terms` count as written from the part log; as applied
+  when a read finds the superseded versions' rows before the masking pass and none after;
+  and as folded when no patch part masks a part after the compaction. A read that applies no
+  patch part after the compaction gives the rows left (`compacted_left`). Once
+  `old_parts_lifetime` and a minute have passed, the leg counts the cached keys whose file
+  segments no object names on every replica (`stale_cache_keys`), then drops one cached key
+  (`cache_drop_accepted`). The merge rates of `heads` and `postings` are rows read a
+  thread-second over every merge the part log holds.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
-  run that fails keeps what it measured. On the way out, whether the run ended or failed,
-  it logs its spend and stops its services, then deletes them one at a time in the reverse
-  of the order `--service` names them, each gone before the next, since Cloud deletes a
-  service after the call answers and a warehouse's first service only once its others are
-  gone; a delete it refuses is tried again once another is gone. The insert service, the
-  warehouse's first, is named first: the delete order and `drop --service`'s refusal below
-  take the first service named to be the warehouse's first. A drop counts a service the API
-  no longer finds as gone, as when Cloud finished its delete after the drop stopped waiting:
-  the run read each service before it started. A service left standing is named and recorded
-  as kept, with no endpoints, so `drop` and `guard` find it. With `--keep-services` it keeps
-  them instead, so the leakage suite, the fault gate's cases that act on the ClickHouse
-  service and the other gates that need the loaded rung run on them; `drop` then stops and
-  deletes them, and adds the hours since the run kept them to the results' spend at their
-  prices. `drop --service <id>` drops that service alone and leaves the others kept with
-  their endpoints, so the search service goes before the migration suite, which needs the
-  writer alone; it refuses the first service the run recorded while another stays kept. A
-  drop that takes a service adds the hours since the last one to the spend at the prices of
-  every service kept over them, so no two entries hold the same hour. A service a drop
-  leaves standing stays kept for the next `drop`. A drop acts only on the service ids the
-  run recorded, never on a name or a prefix, and refuses an id they do not hold.
+  run that fails keeps what it measured, and the results once before the run spends, with
+  its start and what it runs on (`running`: `--cloud-org`, each `--service` at its price and
+  `--hourly-usd`). On the way out, whether the run ended or failed, it logs its spend,
+  records its services as kept from then, with no endpoints, until its drop takes them, and
+  stops them, then deletes them one at a time in the reverse of the order `--service` names
+  them, each gone before the next, since Cloud deletes a service after the call answers and
+  a warehouse's first service only once its others are gone; a delete it refuses is tried
+  again once another is gone. The insert service, the warehouse's first, is named first: the
+  delete order and `drop --service`'s refusal below take the first service named to be the
+  warehouse's first. A drop counts a service the API no longer finds as gone, as when Cloud
+  finished its delete after the drop stopped waiting: the run read each service before it
+  started. A service left standing is named and stays kept, as do all of them when the run
+  is killed in its drop's waits, so `drop` and `guard` find them. Every id, `--cloud-org`'s
+  too, reaches the Cloud API quoted as one path segment, so an id such as `abc/backups` or
+  `..` addresses no other resource. With `--keep-services` it keeps them instead, so the
+  leakage suite, the fault gate's cases that act on the ClickHouse service and the other
+  gates that need the loaded rung run on them; `drop` then stops and deletes them, and adds
+  the hours since the run kept them to the results' spend at their prices.
+  `drop --service <id>` drops that service alone and leaves the others kept with their
+  endpoints, so the search service goes before the migration suite, which needs the writer
+  alone; it refuses the first service the run recorded while another stays kept. A drop that
+  takes a service adds the hours since the last one to the spend at the prices of every
+  service kept over them, so no two entries hold the same hour. A service a drop leaves
+  standing stays kept for the next `drop`. A drop acts only on the service ids the run
+  recorded, never on a name or a prefix, and refuses an id they do not hold.
+- A run killed before it logged its spend (with `SIGKILL`, by the out-of-memory killer or
+  with its host) leaves its start and `running` in the results. `drop` and `guard` take
+  those services: they add the hours since the run started to the spend at its
+  `--hourly-usd` (`services of a run killed before its spend, until dropped`, which counts
+  the embedder and the hours past the kill, as a resumed run counts them) and keep the
+  services from then, at their prices, then drop or meter them as kept ones. A run holds a
+  lock on its results (`<out>.run`) while it lives, which the kernel lets go of however it
+  dies. `drop` and `guard` refuse, with exit 2, while a run holds it, and so does a second
+  `run` on the same `--out`. `drop`, and each reading of a guard, hold the lock too, over
+  the drop, so no run resumes on services being deleted. A guard's reading skips while a
+  resumed run holds the lock, as that run meters itself, and takes the services of a run
+  killed since.
 - The spend cap. Every minute the run reads its spend against `--spend-cap-usd`: the
   results' spend entries, a resumed run's among them, and its hours at `--hourly-usd`. On
   reaching the cap it stops its work, saves its results, drops its services even with
@@ -3052,16 +3096,27 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   are kept, `guard --results F` reads the same meter every minute: the results' spend, the
   spend of each `--spend-file` (the answers', whose model dollars are not hourly), and
   each kept service's hours at its price; a spend file not written yet counts as none, and
-  the guard and the suites name it when they start. At the cap the guard drops every kept
-  service, drops one left standing again at the next reading, and exits 1 once they are
-  gone; it exits 0 once a `drop` took them all before the cap. A suite takes the hours it
-  will keep the services (`--hours`, an estimate) and refuses to start when those hours at
-  the kept services' prices pass what the cap leaves of the same meter. The fault gate and
-  the answers take no estimate, as the answers' model dollars are not known before they
-  run, and the guard drops the services under them at the cap. The answers' agents read
-  the meter too, the run's results (`--results`) with their own spend, before their tasks
-  start, as each reply arrives and once they end, and stop without writing their row at
-  the cap or once a drop took a service they run on.
+  the guard and the suites name it when they start. At the cap the guard saves the dollars
+  it reached (`reached`) in the results, then drops every kept service, drops one left
+  standing again at the next reading, and exits 1 once they are gone; it exits 0 once a
+  `drop` took them all before the cap. A suite takes the hours it will keep the services
+  (`--hours`, an estimate) and refuses to start when those hours at the kept services'
+  prices pass what the cap leaves of the same meter. The fault gate and the answers take no
+  estimate, as the answers' model dollars are not known before they run, and the guard drops
+  the services under them at the cap. The answers' agents read the meter too, the run's
+  results (`--results`) with their own spend, before their tasks start, as each run ends and
+  once they end. They stop without writing their row at the cap, as soon as the guard has
+  saved `reached` (whatever spend files either meter reads), or once a drop took a service
+  they run on. The meter reads a run's model dollars only once the run ends, so the agents'
+  spend can pass the cap by up to `--agent-concurrency` whole runs' model dollars, each up
+  to `--agent-seconds` of calls: the run whose dollars reached it and the runs in flight
+  beside it, whose completed calls are added after the stop. When the guard reads other
+  spend files, the answers also run on until its next reading saves `reached`, up to a
+  minute of the agents' spend. Set `--spend-cap-usd` below the hard limit by at least that
+  much. Apart from that, a run killed in flight, at the stop or at `--agent-seconds`, is
+  priced from its usage file, which misses the model call it was in: the results' spend
+  misses one call for each such run, and those killed at `--agent-seconds` before the stop
+  widen the margin by that call.
 
 #### Rung H2
 
@@ -5192,15 +5247,16 @@ both can be the agent under test: the contract names no agent product and no pro
 
 ### The request
 
-`build_request(task, endpoint, budget)` builds it and raises `ValueError` for a missing
-required key or a budget out of range.
+`build_request(task, endpoint, budget, usage_file=None)` builds it and raises `ValueError`
+for a missing required key or a budget out of range.
 
-| Field      | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `contract` | The integer 1.                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `task`     | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
-| `endpoint` | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
-| `budget`   | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
+| Field        | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `contract`   | The integer 1.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `task`       | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
+| `endpoint`   | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
+| `budget`     | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
+| `usage_file` | Optional: a path on the harness's host. Every command given one writes its usage there first, before anything else, with no call yet, and a command that calls a model writes it again after each call; each write replaces the file whole (a sibling file, then a rename) with `{"models", "usage"}` as the reply's fields. A run that ends with no reply and no file leaves a spend the harness cannot count.                |
 
 ### The reply
 
@@ -5215,6 +5271,12 @@ output is this one document, surrounding whitespace aside.
 | `models`        | Required: the names of the models the command used; empty for a scripted command.                                                                                                                                                               |
 | `configuration` | A flat map whose values are numbers, booleans or strings of at most 200 characters, at most 4 KiB as JSON. A harness prints it in its report. Empty when absent.                                                                                |
 | `usage`         | Required: `calls`, `input_tokens` and `output_tokens` (integers, 0 or more) and an optional `by_model` map from model name to `{"input_tokens", "output_tokens"}`. `calls` is the agent's own count: a harness cannot count a child's requests. |
+
+A reply's `usage` is its run's usage of record, and a usage file prices a run that ended
+without a reply. `read_usage(path, secrets)` reads the file as the reply's fields are read,
+and reads no more of it than of standard output: `None` when the command wrote none, and
+`ReplyError` naming the file for anything else. The error quotes the first 200 characters
+of a file outside the reply's shape, with every token of `secrets` replaced by `***`.
 
 `bench/fixtures/agent_command/request.json` and `reply.json` hold one sample of each
 document, with made-up names. An implementation of the contract tests against these two
@@ -5256,8 +5318,10 @@ the process group is killed before the call returns, so no process of the group 
 it; a process that left the group is not ended. The result names the program (the base
 name of the first argument, never the arguments), the seconds the run took and, for the
 two failures, why: the detail ends with the last 2,000 characters of standard error, with
-every token replaced by `***`. Process groups and signals are POSIX: the module runs on
-Linux and macOS.
+every token replaced by `***`. A harness prices a run that ends with no reply, a failure or
+a run it cancelled, from its usage file (`usage_file`), which holds the model calls that
+completed: a call the command was in when it was killed is not counted. Process groups and
+signals are POSIX: the module runs on Linux and macOS.
 
 ### The run label
 
@@ -5276,9 +5340,15 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.knowledge_outcomes_agent \
   < bench/fixtures/agent_command/request.json
 ```
 
+The sample request names the usage file `/tmp/usage-run-0001.json`, which the agent writes
+before its first call. On a host where another user already holds that file, run it on a
+copy of the request with another `usage_file`.
+
 As a command it takes its token from `LOOM_API_KEY` and posts to `endpoint.base_url`;
 `run_agent(request, post, token)` is the same agent in process.
 
+- When the request names a `usage_file`, it writes its usage there first, with no call yet,
+  as the contract asks of every command. It calls no model, so it never writes it again.
 - It makes one call of each operation in `endpoint.ops`, in order, with the task's
   `request` as `query`: `memory.search` on `endpoint.namespace` for `endpoint.agent` (else
   every agent), and `knowledge.search` on the first of `endpoint.namespaces` (else

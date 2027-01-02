@@ -388,17 +388,18 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     only where that scope leaves no row of its namespace out (`audit_label.whole_namespaces`),
     a copy's source name only to a caller who reads that source, a copy rule run's source
     name and counts only to one who also holds every removal entry of it, a legal hold op's,
-    a source removal's, a retention change's and an exclusion rule's counts, and the count
-    and address hashes of a retirement page's or a released hold's `knowledge.delete` row,
-    only where the caller's labels hide no row they count (`served_counts.audit_counts_shown`)
-    and, of a row that names the lapsed removal entries of its namespace when it was written,
-    where the caller holds every one, the namespaces of a changed default label, the
-    namespace at the other end of a document move, the namespaces a declassification dropped,
-    the namespace a restored snapshot was taken from and the namespace of a forked
-    procedure's original only to one who reads them, the namespaces an account's, a token's
-    or a consent's row lists as held only as the caller's read of the whole org shows them,
-    beside the namespace the row is filed under, and a repository group edit's members, or a
-    trunk access change's branches, only to one `code.repos` lists them to.
+    a source removal's, a retention change's and an exclusion rule's counts, a source
+    exclusion's `retired`, and the count and address hashes of a retirement page's or a
+    released hold's `knowledge.delete` row, only where the caller's labels hide no row they
+    count (`served_counts.audit_counts_shown`) and, of a row that names the lapsed removal
+    entries of its namespace when it was written, where the caller holds every one, the
+    namespaces of a changed default label, the namespace at the other end of a document
+    move, the namespaces a declassification dropped, the namespace a restored snapshot was
+    taken from and the namespace of a forked procedure's original only to one who reads
+    them, the namespaces an account's, a token's or a consent's row lists as held only as
+    the caller's read of the whole org shows them, beside the namespace the row is filed
+    under, and a repository group edit's members, or a trunk access change's branches, only
+    to one `code.repos` lists them to.
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
     share one depends on the rows left out: the label filter runs as a page's does
