@@ -606,6 +606,47 @@ def test_a_payloads_heads_are_read_alone_a_row_a_call(monkeypatch: pytest.Monkey
     assert cb.heads_of("{}") == []
 
 
+def _read_in_one_call(text: str) -> dict[str, list[dict[str, Any]]]:
+    """A payload's rows read with one `json.loads`, each value converted back."""
+    return {
+        table: [{k: cb._value(v) for k, v in r.items()} for r in found]
+        for table, found in json.loads(text).items()
+    }
+
+
+def test_a_payloads_rows_are_read_a_row_a_call_as_one_parse_reads_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when reading a payload's rows parses a table in one call, or reads other rows
+    than one `json.loads` reads: every table a batch logs, sealed and plain values, a
+    `term_df` row's token and text JSON escapes."""
+    parsed: list[Any] = []
+
+    class Recording(json.JSONDecoder):
+        def raw_decode(self, s: str, idx: int = 0) -> tuple[Any, int]:
+            found = super().raw_decode(s, idx)
+            parsed.append(found[0])
+            return found
+
+    at = place("segments", "enc", 7, NS_ID, KEY, 5)
+    sealed = cb.seal({"text": "numbers went up"}, DocumentKey(bytes(32)), at)
+    row = {"doc_key": KEY, "content_version": 5, "enc": b"\x00\xff", "text_enc": sealed}
+    logged = sorted(set(cb.INSERT_ORDER) - cb.NOT_LOGGED)
+    # An empty table is left out of the payload.
+    rows = {**{t: [row] for t in logged}, **_LOGGED_ROWS, "postings": []}
+    text = cb.payload(rows)
+    monkeypatch.setattr(cb, "_DECODER", Recording())
+    assert cb.rows_of(text) == _read_in_one_call(text) == {t: r for t, r in rows.items() if r}
+    assert parsed == [x for t, found in json.loads(text).items() for x in (t, *found)]
+    parsed.clear()
+    empty = '{"heads":[],"segments":[{"chunk":0}]}'
+    assert (
+        cb.rows_of(empty) == _read_in_one_call(empty) == {"heads": [], "segments": [{"chunk": 0}]}
+    )
+    assert parsed == ["heads", "segments", {"chunk": 0}]
+    assert cb.rows_of("{}") == {}
+
+
 def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
     postings, _ = cp.posting_rows(
         org_id=7,

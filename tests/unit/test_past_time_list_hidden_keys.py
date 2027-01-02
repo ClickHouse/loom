@@ -881,6 +881,7 @@ async def test_a_search_keeps_the_key_a_read_by_key_serves_beside_a_hidden_versi
             label=READER,
             since_s=0,
             margin_s=0,
+            today=past_time_search.HeadsToday(0, None),
         )
         rows = await ch.query_all(as_of.sql, as_of.params)
         kept = [(r["memory_key"], r["head_version"]) for r in rows]
@@ -926,6 +927,7 @@ async def test_a_search_keeps_the_key_past_a_hidden_delete_a_read_by_key_passes_
             label=label,
             since_s=0,
             margin_s=0,
+            today=past_time_search.HeadsToday(0, None),
         )
         rows = await ch.query_all(as_of.sql, as_of.params)
         kept = [(r["memory_key"], r["head_version"]) for r in rows]
@@ -966,6 +968,7 @@ async def test_a_search_begins_each_names_turns_at_its_newest_version_the_reader
             label=READER,
             since_s=0,
             margin_s=0,
+            today=past_time_search.HeadsToday(0, None),
         )
         rows = await ch.query_all(as_of.sql, as_of.params)
         assert [r["memory_key"] for r in rows] == ["m"]
@@ -1012,6 +1015,7 @@ async def test_a_search_places_a_late_version_a_hidden_one_stamped_above_it_does
             label=READER,
             since_s=0,
             margin_s=0,
+            today=past_time_search.HeadsToday(0, None),
         )
         rows = await ch.query_all(as_of.sql, as_of.params)
         kept = [(r["memory_key"], r["head_version"]) for r in rows]
@@ -1852,7 +1856,7 @@ async def _searched(
             instants,
             search,
             rule,
-            past_search._Ranked(candidates, candidates, None, None),
+            past_search._Ranked(candidates, candidates, None, None, horizon_s=None),
             int(_NOW.timestamp()),
         )
     coverage = read.coverage(

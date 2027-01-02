@@ -328,6 +328,7 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         "derivation_pending",
         "rate_limiter_unavailable",
         "evidence_unavailable",
+        "search_outlived_horizon",
         status=503,
         code="BACKEND_UNAVAILABLE",
         next_step=RETRY_AFTER,

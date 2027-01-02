@@ -3317,13 +3317,40 @@ The other labelled tables follow the same placement:
   when it is at or before the bound, hidden or not, as the list's gap statement judges it,
   where the guards judge each name's 256 newest versions and the readable ones read below
   them (`app.past_time._by_meaning`), or when the condition admits it; a hidden one after
-  the bound changes nothing. A key the set leaves out for a hidden deciding version, whose
-  readable head today the history lacks or the retention window removes, counts in no gap
-  of the search, where a namespace without the hidden version ranks the key by its
-  readable version and counts it when it ranks: a search counts a key the head check
-  answers for only among its candidates, so that count still depends on the hidden
-  version. Under a scope that reads label columns the set reads them on every version of
-  the scope, and with `as_of` their start columns too, so the rows and bytes it reads grow
+  the bound changes nothing. A key the set leaves out for a hidden version (one that
+  decides, one that is `high` or that an expiry anonymized, or a hidden consolidation at
+  or before the bound) is still ranked when the versions the condition admits pass the
+  set's tests alone and the head check answers for the key before the label check: one of
+  its readable heads today is not a delete and lies above every version of its name the
+  condition admits, or the retention window removes one. It tests the window at a horizon:
+  the second it is built plus a margin, the deadline of one attempt of a leg
+  (`ch.caller_shaped_read_deadline_s`, the smaller of the read class's deadline and
+  `ch_caller_shaped_max_execution_s` where each is positive), but 30 s at least. A head
+  only falls due as time passes, and the guards judge at their own instant after the legs,
+  which a leg's deadline does not bound: a leg waits for its slots first, an attempt may
+  be retried, and the shared legs run after. So with a window in force the guards refuse a
+  search whose set tested the window once they read past its horizon
+  (503 `BACKEND_UNAVAILABLE`, reason `search_outlived_horizon`): the refusal depends on
+  the time, the caller's label scope and the window alone. The set reads those heads from
+  `loom.memory FINAL` and joins them to the keys after the grouping, with the label
+  condition in their aggregates alone. On ClickHouse, for a request that reads a set of
+  the shadow, the head of a row key whose stored head is another person's kept version is
+  taken from its history below that version, as the guards take it
+  (`past_time._heads_taken`). For a request that reads a shadow, the statement that judges
+  each name apart (`past_time_search._by_name`) judges each name's readable head today
+  against that name's versions, and the key carries the head those tests pick over the
+  versions the condition admits. The guards then count it `pending` or `retention_window`,
+  as a read by key answers it and as a namespace without the hidden version ranks and
+  counts it, so the gap counts, the candidates and the statements are that namespace's
+  whenever the guards answer. The set judges every readable head today against the
+  versions it reads, and the window at its horizon, so it can rank a key whose head the
+  head check then passes, which the label check drops in turn; and under a user erasure
+  the fence drops such a key for a hidden version a consolidation wrote, as it does on a
+  list. A key the tests over every version keep through its other name is ranked by that
+  name's head, where a namespace without the hidden version may rank it by the hidden
+  version's name, so its place among the candidates can differ though the guards count it
+  alike. Under a scope that reads label columns the set reads them on every version of the
+  scope, and with `as_of` their start columns too, so the rows and bytes it reads grow
   with hidden versions, and the request holds its store figures back by its scope
   (`request_work.withhold_store_parts_under`). Where the namespace's history starts, which
   a read at a past time reports as `before_retained_history` and `retained_from`, is read
@@ -7569,24 +7596,28 @@ caller counts every row. Where the caller's label scope cannot be read,
   check answers as if the row were not stored. Each `knowledge.document.removed`,
   `.deferred` and `.purged` row a removal for good writes for a copy, one a copy, and each
   `erasure.hold_wait.finished` row, is read by every reader of the namespace too.
-- `knowledge.source.consolidate` counts the copies of several namespaces: the survivor's,
-  each retiring registration's, and those of the tenant's other registrations kept without
-  a reason, which the survivor's readiness counts. It answers the counts, and the outcome
-  and refusals they decide, only to a caller whose label scope read the removals and holds
-  every lapsed entry of each of them (`served_counts.copies_served`,
-  `LabelScope.leaves_out`), decided before any count is read; the shadows' label sets
-  decide nothing, since no copy is stored there. Any other caller's dry run reads no copy
-  and answers each count null with `counts_withheld: true`, and its confirm answers
-  `VALIDATION_FAILED` with `reason` `labels_leave_rows_out`. Removals it cannot judge serve
-  no caller, as `namespace_labels.short_scope` refuses: unread (`removals_unverified`)
-  noted `label_scope_unread`, or past `label_removals_max` (`summary_unread`) noted
+- `knowledge.source.consolidate` counts the copies of several registrations: the
+  survivor's, each retiring registration's, and those of the tenant's other registrations
+  kept without a reason, which the survivor's readiness counts. A copy read per item lives
+  in a mirror under each item's list, which no label state vouches a caller reads, so while
+  one of them is read per item the counts go, as every count of a mirror's copies does,
+  only to a request that reads every copy (`context.reads_every_copy`: no principal, not
+  narrowed to an audience); any other is answered `read_per_item: true`, and its confirm
+  answers `VALIDATION_FAILED` with `reason` `read_per_item`. Otherwise it answers the
+  counts, and the outcome and refusals they decide, only to a caller whose label scope
+  read the removals and holds every lapsed entry of each of their namespaces
+  (`served_counts.copies_served`, `LabelScope.leaves_out`); the shadows' label sets decide
+  nothing, since no copy is stored there. Both are decided before any count is read. Any
+  other caller's dry run reads no copy and answers each count null with
+  `counts_withheld: true`, and its confirm answers `VALIDATION_FAILED` with `reason`
+  `labels_leave_rows_out`. Removals it cannot judge serve no caller, as
+  `namespace_labels.short_scope` refuses: unread (`removals_unverified`) noted
+  `label_scope_unread`, or past `label_removals_max` (`summary_unread`) noted
   `label_removals_past_bound`; the confirm answers 503 `label_state_unavailable`,
-  retryable. The labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow under
-  labels each item's list decides, so `labelled_rows` is counted only for a request with
-  no caller and in an org that may hold no labelled row. One refusal still reads rows the
-  caller may not read: `labels_not_repointable` refuses a caller answered the counts while
-  any labelled row of the org carries a per-item copy a collection-wide survivor holds,
-  since the retirement would serve that row to nobody
+  retryable. So the labelled rows a per-item retirement leaves served to nobody, which sit
+  in any namespace's shadow under labels each item's list decides, are counted, and
+  `labels_not_repointable` reads whether any labelled row of the org carries a per-item
+  copy a collection-wide survivor holds, only for a request that reads every copy
   ([consolidating duplicate registrations](document-sources.md#consolidating-duplicate-registrations)).
 
 ### Health counts

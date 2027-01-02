@@ -71,7 +71,9 @@ class ValidationError(LoomServerError):
     `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
     report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
     leave out rows of the namespace, and `knowledge.source.consolidate` with that reason
-    for a confirm by a caller whose labels may hide a copy in a namespace it counts.
+    for a confirm by a caller whose labels may hide a copy in a namespace it counts, and
+    with `read_per_item` for a confirm by a request with a principal, or narrowed to an
+    audience, while a registration it counts is read per item.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -2882,6 +2884,10 @@ class BackendUnavailableError(LoomServerError):
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    A search at a past time whose label scope can leave a version out answers it with
+    `reason: "search_outlived_horizon"`, `retryable` and a 1 s wait when a retention window
+    is in force and it reads its candidates after the second its as-of set judged the
+    window at: nothing was served, so resend the search.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
     `memory.search` and `search.query` with `entity_type`, answer it with
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the

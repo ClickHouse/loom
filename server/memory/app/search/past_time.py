@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -44,7 +45,12 @@ from typing import Any
 
 from server.core import label_scope, request_work, tenant_slots
 from server.core.background import gather_or_cancel
-from server.core.ch import caller_shaped, get_client, sequential_reads
+from server.core.ch import (
+    caller_shaped,
+    caller_shaped_read_deadline_s,
+    get_client,
+    sequential_reads,
+)
 from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.core.past_time import Instants, Kind
@@ -90,7 +96,7 @@ from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
-from server.memory.store.past_time_search import Candidate, SearchSet
+from server.memory.store.past_time_search import Candidate, HeadsToday, SearchSet
 from server.memory.store.pg_memory import MEMORY_ROW
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
@@ -103,6 +109,9 @@ _RRF_K = 60.0
 # The most candidates of a kind one search judges: what one read of keys walks at once.
 # not a setting: bounds the versions one search holds in this process
 _JUDGED_MAX = 4096
+# not a setting: the deadline settings set the margin (`_heads_today_by`); this covers
+# their 0, where the shipped loom_reader profile caps a leg at 30 s, and a shorter one
+_HORIZON_FLOOR_S = 30
 # The kinds memory.search and memory.ask return with no time field and not with one:
 # none. Shared copies are returned at the time asked.
 MEMORY_KINDS: tuple[Kind, ...] = ()
@@ -258,10 +267,11 @@ async def _legs(
     model: str,
     started_s: int,
     limit: int,
-) -> tuple[list[Candidate], list[Candidate]]:
+) -> tuple[list[Candidate], list[Candidate], int | None]:
     """The candidates of the vector leg and of the words leg among the namespace's own
-    rows, each in its order and at most `limit` of them. Neither leg reads the other's
-    rows, so they run at once: the search waits for the slower one."""
+    rows, each in its order and at most `limit` of them, and the set's horizon
+    (`AsOfSet.due_by_s`). Neither leg reads the other's rows, so they run at once: the
+    search waits for the slower one."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     label = await label_scope.scope(input.org, [input.namespace])
@@ -274,6 +284,7 @@ async def _legs(
         label=label,
         since_s=started_s,
         margin_s=LEDGER_CLOCK_MARGIN_S,
+        today=_heads_today_by(),
     )
 
     async def by_vector() -> list[Candidate]:
@@ -299,7 +310,23 @@ async def _legs(
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
         # A refused vector leg stops the words leg too, so nothing reads on after the 429.
         vectors, words = await gather_or_cancel(by_vector(), by_words())
-    return vectors, words
+    return vectors, words, as_of.due_by_s
+
+
+def _heads_today_by() -> HeadsToday:
+    """What the as-of set judges the readable heads today by: the deployment's window
+    days, and the second it tests the window at, its horizon. The guards judge at their own
+    instant, after the legs (`past_time.read_ranked`), and a head only falls due as time
+    passes, so the horizon is this second plus a margin: the deadline of one attempt of a
+    leg (`ch.caller_shaped_read_deadline_s`), and at least `_HORIZON_FLOOR_S`. No margin
+    bounds when the guards read: a leg waits for its slots before its deadline starts, an
+    attempt may be retried, and the shared legs run after. So the guards refuse a request
+    whose set tested the window when they read past the horizon with a window in force
+    (`search_outlived_horizon`), and otherwise count every key the set could miss. The
+    margin trades those refusals against the keys the set keeps whose head falls due after
+    the guards read, which the label check drops."""
+    margin_s = max(math.ceil(caller_shaped_read_deadline_s()), _HORIZON_FLOOR_S)
+    return HeadsToday(int(time.time()) + margin_s, past_time.window_fallback())
 
 
 def _iso(at: Any) -> str:
@@ -572,6 +599,9 @@ class _Ranked:
     # full.
     unseen_private: float | None
     unseen_shared: float | None
+    # The second the set of the namespace's own rows tested the retention window at, which
+    # the guards refuse to read past (`read_ranked`); None where it tested none.
+    horizon_s: int | None
 
     def of(self, key: KeyId) -> _Fused:
         """The judged candidate of `key`."""
@@ -608,8 +638,12 @@ async def _ranked(
     `shared`, ranked by the two legs and fused."""
     limit = _leg_limit(input, instants)
     found: list[list[Candidate]] = [[], []]
+    horizon_s: int | None = None
     if input.scope != "shared":
-        found = list(await _legs(input, instants, search, vector, model, started_s, limit))
+        vectors, words, horizon_s = await _legs(
+            input, instants, search, vector, model, started_s, limit
+        )
+        found = [vectors, words]
     found += await _shared_legs(input, search, shared, vector, model, limit)
     # A candidate is told as a shared copy by its identity, which a row of the namespace's
     # own may carry too: one under that agent with no user and no session. It is not served
@@ -646,6 +680,7 @@ async def _ranked(
         [*rows[:reach], *copies[:reach]],
         unseen_private=unseen(found[:2], of_copies=False),
         unseen_shared=unseen(found[2:], of_copies=True),
+        horizon_s=horizon_s,
     )
 
 
@@ -735,6 +770,7 @@ async def _private_hits(
         rule=rule,
         matches=_matches(search),
         choose=choose,
+        horizon_s=ranked.horizon_s,
     )
     behind = await past_time.heads_behind(
         search.query,
