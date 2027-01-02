@@ -463,6 +463,44 @@ async def test_a_constructor_check_keeps_its_position_and_body(
         assert ranked[1].symbol.endswith("::record")
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "#checks: {test: (n: number) => void; log: boolean} = "
+        "{test: validateMeterFactor, log: false}",
+        "#checks = { test: checks['validateMeterFactor'] }",
+        "#checks = {\n    test: checks.validateMeterFactor\n  }",
+    ],
+)
+async def test_a_validator_in_a_field_value_can_reject_the_option(declaration: str) -> None:
+    check = "this.#checks.test(factor)"
+    source = _SOURCE.replace("this.#source = source", f"{check}\n    this.#source = source")
+    source = source.replace("  #factor: number", f"  #factor: number\n  {declaration}")
+    if "checks." in declaration or "checks[" in declaration:
+        source = "import * as checks from './checks'\n" + source
+        imported = _VALIDATOR
+    else:
+        source += _VALIDATOR
+        imported = ""
+    st, hits = _pool(source, early=("validateMeterFactor",), split_class=True, imported=imported)
+    ranked = await _order(st, hits, _QUERY, k=8)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=8,
+        bodies="auto",
+        token_budget=2048,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert "factor too large" in st.result.units[1].body
+    assert check in st.result.units[6].body
+
+
 @pytest.mark.parametrize("header", [False, True])
 async def test_only_runtime_reads_in_an_outline_need_a_helper(header: bool) -> None:
     source = _SOURCE.replace(

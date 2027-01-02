@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from itertools import chain
 from typing import Any, NamedTuple
 
 from server.code.app.search.priors import is_generated_file
@@ -23,7 +24,7 @@ from server.code.app.search.script_factories import _checked
 from server.code.app.search.script_options import _Function, _parse, _runtime_field
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
-from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.chunker import _ELIDE_MARKER, continuation_prefix
 from server.code.domain.extract.lang_typescript_imports import import_candidates
 from server.code.domain.extract.lang_typescript_nodes import _WRAPPERS, _unwrap
 from server.code.domain.extract.package_keys import ts_import_bindings
@@ -36,10 +37,8 @@ _BINDING = re.compile(
     r"`\s*const\s+([a-z]\w*)\s*=\s*new\s+([A-Z]\w*)\s*\(\s*(\{[^`]*\})\s*\)\s*;?\s*`"
 )
 _CALL = re.compile(r"""`\s*([a-z]\w*)\.([a-z]\w*)\(\s*(?:'[^'\\]*'|"[^"\\]*"|\d+)?\s*\)\s*;?\s*`""")
-_INITIALIZER = re.compile(
-    r"(?m)^(?P<indent>[ \t]*)(?:(?:private|protected|public|readonly|static|override)[ \t]+)*"
-    r"#?[\w$]+[!?]?(?:[ \t]*:[^\n;]*?)?[ \t]*=(?![=>])"
-    r"(?P<value>[^\n]*(?:\n(?P=indent)[ \t]+[^\n]*)*)"
+_ELIDED_METHOD = re.compile(
+    rb"(?m)^[ \t]*\S+[^\n]*\n" + re.escape(_ELIDE_MARKER["typescript"].rstrip().encode()) + rb"$"
 )
 
 
@@ -328,7 +327,37 @@ def _runtime_source(unit: CodeUnit) -> bool:
     )
 
 
-def _helper_names(pool: list[CodeUnit], cls: CodeUnit, *methods: _Function) -> set[str] | None:
+def _field_values(pool: list[CodeUnit], cls: CodeUnit) -> tuple[list[Any], bool] | None:
+    """Recover initializer expressions across the checked parts of one class."""
+    parts = sorted(
+        (
+            u
+            for u in pool
+            if u.kind == "class_skeleton" and u.path == cls.path and u.symbol == cls.symbol
+        ),
+        key=lambda u: u.start_line,
+    )
+    start = sum(len(u.body.encode()) + 1 for u in parts if u.start_line < cls.start_line)
+    end = start + len(cls.body.encode())
+    # A method outline keeps just the first line of its signature. Blank the
+    # stub at the same byte offsets so a split value can protect its ranked part.
+    source = b"\n".join(u.body.encode() for u in parts)
+    source = _ELIDED_METHOD.sub(lambda m: b" " * len(m[0]), source)
+    tree = parse_script(cls.path, source)
+    if not tree or tree.root_node.has_error:
+        return None
+    values = [
+        value
+        for node in named_descendants(tree.root_node)
+        if node.type in {"public_field_definition", "field_definition"}
+        and (value := node.child_by_field_name("value"))
+    ]
+    return values, any(v.start_byte < end and v.end_byte > start for v in values)
+
+
+def _helper_names(
+    pool: list[CodeUnit], cls: CodeUnit, values: list[Any], *methods: _Function
+) -> set[str] | None:
     """A check can run through a field, a local alias or a callback."""
     sources = [u for u in pool[:_POOL_KEEP] if _runtime_source(u)]
     names = {bare_name(unnumbered(u.symbol)) for u in sources}
@@ -355,20 +384,22 @@ def _helper_names(pool: list[CodeUnit], cls: CodeUnit, *methods: _Function) -> s
             )
     fields = names | {local for _, local in aliases}
     reads = {name for method in methods for name in method.reads(fields)}
-    # Field initializers run before the constructor, even in a different outline part.
-    for unit in pool:
-        if unit.kind == "class_skeleton" and unit.path == cls.path and unit.symbol == cls.symbol:
-            source = _NON_CODE.sub(" ", unit.body)
-            for field in _INITIALIZER.finditer(source):
-                reads.update(re.findall(r"[\w$]+", field["value"]))
+    for value in values:
+        for node in chain((value,), named_descendants(value)):
+            if node.type in {
+                "identifier",
+                "property_identifier",
+                "shorthand_property_identifier",
+            } and _runtime_field(node, value):
+                reads.add(node.text.decode())
     # A quoted key can name the same validator as a dotted property.
-    for method in methods:
-        for node in named_descendants(method.body):
+    for body in [*values, *(method.body for method in methods)]:
+        for node in chain((body,), named_descendants(body)):
             if (
                 node.type == "subscript_expression"
                 and (index := _unwrap(node.child_by_field_name("index")))
                 and index.type in {"string", "template_string"}
-                and _runtime_field(node, method.body)
+                and _runtime_field(node, body)
             ):
                 reads.add(index.text[1:-1].decode())
     return reads | {name for name, local in aliases if local in reads}
@@ -455,7 +486,7 @@ def _installed(
 
 def _trace(
     st: _SearchState, pool: list[CodeUnit], cls: CodeUnit, example: _Example
-) -> tuple[tuple[int, ...], set[str]] | tuple[()]:
+) -> tuple[tuple[int, ...], set[str], bool] | tuple[()]:
     scope = unnumbered(cls.symbol)
     span = _class_range(pool, example.owner, scope, cls)
     if not span or not (positive := _positive(cls.path, example.options)):
@@ -534,12 +565,15 @@ def _trace(
         init, assigned, example.second, body, ctor, entry.method, others
     ):
         return ()
-    helpers = _helper_names(pool, cls, ctor, init, entry.method, body, *others)
+    if not (fields := _field_values(pool, cls)):
+        return ()
+    values, visible = fields
+    helpers = _helper_names(pool, cls, values, ctor, init, entry.method, body, *others)
     if helpers is None:
         return ()
     # An option may supply a callback that reads an exported object directly.
     helpers.update(re.findall(r"[\w$]+", _NON_CODE.sub(" ", example.options)))
-    return selected, helpers
+    return selected, helpers, visible
 
 
 async def installed_methods(
@@ -579,7 +613,7 @@ async def installed_methods(
     )
     if not match:
         return None
-    selected, helpers = match
+    selected, helpers, visible = match
     if not group_subject(example.subject, page, tuple(ranked[i].unit_id for i in selected)):
         return None
     # A longer page can already contain constructor checks or another
@@ -596,7 +630,6 @@ async def installed_methods(
         )
     )
     # A split class has only one ranked part. Other parts stay in duplicates.
-    for i in owners:
-        if _INITIALIZER.search(_NON_CODE.sub(" ", ranked[i].body)):
-            protected = (*protected, i)
+    if visible:
+        protected = (*protected, owners[-1])
     return selected, example.subject, protected
