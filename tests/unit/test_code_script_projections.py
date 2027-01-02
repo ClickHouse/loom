@@ -632,7 +632,23 @@ async def test_numbered_statements_preserve_code_and_strip_only_whole_comment_li
     assert "value = String(value); // conversion" in worker.body
     for line in worker.body.splitlines():
         number, text = line.split("\t", 1)
-        assert rows[9].body.splitlines()[int(number) - rows[9].start_line] == text
+        original = rows[9].body.splitlines()[int(number) - rows[9].start_line]
+        spaces = len(original) - len(original.lstrip(" "))
+        assert text == " " * ((spaces + 3) // 4) + original.lstrip(" ")
+
+
+@pytest.mark.parametrize("literal", ["`one\n\n    two`", "'one\\\n    two'"])
+async def test_an_option_branch_keeps_spaces_and_blank_lines_in_values(literal: str) -> None:
+    rows = _rows(large=True)
+    _replace(rows[9], "if (mode.lower", "// explanation\n    if (mode.lower")
+    _replace(rows[9], "return index;", f"return {literal};")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    fitted = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2, 3), 680)
+    assert fitted
+    worker = fitted[0][1]
+    assert worker.granularity == "window"
+    assert literal in worker.body
 
 
 async def test_the_data_transformation_and_computed_fallback_stay_visible() -> None:
@@ -699,10 +715,24 @@ async def test_the_returned_alias_can_precede_the_validator_call() -> None:
     assert "return out.length ? out : original;" in wrapper.body
 
 
-async def test_a_read_before_assignment_needs_the_local_declaration() -> None:
+@pytest.mark.parametrize(
+    ("limit", "count"),
+    [
+        ("", ""),
+        ("if (opts.max) limit = opts.max;", "if (data.length) count = data.length;"),
+        ("limit = limit || 0;", "count = count || 0;"),
+    ],
+)
+async def test_a_read_before_assignment_needs_the_local_declaration(limit: str, count: str) -> None:
     rows = _rows(large=True)
-    _replace(rows[0], "var seed", "var limit;\n    if (!limit) throw RangeError();\n    var seed")
-    _replace(rows[7], "var mode", "var count;\n    if (!count) return [];\n    var mode")
+    _replace(
+        rows[0],
+        "var seed",
+        f"var limit;\n    {limit}\n    if (!limit) throw RangeError();\n    var seed",
+    )
+    _replace(
+        rows[7], "var mode", f"var count;\n    {count}\n    if (!count) return [];\n    var mode"
+    )
     st = _state()
     ranked = await _order(st, rows, _QUERY)
     page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 650)

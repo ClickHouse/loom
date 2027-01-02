@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 
 from server.code.app.search.java_members import _request
 from server.code.app.search.priors import is_generated_file
-from server.code.app.search.result_windows import ResultWindow
+from server.code.app.search.result_windows import CompactLines, ResultWindow
 from server.code.app.search.script_evidence import (
     _CALL,
     _MAX_BODY,
@@ -219,14 +219,23 @@ def _declared_for_assignment(fn: _Procedure, step: Any) -> bool:
         or (name := item.child_by_field_name("name")).type != "identifier"
     ):
         return False
-    for site in fn.function.calls._occurrences(name.text) or []:
-        if site != name and site.type in _LOCAL_NAMES:
-            parent = site.parent
-            return bool(
-                parent.type == "assignment_expression"
-                and parent.child_by_field_name("left") == site
-            )
-    return False
+    uses = [
+        site
+        for site in fn.function.calls._occurrences(name.text) or []
+        if site != name and site.type in _LOCAL_NAMES
+    ]
+    if not uses:
+        return False
+    assignment = uses[0].parent
+    # A branch can skip the write. Its right side can also read the initial value.
+    return bool(
+        assignment.type == "assignment_expression"
+        and assignment.child_by_field_name("left") == uses[0]
+        and assignment.parent.type == "expression_statement"
+        and assignment.parent.parent == fn.function.body
+        and step.end_byte <= assignment.start_byte
+        and (len(uses) == 1 or uses[1].start_byte >= assignment.end_byte)
+    )
 
 
 def _first_effect(wrapper: _Procedure, binding: Any) -> int:
@@ -342,7 +351,15 @@ def _branch(fn: _Procedure, index: int, fields: set[bytes]) -> ResultWindow | No
         and rows[n.start_point[0] - offset].strip() == n.text.strip()
     }
     if comments:
-        return frozenset(
+        # A blank line or indentation can be part of a literal. Keep
+        # consecutive source in that case, including any nested comments.
+        if any(
+            n.type in {"string", "template_string", "jsx_element", "jsx_fragment", "jsx_text"}
+            and n.start_point[0] != n.end_point[0]
+            for n in named_descendants(fn.function.body)
+        ):
+            return fn.start + start, fn.start + end
+        return CompactLines(
             fn.start + i
             for i in range(start, end + 1)
             if i not in comments and rows[i - offset].strip()
