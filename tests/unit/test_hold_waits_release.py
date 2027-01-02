@@ -1,7 +1,7 @@
 """The release leg's run of an erasure's waiting documents (`hold_waits.run_released`),
 against fakes: a released document runs its erasure's runner and its row is made `done`
 with one audit row (one insert per call), a document a hold still covers is not run, a
-runner's ReleaseLeft or failure leaves rows waiting, the index is rebuilt once per call,
+runner's ReleaseLeft or failure leaves rows waiting and names why, the index is rebuilt once per call,
 also for vectors only the index's staging table holds, which the count after it reads, a
 stop leaves later pages waiting, and done rows past 90 days are deleted with every version
 at or below the `done` one."""
@@ -140,9 +140,15 @@ def w(monkeypatch: pytest.MonkeyPatch) -> World:
     return world
 
 
-def _run(**kw: Any) -> hold_waits.Released:
-    """(rows made done, whether free rows were left for a later call)."""
+def _released(**kw: Any) -> hold_waits.Released:
+    """(rows made done, whether free rows were left for a later call, why the call left
+    rows it ran, by erasure)."""
     return asyncio.run(hold_waits.run_released(ORG, NS, **kw))
+
+
+def _run(**kw: Any) -> tuple[int, bool]:
+    """(rows made done, whether free rows were left for a later call)."""
+    return _released(**kw)[:2]
 
 
 def test_a_released_document_runs_and_is_made_done(w: World) -> None:
@@ -173,20 +179,21 @@ def test_a_document_a_hold_still_covers_is_not_run(w: World) -> None:
 def test_a_document_the_runner_left_stays_waiting(w: World) -> None:
     w.rows = [_row("doc://a"), _row("doc://b")]
     w.behaviour = hold_waits.ReleaseLeft(["doc://b"])
-    assert _run() == (1, True)
+    assert _released() == (1, True, {E1: "ReleaseLeft"})
     assert [r["source_uri"] for r in w.written] == ["doc://a"]
 
 
 def test_a_failing_runner_leaves_every_row_of_the_call_waiting(w: World) -> None:
     w.rows = [_row("doc://a"), _row("doc://b")]
     w.behaviour = RuntimeError("boom")
-    assert _run() == (0, True)
+    assert _released() == (0, True, {E1: "RuntimeError"})
     assert w.written == [] and w.audits == [] and w.finished == []
 
 
 def test_a_scope_type_without_a_runner_waits(w: World) -> None:
     w.rows = [_row("doc://a", scope_type="session")]
-    assert _run() == (0, False) and w.runs == [] and w.written == []
+    assert _released() == (0, False, {E1: "no release runner of its scope"})
+    assert w.runs == [] and w.written == []
 
 
 def test_the_index_is_rebuilt_once_and_a_document_with_vectors_left_waits(w: World) -> None:
@@ -209,7 +216,8 @@ def test_a_failed_rebuild_leaves_every_document_waiting(
     monkeypatch.setattr(saga_steps, "rebuild_document_index", fails)
     w.rows = [_row("doc://a")]
     w.behaviour = lambda _docs: hold_waits.note_index_due(NS)
-    assert _run() == (0, True) and w.written == []
+    assert _released() == (0, True, {E1: "vectors left after the index rebuild"})
+    assert w.written == []
 
 
 def test_no_rebuild_when_no_released_document_had_vectors(w: World) -> None:
@@ -309,7 +317,7 @@ def test_a_document_that_overflows_alone_waits_and_the_others_finish(w: World) -
 
     w.behaviour = overflows
     # No later call fits it either: it waits without holding the leg's round open.
-    assert _run() == (2, False)
+    assert _released() == (2, False, {E1: "FilterOverflow"})
     assert sorted(r["source_uri"] for r in w.written) == ["doc://a", "doc://c"]
 
 
@@ -585,7 +593,7 @@ def test_a_fill_that_read_a_released_documents_chunks_leaves_no_vector_for_the_s
     before the steps decides alone: no rebuild is asked for, the row is done, and the swap
     leaves the erased document's vectors in the index table."""
     race = _race(monkeypatch, scope_type, user_id)
-    assert asyncio.run(hold_waits.run_released(ORG, NS)) == (1, False)
+    assert asyncio.run(hold_waits.run_released(ORG, NS))[:2] == (1, False)
     race.swap()
     assert [r["state"] for r in race.written] == ["done"]
     assert "doc://a" not in race.index and "doc://a" not in race.staging
@@ -600,11 +608,11 @@ def test_a_failed_read_after_the_steps_leaves_the_row_waiting_for_a_run_that_fin
     first read and rebuilds."""
     race = _race(monkeypatch, "namespace", "-")
     race.down_after = True
-    assert asyncio.run(hold_waits.run_released(ORG, NS)) == (0, True)
+    assert asyncio.run(hold_waits.run_released(ORG, NS))[:2] == (0, True)
     assert race.written == [] and race.rebuilds == []
     assert "doc://a" in race.staging
     race.down = race.down_after = False
-    assert asyncio.run(hold_waits.run_released(ORG, NS)) == (1, False)
+    assert asyncio.run(hold_waits.run_released(ORG, NS))[:2] == (1, False)
     assert race.rebuilds == [NS] and "doc://a" not in race.staging
 
 

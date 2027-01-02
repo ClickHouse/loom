@@ -4144,6 +4144,53 @@ back:
    `job` with the operator Secret), and resume what rollback step 2 paused, on the old
    image.
 
+## The content cutover check
+
+Under the Postgres authority, the content tier's [cutover
+copy](../architecture/content-shards.md#the-cutover-copy) moves each namespace's documents
+from the cell's tables onto content shards, and the deployment does not serve while a
+namespace is refused. Until the copy has ended, `loom content cutover check` reads the
+deployment's stores without serving or writing and prints each waiting erasure the copy
+would refuse or the release leg has not finished, and what a content writer lacks, each
+with the step that clears it:
+
+- each erasure waiting on a legal hold whose rows the copy would refuse, by namespace, with
+  its scope and the holds that keep its documents: one whose step no content shard runs, or
+  whose rows name no hold. A row that names no hold on a document an active hold covers is
+  refused too, though the release leg would run it once that hold is released: it would
+  carry no shard row. Releasing those holds on the old build lets its release leg finish
+  the erasure;
+- each erasure no active hold keeps that the release leg has not finished, by namespace.
+  The leg runs it on its next pass, and its log names why one stays. The copy runs such
+  rows itself as the leg does, and refuses one it leaves as not finished, naming why;
+- no active pooled content shard to place namespaces on (`loom content shard add`);
+- a batch log table a content writer does not start on: `loom.content_batch_logs` on neither
+  SharedMergeTree nor two or more ClickHouse replicas;
+- an unset `LOOM_CONTENT_WRITER_PORT` or `LOOM_CONTENT_WRITER_SECRET`.
+
+It prints `clean` and the list of `refusals` as JSON, and exits 1 while the list is not
+empty. `loom doctor` prints each of them as a WARN of its `content_cutover` line. The copy
+can still refuse a namespace for what the check does not read, such as a document whose
+chunks do not hold its text.
+
+Before the upgrade to the build that switches documents onto content shards, which stops
+every process of the old build, run the check on the old build while it still serves. The
+old build must ship the command: from an earlier release, upgrade first to a release that
+ships it. Pause the clients, connectors and jobs that write through the old build, and keep
+its workers' release leg running, which finishes the erasures of the holds released there.
+Release the holds the check names, set what a content writer lacks, and run it again until
+it is clean. Then stop the old build, back up ClickHouse, Postgres and each content shard
+([backup and recovery](./backup-and-recovery.md#under-the-postgres-authority)), and start
+the new build.
+
+If a namespace is still refused when the new build starts, nothing serves: stop it, restore
+those backups, start the old build on them, clear what the refusal names, and upgrade again.
+Do not start the old build on the stores the new build's copy wrote: a later copy skips each
+namespace it verified, and its step 9 drops main's tables with what the old build wrote to
+those namespaces since. Restore the content shards with Postgres: the restored Postgres
+draws the ids the copy placed again, and a shard refuses an id its `placement` holds
+([content directory](../architecture/content-directory.md#ids)).
+
 ## Proposals stored as active rows
 
 A build that holds every [proposal](../features/memory/writing.md#proposals) for review

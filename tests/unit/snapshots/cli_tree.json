@@ -83935,6 +83935,121 @@
           }
          ]
         },
+        "cutover": {
+         "prog": "loom content cutover",
+         "usage": null,
+         "description": "Check the content tier's cutover copy before it runs.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "content_cutover_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "content_cutover_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": "COMMAND",
+           "subcommands": {
+            "check": {
+             "prog": "loom content cutover check",
+             "usage": null,
+             "description": "Print what the content cutover's copy or a content writer would refuse. Until the copy has ended, it reads the deployment's stores without serving or writing and names, by namespace, each erasure waiting on a legal hold whose rows the copy would refuse, with its scope, the holds that keep it and the step that clears it, and each erasure no active hold keeps that the release leg has not finished; no active pooled shard; a batch log table a content writer does not start on; and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.content:_cmd_cutover_check"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "check": "loom content cutover check"
+           },
+           "choices_help": [
+            {
+             "dest": "check",
+             "help": "Print what the content cutover's copy or a content writer would refuse. Until the copy has ended, it reads the deployment's stores without serving or writing and names, by namespace, each erasure waiting on a legal hold whose rows the copy would refuse, with its scope, the holds that keep it and the step that clears it, and each erasure no active hold keeps that the release leg has not finished; no active pooled shard; a batch log table a content writer does not start on; and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
+             "metavar": "check"
+            }
+           ]
+          }
+         ]
+        },
         "status": {
          "prog": "loom content status",
          "usage": null,
@@ -83987,6 +84102,7 @@
         "buckets": "loom content buckets",
         "shard": "loom content shard",
         "warehouse": "loom content warehouse",
+        "cutover": "loom content cutover",
         "status": "loom content status"
        },
        "choices_help": [
@@ -84014,6 +84130,11 @@
          "dest": "warehouse",
          "help": "Change what the content directory records of a registered warehouse.",
          "metavar": "warehouse"
+        },
+        {
+         "dest": "cutover",
+         "help": "Check the content tier's cutover copy before it runs.",
+         "metavar": "cutover"
         },
         {
          "dest": "status",

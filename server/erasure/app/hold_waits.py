@@ -16,7 +16,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
@@ -766,12 +766,15 @@ def _done_row(row: Mapping[str, Any], at: datetime) -> dict[str, Any]:
 
 
 class Released(NamedTuple):
-    """What one `run_released` call did: the rows it made done, and whether free rows it
-    read are left waiting for a later call (not run before `stop_at`, a runner or the
-    rebuild failed, residue or vectors left)."""
+    """What one `run_released` call did: the rows it made done, whether free rows it read
+    are left waiting for a later call (not run before `stop_at`, a runner or the rebuild
+    failed, residue or vectors left), and, by erasure id, why it left rows it ran: the
+    runner's error class, ReleaseLeft, FilterOverflow, no runner of the scope, or vectors
+    the rebuild left."""
 
     finished: int
     left: bool
+    causes: Mapping[str, str]
 
 
 async def run_released(org: str, namespace: str, *, stop_at: float | None = None) -> Released:
@@ -789,32 +792,40 @@ async def run_released(org: str, namespace: str, *, stop_at: float | None = None
         raise run.stopped
     finished = run.finished
     if run.indexed:
-        indexed = [r for rs in finished.values() for r in rs if _key(r) in run.indexed]
+        indexed = [r for rs in finished.values() for r in rs if wait_key(r) in run.indexed]
         vectors_left = await _rebuild(org, namespace, indexed)
         run.left = run.left or bool(vectors_left)
+        for erasure_id, _ in vectors_left:
+            run.causes[erasure_id] = "vectors left after the index rebuild"
         finished = {
-            st: [r for r in rs if _key(r) not in vectors_left] for st, rs in finished.items()
+            st: [r for r in rs if wait_key(r) not in vectors_left] for st, rs in finished.items()
         }
     made = await _mark_done(org, namespace, finished)
     await _delete_expired(org, namespace)
-    return Released(finished=made, left=run.left)
+    return Released(finished=made, left=run.left, causes=run.causes)
 
 
-def _key(row: Mapping[str, Any]) -> tuple[str, str]:
+def wait_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """A wait row's key: its erasure id and its document's address."""
     return str(row["erasure_id"]), str(row["source_uri"])
+
+
+async def free_rows(org: str, namespace: str, limit: int = WAITS_PER_PASS) -> list[dict[str, Any]]:
+    """Up to `limit` waiting rows of `namespace` that no active hold covers, in key order:
+    the rows `run_released` runs. HoldsUnreadable when the holds cannot be read."""
+    held = await legal_holds.held_set(org, namespace)
+    try:
+        rows = await store.free_waiting_rows(org, namespace, limit)
+    except Exception as e:  # an unread hold state means every document is held
+        raise HoldsUnreadable(type(e).__name__) from e
+    return [r for r in rows if not held.covers(str(r["source_name"]) or None, r["source_uri"])]
 
 
 async def _free_groups(org: str, namespace: str) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """The waiting rows of `namespace` no active hold covers, by (scope type, erasure id)."""
-    held = await legal_holds.held_set(org, namespace)
-    try:
-        rows = await store.free_waiting_rows(org, namespace, WAITS_PER_PASS)
-    except Exception as e:  # an unread hold state means every document is held
-        raise HoldsUnreadable(type(e).__name__) from e
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for r in rows:
-        if not held.covers(str(r["source_name"]) or None, r["source_uri"]):
-            groups[(str(r["scope_type"]), str(r["erasure_id"]))].append(r)
+    for r in await free_rows(org, namespace):
+        groups[(str(r["scope_type"]), str(r["erasure_id"]))].append(r)
     return groups
 
 
@@ -822,11 +833,12 @@ async def _free_groups(org: str, namespace: str) -> dict[tuple[str, str], list[d
 class _Pass:
     """What a call's runners did: the rows they finished, by scope type; the keys of
     those whose runner asked for an index rebuild; whether rows were left for a later
-    call; the stop that ended the pass early."""
+    call; why it left rows it ran, by erasure id; the stop that ended the pass early."""
 
     finished: dict[str, list[dict[str, Any]]]
     indexed: set[tuple[str, str]]
     left: bool = False
+    causes: dict[str, str] = field(default_factory=dict)
     stopped: pass_context.PassStopped | None = None
 
 
@@ -849,6 +861,7 @@ async def _run_groups(
                     log_value(scope_type),
                     log_value(namespace),
                 )
+            run.causes[erasure_id] = "no release runner of its scope"
             continue
         for i in range(0, len(group), RELEASE_PAGE):
             page = group[i : i + RELEASE_PAGE]
@@ -898,6 +911,7 @@ async def _run_page(
                 erasure_id,
                 log_value(namespace),
             )
+            run.causes[erasure_id] = FilterOverflow.__name__
             return True
         half = len(page) // 2
         for part in (page[:half], page[half:]):
@@ -906,15 +920,18 @@ async def _run_page(
             ):
                 return False
         return True
-    if attempt is None:
+    if isinstance(attempt, str):
         run.left = True
+        run.causes[erasure_id] = attempt
         return True
     left, indexed = attempt
     done = [r for r in page if str(r["source_uri"]) not in left]
-    run.left = run.left or bool(left)
+    if left:
+        run.left = True
+        run.causes[erasure_id] = ReleaseLeft.__name__
     run.finished[scope_type] += done
     if indexed:
-        run.indexed |= {_key(r) for r in done}
+        run.indexed |= {wait_key(r) for r in done}
     return True
 
 
@@ -926,13 +943,13 @@ async def _attempt(
     page: Sequence[Mapping[str, Any]],
     *,
     stop_at: float | None = None,
-) -> tuple[set[str], bool] | None:
+) -> tuple[set[str], bool] | str:
     """One run of `page`: the documents its runner left and whether it asked for an
-    index rebuild; None when the runner failed, which leaves every row waiting.
-    FilterOverflow passes through. Each wait for a mutation in the run ends at `stop_at`,
-    the leg's share of the pass, or before the pass's own end (`saga_steps.pass_cut`), so
-    a replica that never lists a command leaves the page waiting without holding the
-    pass's other legs."""
+    index rebuild; the class of the runner's error when it failed, which leaves every row
+    waiting. FilterOverflow passes through. Each wait for a mutation in the run ends at
+    `stop_at`, the leg's share of the pass, or before the pass's own end
+    (`saga_steps.pass_cut`), so a replica that never lists a command leaves the page
+    waiting without holding the pass's other legs."""
     from server.erasure.app import saga_steps
 
     docs = [str(r["source_uri"]) for r in page]
@@ -953,7 +970,7 @@ async def _attempt(
                 log_value(namespace),
                 type(e).__name__,
             )
-            return None
+            return type(e).__name__
     return left, bool(due)
 
 
@@ -994,12 +1011,12 @@ async def _rebuild(
         for user_id, rs in by_writer.items():
             uris = sorted({str(r["source_uri"]) for r in rs})
             counts = await store.released_vectors_left(org, namespace, uris, user_id=user_id)
-            left |= {_key(r) for r in rs if counts.get(str(r["source_uri"]))}
+            left |= {wait_key(r) for r in rs if counts.get(str(r["source_uri"]))}
     except Exception as e:  # noqa: BLE001 — the documents stay waiting and run again
         log.warning(
             "hold waits: index rebuild of %s failed: %s", log_value(namespace), type(e).__name__
         )
-        return {_key(r) for r in rows}
+        return {wait_key(r) for r in rows}
     return left
 
 

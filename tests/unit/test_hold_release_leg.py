@@ -1641,7 +1641,7 @@ def _walk(*, waits: bool = True) -> tuple[bool | None, hold_release.LegResult]:
 def _released(finished: int, left: bool) -> Any:
     from server.erasure.app.hold_waits import Released
 
-    return Released(finished=finished, left=left)
+    return Released(finished=finished, left=left, causes={})
 
 
 @pytest.mark.parametrize(
