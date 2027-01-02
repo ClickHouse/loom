@@ -39932,6 +39932,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_fact_relations_sql.py` and `tests/unit/test_facts_handlers.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1476. **A copy into another namespace carries its source's expiry when that expiry
+      anonymizes the source, and a copy by hand refuses a source past its expiry and a
+      redacted one** (no migration, no setting, no wire field, no error code;
+      `copied_memory_row`, `handle_memory_copy_to` and `handle_memory_cross_promote` in
+      `server/memory/app/copy_ops.py`, `outcome_with` in
+      `server/memory/domain/copy_outcome.py`, `rows_at_keys` in
+      `server/memory/store/reads.py`). On N a copy into another namespace
+      (`memory.copy_to`, `memory.cross_promote`, a copy rule's proposal, the
+      `copy_rule_runs` worker's included) carries its source's `expires_at`, `on_expire`
+      and `expire_reason` when that expiry anonymizes the source, and no other expiry of
+      its source. A `medium` or `high` copy then takes the window of
+      `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` as a `memory.set` row does: with the setting
+      above 0, a copy that carries no expiry ends that many days after it is written with
+      the action of `LOOM_MEMORY_SENSITIVE_ON_EXPIRE`, and a carried end later than the
+      window is pulled in. A carried end later than the destination's memory retention
+      window (`LOOM_RETENTION_MEMORY_DAYS`, or its `retention_days`) is not pulled in: the
+      copy stays until that end, as a row with a writer's expiry does.
+      `memory.move_to_team` keeps the note's own expiry on both builds. N's
+      `memory.copy_to` and `memory.cross_promote` answer a source past its expiry as not
+      found (404 `RESOURCE_NOT_FOUND`) and a redacted source with 422 `VALIDATION_FAILED`,
+      `reason` `redacted`, and write nothing. N's copy rule evaluation and write answer a
+      deleted, rejected or undecided copy that is redacted as one of its source's text
+      (`refused` with `removed` or `rejected`, `noop` with `pending`), whatever hash the
+      source holds, and the statement that reads the destination's rows at the candidates'
+      keys selects `redacted_at` too. A proposal N's dashboard makes through `memory.set`
+      of a memory whose expiry anonymizes it sends the seconds left on the browser's clock
+      as `ttl_seconds`, `on_expire` and the `expire_reason`, and N's dashboard proposes
+      nothing once that expiry has passed. A build one version older writes every copy
+      with no expiry and no retention window, copies by hand a source past its expiry and
+      a redacted one, writes again over a deleted, rejected or undecided copy that is
+      redacted when its hash differs from the source's, and serves a dashboard whose
+      proposal carries no expiry; a copy it wrote keeps none, and nothing stamps one
+      later. While both builds serve, a copy's expiry and a hand copy's answer are those
+      of the build that serves the call, and the `copy_rule_runs` worker of either build
+      writes its own. Both builds read the same stored rows and no stored form changes, so
+      a rollback needs no step. `tests/unit/test_rmt_write_is_typed.py`,
+      `tests/unit/test_hand_copy_source.py`, `tests/unit/test_copy_rule_run.py`,
+      `tests/unit/test_copy_rule_preview.py`, `tests/unit/test_copy_outcome.py`,
+      `tests/integration/test_memory_expiry.py`, `frontend/src/api.memory.test.ts` and
+      `frontend/src/flows/CopyToNamespaceDialog.test.tsx` check N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

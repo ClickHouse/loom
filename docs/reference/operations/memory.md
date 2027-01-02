@@ -887,7 +887,7 @@ Write a live copy of a memory into another namespace now, with no review.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `copied` | `bool` | always true: a source not found or deleted is refused with 404 |
+| `copied` | `bool` | Always true: a source not found, deleted or past its expiry is refused with 404. |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -910,7 +910,7 @@ Cross-namespace promotion with provenance.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `promoted` | `bool` | always true: a source not found or deleted is refused with 404 |
+| `promoted` | `bool` | Always true: a source not found, deleted or past its expiry is refused with 404. |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |

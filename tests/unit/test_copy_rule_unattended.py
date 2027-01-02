@@ -753,6 +753,7 @@ def _pending_copy_of_set_8(key: str, *, served: bool) -> dict[str, Any]:
         "status": "proposed",
         "duplicate_of": None,
         "tombstoned_at": None,
+        "redacted_at": None,
         "content_sha256": H1,
         "cross_promoted_from_memory_id": mid(key),
         "cross_promoted_from_namespace": SOURCE,

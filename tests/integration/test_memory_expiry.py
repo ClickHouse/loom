@@ -234,3 +234,87 @@ def test_expired_update_is_refused_then_revived(admin: httpx.Client, ns: str) ->
     assert r.status_code == 200 and r.json()["updated"]
     got = _post(admin, "memory.get", _ident(ns, memory_key="note")).json()
     assert got["found"] and got["value"] == "v2" and got["expires_at"] is None
+
+
+# Long enough for the copies of the source to be made before its expiry passes.
+_COPY_TTL_S = 10
+
+
+@pytest.mark.slow
+def test_a_copy_ends_with_the_source_whose_expiry_removes_its_text(
+    admin: httpx.Client, ns: str
+) -> None:
+    """Fails when a copy into another namespace keeps the text its source's `anonymize`
+    expiry removes or carries an expiry that deletes its source, or when a copy by hand is
+    made of a source past its expiry or of the shell the sweep leaves."""
+    dst = f"{ns}-to"
+
+    def held(key: str) -> dict[str, Any]:
+        return _post(admin, "memory.get", {"org": ORG, "namespace": dst, "memory_key": key}).json()
+
+    _set(admin, ns, "plain", "text with an end of its own", ttl_seconds=3600)
+    src = _set(
+        admin,
+        ns,
+        "secret",
+        "text its writer wants removed",
+        ttl_seconds=_COPY_TTL_S,
+        on_expire="anonymize",
+        expire_reason="retention",
+    )
+    source = _post(admin, "memory.get", _ident(ns, memory_key="secret")).json()
+    hand = {"from_org": ORG, "from_namespace": ns, "to_namespace": dst}
+    by_key = {**hand, "memory_key": "secret"}
+    by_id = {**hand, "from_memory_id": src["memory_id"], "target_key": "secret-by-id"}
+    copies = (
+        ("memory.copy_to", by_key),
+        ("memory.cross_promote", by_id),
+        ("memory.copy_to", {**hand, "memory_key": "plain"}),
+    )
+    for op, body in copies:
+        r = _post(admin, op, body)
+        assert r.status_code == 200, r.text
+    for key in ("secret", "secret-by-id"):
+        copy = held(key)
+        assert copy["found"], key
+        carried = (copy["expires_at"], copy["on_expire"], copy["expire_reason"])
+        assert carried == (source["expires_at"], "anonymize", "retention"), key
+    # An expiry that deletes its source is that row's own.
+    plain = held("plain")
+    assert plain["found"] and (plain["expires_at"], plain["on_expire"]) == (None, "")
+
+    # The source and its copies leave reads at the same time, before any sweep.
+    wait_until(
+        lambda: not _post(admin, "memory.get", _ident(ns, memory_key="secret")).json()["found"],
+        max_wait=_COPY_TTL_S + 30,
+        interval=0.2,
+        description="the source to expire",
+    )
+    assert not held("secret")["found"] and not held("secret-by-id")["found"]
+    # A source past its expiry is not found, and nothing is written.
+    late = (
+        ("memory.copy_to", {**by_key, "target_key": "late"}),
+        ("memory.cross_promote", {**by_id, "target_key": "late"}),
+    )
+    for op, body in late:
+        r = _post(admin, op, body)
+        assert r.status_code == 404, r.text
+        assert r.json()["detail"]["code"] == "RESOURCE_NOT_FOUND", op
+
+    for namespace, shells in ((ns, 1), (dst, 2)):
+        r = _post(admin, "memory.sweep_expired", {"org": ORG, "namespace": namespace})
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert (d["anonymized"], d["tombstoned"], d["failures"]) == (shells, 0, []), namespace
+    rows = (_post(admin, "memory.get", _ident(ns, memory_key="secret")).json(), held("secret"))
+    for got in (*rows, held("secret-by-id")):
+        assert got["found"] and got["value"] == "[EXPIRED]" and got["expires_at"] is None
+
+    # The shell holds no text to copy.
+    for op, body in late:
+        r = _post(admin, op, body)
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "redacted"), op
+    assert not held("late")["found"]
+    assert held("plain")["value"] == "text with an end of its own"

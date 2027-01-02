@@ -2249,8 +2249,8 @@ the server's reason.
 | The copy here and the source differ. The copy is kept as it is. | Has a copy here, and the source or the copy changed since.                         |
 | No longer selected. Its copy stays.                             | Has a copy here the rule proposed, and the rule no longer selects its source.      |
 | The key is used here by another memory                          | Has the key of another memory here, or of an earlier memory of this evaluation.    |
-| Its copy was deleted here                                       | Was copied and the copy deleted, and the source has not changed since.             |
-| Its copy was rejected here                                      | Was proposed with this text and a reviewer rejected it.                            |
+| Its copy was deleted here                                       | Was copied and the copy deleted; the source is unchanged or the copy is redacted.  |
+| Its copy was rejected here                                      | Was proposed and a reviewer rejected this text, or the rejected copy is redacted.  |
 | Awaiting review in the source                                   | Is itself a proposal in the source, or a rejected one.                             |
 | Not current in the source                                       | Is superseded, conflicted, a duplicate, expired or not active in the source.       |
 | Marked highly sensitive                                         | Is graded highly sensitive in the source.                                          |

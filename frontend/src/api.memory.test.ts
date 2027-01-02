@@ -498,6 +498,85 @@ describe("proposeMemoryTo", () => {
     expect(sent.source_trace).toBeUndefined();
     expect(sent.source_class).toBe("imported");
   });
+
+  // Fails when the proposal of a row whose expiry removes its text is written with no
+  // expiry, so its text would stay once the source's is removed, or when an expiry that
+  // deletes or demotes the row is sent.
+  it("carries an expiry that removes the row's text, and no other", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-09-18T09:00:00Z"));
+    try {
+      vi.stubGlobal("localStorage", {
+        getItem: vi.fn(() => null),
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+        clear: vi.fn(),
+        key: vi.fn(() => null),
+        length: 0,
+      });
+      const fetchMock = vi.fn(
+        async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+          new Response(JSON.stringify({ version: 1, status: "proposed" }), { status: 200 }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const { proposeMemoryTo } = await import("./api");
+      // A time with no zone is UTC, as the server stores it.
+      const expiring = {
+        ...row,
+        expires_at: "2026-09-18 10:00:00",
+        on_expire: "anonymize",
+        expire_reason: "task done",
+      };
+      await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", expiring);
+      await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", { ...expiring, on_expire: "tombstone" });
+      await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", { ...expiring, expires_at: null });
+      // Half a second left, with a reason a write may not send.
+      const marked = { ...expiring, expires_at: "2026-09-18 09:00:00.500", expire_reason: "blacklist.sweep:p1" };
+      await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", marked);
+      const [carried, deleted, unset, last] = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+      expect(carried).toMatchObject({ ttl_seconds: 3600, on_expire: "anonymize", expire_reason: "task done" });
+      for (const sent of [deleted, unset]) {
+        for (const field of ["ttl_seconds", "on_expire", "expire_reason"]) expect(sent).not.toHaveProperty(field);
+      }
+      expect(last).toMatchObject({ ttl_seconds: 1, on_expire: "anonymize" });
+      expect(last).not.toHaveProperty("expire_reason");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Fails when a row whose expiry removes its text is proposed with no expiry because the
+  // time could not be read, so the proposal's text would stay, or is proposed once that
+  // expiry has passed, when the row reads as gone and the server's own copy answers it as
+  // missing.
+  it("proposes nothing when the expiry that removes the row's text cannot be carried", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-09-18T09:00:00Z"));
+    try {
+      vi.stubGlobal("localStorage", {
+        getItem: vi.fn(() => null),
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+        clear: vi.fn(),
+        key: vi.fn(() => null),
+        length: 0,
+      });
+      const fetchMock = vi.fn(
+        async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+          new Response(JSON.stringify({ version: 1, status: "proposed" }), { status: 200 }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const { proposeMemoryTo } = await import("./api");
+      const proposed = (expires_at: string) =>
+        proposeMemoryTo("dev", "team", "ops", "deploy/freeze", { ...row, expires_at, on_expire: "anonymize" });
+      await expect(proposed("2026-09-18 08:00:00")).rejects.toThrow("expiry has passed by this device's clock");
+      await expect(proposed("2026-09-18 09:00:00")).rejects.toThrow("expiry has passed by this device's clock");
+      await expect(proposed("soon")).rejects.toThrow("expiry could not be read");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("copyMemoryTo", () => {

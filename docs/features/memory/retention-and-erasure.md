@@ -248,6 +248,25 @@ is refused too (422 `VALIDATION_FAILED`, `reason` `redacted`), whether `memory.r
 an `anonymize` expiry left its marker: it holds no text to share. A shared copy is a row
 of its own, and an expiry set on its source later leaves the copy's row as it is.
 
+A copy into another namespace, made by `memory.copy_to`, `memory.cross_promote` or a [copy
+rule](../namespaces-and-sharing.md#copy-rules)'s proposal, carries its source's expiry
+when `on_expire` is `anonymize`: the copy holds the text that expiry removes, so it takes
+the source's `expires_at` and `expire_reason` with the action. Any other expiry is not
+carried, and the copy has none. A `medium` or `high` copy then starts its own window of
+[sensitive retention](#configured-retention), as any write of such text does: with
+`LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` set, a copy that carries no expiry ends that many
+days after it is written, with the action of `LOOM_MEMORY_SENSITIVE_ON_EXPIRE`, and a
+carried end later than the window is pulled in. The destination's memory retention window
+(`LOOM_RETENTION_MEMORY_DAYS`, or its `retention_days`) pulls no carried end in: a copy
+whose carried expiry is later than that window stays until the expiry, as a row with a
+writer's expiry does. `memory.touch` on the copy changes or clears its expiry, as on any
+row, and an expiry set on the source later does not reach the copy. A copy made by hand
+over a row the destination already holds at its key replaces that row's expiry with the
+copy's, or with none. `memory.copy_to` and `memory.cross_promote` answer a source past its
+expiry as a missing one (404 `RESOURCE_NOT_FOUND`) and refuse a redacted one (422
+`VALIDATION_FAILED`, `reason` `redacted`), whether `memory.redact` or an `anonymize`
+expiry left its marker. A copy rule leaves both out (`not_served`, `redacted`).
+
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
 row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of a deleted
@@ -333,7 +352,7 @@ All off by default (0 = keep forever).
 | Where                        | Set by                                                                                                     | Effect                                                                                                                                                                                                                                                     |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                                                                                                     |
-| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                                                                                                        |
+| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows, a copy into another namespace included, get an expiry; a shorter caller or carried expiry wins.                                                                                                                    |
 | A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. It skips pinned, verified, promoted, locked, episodic and reflection rows. An observation can request a separate confidence timer at capture.                                       |
 | A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
 | A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |

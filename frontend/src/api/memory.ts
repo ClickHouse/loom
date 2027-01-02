@@ -21,6 +21,7 @@ import type {
   RequestOpts,
   VerifyResult,
 } from "../api";
+import { parseChTime } from "../lib/chTime";
 import type { Withheld } from "./labels";
 
 /** Where a page of the list starts and what follows it, profile rows included: its first row
@@ -591,7 +592,9 @@ export async function copyMemoryTo(
  *  there and would call unreadable. `absent` refuses a key whose namespace-wide row there is
  *  not deleted (a proposal, a rejected or a retired row), rather than writing a new version
  *  over it; an accepted fact under the key is refused with `KEY_HOLDS_FACT`. `status` is
- *  `proposed`, or another status when the namespace already holds the fact. */
+ *  `proposed`, or another status when the namespace already holds the fact. The proposal
+ *  carries the row's expiry when that expiry removes its text, and nothing is proposed when
+ *  it cannot be carried (`carriedExpiry`). */
 export async function proposeMemoryTo(
   org: string,
   fromNamespace: string | null,
@@ -607,11 +610,47 @@ export async function proposeMemoryTo(
     memory_key: key,
     value: row.value,
     ...fields,
+    ...carriedExpiry(row),
     ...(fromNamespace ? { source_trace: `memory:${fromNamespace}/${key}` } : {}),
     source_class: "imported",
     proposed: true,
     if_match_sha256: "absent",
   });
+}
+
+/** Whether the row's expiry removes its text (`on_expire` `anonymize`). A copy of the row
+ *  into another namespace carries that expiry, and the shared layer refuses the row. */
+export function anonymizes(row: Pick<MemoryDetail, "expires_at" | "on_expire"> | null | undefined): boolean {
+  return !!row?.expires_at && row.on_expire === "anonymize";
+}
+
+/** What `proposeMemoryTo` says when it cannot carry its row's expiry. Whether the expiry has
+ *  passed is judged on the browser's clock, so that line names the clock and sends the
+ *  reader to the server's answer. */
+const EXPIRY_UNREAD = "This memory's expiry could not be read, so nothing was proposed. Reload it and try again.";
+const EXPIRY_PASSED =
+  "This memory's expiry has passed by this device's clock, so nothing was proposed. Reload it to see whether it is still there.";
+
+/** The expiry a proposal of `row` to another namespace carries, as the server's copy of the
+ *  row does: for a row whose expiry removes its text, the seconds left, the action and the
+ *  reason, and nothing for any other row. memory.set takes seconds from the server's clock
+ *  and no end time, so the seconds are counted on this browser's clock and the proposal's
+ *  end differs from the row's by that clock's error. Throws, so nothing is proposed, for an
+ *  expiry that cannot be read, which the proposal would drop, and for one that has passed:
+ *  the row reads as gone, and the server's own copy answers it as missing. */
+function carriedExpiry(row: MemoryDetail): Record<string, unknown> {
+  if (!anonymizes(row)) return {};
+  const at = parseChTime(row.expires_at);
+  if (!at) throw new Error(EXPIRY_UNREAD);
+  const left = at.getTime() - Date.now();
+  if (left <= 0) throw new Error(EXPIRY_PASSED);
+  const reason = row.expire_reason ?? "";
+  return {
+    ttl_seconds: Math.ceil(left / 1000),
+    on_expire: "anonymize",
+    // A write may not send a blacklist sweep's marker, which the server's copy drops too.
+    ...(reason && !reason.startsWith("blacklist.sweep:") ? { expire_reason: reason } : {}),
+  };
 }
 
 /** The most tags one bulk label takes: the op's bound on `label.tags`. */

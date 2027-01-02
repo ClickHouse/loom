@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,6 +38,7 @@ from server.memory.app.copy_ops import Proposed, copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING, LabelBound
 from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
 from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from server.memory.store.copy_rules import candidates as read_candidates
 from server.memory.store.pg_memory import AdmissionContendedError
@@ -778,6 +780,50 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
         "declaration": "",
         "derived_from_run": "",
     }
+
+
+async def test_a_proposal_carries_an_expiry_that_anonymizes_its_source(one: Any) -> None:
+    """Fails when a run's proposal of a source whose expiry anonymizes it has no expiry:
+    once accepted it would keep the text that expiry removes. An expiry that deletes the
+    source is not carried, and the run's outcome is any new match's."""
+    expiry = {
+        "expires_at": NOW + timedelta(days=7),
+        "on_expire": "anonymize",
+        "expire_reason": "task done",
+    }
+    one.read = one.source = _memory("a", **expiry)
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.status, out.reason, out.target_memory_id) == ("applied", "", row["memory_id"])
+    assert {c: row[c] for c in expiry} == expiry
+    assert (row["status"], row["requires_review"]) == ("proposed", 1)
+    one.inserts.clear()
+    one.read = one.source = _memory("a", **{**expiry, "on_expire": "tombstone"})
+    assert (await one.copy()).status == "applied"
+    [(row, _, _)] = one.inserts
+    assert [row[c] for c in expiry] == [None, "", ""]
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [("rejected", ("refused", "rejected")), ("proposed", ("noop", "pending"))],
+    ids=["rejected", "undecided"],
+)
+async def test_a_redacted_copy_that_was_rejected_or_waits_is_not_proposed_again(
+    one: Any, status: str, outcome: tuple[str, str]
+) -> None:
+    """The proposal carried its source's expiry and the sweep anonymized it, so it holds
+    the marker's hash, while the source, whose expiry moved since, is still served. Fails
+    when the run writes again the text a reviewer rejected, or over the proposal that
+    waits, because the hashes differ."""
+    one.head = _held(
+        status=status,
+        content_sha256=ANONYMIZED_SHA,
+        redacted_at=NOW,
+        redaction_reason=ANONYMIZED_REASON,
+    )
+    assert await one.copy() == Outcome(*outcome, mid("the-copy"))
+    assert (one.inserts, one.audits) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -1644,6 +1690,7 @@ def _held_copy(key: str, **over: Any) -> dict[str, Any]:
         "status": "active",
         "duplicate_of": None,
         "tombstoned_at": NOW,
+        "redacted_at": None,
         "content_sha256": H1,
         "cross_promoted_from_memory_id": mid(key),
         "cross_promoted_from_namespace": SOURCE,
@@ -1702,6 +1749,29 @@ async def test_a_copy_the_caller_is_not_served_is_no_copy_for_its_call(
     ] == [(key, status, "", ids.get(key, "")) for key in states]
     assert [key for key, _, _ in written] == ([] if dry_run else list(states))
     assert audit_label.FIELD not in subject
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "run"])
+async def test_a_preview_and_a_run_hold_a_redacted_copy_that_was_rejected_or_waits(
+    writes: Any, dry_run: bool
+) -> None:
+    """`a`'s rejected copy and `b`'s undecided one are shells an `anonymize` expiry left,
+    so each holds the marker's hash, not its source's. Fails when the preview counts
+    either as a new match, which would take a place of the rule's bound in every run, or
+    the run writes one."""
+    writes.read = [_memory("a"), _memory("b")]
+    redacted = {"tombstoned_at": None, "content_sha256": ANONYMIZED_SHA, "redacted_at": NOW}
+    writes.held = [
+        _held_copy("a", memory_id="copy-of-a", status="rejected", **redacted),
+        _held_copy("b", memory_id="copy-of-b", status="proposed", **redacted),
+    ]
+    out = await run(ALICE, dry_run=dry_run, revision=3)
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+        ("a", "refused", "rejected", "copy-of-a"),
+        ("b", "noop", "pending", "copy-of-b"),
+    ]
+    assert (out.would_apply, out.applied, out.reasons) == (0, 0, {"rejected": 1, "pending": 1})
+    assert writes.written == []
 
 
 def _another_memory(key: str, **over: Any) -> dict[str, Any]:

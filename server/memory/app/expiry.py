@@ -78,6 +78,13 @@ def effective_action(row: Any) -> str:
     return a if a in ACTIONS else DEFAULT_ACTION
 
 
+def anonymizes(row: Any) -> bool:
+    """Whether `row` carries an expiry whose action replaces its text with the marker. A
+    copy of the row into another namespace carries that expiry, and the shared layer,
+    which has no expiry column, refuses the row."""
+    return row.expires_at is not None and effective_action(row) == "anonymize"
+
+
 @dataclass
 class ExpiryConfig:
     batch_size: int = 500

@@ -686,6 +686,38 @@ async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome(
     assert outcome("s/free") == ("would_apply", "")
 
 
+@needs_clickhouse
+async def test_the_destination_read_tells_a_redacted_copy_from_an_edited_source() -> None:
+    """The read of the destination answers whether each row is redacted, so the evaluation
+    holds a rejected, undecided or removed copy whose hash is a marker's, as the write
+    does. Fails when the read leaves `redacted_at` out and such a copy is judged as one
+    of a text the source no longer holds."""
+    setup = _setup(
+        _copy("p/rejected", status="rejected", content_sha256=H2, redacted_at=_PAST),
+        _copy("q/undecided", status="proposed", content_sha256=H2, redacted_at=_PAST),
+        _copy("r/removed", tombstoned_at=_PAST, content_sha256=H2, redacted_at=_PAST),
+        _copy("s/edited", status="rejected", content_sha256=H2),
+    )
+    keys = ["p/rejected", "q/undecided", "r/removed", "s/edited"]
+    # With the rows' names, as the evaluation reads them.
+    every = label_scope.every_row(TEAM)
+    held = await copy_rules.memory_repo.rows_at_keys(
+        ORG, TEAM, keys, label=every, served=every, ch=LocalCH(*setup)
+    )
+    at_key = {row["memory_key"]: [row] for row in held}
+    assert sorted(at_key) == keys
+
+    def outcome(key: str) -> tuple[str, str]:
+        source = SimpleNamespace(memory_id=mid(key), namespace=SOURCE, content_sha256=H1)
+        judged = outcome_with(source, at_key[key], deciding_copy(source, at_key[key]))
+        return judged.status, judged.reason
+
+    assert outcome("p/rejected") == ("refused", "rejected")
+    assert outcome("q/undecided") == ("noop", "pending")
+    assert outcome("r/removed") == ("refused", "removed")
+    assert outcome("s/edited") == ("would_apply", "")
+
+
 # A removal entry of the destination the caller does not hold.
 _UNHELD = "r9#0:default_label"
 

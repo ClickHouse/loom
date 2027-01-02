@@ -764,11 +764,14 @@ A private note stays private when a team requires review. To propose part of it,
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
 and the value, with the type, tags, entities, confidence, sensitivity and validity of the
-row the drawer shows. Its source is the memory it was proposed from,
-`memory:<namespace>/<key>`, not that row's own conversation or document, which belongs to
-its own namespace and which the review of the other one could not read. The review shows
-it as "A memory of another namespace: team-a/deploy-window" to a reviewer who reads that
-namespace while the key is live there, and as a source that cannot be read to anyone else.
+row the drawer shows. When that row's expiry removes its text (`on_expire` `anonymize`),
+the proposal carries the expiry and its reason, as a copy does: the seconds left are
+counted on the browser's clock, and a memory past that expiry is not proposed. Its source
+is the memory it was proposed from, `memory:<namespace>/<key>`, not that row's own
+conversation or document, which belongs to its own namespace and which the review of the
+other one could not read. The review shows it as "A memory of another namespace:
+team-a/deploy-window" to a reviewer who reads that namespace while the key is live there,
+and as a source that cannot be read to anyone else.
 A proposal from a restricted namespace, or one whose classification could not be read,
 states no source, so no reader of the other namespace learns its name.
 The proposal is the namespace's (agent, user and session `-`) and is declared `imported`,
@@ -804,6 +807,12 @@ and later writes to the key keep them.
 [`memory.provenance`](memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)
 answers them to a reader of that namespace, and the drawer's **Provenance** shows **Key
 copied from** with the namespace and, while the source is live, its key.
+
+A copy carries its source's expiry when that expiry removes the source's text (`on_expire`
+`anonymize`), and no other expiry of its source. `memory.copy_to` and
+`memory.cross_promote` answer a source past its expiry as not found and refuse a redacted
+one, which holds no text to copy ([writer-set
+expiry](memory/retention-and-erasure.md#writer-set-expiry)).
 
 `memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a caller: with
 sign-in on, a token that reads the source and writes the target; with sign-in off, the one user of a single-user
@@ -981,8 +990,8 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
 | `refused`     | `collision`        | Another memory you read in the destination, or an earlier one of this preview, uses the key. |
-| `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
-| `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
+| `refused`     | `removed`          | Someone deleted the copy, and the source has not changed since or the copy is redacted.      |
+| `refused`     | `rejected`         | A reviewer rejected this text in the destination, or the rejected copy is redacted.          |
 | `refused`     | `pending_review`   | The source memory is itself a proposal, or a rejected one.                                   |
 | `refused`     | `not_served`       | The source memory is superseded, conflicted, a duplicate, expired or not active.             |
 | `refused`     | `sensitive`        | The source memory is graded `high`.                                                          |
@@ -1006,6 +1015,13 @@ it. A run also holds the proposals of each label to 25, which it judges once it 
 a copy's label: your own run, or a run you asked for while you read the source, answers
 a memory whose copy's label holds 25 as `deferred` whether or not you read the proposals
 of that label.
+
+A proposal carries its source's expiry when that expiry removes the source's text, as a
+`memory.copy_to` copy does, and keeps it once accepted ([writer-set
+expiry](memory/retention-and-erasure.md#writer-set-expiry)). A redacted copy is one whose
+text was removed from the destination, by `memory.redact` or by that expiry, and a run
+writes nothing over it: while it is deleted, rejected or undecided, the source is answered
+`removed`, `rejected` or `pending`, whatever the source holds.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not
@@ -1126,9 +1142,9 @@ viewers may see.
 
 A run does not propose a memory again when its copy was removed or rejected and the source
 has not changed since. An edited source is proposed again, unless the new text is one that
-was deleted from the destination. When the rule stops selecting a source, the accepted
-copy stays and the next evaluation reports it as `stopped_matching`: a rule proposes
-copies and never deletes one.
+was deleted from the destination or the copy is redacted. When the rule stops selecting a
+source, the accepted copy stays and the next evaluation reports it as `stopped_matching`:
+a rule proposes copies and never deletes one.
 
 #### Remove what a rule copied
 

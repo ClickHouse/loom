@@ -490,7 +490,8 @@ class ValidationError(LoomServerError):
     procedure of more than 256 steps or nodes is written again as several, each within
     the bound, and a `graph` of more than 66,560 edges without its repeated transitions.
     `memory.promote` answers it with `reason` `redacted` for a redacted row, which holds
-    no text to share; nothing was written."""
+    no text to share, and `memory.copy_to` and `memory.cross_promote` for a redacted
+    source, which holds no text to copy; nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

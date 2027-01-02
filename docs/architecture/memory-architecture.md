@@ -3278,8 +3278,13 @@ above it.
 
 Expiry is the writer's choice. `ttl_seconds`, `valid_to`, a type's or namespace's
 `retention_days`, or `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` set `expires_at` and
-`on_expire`. Reads hide an expired row at once. `memory_expiry_sweep` (or
-`memory.sweep_expired`) then applies `on_expire` (`memory/app/expiry.py`):
+`on_expire`. A copy into another namespace carries an expiry whose `on_expire` is
+`anonymize`, with its reason: the source's writer asked for that text to be removed, and
+the copy holds the same text, so the copy takes its source's end as it is when the copy
+is made, which the sensitive retention window can pull in. Any other expiry is the
+source row's own and is not carried (`memory/app/copy_ops.py`, `copied_memory_row`).
+Reads hide an expired row at once. `memory_expiry_sweep` (or `memory.sweep_expired`)
+then applies `on_expire` (`memory/app/expiry.py`):
 
 | `on_expire`           | Effect                                                                                                               |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------- |

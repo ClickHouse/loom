@@ -132,15 +132,19 @@ def outcome_with(
     and its derived shadow's) and, of the rows other identities hold, at least a live one
     when any exists, and `copy`, the one of them `deciding_copy` picks. It reads no other
     row. A copy a run leaves as it is answers for itself; a run that would write is refused
-    while another live row holds the key."""
+    while another live row holds the key. Each row says whether it is redacted
+    (`redacted_at`)."""
     target = str(copy["memory_id"]) if copy is not None else ""
     if copy is not None:
         hashed = hash_is_set(source.content_sha256)
         # An unset hash on either side is not known to be the same text.
         same = hashed and str(copy["content_sha256"]) == source.content_sha256
         # A source with no hash is not known to hold another text either: its removed,
-        # rejected or undecided copy is not written again on every run.
-        unedited = same or not hashed
+        # rejected or undecided copy is not written again on every run. Nor is a redacted
+        # copy, whose text was removed from the destination. An `anonymize` expiry leaves
+        # it the hash of its marker, which says nothing of the source's text; memory.redact
+        # keeps its hash, and a source edited since can still hold the text it removed.
+        unedited = same or not hashed or copy["redacted_at"] is not None
         if copy["tombstoned_at"] is not None:
             held: tuple[Status, str] | None = ("refused", "removed") if unedited else None
         elif copy["status"] == "rejected":

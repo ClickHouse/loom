@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
+  anonymizes,
   getNamespace,
   proposeMemoryTo,
   type Identity,
@@ -28,6 +29,10 @@ interface Props {
   /** The row as the drawer read it: its value and fields go into the proposal. */
   row: MemoryDetail;
 }
+
+/** What a live copy or a proposal of a memory whose expiry removes its text says: the copy
+ *  carries that expiry. */
+export const COPY_TEXT_EXPIRES = "The copy's text is removed when this memory's expiry passes.";
 
 /** The namespaces a memory of `source` may be proposed or copied to, each with the caller's
  *  role there: another memory namespace the caller may write (`callReason`), not a request to
@@ -102,6 +107,7 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row, dest
             <span className="font-mono text-text">{source.namespace}</span> to another namespace, under the same key. An
             admin decides in its Review queue. Teammates can read it during review. Agents recall it only after
             approval. The original stays here.
+            {anonymizes(row) && <> {COPY_TEXT_EXPIRES}</>}
           </p>
           <Select
             id="propose-target-namespace"

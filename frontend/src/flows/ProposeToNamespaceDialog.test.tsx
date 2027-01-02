@@ -138,6 +138,25 @@ describe("ProposeToNamespaceDialog", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
+  // Fails when the dialog leaves out that a proposal of a memory whose expiry removes its
+  // text carries that expiry, or says it of a memory whose expiry does anything else.
+  it("says the proposal's text goes with its source's when the source's expiry removes its text", () => {
+    const said = "The copy's text is removed when this memory's expiry passes.";
+    const shown = (row: MemoryDetail) => {
+      const view = render(
+        <ProposeToNamespaceDialog onClose={vi.fn()} source={source} memoryKey="deploy/freeze" row={row} />,
+      );
+      const text = screen.getByRole("dialog", { name: "Propose to namespace" }).textContent ?? "";
+      view.unmount();
+      return text;
+    };
+    const expiring = { ...ROW, expires_at: "2099-01-01T00:00:00Z" };
+    expect(shown({ ...expiring, on_expire: "anonymize" })).toContain(`The original stays here. ${said}`);
+    for (const row of [ROW, expiring, { ...expiring, on_expire: "tombstone" }, { ...ROW, on_expire: "anonymize" }]) {
+      expect(shown(row)).not.toContain(said);
+    }
+  });
+
   it("proposes the memory and says it waits, with a way to that namespace's proposals", async () => {
     const onClose = open();
     await pick("ops");
