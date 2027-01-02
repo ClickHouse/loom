@@ -594,18 +594,21 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     a key its tests leave out for a hidden version, or for a delete that ended it after
     the bound, where the same tests over the versions the request may read pass and a
     readable head today under a name is above that name's readable versions, or the
-    window removes one, with the head those tests pick. Each pick puts first a name whose
-    head today the check serves, judged from that name's readable head today and newest
-    readable delete, and the anonymizing expiry is tested against the highest head of the
-    names that count. On ClickHouse a row key whose stored head is another person's kept
-    version takes its head from its history (`past_time._heads_taken`), judged by label in
-    a selected column, and under the Postgres authority the stored heads are judged by
-    label in their aggregates; either way no filter tests a label column, and the window
-    is tested only where one may apply. Fails when that statement leaves such a key out
+    window removes one, with the head those tests pick. Each pick puts first a name
+    whose head today the check serves, judged from that name's readable head today and
+    newest readable delete, whose head at the bound is of a life the window has not
+    passed where one may apply, and which states its start under stated dates alone, and
+    the anonymizing expiry is tested against the highest head of the names that count.
+    On ClickHouse a row key whose stored head is another person's kept version takes its
+    head from its history (`past_time._heads_taken`), judged by label in a selected
+    column, and under the Postgres authority the stored heads are judged by label in
+    their aggregates; either way no filter tests a label column, and the window is
+    tested only where one may apply. Fails when that statement leaves such a key out
     whatever its readable heads today are, compares one name's head with the other's
-    versions, picks a name whatever the check answers for its head today, tests the
-    anonymizing expiry against the picked head alone, or reads only the stored heads on
-    ClickHouse, which gives a row key under a kept version no head."""
+    versions, picks a name whatever the check answers for its head today, the window for
+    the life of its head at the bound or its stated start under stated dates alone,
+    tests the anonymizing expiry against the picked head alone, or reads only the stored
+    heads on ClickHouse, which gives a row key under a kept version no head."""
     shadowed = _as_of(_SHADOWED, window_fallback=window_fallback)
     sql, params = shadowed.sql, shadowed.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
@@ -623,6 +626,12 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     # The anonymizing expiry is tested against the highest head, which no pick moves.
     assert "anonymized_through < maxIf(n_head_version, " in sql
     assert "max(n_anonymized_read) < maxIf(n_head_version, " in sql
+    # A name is found only where its head at the bound is of a life the window has not
+    # passed, where one may apply, and, under stated dates alone, states its start.
+    aged = window_fallback is not None
+    assert ("AS n_head_aged" in sql) == aged and ("AND NOT n_head_aged" in sql) == aged
+    stated = _as_of(_SHADOWED, window_fallback=window_fallback, stated_dates_only=True).sql
+    assert "n_head_stated" not in sql and "AND n_head_stated" in stated
     assert "AS n_newest_delete" in sql and ", ns_held)" not in sql
     for read in ("n_newest_read", "n_high_read", "n_consolidated_read", "n_anonymized_read"):
         assert f"AS {read}" in sql, read

@@ -220,6 +220,7 @@ def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet
         run_id=input.run_id,
         session_ids=tuple(str(s) for s in input.session_ids),
         exclude_keys=tuple(str(k) for k in input.exclude_keys),
+        stated_dates_only=input.stated_dates_only,
     )
     return search, ReadRule(served, served, expiry_applies=True, ends_apply=True)
 
