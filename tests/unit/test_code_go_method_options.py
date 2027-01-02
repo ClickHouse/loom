@@ -401,17 +401,34 @@ async def test_a_slice_type_stays_with_its_dereferenced_value(
         assert "target.Set(items)" in got[0].body
 
 
-@pytest.mark.parametrize("value", ["row", "(row)", "row.Item", "alias", "local", "second", "r.row"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "row",
+        "(row)",
+        "row.Item",
+        "alias",
+        "local",
+        "second",
+        "r.row",
+        "record.(*Record)",
+        "asserted",
+        "records[0]",
+        "nested",
+    ],
+)
 async def test_an_initializer_can_write_a_field_through_a_pointer(value: str) -> None:
     page = _page()
     data = (
-        "func (r *Reader) read(target reflect.Value, row *Record) {\n"
+        "func (r *Reader) read(target reflect.Value, row *Record, record any, records []*Record) {\n"
         "    alias := row\n"
         "    t := target.Type()\n"
         "    if t.Kind() == reflect.Slice {\n"
         "        items := reflect.MakeSlice(t, 0, 1)\n"
         "        local := row\n"
         "        var second = local\n"
+        "        asserted := record.(*Record)\n"
+        "        nested := records[0]\n"
         f"        if err := json.Unmarshal(nextRaw(), {value}); err != nil {{ return }}\n"
         + "        items = reflect.Append(items, next())\n" * 50
         + "        target.Set(items)\n    }\n}\n"

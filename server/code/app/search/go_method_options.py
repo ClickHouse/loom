@@ -198,13 +198,15 @@ def _slice_assignments(block: Any, field: str, value: str) -> bool:
 
 
 def _base_name(expr: Any) -> str:
-    while expr and expr.type in {
-        "selector_expression",
-        "parenthesized_expression",
-        "index_expression",
-        "unary_expression",
-    }:
-        expr = _field(expr, "operand") or _one(expr)
+    # Follow the grammar's operand through projections, including type
+    # assertions. They can narrow a pointer without copying its target.
+    while expr:
+        if expr.type == "parenthesized_expression":
+            expr = _one(expr)
+        elif operand := _field(expr, "operand"):
+            expr = operand
+        else:
+            break
     return _text(expr)
 
 
@@ -260,7 +262,10 @@ def _passes_outer_value(
                 if not step or _binding(step)[1] != node or step.parent.parent != block:
                     return True
                 kept.update(range(step.start_point[0], step.end_point[0] + 1))
-        if any(_base_name(a) in names for a in _parts(node, "arguments")):
+        if any(
+            n.type == "identifier" and _text(n) in names
+            for n in named_descendants(_field(node, "arguments"))
+        ):
             return True
     return False
 
