@@ -20,12 +20,12 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.consent import current_policy
 from server.erasure.store.predicates import (
     NO_CHUNK_USER,
-    NO_CHUNK_USER_SQL,
     SUMMARY_VECTORS_IN,
     UID,
     USER_CHUNKS,
     USER_SUMMARIES,
     USER_SUMMARY_CHUNKS,
+    quoted_users,
 )
 from server.erasure.store.scope_reads import user_summary_rows
 
@@ -489,6 +489,16 @@ async def capture_delivered_by_namespace(org: str, namespace: str | Sequence[str
     return await _by_namespace(_capture_delivered, org, namespace)
 
 
+# The tables a native erasure's capture reads by the keys of the user's rows, each with
+# the column that names a row's parent key and the spellings a row stamped with no user
+# carries: a chunk either of `NO_CHUNK_USER`; a vector row its memory row's user, '-' for
+# none.
+_NATIVE_DEPENDENTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("loom.memory_chunks", "parent_memory_key", NO_CHUNK_USER),
+    ("loom.memory_embeddings", "memory_key", ("-",)),
+)
+
+
 async def capture_native_chunks(conn: Any, sources: list[dict[str, Any]], user_id: str) -> None:
     keys = sorted(
         {
@@ -513,20 +523,19 @@ async def _capture_native_chunk_keys(
     if not sources:
         return
     org = sources[0][0]
-    identities = sorted(
-        {
-            (ns, agent, uid, key)
-            for _, ns, agent, source_uid, key in sources
-            for uid in (source_uid, *NO_CHUNK_USER)
-        }
-    )
     legacy = sorted({(ns, key) for _, ns, _, source_uid, key in sources if source_uid == user_id})
     ch = _default_client()
-    for table, parent in (
-        ("loom.memory_chunks", "parent_memory_key"),
-        ("loom.memory_embeddings", "memory_key"),
-    ):
-        await _capture_native_dependents(conn, org, user_id, identities, legacy, table, parent, ch)
+    for table, parent, no_user in _NATIVE_DEPENDENTS:
+        identities = sorted(
+            {
+                (ns, agent, uid, key)
+                for _, ns, agent, source_uid, key in sources
+                for uid in (source_uid, *no_user)
+            }
+        )
+        await _capture_native_dependents(
+            conn, org, user_id, identities, legacy, table, parent, no_user, ch
+        )
 
 
 async def _capture_native_dependents(
@@ -537,13 +546,14 @@ async def _capture_native_dependents(
     legacy: Sequence[tuple[str, ...]],
     table: str,
     parent: str,
+    no_user: Sequence[str],
     ch: _CHClient,
 ) -> None:
     projection = dict(_sources())[table]
     where = (
         f"org={{org:String}} AND ((namespace, agent, user_id, {parent}) "
         "IN {identities:Array(Tuple(String,String,String,String))} OR "
-        f"(user_id IN {NO_CHUNK_USER_SQL} AND (namespace, {parent}) "
+        f"(user_id IN ({quoted_users(no_user)}) AND (namespace, {parent}) "
         "IN {legacy:Array(Tuple(String,String))})) "
         "AND value != {empty_text:String}"
     )

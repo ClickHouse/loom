@@ -151,15 +151,21 @@ def chunk_source_user(keys: str) -> str:
 # target can hold, and one of the target a key whose row a label stored in the
 # shadow.
 NO_CHUNK_USER = ("-", "")
-NO_CHUNK_USER_SQL = "(" + ", ".join(f"'{user}'" for user in NO_CHUNK_USER) + ")"
+
+
+def quoted_users(users: Sequence[str]) -> str:
+    """`users` as SQL string literals, comma-separated: the spellings a table's rows
+    stamped with no user carry, fixed in the code, never a caller's value."""
+    return ", ".join(f"'{user}'" for user in users)
 
 
 def chunk_user(keys: str) -> str:
     """The chunks of a user: those stamped with the user, and one stamped with no user
     (`NO_CHUNK_USER`) whose parent key is in `keys`, the user's `(namespace, memory_key)`
     pairs under their targets (`_under_target`)."""
+    none = quoted_users(NO_CHUNK_USER)
     parents = _under_target("parent_memory_key", keys)
-    return f"(user_id = {{uid:String}} OR (user_id IN {NO_CHUNK_USER_SQL} AND {parents}))"
+    return f"(user_id = {{uid:String}} OR (user_id IN ({none}) AND {parents}))"
 
 
 USER_CHUNKS = chunk_user(USER_TARGET_KEYS_SUBQ)
@@ -241,10 +247,10 @@ _USER_SUMMARY_IDENTITIES = (
 _IDENTITIES = "{rows:Array(Tuple(String, String, String, String))}"
 # a no-user chunk (`NO_CHUNK_USER`) at a summary's key is the summary's too, as for the
 # user's own keys
-_SUMMARY_CHUNK_USERS = "[user_id, " + ", ".join(f"'{user}'" for user in NO_CHUNK_USER) + "]"
 USER_SUMMARY_CHUNKS = (
     "(namespace, agent, user_id, parent_memory_key) IN "
-    f"(SELECT toString(namespace), agent, arrayJoin({_SUMMARY_CHUNK_USERS}), memory_key "
+    "(SELECT toString(namespace), agent, "
+    f"arrayJoin([user_id, {quoted_users(NO_CHUNK_USER)}]), memory_key "
     f"{SUMMARY_ROWS_FROM})"
 )
 SUMMARY_CHUNKS_IN = f"(namespace, agent, user_id, parent_memory_key) IN {_IDENTITIES}"
