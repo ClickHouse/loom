@@ -914,9 +914,11 @@ for an import.
   past the chunk cap (`LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS`, 48 chunks of up to 800
   characters): no search finds the tail past it, so split such an item into several. A
   `high` item is never embedded, and an item written as a `duplicate` is found through its
-  canonical, so neither is chunked. A server that does not cut chunks answers no `chunked`
-  or `clipped`, and the items it imports keep none: a re-run answers such an item `skipped`
-  (`unchanged`) and cuts none, so it is found by its excerpt alone. The chunks are embedded
+  canonical, so neither is chunked. An item whose agent and user hold a `high` memory of
+  its key under any session is written with no chunks and not counted, though a dry run
+  counts it. A server that does not cut chunks answers no `chunked` or `clipped`, and the
+  items it imports keep none: a re-run answers such an item `skipped` (`unchanged`) and
+  cuts none, so it is found by its excerpt alone. The chunks are embedded
   before the answer, so a call of long items can outlast the SDKs' default per-attempt
   timeout of 60 seconds: send at most about 240,000 characters of text a call and give it
   120 seconds (`timeout_s` in Python, `timeoutMs` in TypeScript), as the CLI does.

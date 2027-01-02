@@ -40795,8 +40795,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       0, so N's gauge and N's pass see only what the steps N took counted until a walk N
       takes whole has ended; the command's closing counts are read whole and wait for no
       walk. N-1 keeps the count of N's steps in a walk's running totals and ignores it. A
-      rollback needs no step.
-      `tests/unit/test_high_with_chunk_local_ch.py`,
+      rollback needs no step. `tests/unit/test_high_with_chunk_local_ch.py`,
       `tests/unit/test_integrity_census_walk.py` and
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` check N's side; the
       mixed-version gate does not check this rule.

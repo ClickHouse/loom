@@ -84,11 +84,6 @@ INNER JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key
      AND m.memory_key = e.memory_key
 """
 
-# A key's long-value chunks are stored in the session `memory.set:<key>`
-# (`set_chunk_session_id`), which every writer of the key shares.
-_SET_CHUNK_SESSION = f"concat('{SESSION_PREFIX}', parent_memory_key)"
-
-
 def _scope(org: str | None, namespace: str | None) -> tuple[str, dict[str, Any]]:
     where = ""
     params: dict[str, Any] = {}
@@ -110,10 +105,11 @@ def high_with_chunk_sql(*, org: str | None = None, namespace: str | None = None)
     any user's row of the key takes it (`set_chunks._key_chunks`).
 
     The chunks are read by their sort key's prefix, in the chunk sessions of the keys that
-    hold a `high` version: without FINAL that is every key with a live `high` head and
-    more. The head read and both subqueries name the scope (`{org:String}`,
-    `{ns:String}`), so a scoped statement reads its scope's rows of each table; a
-    condition outside the statement reaches neither subquery."""
+    hold a `high` version (`set_chunk_session_id`: one session a key, which every writer
+    of the key shares): without FINAL that is every key with a live `high` head and more.
+    The head read and both subqueries name the scope (`{org:String}`, `{ns:String}`), so a
+    scoped statement reads its scope's rows of each table; a condition outside the
+    statement reaches neither subquery."""
     scope, _params = _scope(org, namespace)
     return f"""
 SELECT org, namespace, agent, user_id, session_id, memory_key, version
@@ -123,7 +119,7 @@ WHERE tombstoned_at IS NULL AND sensitivity = 'high'{scope}
       SELECT org, namespace, agent, user_id, parent_memory_key
       FROM loom.memory_chunks FINAL
       WHERE tombstoned_at IS NULL{scope}
-        AND session_id = {_SET_CHUNK_SESSION}
+        AND session_id = concat('{SESSION_PREFIX}', parent_memory_key)
         AND (org, namespace, session_id) IN (
             SELECT org, namespace, concat('{SESSION_PREFIX}', memory_key)
             FROM loom.memory
