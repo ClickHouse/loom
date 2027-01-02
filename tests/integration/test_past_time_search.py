@@ -267,7 +267,8 @@ async def test_summary_rows_excluded(client, me, ch_client) -> None:
 async def test_refused_text_withheld(client, me) -> None:
     """A text its writer deleted is not returned by a search of the past of another key
     that held it: the hit carries no text and says why, and it carries no tag and no
-    stated start, which the hit served with its text carries."""
+    `valid_at`, which the hit served with its text carries; its `valid_from` keeps the
+    stated start."""
     secret = f"the vault code is tangerine-{uuid.uuid4().hex[:8]}"
     stated = {"tags": ["team:support"], "valid_at": "2024-03-01T00:00:00+00:00"}
     copy_version = await _set(client, me, "copy", secret, **stated)
