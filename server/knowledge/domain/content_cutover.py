@@ -35,7 +35,7 @@ from server.knowledge.domain.document_heads import TEXT_KEYS
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.section_split import blank_markers, marker_lines
 from server.knowledge.domain.segments import ChunkWindow, Segment
-from server.knowledge.domain.source_fields import CREATED_KEY
+from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY
 from server.knowledge.domain.sources import SOURCE_ID_TAG_PREFIX, SOURCE_TAG_PREFIX, json_object
 
 # The head columns main's head row carries as they are, beside the identity the copy sets.
@@ -303,15 +303,53 @@ _CREATED_END: Final = datetime(2300, 1, 1)
 
 
 def _source_time(value: Any) -> datetime | None:
-    """A time a source wrote in a version's metadata, ISO 8601 text, as naive UTC to the
-    second; None for anything else (`JSONExtractString` reads a text value alone)."""
-    if not isinstance(value, str) or not value:
+    """A time a source wrote in a version's metadata, text (`JSONExtractString` reads a text
+    value alone), as naive UTC to the second, read as main's
+    `parseDateTime64BestEffortOrNull` reads it in its common forms: ISO 8601, with `/`
+    between the date's parts too; an email date (RFC 2822); and Unix seconds of 9 or 10
+    digits, or milliseconds of 13. None for any other text, of which main's parse reads a
+    few forms more, such as a day-first or compact date or a month's name: there a head's
+    `dated_at` is its write time and its `created_at` none, where main's row takes the
+    source's time."""
+    if not isinstance(value, str) or not value.strip():
         return None
+    text = value.strip()
     try:
-        at = _time(value)
-    except ValueError:
+        if text.isdigit():
+            if len(text) not in (9, 10, 13):
+                return None
+            seconds = int(text) / 1000 if len(text) == 13 else int(text)
+            at = datetime.fromtimestamp(seconds, UTC)
+        elif text[:3].isalpha():
+            at = _email_time(text)
+        else:
+            at = datetime.fromisoformat(text.replace("/", "-"))
+    except (ValueError, OverflowError):
         return None
-    return at.replace(microsecond=0) if at is not None else None
+    if at.tzinfo is not None:
+        at = at.astimezone(UTC).replace(tzinfo=None)
+    return at.replace(microsecond=0)
+
+
+# An email date (RFC 2822), its seconds optional; the knowledge plane imports no `email`.
+_EMAIL_FORMS: Final = ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M %z")
+
+
+def _email_time(text: str) -> datetime:
+    rest, _, zone = text.rpartition(" ")
+    if zone in ("GMT", "UT", "UTC"):
+        text = f"{rest} +0000"
+    for form in _EMAIL_FORMS:
+        try:
+            return datetime.strptime(text, form)
+        except ValueError:
+            continue
+    raise ValueError(f"no email date: {text!r}")
+
+
+def _metadata(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    raw = row.get("metadata")
+    return raw if isinstance(raw, Mapping) else json_object(str(raw or ""))
 
 
 def head_dates(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -321,8 +359,7 @@ def head_dates(row: Mapping[str, Any]) -> dict[str, Any]:
     inside [1970, 2100), else its write time, to the second (`dated_at`); its creation at
     its source (`source_created_at`), None when it records none or none the column holds;
     its `source_kind`; and its `format`."""
-    raw = row.get("metadata")
-    meta = raw if isinstance(raw, Mapping) else json_object(str(raw or ""))
+    meta = _metadata(row)
     ingested = (_time(row.get("ingested_at")) or _EPOCH).replace(microsecond=0)
     modified = _source_time(meta.get("source_modified_at"))
     dated = modified if modified is not None and _EPOCH <= modified < _DATED_END else ingested
@@ -353,6 +390,9 @@ def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "hidden_checked" in row:
         out["hidden_checked"] = int(bool(row["hidden_checked"]))
+    # Main's `source_link` column reads the version's metadata, as its list serves it.
+    link = _metadata(row).get(LINK_KEY)
+    out["source_link"] = link if isinstance(link, str) else ""
     return out | head_dates(row)
 
 

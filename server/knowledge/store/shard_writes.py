@@ -73,6 +73,7 @@ _PLAIN: Final = (
     "created_at",
     "source_kind",
     "format",
+    "deleted_at",
     # The base64 text `content_seal.seal` gives, inserted again as text: an insert whose
     # rows mix text and bytes in one column fails.
     "enc",

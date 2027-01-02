@@ -3,10 +3,11 @@ database and content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#filters-and-orders): each test writes one fixture
 through main's Postgres-mode tables, copies it to its shard with `cutover_org`, and finds
 the shard's answer equal to main's for the same call. A list keeps and orders the documents
-main's list does, alone and combined, with main's chunk counts, and lists the deleted ones
-main's list of them does; a lexical-only search keeps the documents main's filter terms
-keep, each filter alone and combined; a deleted document and an erased one are in no
-answer."""
+main's list does, alone and combined, with main's chunk counts, page by page through its
+cursors, and lists the deleted ones main's list of them does; a lexical-only search keeps
+the documents main's filter terms keep, each filter alone and combined, whether the shard
+scores the passing documents exactly or widens its plans; a deleted document and an erased
+one are in no answer."""
 
 from __future__ import annotations
 
@@ -28,7 +29,8 @@ from server.knowledge.app import shard_reads as shard_list
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain.access_groups import principals
 from server.knowledge.domain.date_range import DateRange, date_range
-from server.knowledge.store import documents
+from server.knowledge.store import chunks, documents
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store.content_search import SearchFilter
 from server.settings import settings
 from tests.integration import test_content_cutover_pg as cut
@@ -91,14 +93,15 @@ _DOCS: Mapping[str, _Doc] = {
         source_class="derived",
         metadata={"source_kind": "meeting", "source_created_at": "2026-03-01T00:00:00+00:00"},
     ),
-    "docs/e": _Doc(["kb"], 5, deleted=True),
+    "docs/e": _Doc(["kb"], 5, metadata={"source_link": "https://example.com/e"}, deleted=True),
 }
 
 
 async def _populate(org: str) -> int:
     """`_DOCS` as main keeps them: each document's `loom.documents` row, its chunks and its
-    head holding the same fields, a deleted one by a tombstone one version on, and the
-    parse record current for each live one that names properties."""
+    head holding the same fields, a deleted one by a tombstone one version on and its
+    chunks superseded, as main's delete leaves them, and the parse record current for each
+    live one that names properties."""
     v = time.time_ns()
     parses = []
     for i, (uri, d) in enumerate(_DOCS.items()):
@@ -134,6 +137,7 @@ async def _populate(org: str) -> int:
             head = version + 1
             gone = {"superseded_at": cut._now(), "doc_id": doc_id}
             await cut._document(org, NS, uri, head, text, revision=1, **gone, **row)
+            await chunks.mark_doc_superseded(org, NS, uri)
         await cut._main_head(
             org,
             uri,
@@ -201,12 +205,15 @@ async def _main_list(org: str, a: _List) -> list[tuple[str, int]]:
     return [(str(r["source_uri"]), int(r["chunk_count"])) for r in rows]
 
 
-async def _shard_list(org: str, a: _List) -> list[tuple[str, int]]:
-    page = await shard_list.list_page(
+async def _shard_page(
+    org: str, a: _List, *, limit: int = 50, after: shard_list.ListPlace | None = None
+) -> shard_list.ContentListing:
+    return await shard_list.list_page(
         org,
         NS,
         principals(),
-        limit=50,
+        limit=limit,
+        after=after,
         prefixes=a.prefixes,
         tags=a.tags,
         tags_every=a.tags_every,
@@ -218,7 +225,25 @@ async def _shard_list(org: str, a: _List) -> list[tuple[str, int]]:
         protected=a.protected,
         include_superseded=a.include_superseded,
     )
+
+
+async def _shard_list(org: str, a: _List) -> list[tuple[str, int]]:
+    page = await _shard_page(org, a)
     return [(d.source_uri, d.chunk_count) for d in page.documents]
+
+
+async def _shard_pages(org: str, a: _List) -> list[tuple[str, int]]:
+    """Every page of `a` of one document, each read past the last one's cursor."""
+    found: list[tuple[str, int]] = []
+    after = None
+    for _ in range(4 * len(_DOCS)):
+        page = await _shard_page(org, a, limit=1, after=after)
+        found += [(d.source_uri, d.chunk_count) for d in page.documents]
+        if page.after is None:
+            return found
+        assert isinstance(page.after, shard_list.ListPlace)
+        after = page.after
+    raise AssertionError(f"{a} did not end")
 
 
 _LISTS = (
@@ -247,9 +272,12 @@ _LISTS = (
 )
 
 
-async def test_a_list_answers_each_filter_and_order_as_mains(shards: Shards) -> None:
+async def test_a_list_answers_each_filter_and_order_as_mains(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a list filter, alone or combined, or a time order, keeps or orders a
-    document otherwise than main's list, or counts its chunks otherwise."""
+    document otherwise than main's list, counts its chunks otherwise, or pages through its
+    cursors otherwise when each shard reads a window of two heads."""
     org = unique_org("twin-lists")
     await _populate(org)
     main = [await _main_list(org, a) for a in _LISTS]
@@ -272,9 +300,14 @@ async def test_a_list_answers_each_filter_and_order_as_mains(shards: Shards) -> 
         [],
         ["d", "c"],
     ]
+    # A deleted document counts no chunk.
+    assert main[2][0] == ("docs/e", 0)
     assert await content_cutover.cutover_org(org) == [NS]
     for a, answer in zip(_LISTS, main, strict=True):
         assert (a, await _shard_list(org, a)) == (a, answer)
+    monkeypatch.setattr(settings, "knowledge_content_list_scan_heads", 2)
+    for a, answer in zip(_LISTS, main, strict=True):
+        assert (a, await _shard_pages(org, a)) == (a, answer)
 
 
 async def test_a_list_of_deleted_documents_answers_as_mains(shards: Shards) -> None:
@@ -290,6 +323,7 @@ async def test_a_list_of_deleted_documents_answers_as_mains(shards: Shards) -> N
     [doc] = page.documents
     [row] = main
     assert (doc.source_uri, doc.title, doc.tags) == (row["source_uri"], row["title"], ("kb",))
+    assert doc.source_link == row["source_link"] == "https://example.com/e"
     assert doc.deleted_at is not None
     assert doc.deleted_at.replace(tzinfo=None) == row["deleted_at"].replace(tzinfo=None)
     assert {k: doc.fields[k] for k in shard_list.DELETED_METADATA} == {
@@ -313,11 +347,14 @@ async def _main_found(org: str, q: search.HybridSearchQuery) -> set[str]:
     return {str(r["source_uri"]) for r in rows} & live
 
 
-async def _shard_found(org: str, f: SearchFilter) -> set[str]:
-    answer = await content_search.search(
+async def _shard_search(org: str, f: SearchFilter) -> content_search.ContentAnswer:
+    return await content_search.search(
         org, [NS], "plan", principals(), limit=50, lexical_weight=1.0, lexical_only=True, filters=f
     )
-    return {h.source_uri for h in answer.hits}
+
+
+async def _shard_found(org: str, f: SearchFilter) -> set[str]:
+    return {h.source_uri for h in (await _shard_search(org, f)).hits}
 
 
 def _searches() -> list[tuple[dict[str, Any], SearchFilter]]:
@@ -364,8 +401,9 @@ async def test_a_lexical_only_search_keeps_the_documents_mains_filters_keep(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a search filter, alone or combined, keeps a document on the shard that
-    main's filter terms do not, or leaves out one they keep, or when an erased or deleted
-    document is found."""
+    main's filter terms do not, or leaves out one they keep, whether the shard scores the
+    passing documents exactly or widens its plans, or when an erased or deleted document
+    is found."""
     org = unique_org("twin-search")
     await _populate(org)
     cases = _searches()
@@ -388,5 +426,11 @@ async def test_a_lexical_only_search_keeps_the_documents_mains_filters_keep(
     monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
     for (args, f), answer in zip(cases, main, strict=True):
         assert (args, await _shard_found(org, f)) == (args, answer)
+    # Past one passing document the shard widens each leg's plan by the share that passes.
+    monkeypatch.setattr(search_store, "FILTER_EXACT_KEYS", 1)
+    for (args, f), answer in zip(cases, main, strict=True):
+        assert (args, await _shard_found(org, f)) == (args, answer)
+    widened = await _shard_search(org, SearchFilter(prefixes=("docs/",)))
+    assert [c.reason for c in widened.coverage] == [content_search.FILTER_WIDENED]
     everything = await shard_list.list_page(org, NS, principals(), include_superseded=True)
     assert "docs/erased" not in {d.source_uri for d in everything.documents}

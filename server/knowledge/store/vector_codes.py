@@ -1134,13 +1134,11 @@ def leg_parts(
     after: Candidate | None = None,
     org_lists: Sequence[int] | None = None,
     owned: Mapping[int, tuple[int, int]] | None = None,
-    docs: str = "",
 ) -> LegParts:
     """The vector leg over `slices` of one shard: each slice's code rows the caller's
     bitmaps admit, of the documents the shard owns of a namespace of `owned`
-    (`owned_term`) and that the term `docs` keeps (' AND …', a search's filters), scored
-    against its model's query words, the best `keep` by code score, equal scores by key,
-    past `after` when given. A slice that probes reads the code rows
+    (`owned_term`), scored against its model's query words, the best `keep` by code score,
+    equal scores by key, past `after` when given. A slice that probes reads the code rows
     of its best `probes` lists, chosen from its newest complete generation's `coarse` best
     coarse lists' fine centres; one that does not, every code row of its newest complete
     generation, or of the untrained list while it has none. It reads `vector_codes` and
@@ -1162,7 +1160,7 @@ def leg_parts(
         if len(models) != 1:
             raise ValueError("an org's lists hold one model")
         params["org_lists"] = sorted(org_lists)
-        past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8) + docs
+        past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8)
         scan = _scan(
             models, "vector_codes_org", "list IN {org_lists:Array(UInt32)}", readable, past
         )
@@ -1192,9 +1190,40 @@ def leg_parts(
             "toUInt64(0)))"
         )
         lists.insert(0, "(ns_id, model, list) IN (SELECT ns_id, model, list FROM probed)")
-    past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8) + docs
+    past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8)
     scan = _scan(models, "vector_codes", " OR ".join(lists), readable, past)
     return LegParts(items, scan, params, _each_model_alone(models))
+
+
+def exact_parts(
+    org_id: int, slices: Sequence[Slice], queries: Mapping[str, LegQuery], keys: str, *, keep: int
+) -> LegStatement:
+    """The vector leg over a search filter's few passing documents of one shard, `keys` the
+    term over their (ns_id, doc_key, content_version), their versions bound as
+    `xk_versions`: every chunk's `vectors` row under its slice's model, read by key and
+    scored as rescoring scores it (`rescore_sql`), the best `keep`, equal scores by key.
+    The documents passed the caller's access on their heads, so no bitmap is read."""
+    models = sorted({s.model for s in slices})
+    params: dict[str, Any] = {
+        "org_id": org_id,
+        "xv_ns": [s.ns_id for s in slices],
+        "xv_models": [s.model for s in slices],
+        "xv_keep": keep,
+    }
+    for i, model in enumerate(models):
+        params[f"m{i}"] = model
+        params[f"q{i}"] = [float(x) for x in queries[model].vector]
+    dot = _by_model(models, lambda i: f"dotProduct(vector, {{q{i}:Array(Float32)}})")
+    sql = (
+        "SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, "
+        f"{dot} * scale AS score, hidden, hidden_passage FROM vectors "
+        "WHERE content_version IN {xk_versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
+        f"AND {keys} AND model = transform(ns_id, {{xv_ns:Array(UInt64)}}, "
+        "{xv_models:Array(String)}, '') "
+        "ORDER BY score DESC, ns_id, doc_key, content_version, chunk "
+        "LIMIT 1 BY content_version, ns_id, doc_key, chunk LIMIT {xv_keep:UInt32}"
+    )
+    return LegStatement(sql, params, _each_model_alone(models))
 
 
 def _counted(readers: str) -> str:

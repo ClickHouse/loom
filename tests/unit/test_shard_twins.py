@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Collection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -415,11 +416,42 @@ _FILTER_NAMES = {
     "SearchFilter": {"server/knowledge/store/content_search.py", "server/knowledge/app/content_search.py"},
     "ListPlace": {"server/knowledge/app/shard_reads.py"},
     "list_ordered_sql": {"server/knowledge/store/shard_reads.py", "server/knowledge/app/shard_reads.py"},
-    "ORDER_TIMES": {"server/knowledge/store/shard_reads.py", "server/knowledge/app/shard_reads.py"},
+    "ORDER_TIMES": {"server/knowledge/store/shard_reads.py"},
     "shard_parses.records_of": {"server/knowledge/app/shard_reads.py"},
     "lexical_only=": {"server/knowledge/app/content_search.py"},
-    "shard_reads.list_page": set(),
 }  # fmt: skip
+
+
+def _calls(module: str, function: str, keywords: Collection[str] = ()) -> set[str]:
+    """The server files that call `function` of `module`, under any name they import it
+    by, with any of `keywords` when given."""
+    package, _, name = module.rpartition(".")
+    out: set[str] = set()
+    for path in (ROOT / "server").rglob("*.py"):
+        tree = ast.parse(path.read_text())
+        modules: set[str] = set()
+        functions: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == package:
+                modules |= {a.asname or a.name for a in node.names if a.name == name}
+            elif isinstance(node, ast.ImportFrom) and node.module == module:
+                functions |= {a.asname or a.name for a in node.names if a.name == function}
+            elif isinstance(node, ast.Import):
+                modules |= {a.asname for a in node.names if a.name == module and a.asname}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            called = (isinstance(f, ast.Name) and f.id in functions) or (
+                isinstance(f, ast.Attribute)
+                and f.attr == function
+                and isinstance(f.value, ast.Name)
+                and f.value.id in modules
+            )
+            asked = {k.arg for k in node.keywords}
+            if called and (not keywords or asked & set(keywords)):
+                out.add(str(path.relative_to(ROOT)))
+    return out
 
 
 def test_no_op_worker_boot_step_or_cli_command_passes_the_list_or_search_filters() -> None:
@@ -430,6 +462,11 @@ def test_no_op_worker_boot_step_or_cli_command_passes_the_list_or_search_filters
             if re.search(rf"\b{re.escape(name)}", text):
                 named[name].add(str(path.relative_to(ROOT)))
     assert named == _FILTER_NAMES
+    # No server module calls the shard list, under any name, nor the shard search with
+    # its filters or its lexical leg alone.
+    assert _calls("server.knowledge.app.shard_reads", "list_page") == set()
+    search = _calls("server.knowledge.app.content_search", "search", ("filters", "lexical_only"))
+    assert search == set()
 
 
 def _hit(uri: str, chunk: int, score: float, namespace: str = "docs") -> Any:

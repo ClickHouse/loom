@@ -180,6 +180,7 @@ slow, else `warm`; it is absent when no vector read ran or none was measured
 | `input_unavailable`       | A part this composite part reads from did not return.                           | no      |
 | `input_empty`             | A part this composite part reads from found nothing.                            | yes     |
 | `page_short`              | The page's head check refused more candidates than its refill rounds replaced.  | no      |
+| `filter_widened`          | Too many documents passed the filters to score each; a wider read ranked them.  | no      |
 | `policy`                  | An access rule denies the leg.                                                  | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but

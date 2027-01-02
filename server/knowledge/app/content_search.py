@@ -117,7 +117,13 @@ from server.knowledge.domain.content_search import (
 from server.knowledge.domain.vector_lists import Candidate, Rescored, SliceStats
 from server.knowledge.store import content_search as store
 from server.knowledge.store import shard_holds, source_keys, vector_codes
-from server.knowledge.store.content_search import HeadCheck, PageKey, SearchFilter, ShardAnswer
+from server.knowledge.store.content_search import (
+    HeadCheck,
+    Narrowed,
+    PageKey,
+    SearchFilter,
+    ShardAnswer,
+)
 from server.knowledge.store.vector_codes import LegQuery
 from server.llm.embedding_route import Reads
 from server.memory.domain.definitions import Name
@@ -135,12 +141,16 @@ ORG: Final = "content_org"
 # The statement kinds a process times, per shard, for its hedges.
 CANDIDATES: Final = "candidates"
 FOLLOW_UP: Final = "follow_up"
+NARROW: Final = "narrow"
 RESCORE: Final = "rescore"
 COMPLETION: Final = "completion"
 PAGE: Final = "page"
 SEGMENTS: Final = "segments"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
+# The coverage reason of the namespaces whose shard found too many documents passing the
+# search's filters to score them all, so each leg read a widened plan of the namespace.
+FILTER_WIDENED: Final = "filter_widened"
 # The coverage reason of the namespaces whose chunks wait for a vector, or are outside their
 # org's embedding cap, searched by their words alone (not at all by a vector-only search).
 UNEMBEDDED: Final = "unembedded"
@@ -572,8 +582,8 @@ class _Round:
     those whose plan or statement failed; whether the cut-off passed an embed or a shard's
     plan; the error that left the scope's term statistics unread, a TimeoutError when the
     read ran past the cut-off, so no shard was sent the lexical leg; the namespaces left
-    out; whether a namespace moved; and the namespaces whose slice on a planned shard
-    counts chunks without a vector under its serving model."""
+    out; whether a namespace moved; and the namespaces whose slice on a planned shard counts
+    chunks without a vector under its serving model."""
 
     answers: dict[int, ShardAnswer] = field(default_factory=dict)
     served: dict[int, set[int]] = field(default_factory=dict)
@@ -627,13 +637,13 @@ def _statement(
     after: Candidate | None = None,
     synonyms: Synonyms | None = None,
     room: int = 0,
-    kept: SearchFilter | None = None,
+    narrowed: Narrowed | None = None,
 ) -> _Built:
     """`s`'s candidate statement of `plan`: a follow-up (`after`) reads the vector leg
     alone. The glossary leg's `synonyms` join its lexical leg, which returns at most `room`
     passages the names alone found. Of a namespace spread over shards, it reads the
-    documents whose buckets `s` holds, and with the search's filters `kept`, those whose
-    head passes them."""
+    documents whose buckets `s` holds, and with the search's filters as the shard
+    `narrowed` them, those whose head passes them."""
     return store.candidate_sql(
         org_id,
         [e.ns_id for e in s.entries],
@@ -656,7 +666,7 @@ def _statement(
         rarer_idfs=plan.rarer_idfs,
         n=plan.summed.n,
         pair_chunks=plan.pair_chunks.get(s.shard, {}),
-        kept=kept,
+        narrowed=narrowed,
     )
 
 
@@ -828,8 +838,8 @@ def _send(
 class _Scope:
     """A search's resolved scope: its namespaces' rows, its access scope, its shards, the
     lexical leg's plan, its class, the search's deadline, the class's budget after it
-    started, the glossary leg's names, None when they add nothing, and the search's
-    filters."""
+    started, the glossary leg's names, None when they add nothing, and how each shard took
+    the search's filters, none without filters."""
 
     entries: list[Entry]
     access: AccessScope
@@ -838,7 +848,7 @@ class _Scope:
     shape: str
     deadline: float
     synonyms: Synonyms | None = None
-    kept: SearchFilter | None = None
+    narrowed: dict[int, Narrowed] = field(default_factory=dict)
 
 
 def _follow_up(
@@ -863,7 +873,7 @@ def _follow_up(
         lexical=0,
         shown=shown,
         after=after,
-        kept=scope.kept,
+        narrowed=scope.narrowed.get(s.shard),
     )
     return _send(s, org_id, statement, kind=FOLLOW_UP)
 
@@ -1015,13 +1025,17 @@ def _planner(
     leg: Synonyms | None,
     plans: Mapping[int, Mapping[int, SliceStats]],
     access: AccessScope,
+    filter_shares: Mapping[int, float] | None = None,
 ) -> Callable[[Collection[int] | None], LexicalPlan]:
     """What makes the lexical leg's plan of `query` from the scope's term statistics and
-    its shards' slice `plans`, reading only the terms given unless None (`_lexical_plan`),
-    or one reading no word when the search read no statistics."""
+    its shards' slice `plans`, each namespace's readable share times the share of a filter
+    that passes there (`filter_shares`), reading only the terms given unless None
+    (`_lexical_plan`), or one reading no word when the search read no statistics."""
     if stats is None:
         return _unplanned
     shares = _readable_shares(plans.values())
+    for ns, share in (filter_shares or {}).items():
+        shares[ns] = shares.get(ns, 1.0) * share
     pairs = content_bm25.query_pairs(query)
     return functools.partial(_lexical_plan, stats, terms, pairs, leg, shares, access)
 
@@ -1056,6 +1070,64 @@ def _candidates_cut(shape: str, deadline: float, shards: Collection[int], *, ear
     return cut
 
 
+def _narrowing(
+    org_id: int,
+    shards: Mapping[int, _Shard],
+    access: AccessScope,
+    check: HeadCheck | None,
+    shown: Collection[UUID],
+) -> dict[int, Awaitable[Narrowed]]:
+    """Each shard's hedged read of the documents that pass the filters of `check`
+    (`store.narrowed`); none without filters."""
+    if check is None or not check.filters:
+        return {}
+
+    def narrow(s: _Shard) -> Awaitable[Narrowed]:
+        ns_ids = [e.ns_id for e in s.entries]
+        owned = content_directory.owned_keys(s.entries, s.shard)
+        return hedged(
+            s.shard,
+            NARROW,
+            lambda client, qid: store.narrowed(
+                client, org_id, ns_ids, access, check, owned=owned, shown=shown, query_id=qid
+            ),
+            ns_ids,
+        )
+
+    return {shard: narrow(s) for shard, s in shards.items()}
+
+
+def _filter_shares(
+    shards: Mapping[int, _Shard], narrowed: Mapping[int, Narrowed]
+) -> dict[int, float]:
+    """The share of each namespace's documents that pass the search's filters, as its
+    shard's sample measured it; 1 where the shard scores its passing documents exactly."""
+    return {e.ns_id: n.share for shard, n in narrowed.items() for e in shards[shard].entries}
+
+
+def _widened(scope: _Scope) -> list[str]:
+    """The namespaces whose shard found too many documents passing the search's filters to
+    score them all, and read each leg's widened plan (`FILTER_WIDENED`)."""
+    return [
+        e.namespace
+        for shard, n in scope.narrowed.items()
+        if n.exact is None
+        for e in scope.shards[shard].entries
+    ]
+
+
+def _with_scored(rescored: Sequence[Rescored], found: _Round) -> list[Rescored]:
+    """`rescored` with the passages of a filter's exact documents, which came back scored
+    by their int8 vectors, best first."""
+    scored = [
+        r
+        for shard, a in found.answers.items()
+        for r in a.scored
+        if r.candidate.ns_id in found.served[shard]
+    ]
+    return sorted([*rescored, *scored], key=lambda r: (-r.score, r.candidate.key))
+
+
 async def _candidates(
     org: str,
     namespaces: Sequence[str],
@@ -1073,7 +1145,7 @@ async def _candidates(
     last: bool,
     match: Match | None = None,
     room: int = 0,
-    kept: SearchFilter | None = None,
+    check: HeadCheck | None = None,
     lexical_only: bool = False,
 ) -> tuple[_Scope, _Round]:
     """Resolve the scope, set its class's deadline after `started`, embed the query, read
@@ -1084,9 +1156,12 @@ async def _candidates(
     statement passes a limit with no word read (`_fitted`). `vectors` keeps the query's
     vector under each model for a second pass. The glossary leg's `match` settles beside the
     embeds (`_statistics`), and its names join each statement's lexical leg, at most `room`
-    passages they alone found a shard. Each statement's legs keep the documents whose head
-    passes the search's filters `kept`; with `lexical_only` the query is embedded under no
-    model, so no statement holds a vector leg."""
+    passages they alone found a shard. With filters in the page's head `check`, each shard
+    first reads the documents that pass them (`store.narrowed`), beside the embeds, and is
+    sent no statement when that read fails or is late; a shard that found too many to score
+    them all reads each leg's plan widened by the share that passes (`_widened`). With
+    `lexical_only` the query is embedded under no model, so no statement holds a vector
+    leg."""
     entries, access, left_out = await _resolve(
         org, namespaces, principals, audience=audience, strict=strict
     )
@@ -1109,27 +1184,38 @@ async def _candidates(
             return {}
         return await _slice_plans(s, org_id, served, access, shown, max_age_s=shared_age)
 
+    narrowing = _narrowing(org_id, shards, access, check, shown)
+
     # The plans are read beside the embeds, so each slice's model is planned: a slice whose
     # model has no vector by the cut-off is then left out of its shard's statement.
     reads = Reads.of(org, (e.namespace for e in entries))
     embedding = asyncio.ensure_future(_query_vectors(query, models, ready, reads))
-    (embedded, embed_late), (leg, stats), (plans, plan_late, plan_failed) = await asyncio.gather(
+    (
+        (embedded, embed_late),
+        (leg, stats),
+        (plans, plan_late, plan_failed),
+        (narrowed, narrow_late, narrow_failed),
+    ) = await asyncio.gather(
         embedding,
         _statistics(org_id, entries, terms, match, embedding, ready, found, max_age_s=shared_age),
         _gather({shard: slice_plans(s) for shard, s in shards.items()}, ready),
+        _gather(narrowing, ready),
     )
     vectors.update(embedded)
-    found.cut = embed_late or bool(plan_late)
+    found.cut = embed_late or bool(plan_late) or bool(narrow_late)
+    # A filtered search sends no statement to a shard it did not narrow.
+    plans = {shard: p for shard, p in plans.items() if not narrowing or shard in narrowed}
     for shard, read in plans.items():
         shards[shard].stats = {ns: st for ns, st in read.items() if st.model in vectors}
         found.unembedded |= {ns for ns, st in read.items() if st.unembedded > 0}
-    make_plan = _planner(stats, terms, query, leg, plans, access)
+    make_plan = _planner(stats, terms, query, leg, plans, access, _filter_shares(shards, narrowed))
     # Off the event loop: a whole org's plan takes tens of milliseconds, a read a (namespace,
     # term).
     plan = await asyncio.to_thread(make_plan, None)
     slice_count = sum(len(s.stats) for s in shards.values())
-    for s in shards.values():
-        s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
+    for shard, s in shards.items():
+        share = narrowed[shard].share if shard in narrowed else 1.0
+        s.planned = vector_leg.plan(s.stats, slice_count=slice_count, filter_share=share)
     if whole_org and not lexical_only:
         await _org_arm(org_id, shards, vectors, ready)
     keep, lexical = vector_leg.keep(len(shards)), completion_count(entries)
@@ -1146,7 +1232,7 @@ async def _candidates(
             shown=shown,
             synonyms=leg,
             room=room,
-            kept=kept,
+            narrowed=narrowed.get(shard),
         )
 
     # Off the event loop too: a statement past a limit is built again with fewer words.
@@ -1163,13 +1249,13 @@ async def _candidates(
     # cut-off left unanswered.
     found.late = late | (plans.keys() - statements.keys())
     _timed(shape, Stage.CANDIDATES, stage_started, sent=sent)
-    found.failed = plan_failed | failed
+    found.failed = plan_failed | narrow_failed | failed
     for shard, a in answers.items():
         s = shards[shard]
         _refresh(s, org_id, a, access, shown)
         found.answers[shard] = a
         found.served[shard] = _served(s, a, found, last=last)
-    return _Scope(entries, access, shards, plan, shape, deadline, leg, kept), found
+    return _Scope(entries, access, shards, plan, shape, deadline, leg, narrowed), found
 
 
 # -- completion ---------------------------------------------------------------------------
@@ -1558,6 +1644,7 @@ def _coverage(
     page: _Page,
     glossary_cut: bool = False,
     cut: Collection[str] = (),
+    widened: Collection[str] = (),
 ) -> list[LegCoverage]:
     """The answer's coverage: the namespaces left out; the namespaces whose chunks wait for
     a vector, or are outside their org's embedding cap (`waiting`), searched by their words
@@ -1566,7 +1653,8 @@ def _coverage(
     leg's match; the term statistics, a shard's plan or statement failed, or a namespace's
     vector leg was lost (named); an early page left a shard unanswered; the page is short
     after its last refill round; the lexical leg's read of a term stopped at a namespace's
-    boundary (`cut`, named), which also marks the entry's `lexical` as capped."""
+    boundary (`cut`, named), which also marks the entry's `lexical` as capped; a shard read
+    a filter's widened plan of a namespace (`widened`, named)."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
@@ -1591,6 +1679,9 @@ def _coverage(
     elif cut:
         reason = "lexical_capped"
         named = sorted(cut)
+    elif widened:
+        reason = FILTER_WIDENED
+        named = sorted(widened)
     else:
         return out
     lexical = "capped" if cut else None
@@ -1735,11 +1826,12 @@ async def search(
     anything is read (`content_glossary`). `vector_only`: no term is read and no glossary leg
     runs, so the vector leg alone ranks, as a semantic read does. `lexical_only`: the query
     is embedded under no model, so the lexical leg alone ranks, as main's `search_mode:
-    lexical` does. `filters`: knowledge.search's filters, each applied in the candidate
-    statement before either leg ranks and again at the page on the head it serves
+    lexical` does. `filters`: knowledge.search's filters, each applied before either leg
+    ranks and again at the page on the head it serves; one with no term is none
     (docs/architecture/content-shards.md#filters-and-orders)."""
     if vector_only and lexical_only:
         raise ValueError("a search ranks by one leg at least")
+    check = HeadCheck(labels, include_hidden, shared_only, filters or None)
     if include_hidden:
         document_rules.require_person("include_hidden")
     started = time.monotonic()
@@ -1776,7 +1868,7 @@ async def search(
                 last=attempt == 1,
                 match=match,
                 room=room,
-                kept=filters,
+                check=check,
                 lexical_only=lexical_only,
             )
             if not found.moved:
@@ -1859,12 +1951,12 @@ async def search(
         _timed(scope.shape, Stage.RESCORING, stage_started, sent=lost.sent or completing.sent)
         # A filtered leg is no sample of its recall: the exact read it is checked against
         # takes no filter. A lexical-only search read no vector leg.
-        if filters is None and not lexical_only:
+        if check.filters is None and not lexical_only:
             _offer_recall(org, scope, found, lost, rescoring, vectors, shown)
         lost.add(completing)
         fusion = read_fusion(lexical_weight)
         fused = domain.fuse(
-            [_ranked(r) for r in rescoring.rescored],
+            [_ranked(r) for r in _with_scored(rescoring.rescored, found)],
             [
                 domain.Ranked(c.shard, c.key, c.score, c.hidden, c.hidden_passage, c.named)
                 for c in completed
@@ -1873,7 +1965,6 @@ async def search(
             k=fusion.k,
             weights=fusion.weights,
         )
-        check = HeadCheck(labels, include_hidden, shared_only, filters)
         page, hits = await _page_stage(org, fused, limit, scope, check, shown, plans, lost)
         coverage = _coverage(
             found,
@@ -1885,6 +1976,7 @@ async def search(
             page=page,
             glossary_cut=match is not None and match.cut,
             cut=[e.namespace for e in scope.entries if e.ns_id in scope.plan.cut],
+            widened=_widened(scope),
         )
         block = match.result() if match is not None else None
         return ContentAnswer(hits, coverage, len(scope.shards), len(found.answers), block)

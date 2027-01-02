@@ -1723,57 +1723,90 @@ The answer names where the next page resumes, by the namespace's id and the docu
 a grep resumes in place though a namespace it read is left out now.
 
 A list answers in key order, a hash of the address, or in `knowledge.list`'s `ingested` and
-`recent` orders ([filters and orders](#filters-and-orders)). It keeps neither the
-`stale_since` order nor `delimiter`, and a grep keeps no path order. The content tier's
-cutover names these as a wire break for content namespaces.
+`recent` orders ([filters and orders](#filters-and-orders)). It refuses the `stale_since`
+order, which sorts by a document's open marks, none of which a head holds, and keeps no
+`delimiter`; a grep keeps no path order. The content tier's cutover names these as a wire
+break for content namespaces.
 
 ### Filters and orders
 
 A head keeps, plain beside its title and tags, the dates and kinds main's `loom.documents`
-derives from a version's row and metadata (content migration `020_head_dates.sql`,
+derives from a version's row and metadata (content migration `021_head_dates.sql`,
 `content_cutover.head_dates`): its write time to the second (`ingested_at`), its source's
 last change inside [1970, 2100), else its write time (`dated_at`), its creation at its
 source (`created_at`, NULL when the source records none), its source's kind and the format
-its text was written as. The cutover and the writer fill them in with the head's other plain
-columns. None is content or an identifier, and keeping them plain lets a list and a search
-filter and order in their statements, as main does in ClickHouse.
+its text was written as. A source's time is read in the forms main's
+`parseDateTime64BestEffortOrNull` reads most: ISO 8601, an email date and Unix seconds or
+milliseconds. A day-first or compact date or a month's name, which main's parse also reads,
+leaves the head's `dated_at` at its write time and its `created_at` NULL. A deleted
+document's head also keeps when its deleting head landed (`deleted_at`), which a later head
+change of the same version carries on. The cutover and the writer fill them in with the
+head's other plain columns. None is content or an identifier, and keeping them plain lets a
+list and a search filter and order in their statements, as main does in ClickHouse. Skip
+indexes on `tags` and `session_id` (bloom filters) and on `deleted_at` (min and max) let
+those statements pass over granules that hold no match.
 
 A list takes `knowledge.list`'s filters as main's list applies them: its tags in any case,
 any one or every one (`tags_every`); none of `tags_none` as written; `since` and `until` on
 `dated_at`, both bounds kept; an address prefix; with `protected`, the heads a person
 protected one by one or a protected prefix of the namespace covers; and `property_equals`,
-the documents whose current parse record holds every pair. A record's properties are sealed
-on the shard, so a list with `property_equals` has each shard pass up to its window of
-heads, then reads those documents' current records (`shard_parses.records_of`) and judges
-them in the process; the page ends where a shard's full window did, as a thinned page does.
+the documents whose current parse record holds every pair. A deleted document lists with a
+chunk count of 0, as main's delete leaves it. A record's properties are sealed on the shard,
+so with `property_equals` each shard passes every head of its window, then one read takes
+those documents' current records (`shard_parses.records_of`) and the process judges them;
+while the page is short and a shard's window was full, the list reads the next windows, at
+most `PROPERTY_WINDOWS` of them, and then answers short with a cursor.
+
 The `ingested` and `recent` orders list newest first by the write time or by `dated_at`,
-equal times by address descending, as main's list does: one statement a shard reads every
-head of the namespace, sorts the passing ones and keeps the first page past the cursor's
-time and address; the page ends at the newest last place of a shard that filled its page. So
-a time order's statement grows with the namespace, where a key-order page reads a window.
+equal times by address descending, as main's list does, and read a bounded window as the key
+order does. One statement a shard reads the newest `knowledge_content_list_scan_heads` head
+rows past the cursor's time and address, by that time column alone, then the newest head of
+each document they name by key. A document is listed from the window that holds its newest
+head's place, between the window's last row and the cursor: one whose newest head sorts
+below the window waits for the window that holds that head, and none is listed twice. The
+page ends where the first full window of a shard ended, as a key-order page does. The
+window's read is a scan of the time column over the namespace's head rows past the cursor.
+No projection orders them: a table with a projection takes its deletes as mutations, where
+`heads` takes lightweight deletes as patch parts ([partitions and
+parts](#partitions-and-parts)).
+
 `deleted_only` lists the deleted documents whose deleting head landed inside the restore
-window, newest deletion first, no mirrored copy (a `source-id:` tag), under `prefixes`
-alone, with the fields main's list of them reads, opened from each head's sealed row.
+window, newest deletion first (`deleted_at`, read through its skip index), no mirrored copy
+(a `source-id:` tag), under `prefixes` alone, with their `source_link` and the fields main's
+list of them reads, opened from the sealed rows of the page's documents alone.
 
 A search takes `knowledge.search`'s tags (as written, any one or every one, and
 `exclude_tags`), `uri_prefix`, `session_ids`, `source_classes`, `formats`, `since_seconds`,
-`since` and `until` with `date` (`content_search.SearchFilter`). Each is a predicate of the
-candidate statement, applied before either leg ranks (`content_search.kept_sql`): a `kept`
-item lists each document of the scope's namespaces whose newest landed head is live and
-passes the filters, by its posting key, and the vector leg's code scan and the lexical leg's
-postings and pair reads keep only rows of those documents; a pair's IDF is still counted
-from every row the shard read of it. The page's head check applies the same terms to the
-head it serves, so a posting key shared by two documents or a head that changed since the
-candidate was read is left out there. The `kept` item reads every head of the scope's
-namespaces on the shard, so a filtered search's statement grows with the namespaces'
-document count. The vector leg probes the lists an unfiltered search would and keeps their
-rows that pass, so a selective filter can find fewer passages than the search's depth, and a
-filtered leg is no sample of the recall check, whose exact read takes no filter. Under
-`date: created` a document that records no creation is left out in the statement; main's
-read leaves it out at the page and counts it in `trimmed.no_created_at`, which the shard's
-answer does not count. `lexical_only` embeds the query under no model, so the lexical leg
-alone ranks, as main's `search_mode: lexical` does, and names no namespace as waiting on its
-vectors.
+`since` and `until` with `date` (`content_search.SearchFilter`); a filter with no term is
+none. Before its candidate statement, each shard reads which documents pass
+(`content_search.narrowed`), beside the query's embeds and the slice plans: a scan of its
+head rows through the key and the skip indexes for the documents whose newest landed head is
+live and passes the filters and the caller's head check, refused when the indexes leave more
+than `FILTER_SCAN_ROWS` rows to read.
+
+- When at most `FILTER_EXACT_KEYS` documents pass, the candidate statement scores them
+  exactly, by key. The vector leg reads each passing document's chunks from `vectors` and
+  scores them as rescoring does (`vector_codes.exact_parts`), and its rows join the rescored
+  ones before fusion. The lexical leg reads their `chunk_terms` rows for every query term,
+  and a pair read keeps their rows inside its scan, a pair's IDF counted from the rarer
+  word. No passing document is left out by a plan made for an unfiltered search.
+- Otherwise the shard reads the share of the first `FILTER_SAMPLE` documents in key order, a
+  uniform sample, whose newest head passes. Each leg reads its plan widened by the inverse
+  of that share, up to `knowledge_content_lexical_widen_max` times: the vector leg's probes
+  and kept rows, and the lexical leg's budgets, whose readable share is scaled by it. Each
+  leg then keeps the rows of documents whose newest head passes. A widened read still
+  samples the passing documents' passages, so it can find fewer than main's exact scan, and
+  the answer's coverage names those namespaces as `filter_widened`.
+
+A shard whose narrowing read fails or runs past the cut-off is sent no statement, and the
+answer's coverage says so as it does for a failed or late plan. The page's head check
+applies the same terms to the head it serves, so a posting key shared by two documents or a
+head that changed since the candidate was read is left out there. A filtered search takes no
+sample of the recall check, whose exact read takes no filter. Under `date: created` a
+document that records no creation is left out in the statement; main's read leaves it out at
+the page and counts it in `trimmed.no_created_at`, which the shard's answer does not count.
+`lexical_only` embeds the query under no model, so the lexical leg alone ranks, as main's
+`search_mode: lexical` does, and names no namespace as waiting on its vectors.
 
 ## Heads by address
 

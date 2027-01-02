@@ -19,12 +19,21 @@ so it runs with `LOG_TEXT_CUT`.
 With the glossary leg's names (docs/architecture/content-shards.md#the-glossary-leg), the
 lexical leg counts each name's occurrences as the term's words and returns at most `room`
 passages the names alone found, beside its best `keep` others.
+
+A filtered search first narrows each shard
+(docs/architecture/content-shards.md#filters-and-orders): `kept_sql` finds the documents
+that pass through the heads' key and skip indexes, a scan that sets `ch.SHARD_SCAN_READ` in
+its own subquery and fails past `FILTER_SCAN_ROWS` rows. When at most `FILTER_EXACT_KEYS`
+pass, both legs score their chunks by key. Otherwise `sampled_sql` reads a window of heads
+in key order, and each leg reads its plan widened by the share that passed and keeps the
+rows of documents that pass.
 """
 
 from __future__ import annotations
 
 import heapq
 import itertools
+import math
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -33,7 +42,7 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.core import bm25, ch, ch_params
-from server.core.ch_errors import NOTHING_TO_KILL_CODE, error_code
+from server.core.ch_errors import NOTHING_TO_KILL_CODE, TOO_MANY_ROWS_CODE, error_code
 from server.core.content_placement import Placed
 from server.core.datetimes import to_naive_utc
 from server.core.label_scope import LabelScope, namespaces_sql
@@ -43,10 +52,10 @@ from server.insights.domain.analysis import LOG_TEXT_CUT
 from server.knowledge.domain import content_glossary
 from server.knowledge.domain.access_groups import PRINCIPAL_NAMESPACE, AccessScope
 from server.knowledge.domain.content_glossary import Synonyms
-from server.knowledge.domain.content_postings import Hit, PairRead, TermRead
+from server.knowledge.domain.content_postings import Hit, PairRead, TermRead, doc_key8
 from server.knowledge.domain.content_search import ChunkKey
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.vector_lists import Candidate, Slice
+from server.knowledge.domain.vector_lists import Candidate, Rescored, Slice
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import vector_codes
 from server.knowledge.store.content_postings import DOC_KEY8
@@ -59,7 +68,7 @@ PAGE: Final = "/* content:search_page */"
 SEGMENTS: Final = "/* content:search_segments */"
 
 # The rows of the candidate statement, by its `kind` column.
-_VECTOR, _LEXICAL, _PLACED, _COUNTED = 0, 1, 2, 3
+_VECTOR, _LEXICAL, _PLACED, _COUNTED, _SCORED = 0, 1, 2, 3, 4
 
 # Every arm of the candidate statement's union selects these, in this order.
 _COLUMNS = (
@@ -198,15 +207,30 @@ def _run_range(j: int, shared: bool) -> str:
     )
 
 
+# -- a search's filters --------------------------------------------------------------------
+
+KEPT: Final = "/* content:search_kept */"
+SAMPLED: Final = "/* content:search_sampled */"
+
+# A shard scores a filtered search's passing documents exactly, each chunk of them read by
+# key, when at most this many pass there
+# (docs/architecture/content-shards.md#filters-and-orders).
+FILTER_EXACT_KEYS: Final = 1_000  # not a setting: sized by the exact legs' measured cost
+# The head rows a shard reads at most to find a filter's documents, through the heads' key
+# and skip indexes: past them, it reads the filter's widened plan instead.
+FILTER_SCAN_ROWS: Final = 262_144  # not a setting: bounds the read, not the answer
+# The documents a shard judges, the first in key order, a hash of the address, so a uniform
+# sample, to measure the share a broad filter passes.
+FILTER_SAMPLE: Final = 1_024  # not a setting: the sample's size
+
+
 @dataclass(frozen=True)
 class SearchFilter:
     """knowledge.search's filters on a passage's document, each over its newest head as
-    main's applies it to a chunk's row (`search._uncarried_filters`, `_carried_filters`):
-    its tags as written (`tags`: any one or every one, and none excluded), an address
-    under one of `prefixes`, one of `sessions`, of `classes` and of `formats`, written at
-    or after `written_since` (`since_seconds`), dated inside `dated` (`dated_at`, or for a
-    document of one of `created_kinds` that records its creation, that time), and created
-    inside `created` at its source (a document that records no creation is left out)."""
+    main applies it to a chunk's row (`search._uncarried_filters`, `_carried_filters`).
+    `dated` reads `dated_at`, or the creation time of a document of one of `created_kinds`
+    that records one; `created` leaves out a document that records no creation. A filter
+    with no term is false: it keeps every document."""
 
     tags: TagFilter | None = None
     prefixes: tuple[str, ...] = ()
@@ -218,9 +242,12 @@ class SearchFilter:
     created: DateRange | None = None
     created_kinds: tuple[str, ...] = ()
 
+    def __bool__(self) -> bool:
+        return bool(filter_terms({}, self))
+
 
 def filter_terms(params: dict[str, Any], kept: SearchFilter, alias: str = "h") -> list[str]:
-    """The terms over the heads `alias` that pass `kept`, values bound in `params`."""
+    """The terms over the head rows `alias` that pass `kept`, values bound in `params`."""
     terms: list[str] = []
     if kept.tags is not None:
         terms.append(tag_where(kept.tags, params, column=f"{alias}.tags"))
@@ -275,7 +302,10 @@ def _window_terms(params: dict[str, Any], name: str, column: str, window: DateRa
     return terms
 
 
-# The columns of each document's newest landed head a filtered search judges it by.
+# A document's newest head row's order, the columns named by their table: an alias of the
+# same name would stand for the column inside the other aggregates.
+_NEWEST = "(heads.content_version, heads.head_version)"
+# The columns of a document's newest landed head a filter judges it by.
 _FILTER_COLUMNS: Final = (
     "state",
     "tags",
@@ -290,28 +320,223 @@ _FILTER_COLUMNS: Final = (
 )
 
 
-def kept_sql(params: dict[str, Any], ns_ids: Sequence[int], kept: SearchFilter, owned: str) -> str:
-    """The `WITH` item `kept`: the (namespace, posting key) of each document of `ns_ids`
-    whose newest landed head is live and passes `kept`, of the key range `owned` selects.
-    The legs keep a row only of such a document (`kept_term`), before they rank; the page's
-    head check judges the head it serves by the same terms (`head_terms`)."""
-    params["k_ns"] = list(ns_ids)
-    newest = ", ".join(
-        f"argMax({c}, (heads.content_version, heads.head_version)) AS {c}" for c in _FILTER_COLUMNS
+def _newest_of(columns: Sequence[str]) -> str:
+    return ", ".join(f"argMax({c}, {_NEWEST}) AS {c}" for c in columns)
+
+
+def kept_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    *,
+    owned: Mapping[int, tuple[int, int]] | None = None,
+    shown: Collection[UUID] = (),
+) -> tuple[str, dict[str, Any]]:
+    """The documents of `ns_ids` on one shard (of a namespace spread over shards, those it
+    owns) that a filtered search reads, by key: the first `FILTER_EXACT_KEYS` + 1 with a
+    live head row that passes the filters (`check.filters`), found through the heads' key
+    and skip indexes, of which those whose newest landed head is live and passes the head
+    check, each with its version; then one row whose `candidates` counts the first read's,
+    past `FILTER_EXACT_KEYS` when more pass. Runs with `kept_settings`."""
+    if not check.filters:
+        raise ValueError("only a filtered search reads its documents first")
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids)}
+    params["k_limit"] = FILTER_EXACT_KEYS + 1
+    mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
+    rows = ["heads.state = 'live'", *filter_terms(params, check.filters, alias="heads")]
+    # A scan through the key and skip indexes: it reads with the server's defaults.
+    found = (
+        "(SELECT groupArray((ns_id, doc_key)) FROM (SELECT DISTINCT ns_id, doc_key FROM heads "
+        f"PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{mine} "
+        f"WHERE {' AND '.join(rows)} LIMIT {{k_limit:UInt32}} "
+        f"SETTINGS {_settings(ch.SHARD_SCAN_READ)})) AS _k"
     )
-    terms = ["h.state = 'live'", *filter_terms(params, kept)]
+    heads = (
+        "h AS (SELECT org_id, ns_id, doc_key, "
+        f"argMax(content_version, {_NEWEST}) AS content_version, "
+        f"{_newest_of(_HEAD_COLUMNS)} FROM heads PREWHERE org_id = {{org_id:UInt64}} "
+        "AND ns_id IN {ns:Array(UInt64)} AND (ns_id, doc_key) IN (SELECT arrayJoin(_k)) "
+        "WHERE heads.state != 'withdrawn' GROUP BY org_id, ns_id, doc_key)"
+    )
+    terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id, shown=shown)]
+    sql = (
+        f"{KEPT} WITH {found}, {heads} SELECT * FROM (SELECT ns_id, hex(doc_key) AS doc_key_hex, "
+        f"content_version, toUInt64(0) AS candidates FROM h WHERE {' AND '.join(terms)} "
+        "UNION ALL SELECT toUInt64(0), '', toUInt64(0), toUInt64(length(_k)))"
+    )
+    return sql, params
+
+
+def kept_settings(query_id: str = "") -> dict[str, Any]:
+    """The settings of `kept_sql`: a keyed read's, and a read past `FILTER_SCAN_ROWS` rows
+    failing (TOO_MANY_ROWS)."""
+    return {**_keyed(query_id), "max_rows_to_read": FILTER_SCAN_ROWS, "read_overflow_mode": "throw"}
+
+
+def sampled_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    filters: SearchFilter,
+    *,
+    owned: Mapping[int, tuple[int, int]] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Of the first `FILTER_SAMPLE` documents of `ns_ids` on one shard in key order (of a
+    namespace spread over shards, of those it owns), how many have a live newest landed
+    head (`sampled`) and how many of those pass `filters` (`passing`): a window of heads in
+    key order, read as a list's is, grouped in key order (`_in_order`)."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "k_sample": FILTER_SAMPLE}
+    mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
+    passing = " AND ".join(["h.state = 'live'", *filter_terms(params, filters)])
+    sql = (
+        f"{SAMPLED} SELECT countIf(h.state = 'live') AS sampled, countIf({passing}) AS passing "
+        f"FROM (SELECT ns_id, doc_key, {_newest_of(_FILTER_COLUMNS)} FROM heads "
+        f"PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{mine} "
+        "WHERE heads.state != 'withdrawn' GROUP BY ns_id, doc_key ORDER BY ns_id, doc_key "
+        "LIMIT {k_sample:UInt32}) AS h"
+    )
+    return sql, params
+
+
+@dataclass(frozen=True)
+class Narrowed:
+    """How one shard's candidate statement takes a search's `filters`: with `exact`, the
+    (ns_id, doc_key, content_version) of each document that passes there, at most
+    `FILTER_EXACT_KEYS`, whose chunks both legs score by key; with none, the `share` of a
+    sample that passes, by which each leg reads its plan's best `widen` times over and keeps
+    those of documents that pass."""
+
+    filters: SearchFilter
+    exact: tuple[tuple[int, bytes, int], ...] | None = None
+    share: float = 1.0
+
+    @property
+    def widen(self) -> int:
+        most = int(settings.knowledge_content_lexical_widen_max)
+        return min(math.ceil(1 / self.share), most)
+
+
+async def narrowed(
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    *,
+    owned: Mapping[int, tuple[int, int]] | None = None,
+    shown: Collection[UUID] = (),
+    query_id: str = "",
+) -> Narrowed:
+    """How one shard's candidate statement takes the filters of `check`: the documents
+    that pass, exact, when `kept_sql` finds at most `FILTER_EXACT_KEYS` within
+    `FILTER_SCAN_ROWS` rows; otherwise the share of the sample `sampled_sql` reads that
+    passes, at least one document of it."""
+    if not check.filters:
+        raise ValueError("only a filtered search is narrowed")
+    sql, params = kept_sql(org_id, ns_ids, scope, check, owned=owned, shown=shown)
+    try:
+        rows = await client.query_all(sql, params, settings=kept_settings(query_id))
+    except Exception as e:
+        if error_code(e) != TOO_MANY_ROWS_CODE:
+            raise
+        rows = None
+    if rows is not None:
+        counted = max(int(r["candidates"]) for r in rows)
+        if counted <= FILTER_EXACT_KEYS:
+            exact = tuple(
+                (int(r["ns_id"]), bytes.fromhex(str(r["doc_key_hex"])), int(r["content_version"]))
+                for r in rows
+                if r["doc_key_hex"]
+            )
+            return Narrowed(check.filters, exact=exact)
+    sql, params = sampled_sql(org_id, ns_ids, check.filters, owned=owned)
+    sample = await client.query_all(sql, params, settings=_in_order(query_id))
+    sampled = sum(int(r["sampled"]) for r in sample)
+    passing = sum(int(r["passing"]) for r in sample)
+    return Narrowed(check.filters, share=max(passing, 1) / max(sampled, 1))
+
+
+def _in_order(query_id: str) -> dict[str, Any]:
+    """A keyed read's settings with a window's grouping in key order, which stops once the
+    window is read."""
+    return {**_keyed(query_id), "optimize_aggregation_in_order": 1}
+
+
+def _passing(params: dict[str, Any], name: str, keys: str, filters: SearchFilter) -> str:
+    """The `WITH` item `name`: the (ns_id, doc_key) of each document `keys` selects by key
+    whose newest landed head is live and passes `filters`."""
+    terms = ["h.state = 'live'", *filter_terms(params, filters)]
     return (
-        f"kept AS (SELECT ns_id, {DOC_KEY8.format('doc_key')} AS key8 FROM (SELECT ns_id, "
-        f"doc_key, {newest} FROM heads PREWHERE org_id = {{org_id:UInt64}} "
-        f"AND ns_id IN {{k_ns:Array(UInt64)}}{owned} WHERE heads.state != 'withdrawn' "
+        f"{name} AS (SELECT ns_id, doc_key FROM (SELECT ns_id, doc_key, "
+        f"{_newest_of(_FILTER_COLUMNS)} FROM heads PREWHERE org_id = {{org_id:UInt64}} "
+        f"AND (ns_id, doc_key) IN ({keys}) WHERE heads.state != 'withdrawn' "
         f"GROUP BY ns_id, doc_key) AS h WHERE {' AND '.join(terms)})"
     )
 
 
-def kept_term(key8: str) -> str:
-    """' AND' the term that keeps a leg's row only of a document `kept` holds, its posting
-    key read by `key8`."""
-    return f" AND (ns_id, {key8}) IN (SELECT ns_id, key8 FROM kept)"
+@dataclass(frozen=True)
+class _Exact:
+    """A filter's exact documents as a candidate statement binds them (`_bind_exact`): the
+    term that holds for their (ns_id, doc_key, content_version) and the one that holds for
+    their (ns_id, doc_key8); their versions are `xk_versions`."""
+
+    keys: str
+    keys8: str
+
+
+def _bind_exact(params: dict[str, Any], keys: Collection[tuple[int, bytes, int]]) -> _Exact:
+    term, bound = ch_params.one_of(
+        "(ns_id, doc_key, content_version)",
+        sorted(keys),
+        "xk",
+        of="Tuple(UInt64, FixedString(16), UInt64)",
+    )
+    term8, bound8 = ch_params.one_of(
+        "(ns_id, doc_key8)",
+        sorted({(ns, doc_key8(doc)) for ns, doc, _ in keys}),
+        "xk8",
+        of="Tuple(UInt64, UInt64)",
+    )
+    params.update(bound, **bound8, xk_versions=sorted({cv for _, _, cv in keys}))
+    return _Exact(term, term8)
+
+
+# A term's id as `chunk_terms` holds it: the low 32 bits of the posting's.
+_LOW_BITS: Final = 0xFFFFFFFF
+
+
+def _exact_rows(params: dict[str, Any], exact: _Exact, terms: Sequence[int]) -> str:
+    """The rows of `terms` in the chunks of a filter's `exact` documents, in the columns
+    every read of the lexical leg returns: each chunk's `chunk_terms` row read by key, its
+    terms matched by the low 32 bits of their ids, with its `hidden` flag and passage from
+    its segment. The documents passed the caller's access on their heads, so no bitmap is
+    read and the group index is 0."""
+    params.update(x_exact_low=[t & _LOW_BITS for t in terms], x_exact_full=list(terms))
+    by_key = (
+        "content_version IN {xk_versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
+        f"AND {exact.keys}"
+    )
+    one = "LIMIT 1 BY ns_id, doc_key, content_version, chunk"
+    chunks = (
+        "SELECT ns_id, doc_key, content_version, chunk, chunk_length, low, tf FROM "
+        "(SELECT ns_id, doc_key, content_version, chunk, terms, tfs, chunk_length "
+        f"FROM chunk_terms WHERE {by_key} {one}) ARRAY JOIN terms AS low, tfs AS tf "
+        "WHERE has({x_exact_low:Array(UInt32)}, low)"
+    )
+    marks = (
+        "SELECT ns_id, doc_key, content_version, chunk, hidden, hidden_passage FROM segments "
+        f"WHERE {by_key} {one}"
+    )
+    return (
+        f"SELECT c.ns_id AS ns_id, {DOC_KEY8.format('c.doc_key')} AS doc_key8, "
+        "c.content_version AS content_version, c.chunk AS chunk, toUInt32(0) AS group_index, "
+        "s.hidden AS hidden, s.hidden_passage AS hidden_passage, "
+        "transform(c.low, {x_exact_low:Array(UInt32)}, {x_exact_full:Array(UInt64)}, "
+        "toUInt64(0)) AS term, c.tf AS term_count, c.chunk_length AS chunk_length "
+        f"FROM ({chunks}) AS c INNER JOIN ({marks}) AS s ON s.ns_id = c.ns_id "
+        "AND s.doc_key = c.doc_key AND s.content_version = c.content_version "
+        "AND s.chunk = c.chunk"
+    )
 
 
 # The columns every read of the lexical leg returns.
@@ -336,23 +561,25 @@ def lexical_sql(
     rarer_idfs: Mapping[int, float] | None = None,
     n: int = 0,
     pair_chunks: Mapping[int, int] | None = None,
-    filtered: bool = False,
+    exact: _Exact | None = None,
 ) -> str:
     """The lexical leg over `ns_ids` of one shard: its best `keep` chunk versions a group
     index by BM25, over the postings of the planner's `reads` of the namespaces there and
     the pair rows of its `pair_reads` (`_pair_rows`), each kept when its namespace's bitmap
     in the statement (`_r<i>`, in `ns_ids` order) holds its group index, of the documents
-    the shard owns of a namespace of `owned`, and, when `filtered`, of the documents the
-    statement's `kept` holds (`kept_term`). A chunk under two group indexes after a
-    permission change is two rows with one score. With the glossary leg's `synonyms`
-    (`_glossary_sql`), the best `room` that the names alone found come apart. How the reads
-    become ranges: docs/architecture/content-shards.md#the-lexical-leg. Values bound in
-    `params`."""
+    the shard owns of a namespace of `owned`. With a filter's `exact` documents, every term
+    of `idfs` is read of their chunks alone, by key (`_exact_rows`), and each pair read
+    takes them before its limit. A chunk under two group indexes after a permission change
+    is two rows with one score. With the glossary leg's `synonyms` (`_glossary_sql`), the
+    best `room` that the names alone found come apart. How the reads become ranges:
+    docs/architecture/content-shards.md#the-lexical-leg. Values bound in `params`."""
     on_shard = set(ns_ids)
     shard_reads = [r for r in reads if r.ns_id in on_shard]
     # A word that reads no postings here scores nothing, but for the words a definition's
     # names add their occurrences to.
     scored = {r.term for r in shard_reads} | set(synonyms.words if synonyms else ())
+    if exact is not None:
+        scored = set(idfs) | set(synonyms.words if synonyms else ())
     params.update(
         x_terms=[t for t in idfs if t in scored],
         x_idfs=[float(v) for t, v in idfs.items() if t in scored],
@@ -360,8 +587,45 @@ def lexical_sql(
         x_keep=keep,
     )
     mine = vector_codes.owned_term(params, owned or {}, "doc_key8")
-    if filtered:
-        mine += kept_term("doc_key8")
+    if exact is not None:
+        union = f"({_exact_rows(params, exact, sorted(scored))})"
+    else:
+        union = _postings_rows(params, ns_ids, shard_reads, mine)
+    idf = "transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0))"
+    paired = [r for r in pair_reads if r.ns_id in on_shard]
+    if paired:
+        # Each row carries its IDF, and whether it is a pair's.
+        rows = _pair_rows(
+            params,
+            ns_ids,
+            paired,
+            rarer_idfs=rarer_idfs or {},
+            n=n,
+            pair_chunks=pair_chunks or {},
+            owned=owned or {},
+            exact=exact,
+        )
+        union = f"(SELECT *, {idf} AS idf, 0 AS pair FROM ({union})) UNION ALL ({rows})"
+        idf = "idf"
+    if synonyms is not None:
+        terms = scored if exact is not None else {r.term for r in shard_reads}
+        return _glossary_sql(params, union, terms, synonyms, room, {r.term for r in paired})
+    score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{x_avgdl:Float64}")
+    return (
+        "SELECT ns_id, doc_key8, content_version, chunk, group_index, "
+        f"any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum({score}) AS score "
+        f"FROM ({union}) "
+        "GROUP BY ns_id, doc_key8, content_version, chunk, group_index "
+        "ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index "
+        "LIMIT {x_keep:UInt32}"
+    )
+
+
+def _postings_rows(
+    params: dict[str, Any], ns_ids: Sequence[int], shard_reads: Sequence[TermRead], mine: str
+) -> str:
+    """The postings rows the planner's reads of one shard find that the caller reads, of
+    the documents the term `mine` keeps: each term read whole, to its cut, or to its limit."""
     where = f"org_id = {{org_id:UInt64}} AND {vector_codes.readable_term(ns_ids)}{mine}"
     whole: dict[int, list[int]] = {}
     cut: dict[int, list[_Cut]] = {}
@@ -407,35 +671,7 @@ def lexical_sql(
             f"AND {readable}{mine} AND (ns_id, term) IN {{x_limited:Array(Tuple(UInt64, UInt64))}} "
             "ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term"
         )
-    union = " UNION ALL ".join(f"({q})" for q in read)
-    idf = "transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0))"
-    paired = [r for r in pair_reads if r.ns_id in on_shard]
-    if paired:
-        # Each row carries its IDF, and whether it is a pair's.
-        rows = _pair_rows(
-            params,
-            ns_ids,
-            paired,
-            rarer_idfs=rarer_idfs or {},
-            n=n,
-            pair_chunks=pair_chunks or {},
-            owned=owned or {},
-            filtered=filtered,
-        )
-        union = f"(SELECT *, {idf} AS idf, 0 AS pair FROM ({union})) UNION ALL ({rows})"
-        idf = "idf"
-    if synonyms is not None:
-        terms = {r.term for r in shard_reads}
-        return _glossary_sql(params, union, terms, synonyms, room, {r.term for r in paired})
-    score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{x_avgdl:Float64}")
-    return (
-        "SELECT ns_id, doc_key8, content_version, chunk, group_index, "
-        f"any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum({score}) AS score "
-        f"FROM ({union}) "
-        "GROUP BY ns_id, doc_key8, content_version, chunk, group_index "
-        "ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index "
-        "LIMIT {x_keep:UInt32}"
-    )
+    return " UNION ALL ".join(f"({q})" for q in read)
 
 
 # A pair read reads `pair_postings` in (level, key) order a granule at a time
@@ -454,16 +690,16 @@ def _pair_rows(
     n: int,
     pair_chunks: Mapping[int, int],
     owned: Mapping[int, tuple[int, int]],
-    filtered: bool = False,
+    exact: _Exact | None = None,
 ) -> str:
     """The rows the pair `reads` of one shard find that the caller reads, each with its
     pair's IDF and marked as a pair's: each read its own scan of one (namespace, pair) to
     its limit, of the keys the shard owns of a namespace of `owned`, and the IDF from the
     rows the shard read of the pair, with `rarer_idfs`, the scope's `n` and each pair's
     `pair_chunks`, the shard's counted chunks of the namespaces that read it
-    (docs/architecture/content-shards.md#the-lexical-leg). When `filtered`, the rows of
-    documents the statement's `kept` holds alone, after the IDF is counted from every row
-    read. Values bound in `params`."""
+    (docs/architecture/content-shards.md#the-lexical-leg). With a filter's `exact`
+    documents, each scan reads theirs alone before its limit, and the rows it reads count
+    no pair's frequency, so the IDF is the rarer word's bound. Values bound in `params`."""
     at = {ns: i for i, ns in enumerate(ns_ids)}
     terms = sorted({r.term for r in reads})
     params.update(
@@ -485,6 +721,8 @@ def _pair_rows(
         if r.ns_id in owned:
             params[f"x_own_lo{i}"], params[f"x_own_hi{i}"] = owned[r.ns_id]
             mine = f" AND doc_key8 BETWEEN {{x_own_lo{i}:UInt64}} AND {{x_own_hi{i}:UInt64}}"
+        if exact is not None:
+            mine += f" AND {exact.keys8}"
         scans.append(
             f"(SELECT *, _pl[{j}] AS lim, bitmapContains(_r{i}, group_index) AS readable "
             f"FROM pair_postings WHERE org_id = {{org_id:UInt64}} AND ns_id = {{rn{i}:UInt64}} "
@@ -514,16 +752,15 @@ def _pair_rows(
         "transform(term, {x_rarer_terms:Array(UInt64)}, {x_rarer_idfs:Array(Float64)}, "
         "toFloat64(0))"
     )
-    idf = (
-        "if(cut OR found >= pair_chunks, "
-        f"least({bound}, {bm25.idf_sql('found', '{x_n:UInt64}')}), "
-        f"{bm25.idf_sql('found', 'pair_chunks')})"
-    )
+    bounded = f"least({bound}, {bm25.idf_sql('found', '{x_n:UInt64}')})"
+    idf = f"if(cut OR found >= pair_chunks, {bounded}, {bm25.idf_sql('found', 'pair_chunks')})"
+    if exact is not None:
+        idf = bounded
     return (
         "WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl, "
         "{x_pair_chunks:Array(UInt64)} AS _pc "
         f"SELECT {_READ_COLUMNS}, {idf} AS idf, 1 AS pair FROM ({tallied}) "
-        f"WHERE readable{kept_term('doc_key8') if filtered else ''} SETTINGS {_PAIR_READ}"
+        f"WHERE readable SETTINGS {_PAIR_READ}"
     )
 
 
@@ -620,7 +857,7 @@ def candidate_sql(
     rarer_idfs: Mapping[int, float] | None = None,
     n: int = 0,
     pair_chunks: Mapping[int, int] | None = None,
-    kept: SearchFilter | None = None,
+    narrowed: Narrowed | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The candidate statement of one shard over the scope's namespaces `ns_ids` there: the
     caller's readable bitmap of each, computed once; the vector leg over `slices` (none: the
@@ -631,51 +868,49 @@ def candidate_sql(
     `rarer_idfs`, `n` and `pair_chunks` (`lexical_sql`); each namespace's `placement` row;
     and the bitmaps' counts of each namespace's rows and of the caller's readable ones. Both
     legs keep only the documents the shard owns of a namespace of `owned`, one spread over
-    shards. With the request's filters `kept`, both legs keep only the documents whose
-    newest head passes them (`kept_sql`). A follow-up below a shard's bound (`after`) reads
-    the vector leg alone. Its text, its values and the settings it runs with beside the
-    candidate settings (`vector_codes.LegParts.settings`)."""
+    shards, and, `narrowed`, those that pass a search's filters (`Narrowed`). A follow-up
+    below a shard's bound (`after`) reads the vector leg alone. Its text, its values and the
+    settings it runs with beside the candidate settings (`vector_codes.LegParts.settings`)."""
     params: dict[str, Any] = {"org_id": org_id}
     items = vector_codes.readable_sql(params, scope, ns_ids, shown=shown)
-    docs = ""
-    if kept is not None:
-        key8 = DOC_KEY8.format("doc_key")
-        items.append(
-            kept_sql(params, ns_ids, kept, vector_codes.owned_term(params, owned or {}, key8))
-        )
-        docs = kept_term(key8)
+    filters = narrowed.filters if narrowed is not None else None
+    exact = None
+    widen = 1
+    if narrowed is not None and narrowed.exact is not None:
+        exact = _bind_exact(params, narrowed.exact)
+    elif narrowed is not None:
+        widen = narrowed.widen
     arms: list[str] = []
     run_with: dict[str, Any] = {}
-    if slices:
+    if slices and exact is not None:
+        if after is None:
+            leg = vector_codes.exact_parts(
+                org_id, slices, queries, exact.keys, keep=settings.content_rescore_limit
+            )
+            params.update(leg.params)
+            run_with = leg.settings
+            arms.append(f"SELECT {_arm(_SCORED_ARM)} FROM ({leg.sql})")
+    elif slices:
         parts = vector_codes.leg_parts(
             org_id,
             slices,
             queries,
             readable=ns_ids,
-            keep=keep,
+            keep=keep * widen,
             coarse=coarse,
             after=after,
             org_lists=org_lists,
             owned=owned,
-            docs=docs,
         )
         params.update(parts.params)
         items += parts.items
         run_with = parts.settings
-        vector = _arm(
-            {
-                "kind": str(_VECTOR),
-                "ns_id": "ns_id",
-                "model": "model",
-                "doc_key_hex": "doc_key_hex",
-                "content_version": "content_version",
-                "chunk": "chunk",
-                "code": "score",
-            }
-        )
         # The codes are scanned, not read by key: their subquery reads with the server's
         # defaults whatever the statement's keyed-read settings say.
-        arms.append(f"SELECT {vector} FROM ({parts.scan} SETTINGS {_settings(ch.SHARD_SCAN_READ)})")
+        scan = f"{parts.scan} SETTINGS {_settings(ch.SHARD_SCAN_READ)}"
+        if filters is not None:
+            scan = _passed_codes(params, items, scan, filters, keep)
+        arms.append(f"SELECT {_arm(_VECTOR_ARM)} FROM ({scan})")
     if reads and after is None:
         found = lexical_sql(
             params,
@@ -683,16 +918,26 @@ def candidate_sql(
             reads,
             idfs,
             avgdl,
-            lexical,
+            lexical * widen,
             synonyms=synonyms,
-            room=room,
+            room=room * widen,
             owned=owned,
             pair_reads=pair_reads,
             rarer_idfs=rarer_idfs,
             n=n,
             pair_chunks=pair_chunks,
-            filtered=kept is not None,
+            exact=exact,
         )
+        if filters is not None and exact is None:
+            found = _passed_chunks(
+                params,
+                items,
+                found,
+                filters,
+                keep=lexical,
+                room=room,
+                named=synonyms is not None,
+            )
         values = {
             "kind": str(_LEXICAL),
             "ns_id": "ns_id",
@@ -727,17 +972,98 @@ def candidate_sql(
     return f"{CANDIDATES} WITH {', '.join(items)} SELECT * FROM ({union})", params, run_with
 
 
+_VECTOR_ARM: Final = {
+    "kind": str(_VECTOR),
+    "ns_id": "ns_id",
+    "model": "model",
+    "doc_key_hex": "doc_key_hex",
+    "content_version": "content_version",
+    "chunk": "chunk",
+    "code": "score",
+}
+_SCORED_ARM: Final = {
+    "kind": str(_SCORED),
+    "ns_id": "ns_id",
+    "model": "model",
+    "doc_key_hex": "doc_key_hex",
+    "content_version": "content_version",
+    "chunk": "chunk",
+    "bm25": "score",
+    "hidden": "hidden",
+    "hidden_passage": "hidden_passage",
+}
+
+
+def _passed_codes(
+    params: dict[str, Any], items: list[str], scan: str, filters: SearchFilter, keep: int
+) -> str:
+    """The best `keep` rows of the code `scan` whose documents pass `filters`: the scan's
+    rows held once in the scalar `_vw`, and their documents' newest heads read by key."""
+    params["x_vkeep"] = keep
+    items.append(
+        "(SELECT groupArray((ns_id, model, doc_key_hex, content_version, chunk, score)) "
+        f"FROM ({scan})) AS _vw"
+    )
+    keys = "SELECT DISTINCT r.1, toFixedString(unhex(r.3), 16) FROM (SELECT arrayJoin(_vw) AS r)"
+    items.append(_passing(params, "vpass", keys, filters))
+    return (
+        "SELECT r.1 AS ns_id, r.2 AS model, r.3 AS doc_key_hex, r.4 AS content_version, "
+        "r.5 AS chunk, r.6 AS score FROM (SELECT arrayJoin(_vw) AS r) "
+        "WHERE (r.1, r.3) IN (SELECT ns_id, hex(doc_key) FROM vpass) "
+        "ORDER BY score DESC, ns_id, doc_key_hex, content_version, chunk "
+        "LIMIT {x_vkeep:UInt32}"
+    )
+
+
+def _passed_chunks(
+    params: dict[str, Any],
+    items: list[str],
+    found: str,
+    filters: SearchFilter,
+    *,
+    keep: int,
+    room: int,
+    named: bool,
+) -> str:
+    """The lexical leg's rows `found` whose documents pass `filters`, its best `keep` and,
+    when its rows carry `named` (the glossary leg's), its best `room` the names alone
+    found: the rows held once in the scalar `_lw`, their documents' keys read from
+    `segments` by version, and their newest heads by key."""
+    params.update(x_lkeep=keep, x_lroom=room)
+    columns = [*_LEXICAL_KEY.split(", "), "hidden", "hidden_passage", "score", "named"]
+    held = ", ".join([*columns[:-1], "named" if named else "toUInt8(0)"])
+    items.append(f"(SELECT groupArray(({held})) FROM ({found})) AS _lw")
+    rows = "(SELECT arrayJoin(_lw) AS r)"
+    keys = (
+        "SELECT ns_id, doc_key FROM segments WHERE content_version IN "
+        f"(SELECT r.3 FROM {rows}) AND org_id = {{org_id:UInt64}} "
+        f"AND (ns_id, {DOC_KEY8.format('doc_key')}, content_version) IN "
+        f"(SELECT r.1, r.2, r.3 FROM {rows})"
+    )
+    items.append(_passing(params, "lpass", keys, filters))
+    picked = ", ".join(f"r.{i} AS {c}" for i, c in enumerate(columns, start=1))
+    return (
+        f"SELECT {picked} FROM {rows} WHERE (r.1, r.2) IN "
+        f"(SELECT ns_id, {DOC_KEY8.format('doc_key')} FROM lpass) "
+        f"QUALIFY row_number() OVER (PARTITION BY named ORDER BY score DESC, {_LEXICAL_KEY}) "
+        "<= if(named = 1, {x_lroom:UInt32}, {x_lkeep:UInt32}) "
+        f"ORDER BY score DESC, {_LEXICAL_KEY}"
+    )
+
+
 @dataclass
 class ShardAnswer:
     """What one shard's candidate statement returned: its vector candidates, best code
-    score first, its lexical candidates, best first, each namespace's `placement` row, and
-    the bitmaps' counts of each namespace's (readable, all) code rows."""
+    score first, those of a filter's exact documents already rescored (`scored`), best
+    first, its lexical candidates, best first, each namespace's `placement` row, and the
+    bitmaps' counts of each namespace's (readable, all) code rows."""
 
     shard: int
     vector: list[Candidate] = field(default_factory=list)
     lexical: list[Hit] = field(default_factory=list)
     placed: dict[int, Placed] = field(default_factory=dict)
     counted: dict[int, tuple[int, int]] = field(default_factory=dict)
+    scored: list[Rescored] = field(default_factory=list)
 
 
 def answer(shard: int, org_id: int, rows: Sequence[Mapping[str, Any]]) -> ShardAnswer:
@@ -766,6 +1092,20 @@ def answer(shard: int, org_id: int, rows: Sequence[Mapping[str, Any]]) -> ShardA
         )
         for r in vector
     ]
+    for r in rows:
+        if int(r["kind"]) == _SCORED:
+            c = Candidate(
+                shard,
+                int(r["ns_id"]),
+                str(r["model"]),
+                bytes.fromhex(str(r["doc_key_hex"])),
+                int(r["content_version"]),
+                int(r["chunk"]),
+                0,
+            )
+            scored = Rescored(c, float(r["bm25"]), bool(r["hidden"]), int(r["hidden_passage"]))
+            out.scored.append(scored)
+    out.scored.sort(key=lambda r: (-r.score, r.candidate.key))
     lexical = sorted(
         (r for r in rows if int(r["kind"]) == _LEXICAL),
         key=lambda r: (
@@ -1315,7 +1655,7 @@ def head_terms(
         terms.append(withheld)
     if check.shared_only:
         terms.append("h.user_id = '-'")
-    if check.filters is not None:
+    if check.filters:
         terms += filter_terms(params, check.filters)
     return terms
 
@@ -1399,9 +1739,15 @@ async def page(
 __all__ = [
     "CANDIDATES",
     "COMPLETION",
+    "FILTER_EXACT_KEYS",
+    "FILTER_SAMPLE",
+    "FILTER_SCAN_ROWS",
+    "KEPT",
     "PAGE",
+    "SAMPLED",
     "SEGMENTS",
     "HeadCheck",
+    "Narrowed",
     "PageKey",
     "SearchFilter",
     "ShardAnswer",
@@ -1416,11 +1762,9 @@ __all__ = [
     "candidates",
     "completion",
     "completion_sql",
-    "filter_terms",
     "head_terms",
-    "kept_sql",
-    "kept_term",
     "lexical_sql",
+    "narrowed",
     "page",
     "page_sql",
     "segments_sql",

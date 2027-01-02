@@ -138,11 +138,12 @@ async def records_of(
         org,
         [namespace],
         _TABLE,
-        ("source_uri", "doc_version", "content_sha256", *columns),
+        ("source_uri", *columns),
         where=_LIVE_RECORD + " AND doc_key IN {r_docs:Array(FixedString(16))}",
+        matched=_CURRENT,
         params={"r_docs": sorted(set(doc_keys))},
     )
-    return {str(r.row["source_uri"]): r for r in found if _current(r)}
+    return {str(r.row["source_uri"]): r for r in found}
 
 
 async def repos_of_namespaces(
