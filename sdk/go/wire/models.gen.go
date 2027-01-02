@@ -196,7 +196,7 @@ type AdminUsersOutput struct {
 	NextCursor               Optional[string]   `json:"next_cursor,omitempty"`
 	Truncated                *bool              `json:"truncated,omitempty"`
 	TotalPendingElevations   *int64             `json:"total_pending_elevations,omitempty"`
-	TotalActiveLast7D        *int64             `json:"total_active_last_7d,omitempty"`
+	TotalActiveLast7D        Optional[int64]    `json:"total_active_last_7d,omitempty"`
 	PlatformAdminsConfigured []string           `json:"platform_admins_configured"`
 	OrgAdminCount            Optional[int64]    `json:"org_admin_count,omitempty"`
 }
@@ -1845,6 +1845,7 @@ type ChangeRequestsOutput struct {
 	Audience    Optional[string]     `json:"audience,omitempty"`
 	Cards       *[]ChangeRequestCard `json:"cards,omitempty"`
 	Total       *int64               `json:"total,omitempty"`
+	Truncated   *bool                `json:"truncated,omitempty"`
 	NextCursor  *string              `json:"next_cursor,omitempty"`
 }
 
@@ -15043,6 +15044,7 @@ type KnowledgeSourceConsolidateOutput struct {
 	Offers               *[]ConsolidateGrantOffer    `json:"offers,omitempty"`
 	PreviewSHA256        *string                     `json:"preview_sha256,omitempty"`
 	CountsWithheld       *bool                       `json:"counts_withheld,omitempty"`
+	ReadPerItem          *bool                       `json:"read_per_item,omitempty"`
 }
 
 // KnowledgeSourceContainer is a model used by Loom operations.
@@ -19060,6 +19062,7 @@ type MemoryAskInput struct {
 	RecentMessages      *[]RecentMessage  `json:"recent_messages,omitempty"`
 	ObservationDate     *string           `json:"observation_date,omitempty"`
 	GhItemsFallback     Optional[bool]    `json:"gh_items_fallback,omitempty"`
+	Citations           *string           `json:"citations,omitempty"`
 	IncludePerItem      json.RawMessage   `json:"include_per_item,omitempty"`
 }
 

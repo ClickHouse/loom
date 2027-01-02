@@ -1,0 +1,12 @@
+# Quoted term: wording. The translator loads this without a YAML library.
+"coding agent": "कोडिंग एजेंट"
+"memory": "मेमोरी"
+"self-hosted": "self-hosted"
+"code index": "code index"
+"code graph": "code graph"
+"knowledge base": "नॉलेज बेस"
+"context plane": "context plane"
+"context engineering": "context engineering"
+"ontology": "ऑन्टोलॉजी"
+"team vocabulary": "टीम शब्दावली"
+"stale memory": "पुरानी मेमोरी"

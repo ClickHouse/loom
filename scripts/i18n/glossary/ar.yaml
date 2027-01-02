@@ -1,0 +1,12 @@
+# Quoted term: wording. The translator loads this without a YAML library.
+"coding agent": "وكيل برمجة"
+"memory": "ذاكرة"
+"self-hosted": "استضافة ذاتية"
+"code index": "فهرس الكود"
+"code graph": "رسم الكود"
+"knowledge base": "قاعدة معرفة"
+"context plane": "context plane"
+"context engineering": "هندسة السياق"
+"ontology": "أنطولوجيا"
+"team vocabulary": "مفردات الفريق"
+"stale memory": "ذاكرة قديمة"

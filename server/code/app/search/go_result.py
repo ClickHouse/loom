@@ -26,6 +26,18 @@ def _arity(arguments: str) -> int:
     return len(arguments.rstrip(" ,").split(",")) if arguments.strip() else 0
 
 
+def _package_bound(text: str, package: str) -> bool:
+    # A receiver or a multiple assignment can also bind the package name.
+    package = re.escape(package)
+    return bool(
+        re.search(
+            rf"\bfunc\b|\b(?:var|const|type)\s+(?:\w+\s*,\s*)*{package}\b|"
+            rf"\b{package}\b(?:\s*,\s*\w+)*\s*:?=(?!=)",
+            text,
+        )
+    )
+
+
 def _operation(text: str, start: int, end: int) -> tuple[str, int, int, int] | None:
     """Return the next selector and the span of the resulting expression."""
     method = _METHOD.match(text, end)
@@ -118,13 +130,10 @@ def select_go_result(
         return ()
     text = _QUOTED.sub("_", query).replace("`", "")
     package, _, producer = selector.partition(".")
-    package = re.escape(package)
-    # A function parameter or receiver can shadow the package just as
-    # a local assignment can. Do not infer lexical scope from a signature.
-    if any(c in text for c in ('"', "//", "/*", "~~~")) or re.search(
-        rf"\b(?:func|import)\b|\b(?:var|const|type)\s+(?:\w+\s*,\s*)*{package}\b|"
-        rf"\b{package}\b(?:\s*,\s*\w+)*\s*:?=(?!=)",
-        text,
+    if (
+        any(c in text for c in ('"', "//", "/*", "~~~"))
+        or re.search(r"\bimport\b", text)
+        or _package_bound(text, package)
     ):
         return ()
     calls = list(re.finditer(rf"(?<![\w.]){re.escape(selector)}{_ARGS}", text))

@@ -4112,10 +4112,11 @@ class KnowledgeSettings(BaseModel):
     # forwarded write and handover request; a request without it is refused. Required with
     # content_writer_port.
     content_writer_secret: str = ""
-    # Document versions a user erasure reads from a content shard at a time
-    # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes
-    # to its writers as one batch per writer bucket, with a head row per version. Read at
-    # each page; the default is an estimate.
+    # Document versions a user erasure reads from a content shard at a time, and those the
+    # release of a held erasure ends at a time
+    # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to
+    # its writers as one batch per writer bucket, with a head row per version. Read at each
+    # page; the default is an estimate.
     content_erasure_page_versions: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
     # Released legal holds a release pass takes, the rest waiting for the next pass, and
     # the waiting documents of a content namespace, or the finished waits of a shard the
@@ -4264,10 +4265,10 @@ class KnowledgeSettings(BaseModel):
     # memory: each chunk's vector is read cut to the content width. The default is an
     # estimate.
     content_cutover_page_documents: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
-    # Members of a source's sync state the content tier's cutover copies from Postgres to a
-    # namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read
-    # at each namespace. It bounds one Postgres read and one shard insert. The default is an
-    # estimate.
+    # Rows the content tier's cutover copies to a namespace's shard at once from a store that
+    # holds many of them: a source's sync state members from Postgres, and a per-document
+    # table's rows from the cell (docs/architecture/content-shards.md#the-cutover-copy); read
+    # at each namespace. It bounds one read and one shard insert. The default is an estimate.
     content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a

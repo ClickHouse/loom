@@ -16916,7 +16916,7 @@ pub struct AdminUsersOutput {
     #[serde(default = "default_admin_users_output_total_pending_elevations")]
     pub total_pending_elevations: Integer,
     #[serde(default = "default_admin_users_output_total_active_last_7d")]
-    pub total_active_last_7d: Integer,
+    pub total_active_last_7d: Option<Integer>,
     pub platform_admins_configured: Vec<String>,
     #[serde(default = "default_admin_users_output_org_admin_count")]
     pub org_admin_count: Option<Integer>,
@@ -80845,6 +80845,8 @@ pub struct KnowledgeSourceConsolidateOutput {
     pub preview_sha256: String,
     #[serde(default = "default_knowledge_source_consolidate_output_counts_withheld")]
     pub counts_withheld: bool,
+    #[serde(default = "default_knowledge_source_consolidate_output_read_per_item")]
+    pub read_per_item: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105773,6 +105775,15 @@ impl RecentMessage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryAskInputCitations {
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "none")]
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryAskInput {
@@ -106116,6 +106127,12 @@ pub struct MemoryAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citations: Option<MemoryAskInputCitations>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -106180,6 +106197,7 @@ impl MemoryAskInput {
             recent_messages: None,
             observation_date: None,
             gh_items_fallback: None,
+            citations: None,
             include_per_item: None,
         }
     }
@@ -106517,6 +106535,10 @@ impl MemoryAskInput {
     }
     pub fn gh_items_fallback_null(mut self) -> Self {
         self.gh_items_fallback = Some(None);
+        self
+    }
+    pub fn citations(mut self, citations: MemoryAskInputCitations) -> Self {
+        self.citations = Some(citations);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -109496,6 +109518,8 @@ pub struct ChangeRequestsOutput {
     pub cards: Vec<ChangeRequestCard>,
     #[serde(default = "default_change_requests_output_total")]
     pub total: Integer,
+    #[serde(default = "default_change_requests_output_truncated")]
+    pub truncated: bool,
     #[serde(default = "default_change_requests_output_next_cursor")]
     pub next_cursor: String,
 }

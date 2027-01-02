@@ -13,6 +13,7 @@ from server.code.app.search.go_arguments import select_go_arguments
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
+from server.code.app.search.go_generic_result import generic_result
 from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.go_observations import select_go_observations
 from server.code.app.search.go_result import select_go_result
@@ -542,6 +543,21 @@ async def _place_go(
         selected, placement = args
         order = _place(st, ranked, placement, duplicates, selected, fixed=_FIRST_PAGE - 1)
         if order is not ranked:
+            return order
+    if (
+        allow_callback
+        and len(st.definition_rows) == 1
+        and not st.result.path_prefix
+        and not st.supporting_ids
+        and not st.imported_id
+        and not st.definition_rows[0].get("ambiguous_scope")
+        and str(st.definition_rows[0].get("chunk_id")) == ranked[0].unit_id
+        and _eligible(st, ranked, query)
+        and (chain := await generic_result(ranked, query, duplicates, st.result.budget))
+    ):
+        order = _place(st, ranked, query, duplicates, chain)
+        if order is not ranked:
+            st.direct_sources = ranked, frozenset((ranked[0].unit_id,))
             return order
     return ranked
 

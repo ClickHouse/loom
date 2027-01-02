@@ -50,7 +50,7 @@ export interface AdminUsersOutput {
   next_cursor?: string | null;
   truncated?: boolean;
   total_pending_elevations?: number;
-  total_active_last_7d?: number;
+  total_active_last_7d?: number | null;
   platform_admins_configured: string[];
   org_admin_count?: number | null;
 }
@@ -15127,8 +15127,10 @@ export interface KnowledgeSourceConsolidateOutput {
   offers?: ConsolidateGrantOffer[];
   /** A dry run: send it back to confirm. It covers the registrations, the options and the live grants on every collection named and above, never the counts. '' when… */
   preview_sha256?: string;
-  /** True when your labels may hide a copy in a namespace the consolidation counts, or the org's removal entries could not be read or number more than… */
+  /** True when a registration the consolidation counts is read per item (read_per_item), or your labels may hide a copy in a namespace it counts, or the org's… */
   counts_withheld?: boolean;
+  /** True when the counts are withheld because a registration the consolidation counts is read per item, whose copies each item's list admits: only a request with… */
+  read_per_item?: boolean;
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -16255,7 +16257,7 @@ export interface KnowledgeSourceInspectOutput {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
-  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and… */
   mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
@@ -16446,7 +16448,7 @@ export interface KnowledgeSourceEntry {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
-  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and… */
   mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   repo?: string;
@@ -20854,6 +20856,7 @@ export interface MemoryAskInput {
   recent_messages?: RecentMessage[];
   observation_date?: string;
   gh_items_fallback?: boolean | null;
+  citations?: "inline" | "none";
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21643,6 +21646,7 @@ export interface MemoryChangeRequestsOutput {
   audience?: string | null;
   cards?: ChangeRequestCard[];
   total?: number;
+  truncated?: boolean;
   next_cursor?: string;
 }
 

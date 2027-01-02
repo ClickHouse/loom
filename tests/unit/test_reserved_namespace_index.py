@@ -28,7 +28,7 @@ from server.knowledge.store import speaker_matches, vector_index
 from server.memory.app import owner_report
 from server.memory.store import decision_owners, records
 from server.operations.base import Role
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, rows_read
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, external_tables, rows_read
 
 sql_test = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -446,7 +446,8 @@ class OrgReadsCH(KeptCH):
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         kw["settings"] = {**self.PROFILE, **(kw.get("settings") or {})}
-        answer, read = rows_read(sql, params, path=self.path, settings=kw["settings"])
+        tables = external_tables(kw.get("external_data"), self.path)
+        answer, read = rows_read(sql, params, path=self.path, settings=kw["settings"], setup=tables)
         self.read.append(read)
         if re.search(r"\bFINAL\b", sql) is None:
             self.unskipped.append(None)
@@ -528,9 +529,13 @@ async def _org_reads(ch: OrgReadsCH) -> list[tuple[str, set[str], tuple[tuple[st
         ORG, scope_where=where, scope_params=params, limit=1000, ch=ch
     )
     reads.append(("audit list", {r.namespace for r in listed}, (("audit_log",),)))
-    # The operator's summary reads every org: one row for the org's one event type.
-    summary = await admin_store.audit_summary(3600, ch=ch)
-    reads.append(("audit summary", {str(int(r["cnt"])) for r in summary}, (("audit_log",),)))
+    # The operator's summary reads every org: the label lists of its rows, then one row
+    # for the org's one event type over the rows of those lists.
+    lists = await admin_store.audit_label_lists(3600, ch=ch)
+    served = [(str(r["org"]), str(r["labels"])) for r in lists]
+    summary = await admin_store.audit_summary(3600, served, ch=ch)
+    tables = (("audit_log",), ("audit_log",))
+    reads.append(("audit summary", {str(int(r["cnt"])) for r in summary}, tables))
     return reads
 
 

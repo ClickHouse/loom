@@ -4610,7 +4610,8 @@ settings:
   # its web processes. [restart]
   # content_writer_ports: 64
 
-  # Document versions a user erasure reads from a content shard at a time
+  # Document versions a user erasure reads from a content shard at a time, and those the
+  # release of a held erasure ends at a time
   # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes
   # to its writers as one batch per writer bucket, with a head row per version. Read at
   # each page; the default is an estimate. [live]
@@ -4790,10 +4791,11 @@ settings:
   # an estimate. [live]
   # content_cutover_page_documents: 100
 
-  # Members of a source's sync state the content tier's cutover copies from Postgres to
-  # a namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy);
-  # read at each namespace. It bounds one Postgres read and one shard insert. The
-  # default is an estimate. [live]
+  # Rows the content tier's cutover copies to a namespace's shard at once from a store
+  # that holds many of them: a source's sync state members from Postgres, and a
+  # per-document table's rows from the cell
+  # (docs/architecture/content-shards.md#the-cutover-copy); read at each namespace. It
+  # bounds one read and one shard insert. The default is an estimate. [live]
   # content_cutover_page_members: 10000
 
   # JSON: the IVF lists a search probes in a slice

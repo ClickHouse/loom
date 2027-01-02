@@ -11059,7 +11059,7 @@ class AdminUsersOutput(TypedDict, total=False):
     next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
     total_pending_elevations: NotRequired[int]
-    total_active_last_7d: NotRequired[int]
+    total_active_last_7d: NotRequired[Optional[int]]
     platform_admins_configured: Required[list[str]]
     org_admin_count: NotRequired[Optional[int]]
 
@@ -30836,6 +30836,7 @@ class KnowledgeSourceConsolidateOutput(TypedDict, total=False):
     offers: NotRequired[list["ConsolidateGrantOffer"]]
     preview_sha256: NotRequired[str]
     counts_withheld: NotRequired[bool]
+    read_per_item: NotRequired[bool]
 
 
 class ConsolidateRetiring(TypedDict, total=False):
@@ -37126,6 +37127,7 @@ class MemoryAskInput(TypedDict, total=False):
     recent_messages: NotRequired[list["RecentMessage"]]
     observation_date: NotRequired[str]
     gh_items_fallback: NotRequired[Optional[bool]]
+    citations: NotRequired[Literal["inline", "none"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37204,6 +37206,7 @@ class MemoryAskBody(TypedDict, total=False):
     recent_messages: NotRequired[list["RecentMessage"]]
     observation_date: NotRequired[str]
     gh_items_fallback: NotRequired[Optional[bool]]
+    citations: NotRequired[Literal["inline", "none"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38159,6 +38162,7 @@ class MemoryChangeRequestsOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     cards: NotRequired[list["ChangeRequestCard"]]
     total: NotRequired[int]
+    truncated: NotRequired[bool]
     next_cursor: NotRequired[str]
 
 

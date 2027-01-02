@@ -360,9 +360,10 @@ text copied from outside Loom, and only the anonymized revision names the class 
 written under. A `memory.redact` of the anonymized revision leaves that reason as stored
 ([scrubbing history](#scrubbing-history-memoryredact)). A revision whose text matches a
 deletion is listed with `withheld: "refused"` and no text. A revision listed without its
-text, a redacted one too, carries no `verified_sha256`, no `lock_reason` and no
-`set-aside-note:`, `sensitivity:` or `attribute:` tag, each taken from that text or
-written about it; it keeps `verified_by`, `verified_at`, `lock_mode` and `lock_until`.
+text, a redacted one too, carries no `verified_sha256`, no `lock_reason` and no tag that
+holds `set-aside-note:`, `sensitivity:` or `attribute:` in any case, each taken from that
+text or written about it; it keeps `verified_by`, `verified_at`, `lock_mode` and
+`lock_until`.
 
 The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
 lists the decision's versions by said time, each with its sources, in `decision_versions`,

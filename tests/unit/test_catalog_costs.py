@@ -2,7 +2,7 @@
 left null, and the statement, every value bound and the key's prefix filtered, run as real
 SQL on clickhouse-local: which rows book to a source and how a row's spend splits into
 embedding and extraction. A mirrored source's spend sits in its mirror's private rows, which
-no card reads."""
+no card reads, and what mining its copies spent, booked in its namespace, no card counts."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from server.core.naming import MIRROR_PREFIX
 from server.knowledge.api.models_catalog import CostView
 from server.knowledge.app import catalog_costs
 from server.knowledge.domain.catalog_card import COST_WINDOW_DAYS, Viewer
+from server.knowledge.domain.mining import LEDGER_OPERATION as MINING
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.observability import degradations
@@ -32,12 +33,12 @@ ADMIN = Viewer(namespace_admin=True)
 
 class _Ledger:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.reads: list[tuple[str, list[str]]] = []
+        self.reads: list[tuple[str, list[str], list[str]]] = []
         self.fails = False
         monkeypatch.setattr(catalog_store, "source_costs", self._home)
 
-    async def _home(self, org: str, namespace: str, ids: Any) -> Any:
-        self.reads.append(("home", list(ids)))
+    async def _home(self, org: str, namespace: str, ids: Any, *, unmined: Any) -> Any:
+        self.reads.append(("home", list(ids), list(unmined)))
         if self.fails:
             raise RuntimeError("the ledger did not answer")
         return {"s-chat": (0.3, 0.05)}
@@ -55,8 +56,8 @@ def test_a_viewer_reads_no_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _views(VIEWER) == {} and ledger.reads == []
 
 
-# Fails when a namespace admin is shown a mirror's spend, or a mirrored source's figure
-# stops saying it leaves the mirror out.
+# Fails when a namespace admin is shown a mirror's spend or what mining a mirrored source's
+# copies spent, or a mirrored source's figure stops saying it leaves the mirror out.
 def test_a_namespace_admin_reads_the_namespaces_rows_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -65,7 +66,7 @@ def test_a_namespace_admin_reads_the_namespaces_rows_alone(
         "s-chat": CostView(embedding_usd=0.3, extraction_usd=0.05, includes_mirrors=True),
         "s-dm": CostView(embedding_usd=0.0, extraction_usd=0.0, includes_mirrors=False),
     }
-    assert ledger.reads == [("home", ["s-chat", "s-dm"])]
+    assert ledger.reads == [("home", ["s-chat", "s-dm"], ["s-dm"])]
 
 
 # Fails when a failed read raises, shows a figure, or is not noted.
@@ -94,12 +95,15 @@ def test_the_statement_binds_every_value_and_filters_the_keys_prefix() -> None:
         catalog_store.source_costs(ORG, NS, ["s-dm", "s-chat"], ch=recorder)  # type: ignore[arg-type]
     ) == {"s-chat": (0.3, 0.05)}
     ((home, home_params),) = recorder.sent
+    assert "mined_op" not in home_params
     assert "WHERE org = {org:String} AND namespace = {ns:String} AND ts >=" in home
     assert home_params["ids"] == ["s-chat", "s-dm"]
+    asyncio.run(catalog_store.source_costs(ORG, NS, ["s-chat"], unmined=["s-dm"], ch=recorder))  # type: ignore[arg-type]
+    assert recorder.sent[1][1]["unmined"] == ["s-dm"]
     for sql, params in recorder.sent:
         assert params["days"] == COST_WINDOW_DAYS and params["n"] == len(params["ids"])
         assert set(re.findall(r"\{(\w+):", sql)) == set(params)
-        for value in (ORG, NS, "s-chat", "s-dm"):
+        for value in (ORG, NS, "s-chat", "s-dm", MINING):
             assert value not in sql
 
 
@@ -136,9 +140,9 @@ def _insert(table: str, *rows: str) -> str:
 
 
 # Fails when the statement does not run, counts a row its source's turns or operations did
-# not book, counts one outside the window or the namespace or a mirror's private row, or
-# splits a row's spend otherwise than by its model entries (a row with none by whether it
-# called a model).
+# not book, counts one outside the window or the namespace, a mirror's private row or a
+# per-item source's mining row, or splits a row's spend otherwise than by its model entries
+# (a row with none by whether it called a model).
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
     ch = LocalCH(
@@ -154,6 +158,9 @@ def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
             _row("s-chat", "0.9", namespace="finance"),
             _row("s-other", "0.4"),
             _row("s-dm", "0"),
+            # Mining books in the namespace: a shared source's run counts, a per-item one's not.
+            _row("s-chat", "0.03", operation=MINING, llm_calls=1),
+            _row("s-dm", "0.6", operation=MINING, llm_calls=1),
         ),
         _insert(
             "agent_events_private",
@@ -167,6 +174,8 @@ def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
             _row("s-dm", "1", operation="knowledge.source.worker.put", kind="request"),
         ),
     )
-    home = asyncio.run(catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], ch=ch))  # type: ignore[arg-type]
+    home = asyncio.run(
+        catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], unmined=["s-dm"], ch=ch)  # type: ignore[arg-type]
+    )
     assert home.keys() == {"s-chat"}
-    assert home["s-chat"] == pytest.approx((0.4, 0.07))
+    assert home["s-chat"] == pytest.approx((0.4, 0.1))

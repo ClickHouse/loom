@@ -12,6 +12,8 @@ from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as cost_h
 from server.insights.store import cost as cost_store
@@ -24,6 +26,10 @@ from server.observability.event_args import (
     project_args,
     project_result,
 )
+
+# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
+pytestmark = pytest.mark.usefixtures("no_mined_source")
+
 
 # ---- the ledger row ---------------------------------------------------------
 

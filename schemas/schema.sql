@@ -10194,7 +10194,7 @@ SELECT
     status,
     confidence,
     pinned,
-    if(sensitivity = 'high', arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
+    if((redacted_at IS NULL) AND (sensitivity != 'high'), tags, arrayFilter(t -> (NOT multiSearchAny(lowerUTF8(t), ['set-aside-note:', 'sensitivity:', 'attribute:'])), if(sensitivity = 'high', arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags))) AS tags,
     sensitivity,
     source_class,
     actor,
@@ -10224,7 +10224,7 @@ WHERE (tombstoned_at IS NULL) AND (status NOT IN ('rejected', 'tombstoned')) AND
         org,
         namespace
     FROM restricted
-)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'));
+)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND empty(reach_removed);
 
 -- loom.sql_v1_memory_history
 CREATE VIEW IF NOT EXISTS loom.sql_v1_memory_history
@@ -10299,7 +10299,7 @@ SELECT
     status,
     confidence,
     pinned,
-    if(ever_high, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
+    if((redacted_at IS NULL) AND (NOT ever_high) AND (version > anonymized_through), tags, arrayFilter(t -> (NOT multiSearchAny(lowerUTF8(t), ['set-aside-note:', 'sensitivity:', 'attribute:'])), if(ever_high, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags))) AS tags,
     sensitivity,
     source_class,
     actor,
@@ -10313,7 +10313,8 @@ FROM
         *,
         max(sensitivity = 'high') OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS ever_high,
         argMax(tombstoned_at IS NOT NULL, version) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS head_deleted,
-        maxIf(version, startsWith(redaction_reason, 'expired:anonymize')) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS anonymized_through
+        maxIf(version, startsWith(redaction_reason, 'expired:anonymize')) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS anonymized_through,
+        argMax(notEmpty(reach_removed), version) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS head_removed
     FROM loom.memory_versions
     FINAL
     WHERE (((org, namespace) IN (
@@ -10336,7 +10337,7 @@ FROM
         FROM restricted
     )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'))
 )
-WHERE (status != 'rejected') AND (NOT (head_deleted AND (cityHash64(org, namespace, agent, user_id, session_id, memory_key) IN (
+WHERE (status != 'rejected') AND empty(reach_removed) AND (NOT head_removed) AND (NOT (head_deleted AND (cityHash64(org, namespace, agent, user_id, session_id, memory_key) IN (
     SELECT cityHash64(org, replaceRegexpOne(namespace, '~derived$', ''), agent, user_id, session_id, memory_key)
     FROM loom.memory
     FINAL

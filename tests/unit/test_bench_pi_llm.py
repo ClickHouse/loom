@@ -1657,6 +1657,13 @@ async def test_the_header_holds_the_servers_drop_counters(
         "erasure.request",
     ]
     assert [body for op, body in server.sent if op == "health"] == [{}, {"include": "events"}]
+    # The drop counts need a platform admin's token or auth off: the read sends the run's.
+    (read,) = [
+        h
+        for (_op, body), h in zip(server.sent, server.headers, strict=True)
+        if body == {"include": "events"}
+    ]
+    assert read["authorization"] == "Bearer t"
     # The read is the header's: a run that writes no file does not make it.
     server = _serve(monkeypatch, reply)
     assert await pi_llm.main(flags[:-2]) == 0
