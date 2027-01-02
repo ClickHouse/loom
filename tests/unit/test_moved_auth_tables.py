@@ -160,7 +160,7 @@ MOVED: dict[str, dict[str, str]] = {
             "pg:server.erasure.store.writes_left._pg_counts"
         ),
         "server/identity/app/me_service_accounts.py:_listed_clickhouse": (
-            "pg:server.identity.app.me_service_accounts._listed_postgres"
+            "pg:server.auth.pg_service_accounts.listed_for"
         ),
         "server/identity/app/me_service_accounts.py:_name_holder": (
             "pg:server.auth.pg_service_accounts.name_holder"

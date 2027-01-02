@@ -2206,8 +2206,11 @@ what the listing shows. For an org admin, `/v1/admin/bots.list` lists its own or
 with each role cut to the org admin's org-wide view, with no mark of what is left out, so
 its page is the page of an org in which the bot holds nothing outside that view. The
 sources that map a bot's identity labels and its use are cut to the reader's view for
-every reader, a platform admin included. The dashboard reads a bot's delegations from
-`delegation.list` (scope `org`), which cuts them the same way. A namespace's release
+every reader, a platform admin included. Its use counts a call filed through a row not
+every reader of its namespace reads only for a request served that row's labels; the
+listing judges no labels, so it counts none of those calls. The dashboard reads a bot's
+delegations from `delegation.list` (scope `org`), which cuts them the same way. A
+namespace's release
 removes the namespace from every bot registered on it, a disabled one included, and
 changes neither a bot's state nor the `updated_by` that `/v1/admin/bots.list` answers for
 it, which a registration, a replace or a disable sets to the operator who made it. A

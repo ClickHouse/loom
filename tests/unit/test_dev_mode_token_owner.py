@@ -50,6 +50,8 @@ class _Store:
         return row
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if "loom.agent_events" in sql:  # the tokens' last uses: no call on this ledger
+            return []
         return [
             r
             for (org, _name), r in self.rows.items()

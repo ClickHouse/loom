@@ -40966,6 +40966,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **The token list's last use and the bots listing's use count only ledger rows their
+      reader may read** (no migration, no setting, no stored form, no wire field;
+      `token_use.last_uses`, `bot_use.use_in_view`). N answers a token's `last_used_at` in
+      `GET /v1/me/service_accounts` from the token's newest call in the last 30 days in a
+      namespace the caller's read scope admits, leaving out a call filed through a row the
+      request is not served, and answers null to a caller that reads below the whole
+      namespace. N-1 answers the token's newest call at any age, in any namespace, from
+      `loom.subject_last_seen`. N's `/v1/admin/bots.list` leaves out of a bot's `requests`
+      and `cost_usd` a call filed through a row the request is not served, which N-1
+      counts. During the upgrade the replica that serves a page decides which it shows, so
+      a token can read as used on N-1 and as not used in 30 days on N, and a bot's figures
+      can be lower on N. Both builds read the same stored rows and the change writes
+      nothing, so a rollback needs no step. `tests/unit/test_token_list_last_use.py` and
+      `tests/unit/test_bot_use.py` check N's side; the mixed-version gate does not check
+      this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
