@@ -1982,14 +1982,14 @@ describe("rows found by search", () => {
     const memory = added({ key: "m-1", kind: "memory", namespace: "eng" });
     vi.mocked(speakerPreview)
       .mockResolvedValueOnce(searchable())
-      .mockResolvedValueOnce(continuedWith([added()], { added_rows_total: 2, degraded: [UNCHECKED] }))
+      .mockResolvedValueOnce(continuedWith([added()], { degraded: [UNCHECKED] }))
       .mockResolvedValueOnce(continuedWith([added(), memory]))
       .mockResolvedValueOnce(searchable());
     render(<SpeakerErasure onBack={() => undefined} />);
     await preview();
     await screen.findByRole("button", { name: "Add rows found by search" });
     await upload(FILE);
-    await screen.findByText("2 rows added from the search");
+    await screen.findByText("1 row added from the search");
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
     await waitFor(() => expect(speakerPreview).toHaveBeenCalledTimes(4));
@@ -2012,8 +2012,8 @@ describe("rows found by search", () => {
   it("keeps the note of rows an unread grant left out through Preview again", async () => {
     vi.mocked(speakerPreview)
       .mockResolvedValueOnce(searchable())
-      .mockResolvedValueOnce(continuedWith([added()], { added_rows_total: 2, degraded: [UNCHECKED] }))
-      .mockResolvedValueOnce(continuedWith([added()], { added_rows_total: 2, degraded: [UNCHECKED] }))
+      .mockResolvedValueOnce(continuedWith([added()], { degraded: [UNCHECKED] }))
+      .mockResolvedValueOnce(continuedWith([added()], { degraded: [UNCHECKED] }))
       .mockResolvedValueOnce(searchable());
     render(<SpeakerErasure onBack={() => undefined} />);
     await preview();
@@ -2028,6 +2028,33 @@ describe("rows found by search", () => {
     ]);
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByText(UNCHECKED)).toBeInTheDocument();
+  });
+
+  // Fails when Preview again lists nothing of a record whose every added row sat behind a
+  // grant the server could not read: the answer counts none of them and notes them, and
+  // the new record would silently lack them.
+  it("lists the record for Preview again when an unread grant kept every added row out", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(continuedWith([], { added_rows_total: 0, degraded: [UNCHECKED] }))
+      .mockResolvedValueOnce(continuedWith([added()]))
+      .mockResolvedValueOnce(searchable());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    expect(await screen.findByText(UNCHECKED)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
+    await waitFor(() => expect(speakerPreview).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(speakerPreview).mock.calls[2][1]).toEqual({
+      namespaces: ["eng"],
+      identifiers: { emails: ["ana@acme.com"], slack_user_ids: [], speaker_names: [] },
+      preview_id: "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
+    });
+    expect(vi.mocked(speakerPreview).mock.calls[3][1].added_rows).toEqual([
+      { namespace: "wiki", documents: ["notes/a.md"] },
+    ]);
   });
 
   // Fails when a completed erasure's Preview again sends no from_erasure, or an older
@@ -2119,7 +2146,7 @@ describe("rows found by search", () => {
     vi.mocked(speakerPreview)
       .mockResolvedValueOnce(searchable())
       .mockResolvedValueOnce(continuedWith([added(), memory]))
-      .mockResolvedValueOnce(continuedWith([memory], { added_rows_total: 2, degraded: [UNCHECKED] }))
+      .mockResolvedValueOnce(continuedWith([memory], { degraded: [UNCHECKED] }))
       .mockResolvedValueOnce({ ...searchable(), added_rows: [memory], added_rows_total: 1 });
     vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e-4", status: "in_progress" });
     render(<SpeakerErasure onBack={() => undefined} />);

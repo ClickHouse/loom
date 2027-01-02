@@ -2666,18 +2666,21 @@ row carrying a removal you do not hold are left out, as each is answered as not 
 sent, and the receipt names none in a namespace you do not read or carrying a removal you
 do not hold. A key or a row whose grant could not be read is answered or left out the same
 way, and the answer's `degraded` notes say so; the CLI prints them and the dashboard shows
-them beside the rows: send the call again. **Preview again** on the tab lists the
-preview's rows again, so it carries such a row once its grant reads; `--from-preview`
-carries only the rows its file lists and repeats the file's note: add the search's file
-again with `--add-rows`. Each line is shown as `knowledge.get` serves it: a line inside a
-passage the original file hid is erased with the row but not shown. A row changed since
-the preview refuses the erasure `preview_stale`, naming it, and so does, unnamed, a row
-the erasure would change that the list leaves out for you, such as one another admin added
-that carries a removal you do not hold: preview again, and your own preview lists only
-rows you read. A namespace a row needs a keep-out entry in counts toward
-`erasure_keep_out_max_entries`. An erasure stops with `preview_stale` before it erases
-anything when a row it would change was added to its preview, or changed there, after the
-confirmation.
+them beside the rows: send the call again. `added_rows_total` counts the rows the list may
+show by the removals recorded with each row: a row a read withholds now, such as a copy
+withheld from every read, is counted but not listed, and a row whose grant could not be
+read is neither. **Preview again** on the tab lists the preview's rows again whenever the
+answer counts a row or notes an unread grant, so it carries a row an unread grant left out
+once its grant reads; `--from-preview` carries only the rows its file lists and repeats
+the file's note: add the search's file again with `--add-rows`. Each line is shown as
+`knowledge.get` serves it: a line inside a passage the original file hid is erased with
+the row but not shown. A row changed since the preview refuses the erasure
+`preview_stale`, naming it, and so does, unnamed, a row the erasure would change that the
+list leaves out for you, such as one another admin added that carries a removal you do not
+hold: preview again, and your own preview lists only rows you read. A namespace a row
+needs a keep-out entry in counts toward `erasure_keep_out_max_entries`. An erasure stops
+with `preview_stale` before it erases anything when a row it would change was added to
+its preview, or changed there, after the confirmation.
 
 The receipt lists each added row you can read with its outcome, in the same words in the
 CLI and the dashboard, and the source that holds a synced one upstream, counts those

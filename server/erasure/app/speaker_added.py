@@ -113,8 +113,8 @@ WAIT_BELOW: Final = "speaker_added_below"
 PAGE: Final = 20  # not a setting: documents one read loads, as the saga's pages
 BATCH: Final = 500  # not a setting: recorded added rows one read of the record takes
 # not a setting: the most recorded rows one read on of a listing takes, past rows the
-# caller is not shown: each read of the record reads its rows after the position, so
-# fewer, larger reads read less of it in all
+# caller is not shown: each read of the record reads every row after its position
+# (`FINAL`), not only the rows it returns, so fewer, larger reads read less of it in all
 READ_ON_MAX: Final = 8_000
 # The outcomes of a row the step erased, counted by kind on the receipt.
 _ERASED: Final = frozenset({"erased", "already_removed"})
@@ -282,10 +282,11 @@ def _admits(label: label_scope.LabelScope, ns: str, removed: Any) -> bool:
 
 
 async def shown_count(org: str, preview_id: str) -> int:
-    """How many of the rows a preview record holds as added the caller is shown
-    (`_shown`), from one read of how many rows hold each namespace and recorded removals
-    (`speaker_items.counts_by_entries`): no row is read, so a call that only lists a page
-    counts the rows it may list across every page at the cost of one count."""
+    """How many of the rows a preview record holds as added `_shown` admits, by the
+    namespace and the removals recorded with each, from one statement that reads every
+    row's value and returns how many rows hold each namespace and recorded removals
+    (`speaker_items.counts_by_entries`), a row per pair: a call that only lists a page
+    counts the rows it may list across every page without reading a page of them."""
     groups = await speaker_items.counts_by_entries(
         org, preview_id, speaker_items.PREVIEW_ADDED, "reach_removed"
     )

@@ -565,6 +565,19 @@ def test_a_key_whose_head_the_caller_is_not_served_fills_no_page_and_ends_none(
     assert sum("AS stored_excerpt" in q for q in first.sql) == 2
 
 
+def test_a_read_on_takes_what_the_shortfall_needs_at_the_share_kept() -> None:
+    """Fails when a read on is sized by the read before rather than by the rows still
+    missing: a page of 2,000 that lost one excerpt to `_document_rows` would read 8,000
+    more excerpts and judge their heads to fill one slot."""
+    from server.memory.store.sweeps import _DOCUMENT_WINDOW, _read_on
+
+    assert _read_on(1, 2_000, 1_999, 2_000) == 2
+    assert _read_on(500, 1_000, 500, 1_000) == 1_000
+    assert _read_on(10, 10, 1, 10) == 40  # at most four times the read before
+    assert _read_on(1, 1, 0, 1) == 4  # none kept yet
+    assert _read_on(1, 30_000, 0, 30_000) == _DOCUMENT_WINDOW
+
+
 class _Recorded(KeptCH):
     """A KeptCH that records each read it answers."""
 

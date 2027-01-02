@@ -70,7 +70,7 @@ class Stores:
                 if r[0] == params["kind"] and r[1] == ns and r[2] in params["keys"]
             ]
             return [{"key": r[2], "value": r[3]} for r in rows]
-        after = (params["an"], params["ak"]) if "(namespace, key) >" in sql else None
+        after = (params["an"], params["ak"]) if "namespace > {an:String}" in sql else None
         rows = _page(self.ch_rows, params["kind"], ns, after, params["limit"])
         return [{"namespace": r[1], "key": r[2], "value": r[3]} for r in rows]
 

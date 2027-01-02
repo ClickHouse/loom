@@ -280,7 +280,9 @@ async def _page_ch(
     if namespaces:
         where += " AND namespace IN {nss:Array(String)}"
     if after is not None:
-        where += " AND (namespace, key) > ({an:String}, {ak:String})"
+        # Spelled out column by column so that the primary index skips the granules before
+        # the position: it does not read a tuple comparison.
+        where += " AND (namespace > {an:String} OR (namespace = {an:String} AND key > {ak:String}))"
     an, ak = after or ("", "")
     with sequential_reads():
         found = await ch.query_all(
@@ -738,8 +740,8 @@ async def counts_by_entries(
 ) -> list[tuple[str, tuple[str, ...], int]]:
     """How many items of `kind` a saga or a preview record holds with each namespace and
     list of strings under `field` of their value, as (namespace, entries, count) in that
-    order, in ClickHouse alone, which every write reaches: one read of the record that
-    returns a row per distinct pair, never an item."""
+    order, in ClickHouse alone, which every write reaches: one statement that reads every
+    item's value and returns a row per distinct pair, never an item."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT namespace, JSONExtract(value, {field:String}, 'Array(String)') AS entries,"

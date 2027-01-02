@@ -41037,12 +41037,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `knowledge.source.held: list_capped` to `degraded`. An `erasure.speaker_preview`
       answer lists on N the next 500 added rows the caller is shown, read on past the
       rest, with `added_next` only when a shown row follows, and counts in
-      `added_rows_total` only the rows the caller is shown; N-1 lists those of the next
-      500 recorded rows, so it can answer a short or empty page with `added_next`, and
-      counts every recorded row. Both seal a (namespace, key) position under the same
-      purpose, so a cursor either build issued reads on at the other after the row it
-      names, and a chain of pages across the builds lists no row twice; the hash covers
-      every recorded row on both. On N a duplicates row's tenant has two or more
+      `added_rows_total` only the rows in namespaces the caller reads that carry no
+      recorded removal it lacks, none behind a grant N could not read; N-1 lists those
+      of the next 500 recorded rows, so it can answer a short or empty page with
+      `added_next`, and counts every recorded row. Both seal a (namespace, key) position
+      under the same purpose, so a cursor either build issued reads on at the other after
+      the row it names, and a chain of pages across the builds lists no row twice; the
+      hash covers every recorded row on both. N's dashboard lists the record for Preview
+      again when the count is above 0 or the answer notes `added_rows_unchecked`; N-1's
+      dashboard lists it only when the count is above 0, so on an N answer whose every
+      added row sat behind an unread grant its Preview again carries none of them and
+      drops the note; a Preview again from N's dashboard carries them once the grant
+      reads. On N a duplicates row's tenant has two or more
       registrations in the active namespaces the caller's org-wide scope reads, and the
       row names the others and answers no `hidden`; N-1 also lists a registration whose
       other registrations of its tenant all lie outside them and counts those in
@@ -41065,8 +41071,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step, and no operator step is needed. `tests/unit/test_held_items_op.py`,
       `tests/unit/test_held_items_mirror.py`, `tests/unit/test_speaker_added_preview.py`,
       `tests/unit/test_source_health.py`, `tests/unit/test_source_covering.py`,
-      `tests/unit/test_source_overlap.py` and `tests/unit/test_memory_reindex_paging.py`
-      check N's side; the mixed-version gate does not check this rule.
+      `tests/unit/test_source_overlap.py`, `tests/unit/test_memory_reindex_paging.py` and
+      `frontend/src/views/admin/SpeakerErasure.test.tsx` check N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

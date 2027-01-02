@@ -1593,28 +1593,33 @@ page is the next 500 recorded rows the caller is shown (`speaker_added._listed_p
 listing reads the record on past the rows `_shown` leaves out, judging each by its
 namespace and recorded removals alone, until a shown row follows the page or the record
 ends. It reads 501 rows first and each read on four times as many as the read before, at
-most 8,000 (`READ_ON_MAX`): a read of the record reads its rows after the position, so
-fewer, larger reads read less of it. So a row the caller is not shown fills no page, ends
-none and places no cursor, `added_next` is set only when a shown row follows, and no call
-reads more than a page's heads. A row withheld by its head is judged once its head is
-read, after the page is cut, so it is left out of its page. A call with `preview_id` that
+most 8,000 (`READ_ON_MAX`): a read of the record reads every row after its position under
+`FINAL`, not only the rows it returns, so fewer, larger reads read less of it. So a row
+the caller is not shown fills no page, ends none and places no cursor, `added_next` is set
+only when a shown row follows, and no call reads more than a page's heads. A row withheld
+by its head is judged once its head is read, after the page is cut, so it is left out of
+its page. A call with `preview_id` that
 adds rows reads the same page once more before it records one, for its cursor and the
 field classes ([field classes](sharing.md#field-classes)). The cursor in `added_next`
 holds the last row of the page, sealed for its purpose under the signing root
 (`secrets_at_rest.seal_handle`), so it names no row to whoever holds it, and opens only
 for the preview it was issued for. The hash still covers every recorded row, while
-`added_rows_total` counts the rows `_shown` admits, so the answer tells nothing of the
-rows the caller is not shown: a call that adds rows counts them in the read of the record
-that hashes it, and a call that only lists a later page counts them from one grouped count
-of the record by namespace and recorded removals (`speaker_added.shown_count`), reading no
-row. A namespace whose grant could not be read is read as one the caller does not read:
-its keys answer `missing`, its rows are left out and not counted, and the answer's
-`degraded` notes say rows went unchecked, the request counted as the server's failure. A
-memory id sent with no namespace whose holder's grant could not be read answers `missing`
-with the same note, which names no id. A call that only lists a later page (`added_cursor`
-and no pages) answers `preview_sha256` `''`, so a client that follows every page reads the
-record once: it keeps the hash of the call that added the last pages, which covers every
-row.
+`added_rows_total` counts the rows `_shown` admits, by the namespace and the removals
+recorded with each row, so it counts no row of a namespace the caller does not read or
+carrying a recorded removal it does not hold. A row a read withholds now, a copy every
+read withholds or a row relabelled since it was recorded, is counted but not listed. A
+call that adds rows counts them in the read of the record that hashes it, and a call that
+only lists a later page counts them from one grouped count of the record by namespace and
+recorded removals (`speaker_added.shown_count`), which reads every row's value and returns
+a row per group. A namespace whose grant could not be read is read as one the caller does
+not read: its keys answer `missing`, its rows are left out and not counted, and the
+answer's `degraded` notes say rows went unchecked, the request counted as the server's
+failure, so a client that lists the record again, such as the dashboard's Preview again,
+does so on that note even when the count is 0. A memory id sent with no namespace whose
+holder's grant could not be read answers `missing` with the same note, which names no id.
+A call that only lists a later page (`added_cursor` and no pages) answers
+`preview_sha256` `''`, so a client that follows every page reads the record once: it
+keeps the hash of the call that added the last pages, which covers every row.
 
 A labelled row is answered `missing` as well. It is stored in its target's derived shadow
 and served under the target's name to a reader of every namespace it was derived from

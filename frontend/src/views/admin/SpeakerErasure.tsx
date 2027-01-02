@@ -83,6 +83,9 @@ const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
   name_only: "name only",
 };
 const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try again.";
+/** The note of added rows a grant the server could not read kept out of a list and its
+ *  count. */
+const ADDED_UNCHECKED_NOTE = "erasure: added_rows_unchecked";
 const STALE =
   "This preview can no longer be confirmed: a selected document or an added row changed, the preview holds an added row you may not read, or the preview expired or was made before an upgrade. Preview again; your choices are kept.";
 /** An older server answers `from_erasure` in `ignored_args`. */
@@ -743,15 +746,18 @@ export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: bool
   /** Every row the answer's record holds as added that the caller is shown now, with the
    *  notes of listing them: the record is listed again from its first page, so a row an
    *  earlier listing left out behind a grant it could not read is carried once the grant
-   *  reads, and its note stays while it does not. Nothing for an answer that added none. */
+   *  reads, and its note stays while it does not. Nothing for an answer that added none:
+   *  one that counts no row it shows and does not note rows behind an unread grant, which
+   *  the count leaves out. */
   const allAdded = async (
     from: SpeakerPreview,
     signal: AbortSignal,
   ): Promise<{ rows: SpeakerAddedRow[]; degraded: string[] }> => {
     const rows: SpeakerAddedRow[] = [];
     const degraded: string[] = [];
+    const unchecked = (from.degraded ?? []).some((note) => note.startsWith(ADDED_UNCHECKED_NOTE));
     let next: SpeakerPreviewBody | undefined =
-      (from.added_rows_total ?? 0) > 0
+      (from.added_rows_total ?? 0) > 0 || unchecked
         ? { namespaces: asked, identifiers: askedIds ?? identifiers, preview_id: from.preview_id }
         : undefined;
     while (next) {

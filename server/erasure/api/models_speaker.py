@@ -642,8 +642,9 @@ class ErasureSpeakerPreviewOutput(AudienceEcho):
     # The rows the requester added from the identifier search, a page from added_cursor
     # (at most 500), each read from its current text now; added_next reads the next page.
     added_rows: list[SpeakerAddedRow] = Field(default_factory=list)
-    # The rows the preview record holds as added that you are shown: in a namespace you
-    # read, carrying no removal your labels leave out; the hash covers every row.
+    # The rows the preview record holds as added in a namespace you read, carrying no
+    # removal recorded with the row that your labels leave out. A row a read withholds now
+    # is counted but not listed; the hash covers every row.
     added_rows_total: int = 0
     added_next: NextCall | None = None
     # The keys of this call's pages it did not add, each with why.

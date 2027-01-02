@@ -164,9 +164,9 @@ async def shown(
     """`src`'s overlaps as its sync-state `detail` holds them, the most first, each other
     registration that is still active in a namespace the caller reads, by its namespace
     and name; one elsewhere is left out, neither named nor counted. None before a turn
-    counted them. A count against a registration
-    whose copies are read per item (not `counts_shown`) describes copies only some readers
-    of its namespace read, so it goes to no caller."""
+    counted them. A count against a registration whose copies are read per item (not
+    `counts_shown`) describes copies only some readers of its namespace read, so it goes
+    to no caller."""
     stored = detail.get(OVERLAPS_KEY)
     if not isinstance(stored, dict):
         return None

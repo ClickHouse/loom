@@ -386,8 +386,10 @@ class ReindexPosition(NamedTuple):
 # none below it and ends the walk.
 DOCUMENT_WALK = -1
 # not a setting: the vectors, in key order, one call of memory.reindex's second part reads
-# the excerpts of; the caller's `limit` bounds what a call re-embeds. A call of this size
-# reads tens of MB whatever the namespace holds (docs/operations/maintenance.md).
+# the excerpts of; the caller's `limit` bounds what a call re-embeds. Each excerpt read is
+# a `FINAL` read of the window's granules after its position, tens of MB at this size
+# whatever the namespace holds, and a call reads on within the window only past excerpts
+# whose heads it leaves out (`_escaped_page`, docs/operations/maintenance.md).
 _DOCUMENT_WINDOW = 50_000
 
 # A vector's identity after a position's (`{agent}`, `{user}`, `{session}`, `{key}`) and
@@ -550,15 +552,15 @@ async def _escaped_page(
     """Part 2 of `find_memories_to_reindex`: the first `need` rows after `after`, within
     the next `_DOCUMENT_WINDOW` vectors (`_window_end`), that `_document_rows` keeps, and
     the position of the last when there are `need`, else the window's end. The excerpts are
-    read `need` at first, then on past the last one read, each read on four times as many
-    as the read before, within the same window: a key whose head `_document_rows` leaves
-    out, such as one whose vector does not carry the removal its head carries, fills no
-    page and ends none. A read on reads only the window's granules after its position."""
+    read `need` at first, then on past the last one read within the same window, each read
+    on sized by `_read_on`: a key whose head `_document_rows` leaves out, such as one whose
+    vector does not carry the removal its head carries, fills no page and ends none. A read
+    on reads only the window's granules after its position."""
     end = await _window_end(
         org, namespace, embedding_model, force=force, label=label, after=after, ch=ch
     )
     kept: list[dict[str, Any]] = []
-    size = need
+    read, size = 0, need
     while True:
         documents = await _escaped_excerpts(
             org,
@@ -571,13 +573,23 @@ async def _escaped_page(
             end=end,
             ch=ch,
         )
+        read += len(documents)
         kept += await _document_rows(org, namespace, embedding_model, documents, label, ch=ch)
         if len(kept) >= need:
             return kept[:need], ReindexPosition.of(kept[need - 1])
         if len(documents) < size:
             return kept, end
         after = ReindexPosition.of(documents[-1])
-        size = min(4 * size, _DOCUMENT_WINDOW)
+        size = _read_on(need - len(kept), read, len(kept), size)
+
+
+def _read_on(short: int, read: int, kept: int, size: int) -> int:
+    """The excerpts the next read of part 2's page takes when `short` rows are missing
+    after `read` excerpts of which `_document_rows` kept `kept`, the last read taking
+    `size`: as many as fill `short` at the share kept so far, at least `short`, and at most
+    four times `size` and the window; four times `size` while none was kept."""
+    wanted = -(-short * read // kept) if kept else 4 * size
+    return min(max(short, wanted), 4 * size, _DOCUMENT_WINDOW)
 
 
 def _walk_params(
