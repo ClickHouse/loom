@@ -1313,13 +1313,15 @@ async def test_high_entities_by_ids_keep_a_deleted_high_head(
 async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> None:
     a, b = str(uuid.uuid4()), str(uuid.uuid4())
     fake.rows = [
-        {"memory_id": uuid.UUID(a), "version": 7, "lapsed": False},
-        {"memory_id": uuid.UUID(b), "version": 4, "lapsed": True},
+        {"memory_id": uuid.UUID(a), "version": 7, "expired": False},
+        {"memory_id": uuid.UUID(b), "version": 4, "expired": True},
     ]
     found = await pg_memory.live_versions_by_ids("o", "n", [a, b], scope=OWN_SESSION)
-    # A lapsed `high` head is absent, as a read by id serves it to nobody.
+    # A head past its expiry is absent, as a read by id serves it to nobody.
     assert found == {a: 7}
     sql, args = fake.only()
+    # The expiry alone decides, whatever the head's level.
+    assert f"memory_id, version, {pg_memory._EXPIRED} AS expired FROM" in sql
     assert args == ([uuid.UUID(a), uuid.UUID(b)], "o", ["n"], "u", "s")
     assert "SELECT DISTINCT ON (memory_id) memory_id, version," in sql
     assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND (namespace = ANY($3::text[]))" in sql
@@ -1327,7 +1329,7 @@ async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> No
     assert "tombstoned_at' IS NULL" in sql
     # The head `head_by_id` picks: at one version of the namespace's head and its derived
     # shadow's, the namespace's own. Ordered by version alone, the other's could answer
-    # for a lapsed head.
+    # for an expired head.
     assert sql.endswith(" ORDER BY memory_id, version DESC, namespace")
     assert "JOIN" not in sql  # only the version is read: no counter row
 

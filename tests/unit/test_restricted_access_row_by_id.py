@@ -67,10 +67,11 @@ from tests.unit.nesting_transports import Transports, probe, tool, wire
 from tests.unit.test_ledger_row_handler_namespace import (
     _MID,
     _UNHELD,
+    _a_high_row_past_its_expiry,
     _a_key_dropped_at_a_past_time,
     _a_key_first_written_after_the_time_asked,
     _a_key_outside_the_read_scope_at_a_past_time,
-    _a_row_past_its_retention,
+    _an_unlabelled_row_past_its_expiry,
     _another_users_row,
     _held_row,
 )
@@ -601,7 +602,8 @@ def test_a_keyed_call_by_id_and_its_replay_leave_one_row_each(env: _Env, transpo
     "not_there",
     [
         _another_users_row,
-        _a_row_past_its_retention,
+        _a_high_row_past_its_expiry,
+        _an_unlabelled_row_past_its_expiry,
         _a_key_dropped_at_a_past_time,
         _a_key_outside_the_read_scope_at_a_past_time,
     ],
@@ -610,7 +612,7 @@ def test_a_read_by_id_answered_as_for_an_id_no_namespace_holds_leaves_no_row(
     env: _Env, monkeypatch: pytest.MonkeyPatch, not_there: Any, transport: str
 ) -> None:
     """Fails when `memory.get_by_id` of an id the restricted namespace holds, answered as
-    for a missing row (the row is outside the token's read scope or past its retention, or
+    for a missing row (the row is outside the token's read scope or past its expiry, or
     at another time its key is dropped or outside that scope), leaves a row, or another
     answer than the same call of an id no namespace holds: the namespace's audit view
     would say the id is held there, which the answer withholds."""

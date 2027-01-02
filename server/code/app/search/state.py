@@ -218,6 +218,8 @@ class _SearchState:
     script_definitions: dict[str, dict[str, Any]] = dc_field(default_factory=dict)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
+    # Physical ranges for the two Go helpers that build a result.
+    go_result_windows: dict[str, tuple[int, int]] = dc_field(default_factory=dict)
     # Only retained through first-page serving, to verify a split factory.
     script_parts: list[CodeUnit] | None = None
     # Only the subject check can ignore a verified example's input.
