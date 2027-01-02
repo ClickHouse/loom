@@ -334,6 +334,10 @@ async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_it_
     async def heads(*_: Any, **__: Any) -> dict[Any, Any]:
         return heads_of
 
+    async def no_kept(*_: Any, **__: Any) -> list[Any]:
+        # The holder reads the kept set on its own rows: no head is another person's.
+        return []
+
     async def verdicts() -> dict[str, tuple[int, int, str]]:
         found, heads, _ = await store.bounds_and_heads(ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE)
         bounds, head = found[KEY_ID], heads[KEY_ID]
@@ -351,6 +355,8 @@ async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_it_
         assert await verdicts() == served
         monkeypatch.setattr("server.core.pg.enabled", lambda: True)
         monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", heads)
+        monkeypatch.setattr("server.memory.store.pg_memory.heads_with_undelivered", no_kept)
+        monkeypatch.setattr("server.memory.store.pg_memory.head_versions_at_keys", no_kept)
         assert await verdicts() == served
 
 
@@ -399,7 +405,14 @@ def _search_set() -> past_time_search.SearchSet:
 
 async def _as_of(ch: _Local, label: LabelScope) -> list[tuple[Any, ...]]:
     as_of = past_time_search.as_of_set(
-        _search_set(), V4 + 1, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+        _search_set(),
+        V4 + 1,
+        world=None,
+        scope=WHOLE_NAMESPACE,
+        label=label,
+        since_s=0,
+        margin_s=0,
+        today=past_time_search.HeadsToday(0, None),
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     return [
@@ -445,6 +458,7 @@ async def test_a_search_ranks_and_serves_the_shared_version(
             stated_dates_only=False,
             rule=ReadRule(SERVED, None, expiry_applies=True),
             matches=lambda _row: True,
+            horizon_s=None,
         )
         return read, ch.sent
 
@@ -1211,7 +1225,12 @@ async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_versio
     async def no_heads(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
+    async def no_kept(*_: Any, **__: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", no_heads)
+    monkeypatch.setattr("server.memory.store.pg_memory.heads_with_undelivered", no_kept)
+    monkeypatch.setattr("server.memory.store.pg_memory.head_versions_at_keys", no_kept)
 
     async def bounds(ch: _Local) -> tuple[Any, list[Any]]:
         served_by(ch, READER)

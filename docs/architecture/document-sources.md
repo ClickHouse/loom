@@ -671,7 +671,7 @@ The pass says the same of itself: `cut_reason` beside `cut` in its outcome is th
 bound that stopped it, stored in the `detail` of its `loom.worker_status` row and
 printed by `loom knowledge sync` as the limit the pass stopped at. A pass that touched
 private work records a code and no outcome, and a worker row read by anyone but a
-platform administrator keeps the outcome's numbers and flags only, so the source's
+platform administrator keeps at most the outcome's numbers and flags, so the source's
 reason is the one to act on.
 
 ### A source's containers

@@ -1087,6 +1087,22 @@ async def _redact_kept(
     )
 
 
+async def _redact_here(batch: Batch, memory_key: str, keeping: Collection[str]) -> bool:
+    """The memory versions of the key's row under the namespace's name, where a move
+    stored it back, that state a text the extractor wrote under either name, and none of
+    `keeping`, read and redacted (`decision_purge.redact_own_name`). Answers whether one is
+    left, a version refused as the row's live head included: a head written since the read,
+    which a later turn judges again."""
+    key = batch.key(memory_key)
+    found = await decision_purge.stating_under_own_name(
+        batch.org, key, keeping=keeping, written_by=EXTRACTOR_ACTORS
+    )
+    out = await decision_purge.redact_own_name(
+        batch.org, key, found=found, keeping=keeping, written_by=EXTRACTOR_ACTORS
+    )
+    return out.left or out.refused > 0
+
+
 async def _redact_there(
     batch: Batch,
     memory_key: str,
@@ -1101,11 +1117,11 @@ async def _redact_there(
     """The redaction of the memory versions `found` under the key's other name
     (`decision_purge.redact_other_name`, over the texts `goes`, the memory versions
     `scrubbed` and the texts the actors `written_by` wrote there, less `keeping`), unless
-    the mutation tables are behind. Answers
-    whether it waits: behind with a version found, or a version left there after it,
-    one whose write had not reached ClickHouse's history included. A version refused as
-    the row's live head, which only a head written there since the read can be, ends the
-    wait, counted `other_name_refused`, logged and noted a failure of the pass."""
+    the mutation tables are behind. Answers whether it waits: behind with a version found,
+    or a version left there after it, one whose write had not reached ClickHouse's history
+    included. A version refused as the row's live head, which only a head written there
+    since the read can be, ends the wait, counted `other_name_refused`, logged and noted a
+    failure of the pass."""
     if behind:
         return bool(found)
     if found:
@@ -2013,6 +2029,7 @@ async def settle_in_shadow(
     kept: Collection[str],
     taken: Mapping[str, str],
     counts: Counter[str],
+    here: Collection[str],
 ) -> Settled:
     """What the cascade does before the lineage worker's residue pass purges keys of
     `namespace` whose edges all read `deleted` and whose rows a purge of the namespace's
@@ -2021,7 +2038,9 @@ async def settle_in_shadow(
     stays under a privacy cause, loses the memory versions there that state a text the
     extractor wrote (`EXTRACTOR_ACTORS`), its own text kept as decided and as proposed
     (`decision_purge.own_forms`, from the row's text: the records went with that purge), as
-    a delete's redaction keeps it (`_redact_kept_whole`). The rows derived from each key of
+    a delete's redaction keeps it (`_redact_kept_whole`); for a key of `here`, whose row a
+    move stored back under the namespace's name, so do its versions there
+    (`_redact_here`). The rows derived from each key of
     `taken` (key → its purge's cause) under a provider's terms go first
     (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the keys of
     `taken` whose purge may run, those not under a provider's terms and those whose
@@ -2038,15 +2057,18 @@ async def settle_in_shadow(
     )
     left = False
     for k in kept:
+        keeping = decision_purge.own_forms(rows[k], ())
         left |= await _redact_kept(
             batch,
             k,
             goes=(),
-            keeping=decision_purge.own_forms(rows[k], ()),
+            keeping=keeping,
             scrubbed=(),
             behind=False,
             written_by=EXTRACTOR_ACTORS,
         )
+        if k in here:
+            left |= await _redact_here(batch, k, keeping)
     terms = [k for k, cause in taken.items() if cause in TERMS_CAUSES]
     done: set[str] = set()
     try:

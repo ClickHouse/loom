@@ -409,7 +409,7 @@ SURFACE = [
 def _view(name: str, source: str) -> str:
     if source == "schema":
         return schema_view(name)
-    (stmt,) = [s for s in migration("562_ledger_row_labels.sql") if f"VIEW loom.{name}\n" in s]
+    (stmt,) = [s for s in migration("563_ledger_row_labels.sql") if f"VIEW loom.{name}\n" in s]
     return stmt
 
 

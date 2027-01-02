@@ -6,28 +6,29 @@ Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are r
 names only the group's rows hold are pruned from the entity alias map (again once its rows are
 gone); then, inside the rule-256 fence a forget takes (`refusals.forget_fence`), the heads are read
 again and each one's label (under the key's other name where the namespace holds none) is joined
-into the label its key's edges record (not for an erasure, whose confirm deletes them, nor for a
-decision move, whose `deleted` edges no count takes), then come the Postgres authority's rows (the
-memory heads, then the record heads and the record jobs' copies, each step waiting out the sends it
-scrubbed), under Postgres the wait for the namespace's content sends in flight, for a decision move
-or the removal of a move's copy the check that the store the decision moves to or stays in holds
-every change request of theirs written since the move's stamp (`AsksLeft`), and then every other
-ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too; then,
-for the keys with nothing left here that a residue check under the key's other name (the derived
-shadow, where a labelled write stored a decision) finds rows of, the same steps there but the
-label's record, and a residue check again (`_purge_other_name`); and only for the keys with nothing
-left under either name, but a row under the other name a person or a process stands behind that the
-caller keeps (`purge_keys`' `kept_there`), once each one's lineage links are deleted under the
-review lease of the row it held (`decision_lineage_links.erase_purged`, which also sends the set of
-each decision that links to it without that link, or with the link naming the namespace that holds
-it once its rows here are gone), are the lineage edges written `deleted`, each keeping the label it
-recorded and, for a key whose row under the other name stays, why it stays (`kept_by`). A key whose
-rows are still readable (a running mutation, a fence that was busy, a delivery that landed during
-the deletes) or whose links were not deleted keeps its edges and is answered unconfirmed, for the
-caller's next call, as is the group while a content send of its namespace may still land. No content
-refusal is recorded: a purged decision is not refused. Under Postgres the keys' content keys go with
-their rows and mark the org owed a retirement: they are unreadable after its next one, which no edge
-waits for.
+into the label its key's edges record (not for a decision move, whose `deleted` edges no count
+takes, nor for an erasure that takes both names, whose confirm deletes them, but for a group holding
+a key whose row under the other name the caller keeps, whose edges it writes `deleted`), then come
+the Postgres authority's rows (the memory heads, then the record heads and the record jobs' copies,
+each step waiting out the sends it scrubbed), under Postgres the wait for the namespace's content
+sends in flight, for a decision move or the removal of a move's copy the check that the store the
+decision moves to or stays in holds every change request of theirs written since the move's stamp
+(`AsksLeft`), and then every other ClickHouse table of `DECISION_PURGE_TABLES`; then a residue
+check, of the Postgres heads too; then, for the keys with nothing left here that a residue check
+under the key's other name (the derived shadow, where a labelled write stored a decision) finds rows
+of, the same steps there but the label's record, and a residue check again (`_purge_other_name`);
+and only for the keys with nothing left under either name, but a row under the other name a person
+or a process stands behind that the caller keeps (`purge_keys`' `kept_there`), once each one's
+lineage links are deleted under the review lease of the row it held
+(`decision_lineage_links.erase_purged`, which also sends the set of each decision that links to it
+without that link, or with the link naming the namespace that holds it once its rows here are gone),
+are the lineage edges written `deleted`, each keeping the label it recorded and, for a key whose row
+under the other name stays, why it stays (`kept_by`). A key whose rows are still readable (a running
+mutation, a fence that was busy, a delivery that landed during the deletes) or whose links were not
+deleted keeps its edges and is answered unconfirmed, for the caller's next call, as is the group
+while a content send of its namespace may still land. No content refusal is recorded: a purged
+decision is not refused. Under Postgres the keys' content keys go with their rows and mark the org
+owed a retirement: they are unreadable after its next one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), one call for the rows under each name,
@@ -49,7 +50,12 @@ with no lineage: what a privacy removal's version plan takes there beside a deci
 stays, once the org's cached answers and precedents citing a key with rows there are
 deleted (`_drop_cited`). Where that name holds a row the plan does not purge whole,
 `redact_other_name` redacts there only the memory versions that state a text such a plan
-purges, strips or scrubs (`stating_under_other_name`).
+purges, strips or scrubs (`stating_under_other_name`). `stating_under_own_name` and
+`redact_own_name` find and redact, under the key's own name, the memory versions that state
+a text an extractor actor wrote under either name, for the lineage worker's residue pass
+where it keeps a row living on under the namespace's name. `erase_edges` deletes the
+`deleted` edges of keys of an erasure's keep whose rows are gone from both names, each at
+the version it read, as the confirm of an erasure that took both names deletes them.
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -80,7 +86,7 @@ from server.core import (
     pg,
     rmt_carry,
 )
-from server.core.ch import decision_reads, write_limit_s
+from server.core.ch import decision_reads, sequential_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import PreconditionFailedError
 from server.core.hashing import sha256_value
@@ -431,10 +437,10 @@ async def stating_under_other_name(
     (`proposal_review.other_name`: the derived shadow), not redacted, whose text is one of
     `texts` (content hashes), that of one of the memory versions `scrubbed` of
     `scrubbed_at` (`key` for None; a move's copy at its target, of the same writer) or
-    that of a version there one of the actors `written_by` wrote, and none of `keeping`,
-    each with its content hash (`store.versions_stating`): what a privacy removal's
-    version plan takes there, or what the extractor wrote there of a row the lineage
-    worker keeps (`decision_residue`), in one read."""
+    that of a version one of the actors `written_by` wrote under either name of the key,
+    and none of `keeping`, each with its content hash (`store.versions_stating`): what a
+    privacy removal's version plan takes there, or what the extractor wrote of a row the
+    lineage worker keeps there (`decision_residue`), in one read."""
     other = other_name((org, *key))[1:]
     at = key if scrubbed_at is None else scrubbed_at
     return await store.versions_stating(
@@ -476,15 +482,7 @@ async def redact_other_name(
     (`curation.redact_version`)."""
     if not found:
         return Redaction(left=False, refused=0)
-    with pipeline_actor(CASCADE_ACTOR):
-        out = await _redact_versions(
-            org,
-            other_name((org, *key))[1:],
-            found,
-            reason=SOURCE_REMOVAL_SCRUB_REASON,
-            redacted_by=CASCADE_ACTOR,
-            keep_requests=keep_requests,
-        )
+    out = await _redact_found(org, other_name((org, *key))[1:], found, keep_requests=keep_requests)
     left = await stating_under_other_name(
         org,
         key,
@@ -495,6 +493,51 @@ async def redact_other_name(
         written_by=written_by,
     )
     return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
+
+
+async def stating_under_own_name(
+    org: str, key: MemoryKey, *, keeping: Collection[str], written_by: Collection[str]
+) -> dict[int, str]:
+    """The memory versions of the extractor's decision `key` under the namespace's name,
+    not redacted, whose text one of the actors `written_by` wrote under either name of the
+    key, and none of `keeping`, each with its content hash (`store.versions_stating`): what
+    the extractor wrote of a row the lineage worker keeps there, where a move stored it
+    back from the derived shadow (`decision_residue`), in one read."""
+    return await store.versions_stating(org, key, (), keeping=keeping, written_by=written_by)
+
+
+async def redact_own_name(
+    org: str,
+    key: MemoryKey,
+    *,
+    found: Mapping[int, str],
+    keeping: Collection[str],
+    written_by: Collection[str],
+) -> Redaction:
+    """The memory versions `found` of the extractor's decision `key` under the namespace's
+    name, the caller's read of `stating_under_own_name`, redacted as `redact_other_name`
+    redacts them under the other name, then read again: whether a version is left."""
+    if not found:
+        return Redaction(left=False, refused=0)
+    out = await _redact_found(org, key, found)
+    left = await stating_under_own_name(org, key, keeping=keeping, written_by=written_by)
+    return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
+
+
+async def _redact_found(
+    org: str, at: MemoryKey, found: Mapping[int, str], *, keep_requests: bool = False
+) -> _Redacted:
+    """The memory versions `found` of the decision at `at` redacted for the removal of
+    their source (`_redact_versions`, `keep_requests` as it takes it), by the cascade."""
+    with pipeline_actor(CASCADE_ACTOR):
+        return await _redact_versions(
+            org,
+            at,
+            found,
+            reason=SOURCE_REMOVAL_SCRUB_REASON,
+            redacted_by=CASCADE_ACTOR,
+            keep_requests=keep_requests,
+        )
 
 
 async def redact_kept_history(
@@ -538,6 +581,25 @@ async def redact_kept_history(
         keeping=texts.keeping,
         keep_requests=keep_requests,
     )
+
+
+async def erase_edges(org: str, keys: Sequence[MemoryKey]) -> list[MemoryKey]:
+    """The `deleted` edges of the extractor's decisions `keys`, keys of an erasure's keep
+    whose rows are gone from both names (the lineage worker's residue pass,
+    `decision_residue`), deleted, each at the version read and every older one
+    (`decision_sources.delete_at_read`), as an erasure that took both names leaves no edge
+    of its keys. An edge that is not `deleted`, or one written since the read, is another
+    incarnation's and stays. The edges it reads decide what it deletes, so it reads them,
+    and reads back what is left, as decision reads at sequential consistency: an edge a
+    replica that trails does not show would be left. Answers the keys none of whose
+    `deleted` edges read is left."""
+    if not keys:
+        return []
+    with decision_reads(), sequential_reads():
+        read = await decision_sources.edges_of_decisions(org, list(keys))
+        deleted = [e for edges in read.values() for e in edges if e.state == "deleted"]
+        left = {k[:5] for k in await decision_sources.delete_at_read(org, deleted)}
+    return [k for k in keys if k not in left]
 
 
 async def mutations_running() -> bool:
@@ -615,9 +677,16 @@ async def purge_keys(
     `RESTORED` for a person's restore whatever reason comes first, `AUTHOR_UNREAD` for a row
     whose author was not read): confirmed once the namespace's name reads clean, so their
     edges read `deleted` while that row stands, each carrying that mark in `kept_by`
-    (`_confirm`). Answers the keys confirmed."""
+    (`_confirm`), under an erasure cause too, for the lineage worker's residue pass to find
+    the row left there, where the confirm of an erasure deletes every edge of every other
+    key. Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
+    # An erasure's confirm deletes every edge of its keys, labels too, once it took both
+    # names but for a row `kept_there` keeps, and no count takes the `deleted` edges a
+    # decision move writes.
+    labels = lineage and cause != MOVED_CAUSE
+    erased = cause == ERASURE_CAUSE and both_names
     confirmed: list[MemoryKey] = []
     for namespace, names in _groups(keys, identity).items():
         for start in range(0, len(names), store.GROUP_KEYS):
@@ -629,9 +698,7 @@ async def purge_keys(
                     namespace,
                     identity,
                     group,
-                    # An erasure's confirm deletes every edge of its keys, labels too, and
-                    # no count takes the `deleted` edges a decision move writes.
-                    labels=lineage and cause not in (ERASURE_CAUSE, MOVED_CAUSE),
+                    labels=labels and (not erased or any(k in kept_there for k in group)),
                     vectors=vectors,
                     due_by=due_by,
                     saga=saga,
@@ -676,6 +743,7 @@ async def purge_keys(
                                 cause=cause,
                                 pass_id=pass_id,
                                 kept_by=kept_by,
+                                left_there=bool(kept_by) or not both_names,
                             )
                         ]
                     if done:
@@ -1843,19 +1911,29 @@ def _by_mark(keys: Sequence[str], kept_there: Mapping[str, str]) -> list[tuple[s
 
 
 async def _confirm(
-    org: str, clean: list[MemoryKey], *, cause: str, pass_id: str, kept_by: str = ""
+    org: str,
+    clean: list[MemoryKey],
+    *,
+    cause: str,
+    pass_id: str,
+    kept_by: str = "",
+    left_there: bool = False,
 ) -> list[str]:
     """The edges of the keys with nothing left (`_clean`) written `deleted`, each with the
     label its key's edges record of its decision (`_record_labels`) and `kept_by`, why a
     person or a process stands behind the row the purge left under the key's other name
     ('' for none): no edge reads `deleted` while a row of its key is readable under the
-    name the purge took. With a restore in `kept_by`, the `kept` edges, which record it,
-    go in a write of their own once every other edge is written: a move's write leaves no
-    mark where the key's address-less row holds a deletion the counts take
-    (`decision_sources.set_edge_state`), so a confirm cut short keeps the restore on the
-    edges that record it for the next call. Answers the keys confirmed."""
+    name the purge took. An erasure deletes every edge of its keys instead, unless
+    `left_there`: the purge left the rows under the keys' other name (a keep's, and a
+    decision move's, whose cause no erasure branch reads), which the lineage worker's
+    residue pass finds by their `deleted` edges alone (`decision_residue`). With a restore
+    in `kept_by`, the `kept` edges, which record it, go in a write of their own once every
+    other edge is written: a move's write leaves no mark where the key's address-less row
+    holds a deletion the counts take (`decision_sources.set_edge_state`), so a confirm cut
+    short keeps the restore on the edges that record it for the next call. Answers the
+    keys confirmed."""
     edges = await decision_sources.edges_of_decisions(org, clean)
-    erasure = cause == ERASURE_CAUSE
+    erasure = cause == ERASURE_CAUSE and not left_there
     todo = [e for es in edges.values() for e in es if erasure or e.state != "deleted"]
     last = [kept_by == RESTORED and e.state == "kept" for e in todo]
     first = [e for e, held in zip(todo, last, strict=True) if not held]
@@ -1866,6 +1944,7 @@ async def _confirm(
         kept_by=kept_by,
         pass_id=pass_id,
         recorded_label=True,
+        left_there=left_there,
     )
     written = await write(first) if first else 0
     if written == len(first) < len(todo):

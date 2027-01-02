@@ -2132,13 +2132,28 @@ def unkept_and(
             f" AND label_set_id NOT IN {{{name}_i:Array(UInt64)}})"
         )
     else:
-        kept = scope.kept.get(shadow.name, frozenset())
-        unread = sorted(kept.difference(shadow.ids, shadow.own))
         sets, bound = ch_params.one_of_unfolded(
-            f"{of}label_set_id", unread, f"{name}_sets", of="UInt64"
+            f"{of}label_set_id", sorted(_kept_unread(scope, shadow)), f"{name}_sets", of="UInt64"
         )
         params |= bound
     return f" AND NOT ({of}namespace = {{{name}_shadow:String}} AND {sets})"
+
+
+def _kept_unread(scope: LabelScope, shadow: _Shadow) -> frozenset[int]:
+    """The loaded kept sets of `shadow` that its render does not read."""
+    return scope.kept.get(shadow.name, frozenset()).difference(shadow.ids, shadow.own)
+
+
+def kept_unread(scope: LabelScope, target: str, *, table: str = "") -> frozenset[int] | None:
+    """The kept sets of `target`'s shadow that `unkept_and` binds on `table`: the loaded kept
+    sets a read of `target` under the request's mode does not read, an empty set when there
+    are none. None when the read names no set of the shadow, and so none of its rows. Under
+    the Postgres memory authority, which holds no `admit`, these are the sets its term
+    leaves out, a capped shadow's included; a capped shadow whose sets are stored in
+    ClickHouse is judged by the term's subquery instead, past the sets the loader read."""
+    render = _render(scope, Rows.ADMITTED, "", table)
+    read = _readable_shadows(scope, [target], render.mode, render.owns, table)
+    return _kept_unread(scope, read[0]) if read else None
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole

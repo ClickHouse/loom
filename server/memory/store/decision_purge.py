@@ -193,7 +193,8 @@ DECISION_PURGE_TABLES: Final = {
     "loom.decision_sources": (
         "every edge of the key, in any state (refused included), written deleted with no"
         " text and no address once the residue check is clean; deleted outright for cause"
-        " erasure (set_edge_state)"
+        " erasure, unless the purge left the key's rows under its other name"
+        " (set_edge_state)"
     ),
 }
 _REQUEST_REASON: Final = (
@@ -1732,9 +1733,10 @@ async def versions_stating(
     that are not redacted and whose stored content hash is one of `texts`, that of one
     of the memory versions `scrubbed` of the same writer under the name `scrubbed_in` at
     `scrubbed_key` (the key's own for ''; a real hash, which a redaction keeps) or that of
-    a version of the key one of the actors `written_by` wrote, and none of `keeping`, each
-    with that hash, ascending: the memory versions a purge of those texts redacts, which
-    the redaction's mutation leaves out of this read once it finishes. A decision read,
+    a version of the key one of the actors `written_by` wrote under either name of its
+    namespace (a move carries a text between them), and none of `keeping`, each with that
+    hash, ascending: the memory versions a purge of those texts redacts, which the
+    redaction's mutation leaves out of this read once it finishes. A decision read,
     sequential."""
     if not texts and not scrubbed and not written_by:
         return {}
@@ -1752,10 +1754,12 @@ async def versions_stating(
         # A redaction keeps the hash, so a text an actor wrote is found once redacted too.
         by = (
             " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
-            f" WHERE {_MINE} AND actor IN {{written_by:Array(String)}}"
+            f" WHERE {_NAMES} AND agent = {{agent:String}} AND user_id = {{user:String}}"
+            f" AND session_id = {{session:String}}{_KEYS}"
+            " AND actor IN {written_by:Array(String)}"
             " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
         )
-        params["written_by"] = sorted(set(written_by))
+        params |= {"written_by": sorted(set(written_by)), "names": key_names(namespace)}
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT DISTINCT version, toStringCutToZero(content_sha256) AS sha"

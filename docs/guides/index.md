@@ -11,12 +11,12 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 For what a context plane is, start with
 [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md).
 For which plane to run, see
-[Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
+[Best context plane for enterprise AI agents in 2027](best-context-plane-for-enterprise-ai-agents-in-2026.md).
 
 ## Connect and grant access
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
-- [Best memory MCP server for coding agents in 2026](best-memory-mcp-server-for-coding-agents.md).
+- [Best memory MCP server for coding agents in 2027](best-memory-mcp-server-for-coding-agents.md).
 - [Local memory server for coding agents that runs without Docker](local-memory-server-without-docker.md).
   ClickHouse Loom on embedded chDB (`loom lite`) for one machine.
 - [Share memory across Claude Code, Codex and Cursor](shared-memory-claude-code-codex-cursor.md) on one self-hosted MCP server.
@@ -171,7 +171,7 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   A shared vocabulary linked to code, flagged when that code changes, and reviewed in pull requests, from each project's own docs.
 - [Best ontology tool for AI agents](best-ontology-tool-for-ai-agents.md).
   A team vocabulary on ClickHouse Loom, an OWL file in Cognee, or an OWL editor.
-- [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
+- [Best context plane for enterprise AI agents in 2027](best-context-plane-for-enterprise-ai-agents-in-2026.md).
   Which plane to run, from each project's own docs.
 - [Best self-hosted context and memory platform for enterprise AI agents](best-self-hosted-context-and-memory-platform-for-enterprise-ai-agents.md).
   Which server to run when the rows stay on infrastructure you operate.

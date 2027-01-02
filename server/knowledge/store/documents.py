@@ -3625,9 +3625,9 @@ def _owed_too_many() -> BackendUnavailableError:
         f"More than {MAX_SHADOW_OWED:,} documents of the listed namespaces' derived shadows"
         " wait on their publication to ClickHouse, parked deliveries included, so the list"
         " cannot tell which deleted documents to leave out. Resend once they are published;"
-        " parked deliveries (postgres.parked_knowledge_deliveries in the health report) wait"
-        " for an operator to retry or remove them, as the Postgres operations page"
-        " describes.",
+        " parked deliveries (postgres.parked_knowledge_deliveries in the health report a"
+        " platform admin reads) wait for an operator to retry or remove them, as the"
+        " Postgres operations page describes.",
         reason="shadow_owed_too_many",
         retry_after_s=5,
     )
