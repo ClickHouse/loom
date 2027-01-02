@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 
 from server.code.api.models_search import SEARCH_MAX_RESULTS
@@ -307,6 +308,8 @@ def _entry_calls(
             return None
         match result.func:
             case ast.Name(id=name):
+                if name in vars(builtins):
+                    return None
                 calls.add(name)
                 break
             case ast.Attribute(value=ast.Call() as inner, attr=name):

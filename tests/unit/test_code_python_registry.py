@@ -253,6 +253,10 @@ def test_public_synchronous_method_selector(selector: str) -> None:
         "expr.format_map(data)",
         "'{}: {}'.format(expr, data)",
         "'{}: {}'.format(expr, data).strip()",
+        "format(expr, data)",
+        "bytes(expr, data)",
+        "int(expr, data)",
+        "str(expr, data).strip()",
         "str('{}: {}'.format(expr, data))",
         "display().format(expr, data).strip()",
     ],
@@ -469,8 +473,9 @@ async def _check_entry_source(
 
 @pytest.mark.parametrize("signature", [False, True])
 @pytest.mark.parametrize("reader", [False, True])
+@pytest.mark.parametrize(("size", "long_doc"), [(5, False), (3, True), (5, True)])
 async def test_direct_bodies_survive_the_cost_of_larger_cards(
-    reader: bool, signature: bool
+    reader: bool, signature: bool, size: int, long_doc: bool
 ) -> None:
     rows = _rows()
     entry = rows[0]
@@ -481,6 +486,10 @@ async def test_direct_bodies_survive_the_cost_of_larger_cards(
         "    '''Evaluate the expression on all rows and return an ordered list of results.'''\n"
         "    return run(expr, rows)\n"
     )
+    if long_doc:
+        entry.body = entry.body.replace(
+            "Evaluate the expression on all rows and return an ordered list of results.", "x" * 612
+        )
     direct = {"apply"}
     if reader:
         entry.body = entry.body.replace("return run", "return Reader().run")
@@ -489,6 +498,9 @@ async def test_direct_bodies_survive_the_cost_of_larger_cards(
         rows[1].unit_id = "Reader"
         rows[1].body = "class Reader:\n    def run(self, expr, rows): ...\n"
         rows[1].end_line += 1
+        if long_doc:
+            rows[1].body += "".join(f"    def read{i}(self): ...\n" for i in range(10))
+            rows[1].end_line += 10
         direct.add("Reader")
     else:
         rows.insert(4, rows.pop(0))
@@ -515,15 +527,15 @@ async def test_direct_bodies_survive_the_cost_of_larger_cards(
         allow_forwarded=True,
     )
     assert st.body_group
-    for cap in range(300, 601, 5):
-        before, _ = budget_units(rows[:5], cap)
+    for cap in range(300, 661, 5):
+        before, _ = budget_units(rows[:size], cap)
         await _serve_page(
             repo,
             "o",
             "ns",
             st,
             ranked,
-            top_k=5,
+            top_k=size,
             bodies="auto",
             token_budget=cap,
             track_path="",

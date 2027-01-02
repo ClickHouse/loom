@@ -132,7 +132,8 @@ def _preserve_direct_sources(
     required = {u.unit_id for u in before if u.unit_id in direct and u.body and not u.elided}
     if required <= visible:
         return
-    required.update(direct & visible)
+    # A body that only the new page could afford must not prevent us
+    # from restoring one that fit before the change.
     page = ranked[:top_k]
     group = tuple(i for i, u in enumerate(page) if u.unit_id in required)
     if len(group) != len(required):
