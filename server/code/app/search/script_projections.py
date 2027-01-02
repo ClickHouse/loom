@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 
 from server.code.app.search.java_members import _request
 from server.code.app.search.priors import is_generated_file
-from server.code.app.search.result_windows import CompactLines, ResultWindow
+from server.code.app.search.result_windows import CompactLines, ResultWindow, WorkerWindow
 from server.code.app.search.script_evidence import (
     _CALL,
     _MAX_BODY,
@@ -300,9 +300,10 @@ def _can_exit(branch: Any) -> bool:
     return False
 
 
-def _last_alternative(steps: list[Any], recursion: int | None) -> Any:
+def _last_alternative(steps: list[Any], recursion: int | None) -> tuple[Any, Any | None]:
     last = steps[0]
     setup = False
+    optional = False
     for stmt in steps[1:]:
         if recursion is not None:
             if stmt.end_byte > recursion:
@@ -317,12 +318,17 @@ def _last_alternative(steps: list[Any], recursion: int | None) -> Any:
                 if stmt.type != "if_statement":
                     break
                 if setup and not _can_exit(stmt):
-                    break
+                    # A conditional write may set up recursion or feed a
+                    # later exit. Only the latter warrants a longer excerpt.
+                    optional = True
+                    continue
                 setup = False
+        if optional:
+            return last, stmt
         last = stmt
         if stmt.type in _EXITS:
             break
-    return last
+    return last, None
 
 
 def _branch(fn: _Procedure, index: int, fields: set[bytes]) -> ResultWindow | None:
@@ -362,13 +368,20 @@ def _branch(fn: _Procedure, index: int, fields: set[bytes]) -> ResultWindow | No
     recursion = min((site.start_byte for site in forwarded), default=None)
     if recursion is not None and recursion < step.end_byte:
         return None
-    last = _last_alternative(steps[choices[0] :], recursion)
     branch = step.child_by_field_name("consequence")
     statements = _children(branch) if branch.type == "statement_block" else [branch]
     if not statements or statements[-1].type != "return_statement":
         return None
+    last, extra = _last_alternative(steps[choices[0] :], recursion)
     start = steps[0].start_point[0]
     end = last.end_point[0]
+    initial = _worker_range(fn, start, end)
+    if extra and extra.end_point[0] > end:
+        return WorkerWindow(initial, _worker_range(fn, start, extra.end_point[0]))
+    return initial
+
+
+def _worker_range(fn: _Procedure, start: int, end: int) -> tuple[int, int] | CompactLines:
     # A long comment can crowd out the decision. Number every line
     # when leaving gaps, including one before a recursive call.
     rows = fn.function.body.text.split(b"\n")
