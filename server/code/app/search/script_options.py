@@ -30,6 +30,7 @@ from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 
 _OPTION_KEY = re.compile(r"[,{]\s*([a-z]\w*)\s*:")
+_RECEIVER_FIELD = re.compile(r"(?<![.\w$])([a-zA-Z_$][\w$]*)\.([a-z]\w*)")
 _MEMBER_READ = re.compile(r"\.([a-z]\w*)")
 _CONDITION = re.compile(r"\bif\s*\(((?:[^();{}\n]|\([^();{}\n]*\))*)\)")
 _OPTIONS_TABLE = re.compile(
@@ -45,6 +46,20 @@ def _table_fields(unit: CodeUnit) -> set[str]:
         return set()
     code = _NON_CODE.sub(" ", unit.body)
     return set(_OPTION_KEY.findall(code)) if _OPTIONS_TABLE.match(code) else set()
+
+
+def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
+    """A repeated property alone can belong to an unrelated input."""
+    code = _code(unit)
+    reads: dict[str, set[str]] = {}
+    for owner, field in _RECEIVER_FIELD.findall(code):
+        if field in names:
+            reads.setdefault(owner, set()).add(field)
+    return any(
+        field in names and len(reads.get(owner, ())) >= 2
+        for test in _CONDITION.findall(code)
+        for owner, field in _RECEIVER_FIELD.findall(test)
+    )
 
 
 def _checks_fields(unit: CodeUnit, names: set[str], *, min_reads: int) -> bool:
@@ -65,6 +80,8 @@ def prefer_option_checks(
     names = set(_OPTION_KEY.findall(query))
     if not 1 <= len(names) <= 8 or not asks_for_behavior_source(query):
         return
+    mentioned = set(re.findall(r"[a-zA-Z_$][\w$]*", query))
+    supplied = set(re.findall(r"\b([a-z]\w*)\s*:", query))
     choices: dict[str, list[int]] = {}
     tables: dict[str, set[str]] = {}
     reads = 0
@@ -82,8 +99,20 @@ def prefer_option_checks(
             continue
         if lead.kind == "class_skeleton":
             if lead.path not in tables:
-                tables[lead.path] = names.intersection(_table_fields(lead))
+                fields = _table_fields(lead)
+                # The declaration can be the only evidence for an omitted field.
+                requested = (
+                    bare_name(lead.symbol) in mentioned
+                    or re.search(r"\bdefaults?\b", query, re.I)
+                    or (fields - supplied) & mentioned
+                )
+                tables[lead.path] = set() if requested else names.intersection(fields)
             shared = tables[lead.path]
+            if (
+                len(shared) < 2
+                or lead.symbol.rpartition("::")[0] != unit.symbol.rpartition("::")[0]
+            ):
+                continue
         elif (
             lead.kind == "function"
             and lead.symbol == unit.symbol
@@ -103,10 +132,14 @@ def prefer_option_checks(
         reads += 1
         if reads > _MAX_READS:
             return
-        # A single early return can settle the call before the continuation runs.
-        if _checks_fields(unit, shared, min_reads=2) and not (
-            lead.kind == "function" and _checks_fields(lead, shared, min_reads=1)
-        ):
+        if lead.kind == "class_skeleton":
+            checked = _checks_table(unit, shared)
+        else:
+            # A single early return can settle the call before the continuation runs.
+            checked = _checks_fields(unit, shared, min_reads=2) and not _checks_fields(
+                lead, shared, min_reads=1
+            )
+        if checked:
             choices.setdefault(unit.path, []).append(i)
     for path, candidates in choices.items():
         if len(candidates) == 1:

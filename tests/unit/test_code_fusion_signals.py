@@ -309,6 +309,152 @@ def test_prose_penalty_reads_code_search_prose_penalty(monkeypatch) -> None:
     assert _prose_penalty(eligible=False) == 1.0
 
 
+def _script_chunks(source: str, path: str = "web/main.js") -> list[CodeUnit]:
+    from server.code.domain.extract.chunker import chunk_file
+    from server.code.domain.extract.lang_typescript import parse_typescript
+    from server.code.domain.units import unit_from_chunk
+
+    chunks = chunk_file(parse_typescript(path, source.encode()))
+    units = [unit_from_chunk(vars(chunk)) for chunk in chunks]
+    for unit in units:
+        unit.via = "both"
+    return units
+
+
+def _first_script_hit(units: list[CodeUnit], query: str) -> CodeUnit:
+    from server.code.app.search.window import _diversify
+
+    ranked = _apply_fusion_signals(units, query)
+    page, _, _ = _diversify(ranked, top_k=1)
+    return page[0]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "If I pass {limit: 3}, what does truncate default to?",
+        "If I pass {limit: 3, fast: true}, what does truncate default to?",
+        "What happens if I pass {limit: 3, fast: true} and omit truncate?",
+        "What does the default configuration do for {limit: 3, fast: true}?",
+    ],
+)
+def test_a_question_about_an_omitted_option_keeps_its_default(query: str) -> None:
+    table, guard = _script_chunks(
+        "export const config = { limit: 1, truncate: false, fast: false };\n"
+        "function validate(opts) { if (opts.limit && opts.fast) return opts.limit; }\n"
+    )
+    table.score, guard.score = 0.030, 0.026
+    assert _first_script_hit([table, guard], query).body == table.body
+
+
+@pytest.mark.parametrize(
+    ("query", "helper_name", "guard"),
+    [
+        ("What does config.read({limit: 0}) return?", "limit", "if (r.limit) return r.limit;"),
+        (
+            "What does config.read({limit: 0, fast: true}) return?",
+            "limit",
+            "if (r.limit) return r.fast;",
+        ),
+        ("What does api.read({limit: 0}) return?", "validate", "if (r.limit) return r.limit;"),
+        (
+            "What does api.read({limit: 0, fast: true}) return?",
+            "validate",
+            "if (r.limit) return s.fast;",
+        ),
+    ],
+)
+def test_an_unrelated_check_cannot_displace_the_requested_table(
+    query: str, helper_name: str, guard: str
+) -> None:
+    table, method, helper = _script_chunks(
+        "export const config = {\n    limit: 1, fast: false,\n"
+        "    read(o) { return o.limit || this.limit; }\n};\n"
+        f"function {helper_name}(r, s) {{ {guard} }}\n"
+    )
+    table.score, method.score, helper.score = 0.030, 0.010, 0.026
+    # An option can have the same spelling as an unrelated helper.
+    assert _first_script_hit([table, method, helper], query).body == table.body
+
+
+def test_checks_in_a_different_class_cannot_replace_an_option_table() -> None:
+    table, method, owner = _script_chunks(
+        "export const config = { limit: 1, fast: false };\n"
+        "class Receiver { validate(r) { if (r.limit) return r.fast; } }\n"
+    )
+    table.score, method.score, owner.score = 0.030, 0.026, 0.010
+    query = "What does api.read({limit: 0, fast: true}) return?"
+    assert _first_script_hit([table, method, owner], query).body == table.body
+
+
+@pytest.mark.parametrize("repetitions", [100, 400])
+def test_script_literals_keep_their_score_and_the_next_handler(repetitions: int) -> None:
+    css = ".button{color:green;opacity:0.8;}" * repetitions
+    *literal, handler = _script_chunks(
+        f'style.textContent = "{css}";\n\nbutton.onclick = () => {{ save(document.body); }};\n'
+    )
+    (logger,) = _script_chunks("function log() { return false; }", "web/log.js")
+    logger.score = 0.014
+    for part in literal:
+        part.score = 0.004
+    handler.score = 0.032
+    query = "What happens when I click the save button?"
+    assert _first_script_hit([*literal, handler, logger], query).body == handler.body
+    literal[0].score = 0.032
+    assert (
+        _first_script_hit([*literal, logger], "What color will the button have?").body
+        == literal[0].body
+    )
+
+
+def test_a_minified_line_penalty_stops_at_its_last_fragment() -> None:
+    packed = "window.modules = [" + "function(t){return t.limit||0;}," * 400 + "];"
+    *pieces, handler = _script_chunks(
+        packed + "\n\nbutton.onclick = () => { save(document.body); };\n", "dist/app.js"
+    )
+    assert len(pieces) > 1 and all(u.start_line == 1 for u in pieces)
+    (logger,) = _script_chunks("function log() { return false; }", "web/log.js")
+    logger.score = 0.014
+    for part in pieces:
+        part.score = 0.032
+    query = "What happens when I click the save button?"
+    assert _first_script_hit([*pieces, logger], query).body == logger.body
+    handler.score = 0.032
+    assert _first_script_hit([*pieces, handler, logger], query).body == handler.body
+
+
+def test_a_bundle_wrapper_can_share_a_chunk_with_a_packed_line() -> None:
+    packed = "if(x.ready){x.render();}" * 32
+    wrapped, handler = _script_chunks(
+        "window.modules = [function(x){\n" + packed + "}];\n\n"
+        "button.onclick = () => { save(document.body); };\n",
+        "dist/app.js",
+    )
+    (source,) = _script_chunks("function render() { return draw(); }", "web/draw.js")
+    assert wrapped.start_line < wrapped.end_line
+    wrapped.score, source.score = 0.032, 0.023
+    query = "What does the user see when the item is ready?"
+    assert _first_script_hit([wrapped, source], query).body == source.body
+    handler.score = 0.032
+    assert _first_script_hit([wrapped, handler, source], query).body == handler.body
+
+
+def test_a_short_module_factory_needs_evidence_of_packed_code_in_the_same_file() -> None:
+    packed = "if(x.ready){x.render();}" * 32
+    wrapped, factory, handler = _script_chunks(
+        "window.registry = {1:[function(r,m,e){\n" + packed + "\n\n"
+        "},{}],2:[function(r,m,e){\nm.exports=function(x){return x+1};\n\n},{}]};\n\n"
+        "button.onclick = () => { save(document.body); };\n",
+        "dist/app.js",
+    )
+    (source,) = _script_chunks("function render() { return draw(); }", "web/draw.js")
+    wrapped.score, factory.score, source.score, handler.score = 0.018, 0.032, 0.023, 0.032
+    query = "What does the user see when the item is ready?"
+    assert _first_script_hit([factory, source], query).body == factory.body
+    assert _first_script_hit([wrapped, factory, source], query).body == source.body
+    assert _first_script_hit([wrapped, factory, handler, source], query).body == handler.body
+
+
 def _packed_script() -> CodeUnit:
     return CodeUnit(
         path="public/assets/main.mjs",

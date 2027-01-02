@@ -427,29 +427,53 @@ def is_orientation_query(query: str) -> bool:
     return _project_question(query) and asks_for_implementation(query)
 
 
-def _minified_scripts(ranked: list[CodeUnit]) -> set[str]:
-    """A single script line can pack many statements into each of several chunks."""
-    packed = {
-        u.path
-        for u in ranked
-        if not u.symbol
-        and u.kind == "other"
-        and 0 < u.start_line == u.end_line
-        and len(u.body) >= 2048
-        and detect_by_extension(u.path) == "javascript"
-        and u.body.count(";") >= 8
-        and "}" in u.body
-    }
+def _minified_ranges(ranked: list[CodeUnit]) -> set[tuple[str, int, int]]:
+    """A split line shares its range across pieces, including its short last piece."""
+    from server.code.app.search.script_evidence import _MAX_BODY, _NON_CODE
+
+    packed = set()
+    for u in ranked:
+        if (
+            u.symbol
+            or u.kind != "other"
+            or not 0 < u.start_line <= u.end_line
+            or not 512 <= len(u.body) <= _MAX_BODY
+            or detect_by_extension(u.path) != "javascript"
+            or u.body.count(";") < 8
+        ):
+            continue
+        # A stylesheet literal can also contain braces and semicolons.
+        # The packed line itself must contain code, even under a module header.
+        code = _NON_CODE.sub(" ", u.body)
+        if any(
+            len(line) >= 512
+            and line.count(";") >= 8
+            and "}" in line
+            and len(re.findall(r"\b(?:function|if)\b|=>", line)) >= 2
+            for line in code.split("\n")
+        ):
+            packed.add((u.path, u.start_line, u.end_line))
     # A project can ship only the bundle. Keep it ahead of unrelated prose.
-    if packed and any(
+    paths = {path for path, _, _ in packed}
+    if paths and any(
         u.kind == "function"
         and u.symbol
-        and u.path not in packed
+        and u.path not in paths
         and detect_by_extension(u.path) in {"javascript", "typescript"}
         and _source_mention(u.path)
         and not is_generated_file(u.path)
         for u in ranked
     ):
+        # A short factory between packed modules need not itself be long.
+        # Require the boundary of a numbered array of module factories.
+        packed.update(
+            (u.path, u.start_line, u.end_line)
+            for u in ranked
+            if u.path in paths
+            and u.kind == "other"
+            and not u.symbol
+            and re.match(r"^},\{[^{};\r\n]{0,256}\}\],\d+:\[function\([\w$,]+\)\{\r?\n", u.body)
+        )
         return packed
     return set()
 
@@ -523,7 +547,7 @@ def _apply_fusion_signals(
         and not re.search(r"\.[mc]?[jt]sx?\b", query, re.I)
         else ""
     )
-    minified = _minified_scripts(ranked) if script_query else set()
+    minified = _minified_ranges(ranked) if script_query else set()
     # A preview chooses files before declarations. A common word matching one
     # symbol can otherwise displace a better match for the whole question.
     compare_files = file_preview and implementation and not orient
@@ -539,7 +563,7 @@ def _apply_fusion_signals(
         noisy = _noise_path(u.path, prose=penalize_test_files, preview_match=u.path in supported)
         if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
             s *= _ORIENT_AUX if orient else _NOISE_PENALTY
-        if u.path in minified and not u.symbol and not noisy:
+        if not u.symbol and not noisy and (u.path, u.start_line, u.end_line) in minified:
             s *= _AUX_PENALTY
         elif implementation and not noisy:
             s *= _implementation_factor(u, symbol_keywords, entry_paths, orient=orient)
