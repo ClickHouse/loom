@@ -41,6 +41,7 @@ from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
 from server.memory.domain.curator import MODE_OFF
+from server.memory.store.integrity import PRESENT_SQL
 from server.memory.store.rows import key_in_namespace
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
@@ -546,13 +547,18 @@ async def rows_by_key(
     *,
     statuses: Sequence[str],
     limit: int,
+    present: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The namespace's live rows under `keys` whose status is one of `statuses`, every
-    identity holding one: each with its `id` and full key. A key is held once by each
-    agent, user and session that wrote it, so the read stops at `limit` rows for each
-    slice of `keys` it sends. The rows are those the request reads as `pinned_rows` reads
-    them: its own rows of a set it reads on those alone, and no requested version. The
+    identity holding one: each with its `id` and full key. A person's kept version holds
+    the shared row's id and identity under the shadow: the two are one row here, and one
+    toward `limit`. A key is held once by each agent, user and session that wrote it, so
+    `limit` is for the whole read: each slice of `keys` is asked for what is left of it,
+    and no slice is sent once it is reached. As in
+    `pinned_rows`, a set the caller reads only on their own rows yields only those rows.
+    The read excludes requested versions. With `present`, it also excludes expired rows
+    before the limit unless expiry only demotes them (`integrity.PRESENT_SQL`). The
     request's store figures are held back (`_held_scope`)."""
     scope = await _held_scope(org, namespace)
     if not keys:
@@ -564,12 +570,20 @@ async def rows_by_key(
         "lim": int(limit),
     }
     sql = label_scope.fill(
-        f"SELECT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}} LIMIT {{lim:UInt32}}",
+        f"SELECT DISTINCT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}}"
+        f"{f' AND {PRESENT_SQL}' if present else ''} LIMIT {{lim:UInt32}}",
         scope,
         params,
         table="loom.memory",
     )
-    return await query_all_sliced(ch or _default_client(), sql, params, "keys")
+    client = ch or _default_client()
+    found: list[dict[str, Any]] = []
+    for part in chunks(params["keys"]):
+        if len(found) >= limit:
+            break
+        left = int(limit) - len(found)
+        found += await client.query_all(sql, params=params | {"keys": part, "lim": left})
+    return found
 
 
 async def rows_by_identity(
@@ -616,12 +630,17 @@ async def rows_tagged(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live rows carrying `tag` whose status is one of
-    `statuses`, the last written first: each with its `id`, version and full key. The
+    `statuses`, the last written first: each with its `id`, version and full key. A person's
+    kept version beside the shared row is one row, the newer of the two. The
     request's store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "tag": tag, "lim": int(limit)}
     sql = await _filled_and_held(
         f"SELECT {_ROW}, namespace, version {_LIVE} AND has(tags, {{tag:String}}) "
-        "ORDER BY version DESC, memory_key LIMIT {lim:UInt32}",
+        "ORDER BY version DESC, memory_key, agent, user_id, session_id, created_at DESC, "
+        "namespace, memory_id "
+        # A person's kept version holds the shared row's id and identity: one toward `limit`.
+        "LIMIT 1 BY memory_id, agent, user_id, session_id, memory_key "
+        "LIMIT {lim:UInt32}",
         params,
         org=org,
         namespace=namespace,

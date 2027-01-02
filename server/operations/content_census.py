@@ -1913,6 +1913,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_curator:CuratorFinding.code": "enum",
     "server.memory.api.models_curator:CuratorFinding.title": "server_text",
     "server.memory.api.models_curator:CuratorFindings.citing_unavailable": "enum",
+    "server.memory.api.models_curator:CuratorFindings.links_unavailable": "enum",
     "server.memory.api.models_curator:CuratorFindings.unavailable": "enum",
     "server.memory.api.models_curator:CuratorLastPass.counts": "count",
     "server.memory.api.models_curator:CuratorLastPass.maintenance": "count",

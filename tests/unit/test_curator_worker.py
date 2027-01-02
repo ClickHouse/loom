@@ -376,9 +376,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return namespace in w.erasing
 
     async def count_sections(
-        org: str, namespace: str, sections: tuple[str, ...], limit: int
+        org: str, namespace: str, sections: tuple[str, ...], limit: int, *, cap_s: float
     ) -> dict[str, tuple[int, str]]:
         assert limit == codes.PASS_SECTION_LIMIT
+        assert cap_s <= codes.PASS_SECONDS
         w.before_step(namespace)
         w.events.append(("step", namespace))
         w.clock.advance(w.step_s)

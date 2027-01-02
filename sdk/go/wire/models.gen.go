@@ -8135,6 +8135,7 @@ type CuratorFindings struct {
 	Unavailable       *string               `json:"unavailable,omitempty"`
 	Partial           Optional[CuratorCode] `json:"partial,omitempty"`
 	CitingUnavailable *string               `json:"citing_unavailable,omitempty"`
+	LinksUnavailable  *string               `json:"links_unavailable,omitempty"`
 }
 
 // CuratorFlagged is a model used by Loom operations.
@@ -8143,6 +8144,7 @@ type CuratorFlagged struct {
 	Unavailable            *string                  `json:"unavailable,omitempty"`
 	Partial                Optional[CuratorCode]    `json:"partial,omitempty"`
 	CitingUnavailable      *string                  `json:"citing_unavailable,omitempty"`
+	LinksUnavailable       *string                  `json:"links_unavailable,omitempty"`
 	Reports                Optional[CuratorReports] `json:"reports,omitempty"`
 	CorrectionsUnavailable *bool                    `json:"corrections_unavailable,omitempty"`
 }

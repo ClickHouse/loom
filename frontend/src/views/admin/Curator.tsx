@@ -80,12 +80,24 @@ const citingReasonOf = (code: string) =>
 const CITING_RULE =
   "A fact that cites a document is listed when the document's title or text changes or the document is deleted. Saving the fact's text takes it off the list.";
 
-/** Under the "Out of date" table: why the facts that cite a document are not shown, when
- *  they are not, then the rule that lists such a fact. */
-function CitingNote({ code }: { code: string }) {
+/** Why the "Out of date" card shows no fact for a link to a deleted memory, by the server's code. */
+const LINKS_UNAVAILABLE: Record<string, string> = {
+  too_large:
+    "This namespace has more such links, or more facts with them, than this list reads, so facts linked to a deleted or expired memory are not shown.",
+  unavailable: "The links between memories could not be read, so facts linked to a deleted one are not shown.",
+};
+/** A code this build has no words for still says those facts are not shown. */
+const linksReasonOf = (code: string) =>
+  LINKS_UNAVAILABLE[code] ?? "Facts linked to a deleted or expired memory are not shown.";
+
+/** Under the "Out of date" table: why the facts that cite a document, and those linked to
+ *  a deleted memory, are not shown, when they are not, then the rule that lists a fact
+ *  for its document. */
+function CitingNote({ code, links }: { code: string; links: string }) {
   return (
     <div className="mt-2 space-y-1">
       {code && <Line>{citingReasonOf(code)}</Line>}
+      {links && <Line>{linksReasonOf(links)}</Line>}
       <p className="text-xs text-text-muted">{CITING_RULE}</p>
     </div>
   );
@@ -1234,6 +1246,7 @@ function CurrentFindings({
     !!(
       status.degraded?.length ||
       stale?.citing_unavailable ||
+      stale?.links_unavailable ||
       flagged?.corrections_unavailable ||
       [flagged, stale, pin, unpin].some((s) => s?.partial)
     );
@@ -1619,7 +1632,9 @@ export function CuratorPanel() {
         <FindingsCard
           title="Out of date"
           section={status.stale}
-          note={<CitingNote code={status.stale?.citing_unavailable ?? ""} />}
+          note={
+            <CitingNote code={status.stale?.citing_unavailable ?? ""} links={status.stale?.links_unavailable ?? ""} />
+          }
           {...list}
         />
       )}

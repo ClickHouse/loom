@@ -18,11 +18,14 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import itertools
 import json
+import random
 import re
+import time
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,10 +39,11 @@ from server.auth import reach
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.core import audit_label, label_scope, naming, tenant_pool
+from server.core.ch_params import FIELD_BYTES, chunks, rendered_width
 from server.core.errors import BackendUnavailableError
 from server.core.field_classes import MASKED, Declaration
 from server.core.hashing import served_content_sha256
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, RequestedRow
 from server.core.tenant_pool import TenantPool
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -61,6 +65,7 @@ from server.memory.app import (
     curator_citing,
     curator_draft_status,
     curator_drafts,
+    curator_links,
     curator_opinions,
     curator_questions,
     curator_status,
@@ -69,6 +74,7 @@ from server.memory.app import (
     stewardship,
 )
 from server.memory.app import curator_gates as gates
+from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.stewardship import Attention
 from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
@@ -101,6 +107,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, LocalCH,
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
 from tests.unit.switch_state import switch_off, switch_stale
+from tests.unit.test_reads_wait_for_readable_revisions import _Publication
+from tests.unit.test_reads_wait_for_readable_revisions import _row as _journal_row
 from tests.unit.test_stewardship_assign import NS as WORLD_NS
 from tests.unit.test_stewardship_assign import ORG as WORLD_ORG
 from tests.unit.test_stewardship_assign import _World
@@ -512,6 +520,8 @@ def _store(
     oldest: datetime | None = None,
     targets: list[ReportedTarget] | Exception | None = None,
     kept: list[Any] | Exception | None = None,
+    dangling: list[tuple[str, str]] | Exception | None = None,
+    unserved: tuple[str, ...] = (),
 ) -> list[str]:
     """Answer the handler's reads from lists: `open_reports` as the namespace's open
     reports that are missing knowledge, incorrect and outdated, and `open_removals` as its
@@ -749,7 +759,13 @@ def _store(
     async def rows_by_key(
         org: str, ns: str, keys: list[str], *, statuses: tuple[str, ...], limit: int, **_: Any
     ) -> list[dict[str, Any]]:
-        return [r for r in live if r["memory_key"] in keys and r["status"] in statuses][:limit]
+        # One row for each id and identity, before the limit, as the statement answers.
+        held = {
+            (r["id"], *(r[c] for c in ("agent", "user_id", "session_id", "memory_key"))): r
+            for r in live
+            if r["memory_key"] in keys and r["status"] in statuses
+        }
+        return list(held.values())[:limit]
 
     report_reads: list[str] = []
 
@@ -804,8 +820,12 @@ def _store(
         assert tag == "source-changed"
         return [{"namespace": ns, **r} for r in (tagged or []) if r["status"] in statuses][:limit]
 
-    async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
-        return (links or [])[:limit]
+    async def stale_links(
+        org: str, ns: str, *, limit: int, on_read: Callable[[int], None]
+    ) -> list[dict[str, Any]]:
+        page = (links or [])[:limit]
+        on_read(len(page))
+        return page
 
     async def citing_rows(
         org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
@@ -845,6 +865,21 @@ def _store(
         return (kept or [])[:limit]
 
     monkeypatch.setattr(curator_citing.decision_lineage, "kept_edges", kept_edges)
+
+    async def dangling_link_ends(
+        org: str, ns: str, *, statuses: tuple[str, ...], limit: int
+    ) -> list[tuple[str, str]]:
+        assert (org, ns, statuses) == (ORG, NS, ("active", "conflicted"))
+        if isinstance(dangling, Exception):
+            raise dangling
+        return sorted(dangling or [])[:limit]
+
+    async def unserved_ends(org: str, ns: str, keys: set[str]) -> set[str]:
+        assert keys, "no label is read for a namespace with no dangling link"
+        return keys & set(unserved)
+
+    monkeypatch.setattr(curator_links.integrity, "dangling_link_ends", dangling_link_ends)
+    monkeypatch.setattr(curator_links, "unserved_ends", unserved_ends)
 
     async def revisions_for(
         org: str,
@@ -1018,6 +1053,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "unavailable": "",
             "partial": None,
             "citing_unavailable": "",
+            "links_unavailable": "",
             # No report is open: the counts were read, and each is zero.
             "reports": {
                 "missing": 0,
@@ -1032,7 +1068,13 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             # No reported fact is listed, so no correction was looked for.
             "corrections_unavailable": False,
         },
-        "stale": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
+        "stale": {
+            "items": [],
+            "unavailable": "",
+            "partial": None,
+            "citing_unavailable": "",
+            "links_unavailable": "",
+        },
         "primer": {
             "guide_tokens": 0,
             "guide_budget_tokens": 200,
@@ -1042,9 +1084,21 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "over": False,
             "unavailable": "",
         },
-        "pin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
+        "pin": {
+            "items": [],
+            "unavailable": "",
+            "partial": None,
+            "citing_unavailable": "",
+            "links_unavailable": "",
+        },
         # No pin, so nothing to lift: the namespace's usage labels are not asked about.
-        "unpin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
+        "unpin": {
+            "items": [],
+            "unavailable": "",
+            "partial": None,
+            "citing_unavailable": "",
+            "links_unavailable": "",
+        },
         # The mode is not `assist`: no pass stored an opinion, and none is read.
         "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         # No cap and nothing spent.
@@ -1728,6 +1782,8 @@ _READS = (
     (store, "cited_evidence"),
     (curator_citing, "head_states"),
     (curator_citing.decision_lineage, "kept_edges"),
+    (curator_links.integrity, "dangling_link_ends"),
+    (curator_links, "unserved_ends"),
     (store, "usage_labelled"),
     (store, "used_since"),
     (curator_status, "statuses_by_ids"),
@@ -3882,6 +3938,273 @@ async def test_a_failed_head_read_is_not_nothing_stale(monkeypatch: pytest.Monke
     assert counted == {"stale": (2, "")}
 
 
+async def test_a_served_fact_with_a_link_to_a_gone_memory_is_listed_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the fact is not listed beside its other reason, once for all the gone
+    memories its links name, or names a write."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "b"), _row(3, "c", status="superseded")],
+        links=[_link(1, "a", "src/app.py")],
+        dangling=[("b", "gone-2"), ("b", "gone-1"), ("a", "gone-1"), ("c", "gone-1")],
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None and stale.links_unavailable == ""
+    assert [(i.memory_key, i.code, i.count, i.ref) for i in stale.items] == [
+        ("a", "stale_link", 0, "src/app.py"),
+        ("a", "dangling_link", 1, "memory:gone-1"),
+        ("b", "dangling_link", 2, "memory:gone-1"),
+    ]
+    assert [i.apply is None for i in stale.items] == [False, True, True]
+    for limit in (1, 2, 20):
+        listed = (await _status(sections=["stale"], limit=limit)).stale
+        assert listed is not None and len(listed.items) == min(limit, 3)
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (min(limit, 3), "")}
+
+
+async def test_a_link_with_an_end_the_request_is_not_served_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a finding names, or counts, a gone memory the caller could not read, or
+    lists the fact at an end it is not served."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "b"), _row(3, "c")],
+        dangling=[("a", "hidden"), ("a", "open"), ("b", "hidden"), ("c", "open")],
+        unserved=("hidden", "c"),
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert [(i.memory_key, i.count, i.ref) for i in stale.items] == [("a", 1, "memory:open")]
+
+
+@pytest.mark.parametrize("cap", [store.SCAN_CAP, 1], ids=["the scan cap", "a cap of one"])
+async def test_a_link_to_an_end_the_request_is_not_served_takes_no_place_under_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch, cap: int
+) -> None:
+    """Fails when links the caller cannot see make the list too large, and so empty it."""
+    hidden = tuple(f"hidden-{n:04}" for n in range(store.SCAN_CAP))
+    monkeypatch.setattr(store, "SCAN_CAP", cap)
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a")],
+        dangling=[("a", "open"), *(("a", key) for key in hidden)],
+        unserved=hidden,
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert stale.links_unavailable == ""
+    assert [(i.memory_key, i.count, i.ref) for i in stale.items] == [("a", 1, "memory:open")]
+    assert await curator_status.count_sections(ORG, NS, ["stale"], 20) == {"stale": (1, "")}
+
+
+@pytest.mark.parametrize(
+    ("shown", "read_max", "answer"),
+    [(2, 100, ("", 1)), (3, 100, ("too_large", 0)), (2, 4, ("too_large", 0))],
+    ids=["at the cap", "one pair over it", "more pairs than are read"],
+)
+async def test_the_scan_cap_counts_the_served_pairs_of_the_pairs_read(
+    monkeypatch: pytest.MonkeyPatch, shown: int, read_max: int, answer: tuple[str, int]
+) -> None:
+    """Fails when more served pairs than the scan cap are listed, or when a read that could
+    not take every pair lists the part it took."""
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    monkeypatch.setattr(curator_links, "PAIRS_READ_MAX", read_max)
+    hidden = ("hidden-0", "hidden-1", "hidden-2")
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a")],
+        dangling=[("a", key) for key in (*hidden, *(f"open-{n}" for n in range(shown)))],
+        unserved=hidden,
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert (stale.links_unavailable, len(stale.items)) == answer
+
+
+async def test_pairs_are_judged_a_scan_cap_at_a_time_until_the_list_is_too_long(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the judge is asked about every pair read at once, or goes on after the
+    served pairs passed the scan cap."""
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    keys = [f"gone-{n}" for n in range(9)]
+    _store(monkeypatch, rows=[_row(1, "a")], dangling=[("a", key) for key in keys])
+    judge = curator_links.unserved_ends
+    asked: list[set[str]] = []
+
+    async def counted(org: str, namespace: str, ends: set[str]) -> set[str]:
+        asked.append(set(ends))
+        return await judge(org, namespace, ends)
+
+    monkeypatch.setattr(curator_links, "unserved_ends", counted)
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert (stale.links_unavailable, stale.items) == ("too_large", [])
+    # The section is listed and counted by one call of `dangling`.
+    assert asked == [{"a", "gone-0", "gone-1"}, {"a", "gone-2", "gone-3"}]
+
+
+async def test_a_linked_fact_and_its_kept_version_take_one_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fact the reader reads under the namespace and, as a person's kept
+    version, under its shadow takes two places of the page, or when two writers' facts at
+    one key are listed as one."""
+    row = _row(1, "a")
+    _store(
+        monkeypatch,
+        rows=[
+            row,
+            row | {"namespace": naming.shadow_of(NS)},
+            _row(2, "b"),
+            _row(3, "b") | {"user_id": "dana"},
+        ],
+        dangling=[("a", "gone"), ("b", "gone")],
+    )
+    facts = [("a", _id(1)), ("b", _id(2)), ("b", _id(3))]
+    for limit in (2, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.memory_id) for i in stale.items] == facts[:limit]
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (min(limit, 3), "")}
+
+
+@pytest.mark.parametrize("reason", ["tag", "citation", "code_link"])
+async def test_an_obsolete_reason_gives_its_place_to_the_first_linked_fact_in_key_order(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """Fails when a fact picked for a reason read at an older revision takes the place of
+    an earlier key that has a link to a gone memory."""
+    old = _row(3, "c")
+    obsolete: dict[str, Any] = {
+        "tag": {"tagged": [old]},
+        "citation": {"citing": [_cites(3, ("docs/gone", _sha(3)))]},
+        "code_link": {"links": [_link(3, "c", "src/app.py")]},
+    }[reason]
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "b"), old | {"version": 2}],
+        dangling=[("a", "gone"), ("b", "gone"), ("c", "gone")],
+        **obsolete,
+    )
+    for limit, keys in ((1, ["a"]), (2, ["a", "b"]), (20, ["a", "b", "c"])):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == [
+            (key, "dangling_link") for key in keys
+        ]
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (len(keys), "")}
+
+
+async def test_an_obsolete_tag_gives_its_place_to_a_citation_before_a_linked_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a gone memory's link is listed in the place of a cited document that the
+    cut left behind an obsolete tag."""
+    old = _row(3, "c")
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "x"), old | {"version": 2}],
+        tagged=[old],
+        citing=[_cites(2, ("docs/gone", _sha(2)))],
+        dangling=[("a", "gone")],
+    )
+    both = [("x", "source_gone"), ("a", "dangling_link")]
+    for limit in (1, 2, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == both[:limit]
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (len(both[:limit]), "")}
+
+
+async def test_a_current_tag_stays_ahead_of_the_linked_facts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    _store(
+        monkeypatch,
+        rows=rows,
+        tagged=[rows[2]],
+        dangling=[("a", "gone"), ("b", "gone"), ("c", "gone")],
+    )
+    listed = [
+        ("c", "source_changed"),
+        ("a", "dangling_link"),
+        ("b", "dangling_link"),
+        ("c", "dangling_link"),
+    ]
+    for limit in (1, 2, 3, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == listed[:limit]
+
+
+async def test_the_copy_of_an_id_that_is_read_takes_its_linked_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the cut of the linked facts counts the copies of one id, so that a copy
+    the revision read does not cite takes the place of the one it does."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(1, "b")],
+        dangling=[("a", "gone"), ("b", "gone")],
+    )
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert [(i.memory_key, i.code) for i in stale.items] == [("b", "dangling_link")]
+
+
+async def test_a_kept_version_takes_no_place_under_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the kept version of a listed fact counts toward the cap, so that a full
+    list reads as too large, or when one more fact than the cap does not."""
+    rows = [_row(n + 1, f"k{n:04}") for n in range(store.SCAN_CAP)]
+    pairs = [(r["memory_key"], "gone") for r in rows]
+    copy = rows[0] | {"namespace": naming.shadow_of(NS)}
+    other = _row(store.SCAN_CAP + 1, "k0000") | {"user_id": "dana"}
+    for extra, code, listed in (([copy], "", 2), ([copy, other], "too_large", 0)):
+        _store(monkeypatch, rows=[*rows, *extra], dangling=pairs)
+        stale = (await _status(sections=["stale"], limit=2)).stale
+        assert stale is not None
+        assert (stale.links_unavailable, len(stale.items)) == (code, listed)
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], 2)
+        assert counted["stale"][0] == listed
+
+
+async def test_links_that_were_not_judged_are_not_nothing_dangling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails unless a link read that raises, or that reaches the cap, is said on the
+    section, which keeps its other findings."""
+    pairs = [("b", f"gone-{n}") for n in range(store.SCAN_CAP + 1)]
+    for answer, code, noted in (
+        (BackendUnavailableError("the store did not answer"), "unavailable", True),
+        (pairs, "too_large", False),
+        (pairs[: store.SCAN_CAP], "", False),
+    ):
+        _store(
+            monkeypatch,
+            rows=[_row(1, "a"), _row(2, "b")],
+            links=[_link(1, "a", "src/app.py")],
+            dangling=answer,
+        )
+        degradations.begin()
+        stale = (await _status(sections=["stale"])).stale
+        assert stale is not None
+        assert (stale.links_unavailable, stale.citing_unavailable) == (code, "")
+        found = [i.code for i in stale.items]
+        assert found == ["stale_link"] + ([] if code else ["dangling_link"])
+        notes = [note.split(" (")[0] for note in degradations.current()]
+        assert notes == (["curator.status: links_unread"] if noted else [])
+
+
 async def test_past_the_scan_cap_no_citing_fact_is_listed_and_the_section_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4089,10 +4412,11 @@ async def test_the_locate_lists_the_served_namespace_wide_citing_facts_newest_fi
 
 async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[CuratorFinding]:
     """The report's findings for a namespace that holds one fact for each code, in the
-    order the report lists them: rows 9, 1, 2, 4, 3, 8, 5, 6 and 7. Row 5 is served
+    order the report lists them: rows 9, 1, 2, 4, 3, 8, 10, 5, 6 and 7. Row 5 is served
     often, row 6 is a pin nobody used, row 7 a used pin larger than the pinned budget,
-    row 8 cites a document that is gone and row 9 has an open report."""
-    live = [_row(n, key) for n, key in enumerate("abcdefghi", start=1)]
+    row 8 cites a document that is gone, row 9 has an open report and row 10 a link to a
+    memory that is gone."""
+    live = [_row(n, key) for n, key in enumerate("abcdefghij", start=1)]
     _store(
         monkeypatch,
         open_reports=(0, 1, 0),
@@ -4106,6 +4430,7 @@ async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[Curator
         pinned=[(6, 40), (7, 4000)],
         used={7: 3},
         citing=[_cites(8, ("handbook/returns", _sha(80)))],
+        dangling=[("j", "gone")],
     )
     out = await _status()
     lists = (out.flagged, out.stale, out.pin, out.unpin)
@@ -4118,7 +4443,11 @@ async def test_every_apply_names_a_registered_op_with_its_declared_role(
     items = await _one_finding_per_code(monkeypatch)
     assert sorted(i.code for i in items) == sorted(codes.FINDING_TITLES)
     row = {"namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
-    for n, item in zip((9, 1, 2, 4, 3, 8, 5, 6, 7), items, strict=True):
+    for n, item in zip((9, 1, 2, 4, 3, 8, 10, 5, 6, 7), items, strict=True):
+        if item.code == "dangling_link":
+            # Only a link's author retracts it, so the report names no write.
+            assert item.apply is None
+            continue
         assert item.apply is not None
         op = OPERATIONS_BY_NAME[item.apply.op]
         fields = op.input_model.model_fields
@@ -4313,6 +4642,10 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "tags": "[" + ", ".join(f"'{t}'" for t in kw.get("tags", ())) + "]",
         "content_sha256": f"'{_sha(n)}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+        "expires_at": f"now() + toIntervalDay({kw['expires_in']})"
+        if "expires_in" in kw
+        else "NULL",
+        "on_expire": f"'{kw.get('on_expire', '')}'",
         "pinned": str(int(bool(kw.get("pinned")))),
         "label_set_id": str(kw.get("label", 0)),
         "reach_removed": "[" + ", ".join(f"'{r}'" for r in kw.get("removed", ())) + "]",
@@ -4482,6 +4815,65 @@ async def test_failed_keys_count_the_runs_whose_grade_is_fail_now() -> None:
     assert await store.failed_keys(ORG, NS, statuses=("active",), limit=1, ch=ch) == [
         {"memory_key": "k2", "fails": 2}
     ]
+
+
+@pytest.mark.parametrize(("writers", "statements"), [(20, 1), (2, 2)])
+async def test_the_dangling_fact_read_sends_no_slice_past_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch, writers: int, statements: int
+) -> None:
+    """Fails when each slice of a long list of keys is asked for the whole cap: the rows
+    loaded then grow with the number of slices, not with the cap."""
+    from tests.unit.ch_fake import RecordingCH
+
+    cap = 600
+    keys = [f"{n:03d}" + "x" * 240 for n in range(cap)]
+    assert len(list(chunks(keys))) > 2
+
+    async def ends(org: str, ns: str, **_: Any) -> list[tuple[str, str]]:
+        return [(key, "gone") for key in keys]
+
+    async def unserved(org: str, ns: str, read: set[str]) -> set[str]:
+        return set()
+
+    loaded = []
+
+    def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [{"memory_key": key} for key in params["keys"]] * writers
+        loaded.append(len(rows[: params["lim"]]))
+        return rows[: params["lim"]]
+
+    monkeypatch.setattr(curator_links.integrity, "dangling_link_ends", ends)
+    monkeypatch.setattr(curator_links, "unserved_ends", unserved)
+    ch = RecordingCH().on("FROM loom.memory", held)
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+
+    assert await curator_links.dangling(ORG, NS, cap) == ([], True)
+    assert (len(loaded), sum(loaded)) == (statements, cap + 1)
+
+
+@needs_clickhouse
+async def test_rows_present_at_a_key_leave_out_an_expired_one_before_the_limit() -> None:
+    """A row whose expiry only demotes it is still served, so it is present."""
+    ch = LocalCH(
+        ddl("memory"),
+        _fact(1, "a", agent="a-expired", expires_in=-1, on_expire="tombstone"),
+        _fact(2, "a", agent="b-expired", expires_in=-1),
+        _fact(3, "a", agent="c-fresh"),
+        _fact(4, "b", expires_in=-1, on_expire="demote"),
+        _fact(5, "c", expires_in=1),
+        _fact(6, "d", expires_in=-1),
+    )
+
+    async def ids(keys: list[str], limit: int, **present: bool) -> list[str]:
+        rows = await store.rows_by_key(
+            ORG, NS, keys, statuses=("active",), limit=limit, ch=ch, **present
+        )
+        return sorted(r["id"] for r in rows)
+
+    every = ["a", "b", "c", "d"]
+    assert await ids(every, 10, present=True) == [_id(3), _id(4), _id(5)]
+    assert await ids(["a"], 1, present=True) == [_id(3)]
+    assert await ids(every, 10) == [_id(n) for n in range(1, 7)]
 
 
 @needs_clickhouse
@@ -4787,7 +5179,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
     # table, the rest from the fakes.
     _gates(monkeypatch)
 
-    async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
+    async def stale_links(org: str, ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
         return [_link(3, "failed", "src/app.py", "run")]
 
     async def statuses_by_ids(
@@ -7309,3 +7701,585 @@ def test_the_rolling_upgrades_page_states_the_rewritten_draft_rule() -> None:
     assert "counts it under `rewritten_30d` and not under `rejected_30d`" in text
     assert "under the caller's own token" in text
     assert "After a rollback" in text
+
+
+async def test_an_obsolete_tag_is_refilled_before_a_linked_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the tag read stops at the limit, loses a row to the revision read and a
+    gone memory's link takes the place of the tag behind it."""
+    stale_c = _row(3, "c") | {"version": 2}
+    current_b = _row(2, "b")
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), current_b, stale_c | {"version": 3}],
+        tagged=[stale_c, current_b],
+        dangling=[("a", "gone")],
+    )
+    both = [("b", "source_changed"), ("a", "dangling_link")]
+    for limit in (1, 2, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == both[:limit]
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (len(both[:limit]), "")}
+
+
+def _reason_layout(rng: random.Random) -> dict[str, Any]:
+    """Facts with any of the four reasons, several on one fact, among reads the revision
+    read does not bear out: an older version, a kept copy, another writer's row, and a
+    fact that expired since its source was read. Some links have an end the request is
+    not served."""
+    rows: list[dict[str, Any]] = []
+    tagged: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
+    citing: list[dict[str, Any]] = []
+    dangling: list[tuple[str, str]] = []
+    obsolete = rng.choice((0.1, 0.5, 0.9))
+    for n in range(1, rng.randint(2, 60)):
+        key = f"k{n:02d}"
+        fact = _row(n, key)
+        if rng.random() >= obsolete / 4:
+            rows.append(fact | {"version": 2})
+
+        def read(row: dict[str, Any]) -> dict[str, Any]:
+            chance = rng.random()
+            if chance < obsolete * 0.7:
+                return row | {"version": 1}
+            if chance < obsolete:
+                return row | {"version": 2, "user_id": "other"}
+            return row | {"version": 2}
+
+        if rng.random() < 0.45:
+            tagged.append(read(fact))
+            if rng.random() < 0.3:
+                kept = fact | {"version": 2, "namespace": f"{NS}#kept"}
+                tagged.insert(len(tagged) - rng.randint(0, 1), kept)
+        if rng.random() < 0.3:
+            links.append(read(_link(n, key, "src/app.py")))
+        if rng.random() < 0.25:
+            version = read(fact)["version"]
+            citing.append(_cites(n, ("docs/gone", _sha(n)), version=version))
+        if rng.random() < 0.35:
+            dangling.append((key, rng.choice(("gone", "gone", "hidden"))))
+            if rng.random() < 0.2:
+                dangling.append((key, "gone"))
+    rng.shuffle(links)
+    rng.shuffle(citing)
+    if rng.random() < 0.5:
+        rng.shuffle(tagged)
+    return {
+        "rows": rows,
+        "tagged": tagged,
+        "links": links,
+        "citing": citing,
+        "dangling": sorted(set(dangling)),
+        "unserved": ("hidden",),
+    }
+
+
+def _expected(layout: dict[str, Any]) -> list[tuple[str, str]]:
+    """What the section lists of `layout` with no limit: each kind in its order, without
+    a reason the live revision does not bear out, one source change a fact, and the
+    linked facts in key order."""
+    names = {r["id"]: r["memory_key"] for r in layout["rows"]}
+
+    def stands(read: dict[str, Any], memory_id: str) -> bool:
+        return (
+            memory_id in names
+            and read["version"] == 2
+            and read.get("user_id", "-") == "-"
+            and "namespace" not in read
+        )
+
+    found = [(x["memory_key"], "stale_link") for x in layout["links"] if stands(x, x["memory_id"])]
+    sourced: set[str] = set()
+    for code, found_by in (("source_changed", layout["tagged"]), ("source_gone", layout["citing"])):
+        for read in found_by:
+            if stands(read, read["id"]) and names[read["id"]] not in sourced:
+                sourced.add(names[read["id"]])
+                found.append((names[read["id"]], code))
+    linked = {key for key, gone in layout["dangling"] if gone == "gone" and key in names.values()}
+    return found + [(key, "dangling_link") for key in sorted(linked)]
+
+
+def _assert_bounded(reads: dict[str, Any], limit: int) -> None:
+    """A paged source is asked for `limit`, then twice as many each time, and never for
+    more than one past the scan cap; no fact's revision is read twice."""
+    for source in ("rows_tagged", "stale_links"):
+        asked = reads[source]
+        assert asked[0] == min(limit, store.SCAN_CAP + 1), (source, asked)
+        for before, after in zip(asked, asked[1:], strict=False):
+            assert after == min(2 * before, store.SCAN_CAP + 1), (source, asked)
+    cited = [memory_id for ids in reads["cited"] for memory_id in ids]
+    assert len(cited) == len(set(cited)), reads["cited"]
+
+
+def _assert_limits_agree(served: dict[int, list[tuple[str, str]] | None], setup: int) -> None:
+    """Of two limits that both list, the shorter list starts the longer; above a limit that
+    answers `too_large` (None), every limit does."""
+    for short, long in itertools.combinations(sorted(served), 2):
+        first, second = served[short], served[long]
+        if first is None:
+            assert second is None, (setup, short, long)
+        elif second is not None:
+            assert first == second[:short], (setup, short, long)
+
+
+async def test_a_shorter_list_is_the_start_of_the_whole_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a limit changes which finding comes first: whatever reason is obsolete,
+    a list of `limit` is the first `limit` of the list with none, and the pass counts it.
+    Under a scan cap the tag and link reads pass, the section may answer `too_large`."""
+    rng = random.Random(7730)
+    stopped_short = 0
+    for setup in range(500):
+        layout = _reason_layout(rng)
+        expected = _expected(layout)
+        capped = setup % 5 == 4
+        with monkeypatch.context() as patch:
+            _store(patch, **layout)
+            if capped:
+                # The kinds listed whole stay under it, so only the paged reads can pass it.
+                patch.setattr(
+                    store, "SCAN_CAP", max(len(layout["citing"]), len(layout["dangling"]), 1)
+                )
+            reads = _counted_reads(patch)
+            served: dict[int, list[tuple[str, str]] | None] = {}
+            for limit in (*range(1, 21), 50):
+                reads.clear()
+                stale = (await _status(sections=["stale"], limit=limit)).stale
+                assert stale is not None
+                _assert_bounded(reads, limit)
+                got = [(i.memory_key, i.code) for i in stale.items]
+                if stale.unavailable:
+                    stopped_short += 1
+                    assert capped and (stale.unavailable, got) == ("too_large", []), (setup, limit)
+                else:
+                    assert got == expected[:limit], (setup, limit)
+                served[limit] = None if stale.unavailable else got
+                reads.clear()
+                counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+                _assert_bounded(reads, limit)
+                assert counted == {"stale": (len(got), stale.unavailable)}, (setup, limit)
+            _assert_limits_agree(served, setup)
+    assert stopped_short, "no layout reached the scan cap"
+
+
+async def test_a_list_with_nothing_obsolete_reads_no_source_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a list with every reason current asks a source, or the revisions, again."""
+    rows = [_row(n, f"k{n}") for n in range(1, 10)]
+    _store(
+        monkeypatch, rows=rows, tagged=rows[:6], dangling=[(r["memory_key"], "gone") for r in rows]
+    )
+    reads = _counted_reads(monkeypatch)
+    for limit in (1, 3, 6, 20):
+        reads.clear()
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None and len(stale.items) == min(limit, 15)
+        assert (reads["rows_tagged"], reads["stale_links"], len(reads["cited"])) == (
+            [limit],
+            [limit],
+            1,
+        )
+
+
+async def test_obsolete_rows_take_doubling_reads_up_to_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source whose rows are all obsolete is read without a bound, or when a
+    later kind takes a place behind rows that were not all read."""
+    rows = [_row(n, f"k{n:02d}") | {"version": 2} for n in range(1, 40)]
+    old = [r | {"version": 1} for r in rows[1:]]
+    _store(monkeypatch, rows=rows, tagged=old, dangling=[("k01", "gone")])
+    reads = _counted_reads(monkeypatch)
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert [(i.memory_key, i.code) for i in stale.items] == [("k01", "dangling_link")]
+    assert reads["rows_tagged"] == [1, 2, 4, 8, 16, 32, 64]
+    monkeypatch.setattr(store, "SCAN_CAP", 20)
+    reads.clear()
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert (stale.unavailable, stale.items) == ("too_large", [])
+    assert reads["rows_tagged"] == [1, 2, 4, 8, 16, 21]
+    counted = await curator_status.count_sections(ORG, NS, ["stale"], 1)
+    assert counted == {"stale": (0, "too_large")}
+
+
+def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The limits the two paged sources are asked for, and the ids of each revision read."""
+    reads: dict[str, Any] = {}
+    tagged = store.rows_tagged
+    linked = curator_status.stale_links
+    cited = curator_status.revisions_for
+
+    async def rows_tagged(*args: Any, limit: int, **kw: Any) -> Any:
+        reads.setdefault("rows_tagged", []).append(limit)
+        return await tagged(*args, limit=limit, **kw)
+
+    async def stale_links(*args: Any, limit: int, **kw: Any) -> Any:
+        reads.setdefault("stale_links", []).append(limit)
+        return await linked(*args, limit=limit, **kw)
+
+    async def revisions_for(org: str, ns: str, samples: Any, **kw: Any) -> Any:
+        samples = list(samples)
+        reads.setdefault("cited", []).append([x["memory_id"] for x in samples])
+        return await cited(org, ns, samples, **kw)
+
+    monkeypatch.setattr(store, "rows_tagged", rows_tagged)
+    monkeypatch.setattr(curator_status, "stale_links", stale_links)
+    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    return reads
+
+
+async def test_a_limit_over_the_scan_cap_reads_no_further_than_a_smaller_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a large limit reads past the cap and lists what a smaller one calls too
+    large."""
+    rows = [_row(n, f"k{n:02d}") | {"version": 2} for n in range(1, 9)]
+    old = [r | {"version": 1} for r in rows[:6]]
+    _store(monkeypatch, rows=rows, tagged=old + rows[6:])
+    monkeypatch.setattr(store, "SCAN_CAP", 4)
+    for limit in (1, 2, 5, 8, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert (stale.unavailable, stale.items) == ("too_large", []), limit
+
+
+async def test_the_revision_reads_of_a_long_refill_fit_their_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the ids or the keys of a long refill are bound as one list: past one
+    field's size ClickHouse refuses the statement."""
+    from tests.unit.ch_fake import RecordingCH
+
+    keys = {_id(n): f"{n:04d}" + "k" * 236 for n in range(1, 5001)}
+    own = {"agent": "writer", "user_id": "-", "session_id": "-", "namespace": NS}
+
+    def revisions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            own
+            | {"id": i, "memory_key": keys[i], "version": 1, "redacted": 0}
+            | {"sensitivity": "normal", "value_len": 2, "memory_type": "fact"}
+            | {"source_class": "", "updated_at": None, "status": "active", "ambiguous_id": 0}
+            for i in params["ids"]
+        ]
+
+    def values(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked = {key[3] for key in params["keys"]}
+        return [
+            own | {"id": i, "memory_key": k, "version": 1, "redacted": 0, "value": "v"}
+            for i, k in keys.items()
+            if k in asked
+        ]
+
+    ch = RecordingCH().on("{keys:Array(", values).on("{ids:Array(", revisions)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    cited = await curator_status._cited_revisions(ORG, NS, set(keys))
+    assert {i for i in keys if cited[i]["content_sha256"]} == set(keys)
+    for sent in ch.calls:
+        for name in ("ids", "keys"):
+            assert sum(map(rendered_width, sent.params.get(name, []))) <= FIELD_BYTES, name
+
+
+async def test_a_revision_another_section_read_is_not_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the refill of `stale` reads again a revision the call already read for
+    another section."""
+    stale_c = _row(3, "c") | {"version": 2}
+    current_b = _row(2, "b")
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), current_b, stale_c | {"version": 3}],
+        tagged=[stale_c, current_b],
+        dangling=[("a", "gone")],
+        harmed=[(2, 1)],
+    )
+    reads_made = _counted_reads(monkeypatch)
+    result = await _status(sections=["flagged", "stale"], limit=1)
+    assert result.stale is not None
+    assert [(i.memory_key, i.code) for i in result.stale.items] == [("b", "source_changed")]
+    _assert_bounded(reads_made, 1)
+    reads_made.clear()
+    counted = await curator_status.count_sections(ORG, NS, ["flagged", "stale"], 1)
+    assert counted["stale"] == (1, "")
+    _assert_bounded(reads_made, 1)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("newer", [{"version": 2}, {}], ids=["a later version", "written later"])
+async def test_a_kept_copy_counts_once_toward_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch, newer: dict[str, int]
+) -> None:
+    """Fails when the tag read counts a person's kept copy beside the shared row: two facts
+    then run past a cap of two rows and the section answers `too_large`. Fails too when the
+    copy it keeps is not the one the revision read serves, which at one version is the row
+    written later: the fact is then left out."""
+    _scoped(monkeypatch, _READS_SET)
+    tags = ["source-changed"]
+    ch = LocalCH(
+        *MEMORY,
+        _fact(1, "a", age_days=1, tags=tags),
+        _fact(1, "a", ns=_SHADOW, label=7, tags=tags, **newer),
+        _fact(2, "b", age_days=1, tags=tags),
+        _fact(2, "b", ns=_SHADOW, label=7, tags=tags, **newer),
+    )
+    read = store.rows_tagged
+    _store(monkeypatch)
+
+    async def rows_tagged(*args: Any, **kw: Any) -> Any:
+        return await read(*args, **kw, ch=ch)
+
+    async def revisions_for(org: str, ns: str, samples: Any, **kw: Any) -> Any:
+        return await finding_evidence.revisions_for(org, ns, samples, ch=ch, **kw)
+
+    monkeypatch.setattr(store, "rows_tagged", rows_tagged)
+    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    stale = (await _status(sections=["stale"], limit=5)).stale
+    assert stale is not None
+    assert (stale.unavailable, [i.memory_key for i in stale.items]) == ("", ["a", "b"])
+    counted = await curator_status.count_sections(ORG, NS, ["stale"], 5)
+    assert counted == {"stale": (2, "")}
+
+
+# ------------------------------------------- the wait for a revision the shadow still owes
+
+
+def _awaiting(
+    monkeypatch: pytest.MonkeyPatch, name: str, label_set: int, *, caller: bool = True
+) -> _Publication:
+    """A fact `a` linked to `b`, which ClickHouse holds as gone while Postgres owes it a
+    revision under `name`, of the shadow's `label_set`. The caller reads set 1; with no
+    `caller`, as in a pass, the scope holds no set."""
+    shadows = {naming.shadow_of(NS): (1,)} if caller else {}
+    _store(monkeypatch, rows=[_row(1, "a")], dangling=[("a", "b")])
+    world = _Publication(monkeypatch, LabelScope(targets=(NS,), shadows=shadows))
+    world.owed.append((name, 41, _journal_row(name, label_set)))
+    return world
+
+
+@pytest.mark.parametrize("sections", [["stale"], [], ["flagged", "stale"]])
+@pytest.mark.parametrize("name", [NS, naming.shadow_of(NS)], ids=["namespace", "read-set"])
+async def test_stale_waits_for_a_revision_under_each_name_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, sections: list[str], name: str
+) -> None:
+    """Fails when a link reads as dangling while its target, written again, waits for
+    ClickHouse under a name the caller reads."""
+    _awaiting(monkeypatch, name, 1 if name != NS else 0)
+    with pytest.raises(ProjectionBehindError):
+        await _status(sections=sections)
+
+
+async def test_stale_does_not_wait_for_a_set_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a revision the caller does not read holds the answer."""
+    _awaiting(monkeypatch, naming.shadow_of(NS), 2)
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert [(i.memory_key, i.code) for i in stale.items] == [("a", "dangling_link")]
+
+
+async def test_a_call_without_stale_waits_for_no_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a section that judges no link takes on the wait of the one that does."""
+    world = _awaiting(monkeypatch, naming.shadow_of(NS), 1)
+    assert (await _status(sections=["pin"])).pin is not None
+    assert world.judged == 0
+
+
+@pytest.mark.parametrize("name", [NS, naming.shadow_of(NS)], ids=["namespace", "shadow"])
+async def test_a_pass_counts_no_stale_section_past_the_wait(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Fails when a pass counts a link as dangling while its target waits for ClickHouse,
+    or loses another section, or the whole pass, to that wait."""
+    world = _awaiting(monkeypatch, name, 2 if name != NS else 0, caller=False)
+    counted = await curator_status.count_sections(ORG, NS, ["flagged", "stale"], 20)
+    assert counted == {"stale": (0, codes.UNREADABLE), "flagged": (0, "")}
+    world.owed.clear()
+    assert await curator_status.count_sections(ORG, NS, ["stale"], 20) == {"stale": (1, "")}
+
+
+async def test_a_pass_waits_no_longer_than_its_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the wait for publication outlasts the time the pass has left."""
+    _awaiting(monkeypatch, NS, 0, caller=False)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 60_000)
+    async with asyncio.timeout(5):
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], 20, cap_s=0)
+    assert counted == {"stale": (0, codes.UNREADABLE)}
+
+    left: list[float] = []
+
+    async def count_sections(*_: Any, cap_s: float) -> dict[str, tuple[int, str]]:
+        left.append(cap_s)
+        return {}
+
+    async def mode_on(org: str, ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(curator_status, "count_sections", count_sections)
+    monkeypatch.setattr(gates, "mode_on", mode_on)
+    await worker._count(ORG, NS, time.monotonic() - 100, {}, {})
+    assert len(left) == len(codes.PASS_STEPS)
+    assert all(0 < s <= codes.PASS_SECONDS - 100 for s in left)
+
+
+async def test_stale_waits_for_no_shadow_read_only_through_a_publication_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version an open publication request lets in, which no read of this
+    section serves, names a shadow the answer waits for."""
+    shadow = naming.shadow_of(NS)
+    _store(monkeypatch, rows=[_row(1, "a")], dangling=[("a", "b")])
+    asked = RequestedRow(_id(9), 2, _sha(9), NS)
+    world = _Publication(monkeypatch, LabelScope(targets=(NS,), requested={shadow: (asked,)}))
+    world.owed.append((shadow, 41, None))
+    assert (await _status(sections=["stale"])).stale is not None
+
+
+async def test_stale_does_not_wait_for_a_version_only_a_publication_request_lets_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version of a set the caller reads only through an open publication
+    request holds the answer: this section serves no such version."""
+    shadow = naming.shadow_of(NS)
+    _store(monkeypatch, rows=[_row(1, "a")], dangling=[("a", "b")])
+    asked = RequestedRow(_id(9), 2, _sha(9), NS)
+    scope = LabelScope(targets=(NS,), shadows={shadow: (1,)}, requested={shadow: (asked,)})
+    world = _Publication(monkeypatch, scope)
+    version = {"memory_id": asked.memory_id, "content_sha256": asked.content_sha256}
+    world.owed.append((shadow, 41, _journal_row(shadow, 2) | version))
+    assert (await _status(sections=["stale"])).stale is not None
+
+
+async def test_a_pass_counts_the_sections_after_a_stale_wait_that_ran_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a wait that ran out leaves the pass no time for the steps after
+    `stale`, or ends it."""
+    _awaiting(monkeypatch, NS, 0, caller=False)
+    monkeypatch.setattr(gates, "mode_on", _always)
+    counts: dict[str, int] = {}
+    unavailable: dict[str, str] = {}
+    outcome = await worker._count(ORG, NS, time.monotonic(), counts, unavailable)
+    assert outcome == codes.OUTCOME_OK
+    assert unavailable == {"stale": codes.UNREADABLE}
+    assert {"flagged", "pin", "primer", "unpin"} <= set(counts)
+    # The wait's own bound, not the pass's time, is what ends it.
+    default_ms = type(settings).model_fields["pg_projection_wait_ms"].default
+    assert default_ms / 1000 < codes.PASS_SECONDS / 10
+
+
+async def _always(org: str, ns: str) -> bool:
+    return True
+
+
+def _thinned_links(
+    monkeypatch: pytest.MonkeyPatch, page: list[dict[str, Any]], served: dict[str, int]
+) -> None:
+    """Read the stale links as the Postgres authority serves them: ClickHouse answers
+    `page`, newest check first, cut to the statement's LIMIT, and a link whose memory the
+    authority serves at another version than `page` holds leaves after that cut."""
+    from server.memory.app import code_link_reads
+    from server.memory.store import code_links
+
+    class ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [dict(r) for r in page[: params["lim"]]]
+
+    async def served_versions_at(org: str, keys: list[tuple[str, ...]], label: Any) -> Any:
+        return {key: (served[key[-1]], False) for key in keys}
+
+    async def readable(org: str, namespaces: set[str]) -> set[str]:
+        return {"c"}
+
+    read = code_links.stale_of_served
+
+    async def stale_of_served(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        return await read(*args, ch=ClickHouse(), **kw)
+
+    monkeypatch.setattr(code_links, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(
+        code_links, "pg_memory", SimpleNamespace(served_versions_at=served_versions_at)
+    )
+    monkeypatch.setattr(code_links, "stale_of_served", stale_of_served)
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.code, "trunk_namespace", lambda org, ns: "c")
+    monkeypatch.setattr(curator_status, "stale_links", code_link_reads.stale_links)
+
+
+def _stale_link_row(row: dict[str, Any], version: int) -> dict[str, Any]:
+    """The link of `row`'s memory as the statement answers it, at `version`."""
+    return {
+        "memory_key": row["memory_key"],
+        "memory_id": row["id"],
+        "agent": row["agent"],
+        "user_id": row["user_id"],
+        "session_id": row["session_id"],
+        "version": version,
+        "stored_namespace": NS,
+        "code_namespace": "c",
+        "path": "p.py",
+        "qualified_name": "f",
+        "state": "changed",
+        "changed_since": None,
+        "checked_at": None,
+        "total": 1,
+    }
+
+
+@pytest.mark.parametrize("linked", [("c", "b"), ("c", "b", "d")])
+async def test_a_link_page_the_authority_thins_keeps_one_order_at_every_limit(
+    monkeypatch: pytest.MonkeyPatch, linked: tuple[str, ...]
+) -> None:
+    """ClickHouse's newest checked link is of a memory Postgres serves at a newer version.
+    Fails when the page that cut leaves short, or empty, is read as the last of the links,
+    so a later reason takes their place and a larger limit changes which finding comes
+    first."""
+    ids = {"a": 1, "b": 2, "c": 3, "d": 4}
+    rows = {key: _row(n, key) for key, n in ids.items()}
+    rows["c"] |= {"version": 9}
+    _store(monkeypatch, rows=list(rows.values()), dangling=[("a", "gone")])
+    _thinned_links(
+        monkeypatch,
+        [_stale_link_row(rows[key], 7 if key == "c" else 1) for key in linked],
+        served={key: row["version"] for key, row in rows.items()},
+    )
+    expected = [(key, "stale_link") for key in linked[1:]] + [("a", "dangling_link")]
+    for limit in (1, 2, 5):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == expected[:limit], limit
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (len(expected[:limit]), "")}, limit
+
+
+async def test_link_pages_the_authority_empties_up_to_the_scan_cap_are_too_large(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every link ClickHouse answers is of a memory Postgres serves at a newer version, and
+    there are more than the scan cap. Fails when the empty pages are read as no link and
+    the section lists the reasons after them, though a link past the cap may stand."""
+    rows = {f"k{n}": _row(n, f"k{n}") | {"version": 2} for n in range(1, 5)}
+    rows["a"] = _row(9, "a")
+    _store(monkeypatch, rows=list(rows.values()), dangling=[("a", "gone")])
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    _thinned_links(
+        monkeypatch,
+        [_stale_link_row(rows[f"k{n}"], 1) for n in range(1, 5)],
+        served={key: row["version"] for key, row in rows.items()},
+    )
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert (stale.unavailable, stale.items) == ("too_large", [])
+    counted = await curator_status.count_sections(ORG, NS, ["stale"], 1)
+    assert counted == {"stale": (0, "too_large")}

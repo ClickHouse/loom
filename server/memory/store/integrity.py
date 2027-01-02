@@ -36,9 +36,10 @@ the list is above 0 on ordinary data, and no gauge or exit code reads it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
-from server.core import naming
+from server.core import label_scope, naming, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.set_chunk_session import SESSION_PREFIX
 
@@ -249,12 +250,72 @@ async def drift_sample(
 
 # A memory row a link can still end at. A row past an `on_expire = 'demote'` end is served
 # with less weight, so it is no end; a superseded or duplicate row is retired, not gone.
-_PRESENT = """(tombstoned_at IS NULL
+PRESENT_SQL = """(tombstoned_at IS NULL
         AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote'))"""
 # The row a gone one names in its place: `memory.move` can tombstone the row it moved.
 _SUCCESSOR = "if(superseded_by != '', superseded_by, duplicate_of)"
 # How many successors in a row are followed from a gone memory to a present one.
 SUCCESSOR_HOPS = 16  # not a setting: ends the walk if stored rows name each other
+
+
+def _link_scopes(org: str | None, namespace: str | None) -> tuple[str, str, dict[str, Any]]:
+    """The conditions `_dangling_ctes` takes for the links and for the rows at their ends,
+    and the parameters the two name."""
+    edge_scope, params = _scope(org, namespace)
+    row_scope = " AND org = {org:String}" if org else ""
+    if namespace:
+        row_scope += " AND namespace IN {names:Array(String)}"
+        params["names"] = naming.key_names(namespace)
+    return edge_scope, row_scope, params | {"hops": SUCCESSOR_HOPS}
+
+
+def _dangling_ctes(edge_scope: str, row_scope: str) -> str:
+    """The CTEs of a `WITH RECURSIVE` that judge the ends of the live links: `links`, each
+    link once, and `dangling`, the keys that are gone (`dangling_links` says which)."""
+    target = naming.target_sql()
+    return f"""links AS (
+            SELECT DISTINCT org, namespace, from_key, to_key, relation
+            FROM loom.operator_edges FINAL
+            WHERE tombstoned_at IS NULL {edge_scope}
+        ),
+        replaced AS (
+            SELECT org, {target} AS target, toString(memory_id) AS id, {_SUCCESSOR} AS successor
+            FROM loom.memory FINAL
+            WHERE NOT {PRESENT_SQL} AND {_SUCCESSOR} != '' {row_scope}
+        ),
+        followed AS (
+            SELECT org, target, id, 1 AS hop FROM replaced
+            WHERE (org, target, successor) IN (
+                SELECT org, {target}, toString(memory_id) FROM loom.memory FINAL
+                WHERE {PRESENT_SQL} {row_scope}
+                  AND toString(memory_id) IN (SELECT successor FROM replaced))
+            UNION ALL
+            SELECT r.org AS org, r.target AS target, r.id AS id, f.hop + 1 AS hop
+            FROM replaced AS r INNER JOIN followed AS f
+                ON r.org = f.org AND r.target = f.target AND r.successor = f.id
+            WHERE f.hop < {{hops:UInt8}}
+        ),
+        gone AS (
+            SELECT org, {target} AS target, memory_key,
+                   countIf(tombstoned_at IS NULL) > 0 AS undeleted
+            FROM loom.memory FINAL
+            WHERE (org, target, memory_key) IN (
+                SELECT org, namespace, arrayJoin([from_key, to_key]) FROM links) {row_scope}
+            GROUP BY org, target, memory_key
+            HAVING countIf({PRESENT_SQL} OR (org, target, toString(memory_id)) IN (
+                SELECT org, target, id FROM followed)) = 0
+        ),
+        digests AS (
+            SELECT org, {target} AS target, concat('summary:', session_id) AS digest_key
+            FROM loom.session_summaries FINAL
+            WHERE tombstoned_at IS NULL {row_scope}
+              AND (org, target, digest_key) IN (SELECT org, target, memory_key FROM gone)
+        ),
+        dangling AS (
+            SELECT org, target, memory_key FROM gone
+            WHERE undeleted
+               OR (org, target, memory_key) NOT IN (SELECT org, target, digest_key FROM digests)
+        )"""
 
 
 async def dangling_links(
@@ -281,59 +342,12 @@ async def dangling_links(
     Skip indexes are off: ClickHouse would test every link's end against the ngram index
     on `memory_key`, which takes far longer than reading the keys."""
     ch = ch or _default_client()
-    edge_scope, params = _scope(org, namespace)
-    row_scope = " AND org = {org:String}" if org else ""
-    if namespace:
-        row_scope += " AND namespace IN {names:Array(String)}"
-        params["names"] = naming.key_names(namespace)
-    params |= {"lim": int(limit), "hops": SUCCESSOR_HOPS}
-    target = naming.target_sql()
+    edge_scope, row_scope, params = _link_scopes(org, namespace)
+    params["lim"] = int(limit)
     return await ch.query_all(
         f"""
         WITH RECURSIVE
-        links AS (
-            SELECT DISTINCT org, namespace, from_key, to_key, relation
-            FROM loom.operator_edges FINAL
-            WHERE tombstoned_at IS NULL {edge_scope}
-        ),
-        replaced AS (
-            SELECT org, {target} AS target, toString(memory_id) AS id, {_SUCCESSOR} AS successor
-            FROM loom.memory FINAL
-            WHERE NOT {_PRESENT} AND {_SUCCESSOR} != '' {row_scope}
-        ),
-        followed AS (
-            SELECT org, target, id, 1 AS hop FROM replaced
-            WHERE (org, target, successor) IN (
-                SELECT org, {target}, toString(memory_id) FROM loom.memory FINAL
-                WHERE {_PRESENT} {row_scope}
-                  AND toString(memory_id) IN (SELECT successor FROM replaced))
-            UNION ALL
-            SELECT r.org AS org, r.target AS target, r.id AS id, f.hop + 1 AS hop
-            FROM replaced AS r INNER JOIN followed AS f
-                ON r.org = f.org AND r.target = f.target AND r.successor = f.id
-            WHERE f.hop < {{hops:UInt8}}
-        ),
-        gone AS (
-            SELECT org, {target} AS target, memory_key,
-                   countIf(tombstoned_at IS NULL) > 0 AS undeleted
-            FROM loom.memory FINAL
-            WHERE (org, target, memory_key) IN (
-                SELECT org, namespace, arrayJoin([from_key, to_key]) FROM links) {row_scope}
-            GROUP BY org, target, memory_key
-            HAVING countIf({_PRESENT} OR (org, target, toString(memory_id)) IN (
-                SELECT org, target, id FROM followed)) = 0
-        ),
-        digests AS (
-            SELECT org, {target} AS target, concat('summary:', session_id) AS digest_key
-            FROM loom.session_summaries FINAL
-            WHERE tombstoned_at IS NULL {row_scope}
-              AND (org, target, digest_key) IN (SELECT org, target, memory_key FROM gone)
-        ),
-        dangling AS (
-            SELECT org, target, memory_key FROM gone
-            WHERE undeleted
-               OR (org, target, memory_key) NOT IN (SELECT org, target, digest_key FROM digests)
-        )
+        {_dangling_ctes(edge_scope, row_scope)}
         SELECT org, namespace, relation, count() AS n
         FROM links
         WHERE (org, namespace, from_key) IN (SELECT org, target, memory_key FROM dangling)
@@ -347,13 +361,63 @@ async def dangling_links(
     )
 
 
+async def dangling_link_ends(
+    org: str,
+    namespace: str,
+    *,
+    statuses: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """Up to `limit` pairs of a key that a present memory in one of `statuses` holds and a
+    key that is gone (`dangling_links`) at the other end of a live link, in key order: a
+    pair once, whatever the relation, the direction and the writers of its links.
+
+    The caller leaves out the ends the request is not served (`link_ends.unserved_ends`)
+    before it shows one. A key none of whose rows, live or deleted, the request's label scope
+    admits is never served, so its pairs are not read and take no place in `limit`. That is a
+    part of the judgement, not the whole: the request's store figures are held back."""
+    ch = ch or _default_client()
+    edge_scope, row_scope, params = _link_scopes(org, namespace)
+    params |= {"lim": int(limit), "statuses": list(statuses)}
+    scope = await request_work.scope_and_withhold(org, [namespace])
+    statement = f"""
+        WITH RECURSIVE
+        {_dangling_ctes(edge_scope, row_scope)},
+        admitted AS (
+            SELECT org, {naming.target_sql()} AS target, memory_key
+            FROM loom.memory FINAL
+            WHERE /*label*/ {row_scope}
+              AND (org, target, memory_key) IN (
+                SELECT org, namespace, arrayJoin([from_key, to_key]) FROM links)
+        )
+        SELECT DISTINCT tupleElement(ends, 1) AS held_key, tupleElement(ends, 2) AS gone_key
+        FROM links ARRAY JOIN [(from_key, to_key), (to_key, from_key)] AS ends
+        WHERE (org, namespace, gone_key) IN (SELECT org, target, memory_key FROM dangling)
+          AND (org, namespace, held_key) IN (
+            SELECT org, {naming.target_sql()}, memory_key FROM loom.memory FINAL
+            WHERE {PRESENT_SQL} AND status IN {{statuses:Array(String)}} {row_scope})
+          AND (org, namespace, held_key) IN (SELECT org, target, memory_key FROM admitted)
+          AND (org, namespace, gone_key) IN (SELECT org, target, memory_key FROM admitted)
+        ORDER BY held_key, gone_key
+        LIMIT {{lim:UInt32}}
+        SETTINGS use_skip_indexes = 0
+        """
+    rows = await ch.query_all(
+        label_scope.fill(statement, scope, params, table="loom.memory"), params=params
+    )
+    return [(str(r["held_key"]), str(r["gone_key"])) for r in rows]
+
+
 __all__ = [
     "ACTIVE_PAST_VALID_TO_SQL",
     "DIM0_WITH_VECTOR_SQL",
     "GAUGES",
     "HIGH_WITH_CHUNK_SQL",
     "HIGH_WITH_EMBEDDING_SQL",
+    "PRESENT_SQL",
     "TOMBSTONE_STATUS_DRIFT_SQL",
+    "dangling_link_ends",
     "dangling_links",
     "dim0_with_vector_rows",
     "drift_sample",

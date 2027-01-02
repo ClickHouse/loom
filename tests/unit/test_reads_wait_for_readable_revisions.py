@@ -1209,6 +1209,9 @@ async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
 # The callers that wait for every revision of their names, whatever their caller reads,
 # by (file, function), with the reason.
 _EVERY_REVISION = {
+    ("server/memory/app/curator_status.py", "count_sections"): (
+        "a pass with no caller judges a link by the rows of every label set"
+    ),
     ("server/memory/app/apply_everywhere.py", "_undo_tags"): (
         "an undo decides a write from the head's two newest versions, read with its reach"
     ),

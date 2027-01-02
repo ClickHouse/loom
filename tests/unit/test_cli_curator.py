@@ -853,6 +853,26 @@ def test_the_citing_cut_is_printed_under_the_stale_line(
         assert "not computed" not in out
 
 
+def test_the_links_cut_is_printed_under_the_stale_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    linked = _item("sla", "dangling_link", "Linked memory deleted or expired", ref="memory:old")
+    linked |= {"apply": None, "count": 2}
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    for said, line in (
+        ("too_large", ["  facts linked to a deleted or expired memory: not computed (too_large)"]),
+        ("", []),
+    ):
+        wire.reply = {"stale": {"items": [linked], "unavailable": "", "links_unavailable": said}}
+        code, out, _ = _status(capsys)
+        printed = [
+            "stale: 1",
+            *line,
+            "  Linked memory deleted or expired (2): sla (memory:old)  no guarded write",
+        ]
+        assert code == 0 and out.split("\n")[: len(printed)] == printed
+
+
 def test_a_section_the_answer_leaves_out_has_no_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

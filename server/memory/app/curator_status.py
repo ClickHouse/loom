@@ -4,7 +4,8 @@ report that they are incorrect or outdated, a harm report or a failed graded run
 the namespace's open problem reports in counts and its reported documents
 (`report_counts`), and the served facts whose linked code or source document
 changed, those whose cited document holds another title or text or is gone included
-(`curator_citing`); each finding names `memory.update_by_id`, guarded by the fact's
+(`curator_citing`), and those with a link to a memory that is gone (`curator_links`),
+which name no write; each other finding names `memory.update_by_id`, guarded by the fact's
 current content hash, for a person to run under their own name. A reported fact also
 carries the newest correction on its report, whoever opened it, in an id and codes. The
 primer measures the
@@ -35,8 +36,9 @@ review and lists those whose cited document the request's label condition keeps,
 with the question it answers and the passage it quotes (`curator_draft_status`). Under
 the Postgres memory authority the reads start once ClickHouse holds every revision the
 namespace committed that the caller's label scope admits
-(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
-answers that 503. No model is called and nothing is written. A process computes
+(`pg_validation.published_reads`), and with `stale` asked every such revision under the
+derived shadow too; past that wait, or with Postgres down, the call answers that 503. No
+model is called and nothing is written. A process computes
 `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the calls
 together hold a part of its ClickHouse pool and a call past them waits its turn. Before
 its first read a call decides its store figures by its label scope of the namespace and
@@ -54,15 +56,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
-from collections.abc import AsyncIterator, Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from server.auth import context as auth_context
-from server.core import label_scope, request_work
+from server.core import label_scope, naming, request_work
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool, current_key
@@ -98,6 +102,7 @@ from server.memory.app import curator_draft_status, curator_opinions, stewardshi
 from server.memory.app import curator_gates as gates
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.curator_citing import CitingFinding, stale_citing
+from server.memory.app.curator_links import LinkFinding, dangling
 from server.memory.app.finding_evidence import revisions_for
 from server.memory.app.receipt_reads import broad_readers, row_readers
 from server.memory.app.search import pg_validation
@@ -114,7 +119,7 @@ from server.memory.domain.provenance import CURATOR_ACTOR
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import reminders as reminder_store
-from server.memory.store.reads import statuses_by_ids
+from server.memory.store.reads import RowKey, statuses_by_ids
 from server.memory.store.rows import KeyInNamespace, key_in_namespace
 from server.observability import degradations
 from server.observability.budget import budget_snapshot
@@ -149,23 +154,65 @@ class _Listed:
 
 
 @dataclass(frozen=True, slots=True)
+class _Reasons:
+    """What the `stale` section read, in the order it lists it: the stale code links and
+    the tagged rows, at most `depth` of each, then the cited documents and the links to
+    gone memories, which are read whole. `links_full` is whether the link read came back
+    full, which `links` can be short of (`_code_linked`). `width` is how many facts the
+    next read of revisions covers."""
+
+    links: list[_Listed]
+    links_full: bool
+    tagged: list[_Listed]
+    whole: list[_Listed]
+    depth: int
+    width: int
+
+    def ordered(self) -> tuple[list[_Listed], bool]:
+        """The reasons in the section's order as far as that order is known, and whether
+        it stops at a read that came back full: what comes after it there is read only by
+        asking that read for more."""
+        known: list[_Listed] = []
+        tagged_full = len(self.tagged) >= self.depth
+        for read, full in ((self.links, self.links_full), (self.tagged, tagged_full)):
+            known += read
+            if full:
+                return known, True
+        return known + self.whole, False
+
+    def window(self) -> tuple[_Listed, ...]:
+        """The first of `ordered`, as far as it names `width` facts."""
+        known, _ = self.ordered()
+        facts: set[str] = set()
+        for end, found in enumerate(known):
+            facts.add(found.memory_id)
+            if len(facts) > self.width:
+                return tuple(known[:end])
+        return tuple(known)
+
+
+@dataclass(frozen=True, slots=True)
 class _Section:
     """The facts a section lists, cut to its limit, or why it lists none. `partial` is
     the code of what a listed section leaves out, and `citing_unavailable` why the
-    `stale` section lists no fact for its cited document. `reports` is the namespace's
+    `stale` section lists no fact for its cited document, `links_unavailable` why it
+    lists none for a link to a memory that is gone. `reports` is the namespace's
     open problem reports, which the `flagged` section alone carries."""
 
     listed: tuple[_Listed, ...] = ()
     unavailable: str = ""
     partial: str = ""
     citing_unavailable: str = ""
+    links_unavailable: str = ""
     reports: CuratorReports | None = None
-    # A source change can have several candidate rows until we read its revision.
-    reason_count: int | None = None
+    # The `stale` section's alone: what it may list, and what it read, of which `listed`
+    # is the first part. Which reason still stands is known once its revision is read.
+    limit: int | None = None
+    reasons: _Reasons | None = None
 
     @property
     def count(self) -> int:
-        return len(self.listed) if self.reason_count is None else self.reason_count
+        return len(self.listed) if self.limit is None else self.limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +257,15 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
     served = await _figures_served(input.org, input.namespace, scope)
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
-    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope), _turn():
+    names, judged = [input.namespace], scope
+    if "stale" in (input.sections or codes.STATUS_SECTIONS):
+        # A link is judged by the rows at its ends under every name the caller reads, and
+        # a memory written again under a label and not yet in ClickHouse reads as gone. No
+        # version a publication request lets in is served here, so none is waited for.
+        judged = label_scope.without_requested(scope)
+        readable = label_scope.read_names(judged, table="loom.memory")
+        names = list(dict.fromkeys([*names, *readable]))
+    async with pg_validation.published_reads(input.org, names, scope=judged), _turn():
         return await _status(input, served=served)
 
 
@@ -283,17 +338,14 @@ async def _status(input: CuratorStatusInput, *, served: _Served) -> CuratorStatu
     # for opinions and the newest correction on each reported fact's report.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
+    cite = functools.partial(_cited_revisions, org, ns, for_update=True)
     revisions, request, links = await asyncio.gather(
-        revisions_for(
-            org,
-            ns,
-            [{"memory_id": i} for i in sorted(shown)],
-            scope=request_scope(),
-            for_update=True,
-        ),
+        cite(shown),
         newest_request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
         _corrections(org, ns, flagged),
     )
+    if stale is not None:
+        stale, revisions = await _filled(org, ns, stale, revisions, cite, asked=shown)
     if opinions is not None:
         newest = _request_shown(request, served.request_figures)
         opinions = opinions.model_copy(update={"request": newest})
@@ -608,14 +660,36 @@ def _last_pass(row: Any) -> CuratorLastPass:
 
 
 async def count_sections(
-    org: str, ns: str, sections: Collection[str], limit: int
+    org: str, ns: str, sections: Collection[str], limit: int, *, cap_s: float | None = None
 ) -> dict[str, tuple[int, str]]:
     """What a scheduled pass stores of each of `sections`: the number of findings the
     section lists, at most `limit` (the pending proposals for `proposals`, 1 for a
     `primer` over a startup budget), and the code of a section that cannot be computed.
     The sections are read one after the other, then one read cites the live revision of
     every fact they list, as for the answer but with no hash, and each counts the facts
-    the answer shows (`_shown`). No fact a section lists is returned."""
+    the answer shows (`_shown`). No fact a section lists is returned. `stale` waits
+    until ClickHouse holds every revision under the namespace and its derived shadow but
+    a parked one, no longer than `cap_s`; past that wait it is `unreadable`, and the
+    others are counted in the time the pass has left."""
+    out: dict[str, tuple[int, str]] = {}
+    async with contextlib.AsyncExitStack() as held:
+        if "stale" in sections:
+            # A pass has no caller, and a link is judged by the rows of every label set
+            # under both names.
+            wait = pg_validation.published_reads(org, naming.key_names(ns), cap_s=cap_s)
+            try:
+                await held.enter_async_context(wait)
+            except pg_validation.UNPUBLISHED_ERRORS as e:
+                degradations.partial("curator.status", "links_unread", e)
+                out["stale"] = (0, codes.UNREADABLE)
+                sections = [s for s in sections if s != "stale"]
+        return out | await _counted(org, ns, sections, limit)
+
+
+async def _counted(
+    org: str, ns: str, sections: Collection[str], limit: int
+) -> dict[str, tuple[int, str]]:
+    """`count_sections` once its wait is over."""
     out: dict[str, tuple[int, str]] = {}
     if "proposals" in sections:
         queue = await _proposals(org, ns)
@@ -632,10 +706,13 @@ async def count_sections(
     if unpin is not None:
         found["unpin"] = unpin
     # No write is offered: neither the write targets of an id nor a hash is read.
-    shown = sorted({f.memory_id for s in found.values() for f in s.listed})
-    revisions = await revisions_for(
-        org, ns, [{"memory_id": i} for i in shown], scope=request_scope(), hashes=False
-    )
+    shown = {f.memory_id for s in found.values() for f in s.listed}
+    cite = functools.partial(_cited_revisions, org, ns, hashes=False)
+    revisions = await cite(shown)
+    if "stale" in found:
+        found["stale"], revisions = await _filled(
+            org, ns, found["stale"], revisions, cite, asked=shown
+        )
     for name, section in found.items():
         out[name] = (len(_shown(ns, section, revisions)), section.unavailable)
     return out
@@ -800,35 +877,18 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     is gone, newest write first, less those the tag already lists. `stale_links` lists
     only served facts, and only links into repositories the caller may read. The facts
     of the third kind are all listed or none: where they were not all judged the
-    section says why and keeps the other two kinds."""
-    links, tagged, (citing, citing_unavailable) = await asyncio.gather(
-        stale_links(org, ns, limit=limit),
-        store.rows_tagged(org, ns, SOURCE_CHANGED_TAG, statuses=SERVED_STATUSES, limit=limit),
-        _citing(org, ns),
+    section says why and keeps the other kinds. Last, under the same rule, the facts with
+    a link to a memory that is gone, in key order; such a fact is listed beside any other
+    reason it has. The first two are read `limit` at a time, and further where a reason
+    proves obsolete (`_filled`)."""
+    # Never past the cap, so no limit settles a list a smaller one could not.
+    depth = min(limit, store.SCAN_CAP + 1)
+    linked, tagged, (citing, citing_unavailable, gone, links_unavailable) = await asyncio.gather(
+        _code_linked(org, ns, depth),
+        _source_tagged(org, ns, depth),
+        _citing_then_linked(org, ns),
     )
-    listed = [
-        _Listed(
-            str(a["memory_id"]),
-            codes.STALE_LINK,
-            ref=codes.link_ref(str(a["path"]), str(a["qualified_name"])),
-            at_key=key_in_namespace(a),
-            version=int(a["version"]),
-            stored_namespace=a.get("stored_namespace"),
-        )
-        for a in links
-    ]
-    listed += [
-        _Listed(
-            str(r["id"]),
-            codes.SOURCE_CHANGED,
-            at_key=key_in_namespace(r),
-            version=int(r["version"]),
-            stored_namespace=str(r["namespace"]),
-        )
-        for r in tagged
-    ]
-
-    listed += [
+    whole = [
         _Listed(
             f.memory_id,
             f.code,
@@ -839,17 +899,140 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
         )
         for f in citing
     ]
-    # Resolve all reasons for the same ID before the limit. A tag on a
-    # different copy must not displace a citation of the selected record.
-    # Each code link counts once. A tag and a citation share one source change.
-    reasons = [str(link["memory_id"]) for link in links]
-    reasons.extend(dict.fromkeys(item.memory_id for item in listed[len(links) :]))
-    selected = set(reasons[:limit])
+    whole += [
+        _Listed(
+            f.memory_id,
+            codes.DANGLING_LINK,
+            count=f.count,
+            ref=codes.linked_memory_ref(f.gone_key),
+            at_key=f.at_key,
+        )
+        for f in gone
+    ]
+    links, links_full = linked
+    reasons = _Reasons(links, links_full, tagged, whole, depth=depth, width=2 * limit)
     return _Section(
-        tuple(item for item in listed if item.memory_id in selected),
+        reasons.window(),
         citing_unavailable=citing_unavailable,
-        reason_count=min(limit, len(reasons)),
+        links_unavailable=links_unavailable,
+        limit=limit,
+        reasons=reasons,
     )
+
+
+async def _code_linked(org: str, ns: str, depth: int) -> tuple[list[_Listed], bool]:
+    """The stale code links, at most `depth`, and whether their read came back full.
+    Under Postgres a link whose memory took a newer version leaves after the read's cut,
+    so a full read can list fewer than `depth`, or none, with more links behind it."""
+    read: list[int] = []
+    links = [
+        _Listed(
+            str(a["memory_id"]),
+            codes.STALE_LINK,
+            ref=codes.link_ref(str(a["path"]), str(a["qualified_name"])),
+            at_key=key_in_namespace(a),
+            version=int(a["version"]),
+            stored_namespace=a.get("stored_namespace"),
+        )
+        for a in await stale_links(org, ns, limit=depth, on_read=read.append)
+    ]
+    return links, sum(read) >= depth
+
+
+async def _source_tagged(org: str, ns: str, depth: int) -> list[_Listed]:
+    rows = await store.rows_tagged(
+        org, ns, SOURCE_CHANGED_TAG, statuses=SERVED_STATUSES, limit=depth
+    )
+    return [
+        _Listed(
+            str(r["id"]),
+            codes.SOURCE_CHANGED,
+            at_key=key_in_namespace(r),
+            version=int(r["version"]),
+            stored_namespace=str(r["namespace"]),
+        )
+        for r in rows
+    ]
+
+
+async def _cited_revisions(
+    org: str, ns: str, ids: set[str], **how: Any
+) -> dict[str | RowKey, dict[str, Any]]:
+    """The live revision of each of `ids` the caller is served, read `how` the caller of
+    `revisions_for` asks, the ids bound a field at a time (`chunks`)."""
+    found: dict[str | RowKey, dict[str, Any]] = {}
+    for part in list(chunks(sorted(ids))) or [[]]:
+        samples = [{"memory_id": i} for i in part]
+        found |= await revisions_for(org, ns, samples, scope=request_scope(), **how)
+    return found
+
+
+async def _filled(
+    org: str,
+    ns: str,
+    section: _Section,
+    revisions: dict[str | RowKey, dict[str, Any]],
+    cite: Callable[[set[str]], Awaitable[dict[str | RowKey, dict[str, Any]]]],
+    *,
+    asked: set[str],
+) -> tuple[_Section, dict[str | RowKey, dict[str, Any]]]:
+    """The `stale` section with enough read that it lists the first `limit` of what it
+    would list with no limit, and the revisions that decide it. `asked` names the ids
+    `revisions` were read for, the other sections' among them: none is read again. A
+    reason proves obsolete only when its fact's revision is read (`_shown`). While the
+    list is short, the next reasons are cited, then a read that came back full is asked
+    for twice as many, and only then does a later reason take a place. Where `SCAN_CAP`
+    rows of such a read do not settle it, the section answers `too_large` with no item. A
+    full list, and one whose reasons were all cited, takes no read here."""
+    reasons = section.reasons
+    cited = set(asked)
+    while reasons is not None and len(_shown(ns, section, revisions)) < section.count:
+        known, full = reasons.ordered()
+        if len(section.listed) < len(known):
+            reasons = replace(reasons, width=2 * reasons.width)
+        elif not full:
+            break
+        elif reasons.depth <= store.SCAN_CAP:
+            reasons = await _deeper(org, ns, reasons)
+        else:
+            # Which reason comes next is not known: a list that could be cut is absent.
+            return replace(section, listed=(), unavailable=codes.TOO_LARGE), revisions
+        section = replace(section, listed=reasons.window())
+        if new := {f.memory_id for f in section.listed} - cited:
+            cited |= new
+            revisions = {**revisions, **await cite(new)}
+    return section, revisions
+
+
+async def _deeper(org: str, ns: str, reasons: _Reasons) -> _Reasons:
+    """`reasons` with each read that came back full asked for twice as many, `SCAN_CAP`
+    and one at the most."""
+    depth = min(2 * reasons.depth, store.SCAN_CAP + 1)
+    links, links_full, tagged = reasons.links, reasons.links_full, reasons.tagged
+    if links_full:
+        links, links_full = await _code_linked(org, ns, depth)
+    if len(tagged) >= reasons.depth:
+        tagged = await _source_tagged(org, ns, depth)
+    return replace(reasons, links=links, links_full=links_full, tagged=tagged, depth=depth)
+
+
+async def _citing_then_linked(
+    org: str, ns: str
+) -> tuple[list[CitingFinding], str, list[LinkFinding], str]:
+    """`_citing`, then `_linked`: one after the other, so the section holds no more
+    connections than the wider of the two."""
+    return *await _citing(org, ns), *await _linked(org, ns)
+
+
+async def _linked(org: str, ns: str) -> tuple[list[LinkFinding], str]:
+    """The facts with a link to a memory that is gone, and '' when every such link was
+    judged; none, and the code that says why, as for `_citing`."""
+    try:
+        findings, cut = await dangling(org, ns, store.SCAN_CAP)
+    except Exception as e:  # noqa: BLE001 — a failed link read is said, never shown as nothing dangling
+        degradations.partial("curator.status", "links_unread", e)
+        return [], codes.LINKS_UNAVAILABLE
+    return ([], codes.TOO_LARGE) if cut else (findings, "")
 
 
 async def _citing(org: str, ns: str) -> tuple[list[CitingFinding], str]:
@@ -1116,8 +1299,8 @@ def _shown(
 def _findings(
     org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
 ) -> CuratorFindings | None:
-    """A section's findings (`_shown`), each with its key and the write that applies it;
-    None for a section that was not asked for."""
+    """A section's findings (`_shown`), each with its key and the write that applies it,
+    where there is one; None for a section that was not asked for."""
     if section is None:
         return None
     items = [
@@ -1148,6 +1331,7 @@ def _findings(
         unavailable=section.unavailable,
         partial=partial,
         citing_unavailable=section.citing_unavailable,
+        links_unavailable=section.links_unavailable,
     )
 
 
@@ -1236,6 +1420,10 @@ def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApp
     # An ID edit can address another key. Even a key-based unpin may reach
     # a different copy under the writer's own labels.
     if revision.get("ambiguous_id") or revision.get("not_one_target"):
+        return None
+    # A link is retracted by the person who wrote it, one author at a time, and a new text
+    # for the fact leaves the link in place: no one write fixes the finding.
+    if code == codes.DANGLING_LINK:
         return None
     # '' for a fact whose hash a report does not cite (high sensitivity, a value over
     # the report's hash bound): an empty `if_match_sha256` guards nothing, so such a

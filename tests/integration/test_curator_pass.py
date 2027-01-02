@@ -1591,7 +1591,9 @@ async def test_an_erasure_opened_during_the_pass_stores_no_counts(
     count_sections = curator_status.count_sections
     opened: list[str] = []
 
-    async def opening(o: str, namespace: str, sections: Any, limit: int) -> Any:
+    async def opening(
+        o: str, namespace: str, sections: Any, limit: int, *, cap_s: float | None = None
+    ) -> Any:
         # The erasure opens once the pass is under way, before its reports run.
         if (o, namespace) == (org.org, erased) and not opened:
             opened.append(namespace)
@@ -1606,7 +1608,7 @@ async def test_an_erasure_opened_during_the_pass_stores_no_counts(
                 "version": time.time_ns(),
             }
             await get_client().insert("loom.erasure_requests", [erasure])
-        return await count_sections(o, namespace, sections, limit)
+        return await count_sections(o, namespace, sections, limit, cap_s=cap_s)
 
     monkeypatch.setattr(curator_status, "count_sections", opening)
     try:

@@ -1198,7 +1198,7 @@ async def kept_edges(
               SELECT memory_key, memory_id FROM loom.memory FINAL
               WHERE {_SERVED_PREFIX} AND memory_type = 'decision' AND tombstoned_at IS NULL
                 AND status IN {{decidable:Array(String)}})
-        ORDER BY changed_at DESC
+        ORDER BY changed_at DESC, memory_key, doc_namespace, source_uri, namespace
         LIMIT {{limit:UInt32}}"""
     sql = label_scope.fill(sql, scope, params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(sql, params)

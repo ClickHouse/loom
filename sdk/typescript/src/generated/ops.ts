@@ -6801,6 +6801,7 @@ export interface CuratorFlagged {
   unavailable?: string;
   partial?: CuratorCode | null;
   citing_unavailable?: string;
+  links_unavailable?: string;
   reports?: CuratorReports | null;
   corrections_unavailable?: boolean;
 }
@@ -6865,6 +6866,7 @@ export interface CuratorFindings {
   unavailable?: string;
   partial?: CuratorCode | null;
   citing_unavailable?: string;
+  links_unavailable?: string;
 }
 
 export interface CuratorPrimer {

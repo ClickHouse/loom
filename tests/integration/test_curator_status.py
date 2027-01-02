@@ -82,12 +82,13 @@ NO_PROPOSALS = {
     "overridden_since": None,
     "overridden_unavailable": "",
 }
-# A section with no finding. Only `stale` ever sets `citing_unavailable`.
+# A section with no finding. Only `stale` ever sets the last two.
 NO_FINDINGS: dict[str, Any] = {
     "items": [],
     "unavailable": "",
     "partial": None,
     "citing_unavailable": "",
+    "links_unavailable": "",
 }
 # No report is open: the counts were read, and each is zero.
 NO_REPORTS: dict[str, Any] = {
@@ -603,6 +604,32 @@ async def test_a_fact_with_a_stale_link_or_the_source_changed_tag_is_stale(
         assert [i.memory_key for i in (await stale((ns,))).items] == ["pricing-table"]
     finally:
         set_registry_repos([], frozenset())
+
+
+async def test_a_fact_linked_to_a_deleted_memory_is_listed_for_the_writer_that_still_holds_it(
+    space: _Namespace,
+) -> None:
+    """Two writers hold the linking key and the row of the first in order has expired: the
+    fact listed is the other's, also when the section has room for one."""
+    await space.remember("ledger-locking", "Lock the row first.", agent="away", ttl_seconds=1)
+    kept = await space.remember("ledger-locking", "Lock the ledger, then the row.")
+    gone = await space.remember("row-locks", "The store locks single rows.")
+    link = {"from_key": "ledger-locking", "to_key": "row-locks", "relation": "depends_on"}
+    await space.call("memory.link", link)
+    assert (await space.status("stale"))["stale"] == NO_FINDINGS
+
+    await space.call("memory.delete", {"agent": "bot", "memory_key": "row-locks"})
+    await asyncio.sleep(2.5)  # past the end of the first writer's row, kept to the second
+    for limit in (20, 1):
+        (item,) = (await space.status("stale", limit=limit))["stale"]["items"]
+        assert item["memory_id"] == kept["memory_id"] != gone["memory_id"]
+        assert (item["memory_key"], item["agent"]) == ("ledger-locking", "bot")
+        assert (item["code"], item["title"]) == (
+            "dangling_link",
+            "Linked memory deleted or expired",
+        )
+        assert (item["ref"], item["count"]) == ("memory:row-locks", 1)
+        assert item["apply"] is None
 
 
 async def test_a_fact_served_on_three_days_is_a_pin_candidate_and_its_apply_pins_it(

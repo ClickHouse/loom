@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, NamedTuple, TypedDict, cast, get_origin, get_type_hints
@@ -1331,6 +1331,7 @@ async def stale_of_served(
     readable: Sequence[str],
     limit: int,
     counted: bool = False,
+    on_read: Callable[[int], None] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` (at least one) of the namespace's live links in `states` made from
@@ -1346,7 +1347,8 @@ async def stale_of_served(
     that left can still be stale. `total` rides the rows and stays ClickHouse's count. A
     read whose rows all left answers no link; with `counted`, for a caller that reports a
     count of them, it raises `ListedRowsLeft` instead, so the only count of none is
-    ClickHouse's own."""
+    ClickHouse's own. `on_read` is told how many links ClickHouse answered, before any
+    leaves: with `limit` of them the read was full, however few are listed."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1401,12 +1403,15 @@ async def stale_of_served(
         WHERE l.inputs_hash = m.inputs_now
           AND (l.state NOT IN {{stale:Array(String)}}
                OR if(l.changed_at > toDateTime(0), l.changed_at, l.checked_at) > m.cleared_until)
-        ORDER BY l.checked_at DESC, l.memory_key, l.path, l.qualified_name
+        ORDER BY l.checked_at DESC, l.memory_key, l.path, l.qualified_name, l.code_namespace,
+            l.namespace, l.agent, l.user_id, l.session_id, l.memory_id
         LIMIT 1 BY l.memory_id
         LIMIT {{lim:UInt32}}
         """,
         params=params,
     )
+    if on_read is not None:
+        on_read(len(rows))
     return await _served_as_read(org, namespace, rows, stored="stored_namespace", counted=counted)
 
 

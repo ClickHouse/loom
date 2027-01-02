@@ -20350,12 +20350,13 @@ class CuratorFlagged(TypedDict, total=False):
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
     citing_unavailable: NotRequired[str]
+    links_unavailable: NotRequired[str]
     reports: NotRequired[Optional["CuratorReports"]]
     corrections_unavailable: NotRequired[bool]
 
 
 class CuratorFinding(TypedDict, total=False):
-    "One fact that needs a second look, and the write that applies the finding."
+    "One fact that needs a second look, with the write that applies it, if any."
 
     memory_id: Required[str]
     memory_key: Required[str]
@@ -20428,6 +20429,7 @@ class CuratorFindings(TypedDict, total=False):
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
     citing_unavailable: NotRequired[str]
+    links_unavailable: NotRequired[str]
 
 
 class CuratorPrimer(TypedDict, total=False):

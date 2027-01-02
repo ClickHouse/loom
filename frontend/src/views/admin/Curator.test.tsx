@@ -638,6 +638,29 @@ describe("CuratorPanel", () => {
     expect(empty.getByText(said.too_large as string)).toBeInTheDocument();
   });
 
+  it("says why the facts linked to a deleted memory are not shown", async () => {
+    const kept = [finding("sla", "dangling_link", "Linked memory deleted or expired", { ref: "memory:old", count: 2 })];
+    const said: Record<string, string> = {
+      too_large:
+        "This namespace has more such links, or more facts with them, than this list reads, so facts linked to a deleted or expired memory are not shown.",
+      unavailable: "The links between memories could not be read, so facts linked to a deleted one are not shown.",
+      // A code a later server sends still says those facts are missing.
+      paused: "Facts linked to a deleted or expired memory are not shown.",
+    };
+    for (const [code, words] of Object.entries(said)) {
+      const view = await show({ ...FULL, stale: { items: [], unavailable: "", links_unavailable: code } });
+      expect(within(card("Out of date")).getByText(words)).toBeInTheDocument();
+      view.unmount();
+      vi.mocked(curatorStatus).mockClear();
+    }
+    await show({ ...FULL, stale: { items: kept, unavailable: "", links_unavailable: "" } });
+    const row = within(rowOf("Out of date", "sla"));
+    expect(row.getByText("Linked memory deleted or expired")).toBeInTheDocument();
+    expect(row.getByText("memory:old")).toBeInTheDocument();
+    for (const words of Object.values(said))
+      expect(within(card("Out of date")).queryByText(words)).not.toBeInTheDocument();
+  });
+
   it("shows days, readers and sessions", async () => {
     const { container } = await show({
       pin: {
