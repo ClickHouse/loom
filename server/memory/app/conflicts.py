@@ -1030,8 +1030,10 @@ def _subject_row(row: Mapping[str, Any], new_value: str) -> bool:
     if not peer:
         return False
     if undo_wording(new_value):
+        # An unnamed undo ("undo that, it is osaka again") names no subject, so it
+        # matches none of these rows. The predecessor is found by the value it names.
         named = named_subject(new_value)
-        return peer == named if named else True
+        return bool(named) and peer == named
     want = subject_phrase(new_value)
     return bool(want) and peer == want
 
@@ -1057,7 +1059,7 @@ def _partition_peers(
     outside = [
         r for r in ranked if not _in_writer_scope(r, scope) and _dist(r) <= cosine_max + 1e-9
     ]
-    cosine = inside[:PEER_LIMIT] + outside
+    cosine = inside[:PEER_LIMIT] + outside[:PEER_LIMIT]
     if not subject or float(settings.conflict_subject_floor) <= 0:
         return cosine, []
     floor_max = query_max_distance(float(settings.conflict_subject_floor))
@@ -1103,26 +1105,75 @@ def _pick_predecessor(
     return matches[0]
 
 
+def _peer_by_id(rows: Sequence[Mapping[str, Any]], memory_id: str) -> ConflictPeer | None:
+    for row in rows:
+        if str(row.get("memory_id") or "") == memory_id and "dist" in row:
+            return _peer_of(dict(row))
+    return None
+
+
 async def _predecessor_of(
-    org: str, namespace: str, new_value: str, live: list[ConflictPeer]
-) -> ConflictPeer | None:
-    """The superseded row an undo restores, or None when the history is missing or ambiguous."""
-    if not undo_wording(new_value) or not live:
-        return None
-    ids = [p.memory_id for p in live if p.memory_id]
-    try:
-        rows = await _conflicts_repo.superseded_predecessors(org, namespace, ids)
-    except Exception as e:  # noqa: BLE001 — an unread history leaves the write stored
-        log.warning("conflict check: superseded history unread: %s", e)
-        return None
-    wanted = set(ids)
+    org: str,
+    namespace: str,
+    new_value: str,
+    live: list[ConflictPeer],
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[ConflictPeer | None, list[ConflictPeer]]:
+    """The superseded row an undo restores, and any live peer to retire with it.
+
+    A named undo (`revert the cache region`) reads the history behind its subject
+    peers. An unnamed one (`undo that, it is osaka again`) reads the superseded row
+    that states that value, then the live row it names, so a nearer neighbor of
+    another subject cannot crowd the real one out of the read.
+    """
+    if not undo_wording(new_value):
+        return None, []
+    if live:
+        found = await _superseded_behind(org, namespace, [p.memory_id for p in live if p.memory_id])
+        wanted = {p.memory_id for p in live if p.memory_id}
+        preds = [
+            _peer_of(r)
+            for r in found
+            if str(r.get("status") or "") == "superseded"
+            and str(r.get("superseded_by") or "") in wanted
+        ]
+        return _pick_predecessor(new_value, preds, live), []
+    again = again_value(new_value)
+    if not again:
+        return None, []
+    found = await _superseded_behind(org, namespace, [], again=again)
     preds = [
         _peer_of(r)
-        for r in rows
+        for r in found
         if str(r.get("status") or "") == "superseded"
-        and str(r.get("superseded_by") or "") in wanted
+        and value_matches(again, str(r.get("value") or ""))
     ]
-    return _pick_predecessor(new_value, preds, live)
+    if len(preds) != 1 or not preds[0].superseded_by:
+        return None, []
+    live_peer = _peer_by_id(rows, preds[0].superseded_by)
+    if live_peer is None:
+        try:
+            loaded = await _conflicts_repo.memory_head(org, namespace, preds[0].superseded_by)
+        except Exception as e:  # noqa: BLE001 — an unread successor leaves the write stored
+            log.warning("conflict check: superseded successor unread: %s", e)
+            return None, []
+        live_peer = _peer_of(loaded) if loaded is not None else None
+    if live_peer is None:
+        return None, []
+    return preds[0], [live_peer]
+
+
+async def _superseded_behind(
+    org: str, namespace: str, ids: list[str], *, again: str = ""
+) -> list[dict[str, Any]]:
+    """Superseded rows behind `ids`, or, with `again`, those that state that value."""
+    try:
+        if again:
+            return await _conflicts_repo.superseded_matching_value(org, namespace, again)
+        return await _conflicts_repo.superseded_predecessors(org, namespace, ids)
+    except Exception as e:  # noqa: BLE001 — an unread history leaves the write stored
+        log.warning("conflict check: superseded history unread: %s", e)
+        return []
 
 
 def _revert_result(restore: ConflictPeer, live: list[ConflictPeer]) -> ConflictResult:
@@ -1236,9 +1287,9 @@ async def _overlay_subject(
             continue
         live.append(peer)
     if result.verdict == "clear":
-        restored = await _predecessor_of(org, namespace, new_value, live)
+        restored, extra = await _predecessor_of(org, namespace, new_value, live, rows)
         if restored is not None:
-            return _revert_result(restored, live)
+            return _revert_result(restored, [*live, *extra])
     targets = _correction_targets(rows, new_value, threshold, scope)
     if targets:
         return _correction_result(result, targets, new_valid_at)
@@ -1247,22 +1298,32 @@ async def _overlay_subject(
 
 def _verdict_rows(
     rows: list[dict[str, Any]],
+    new_value: str,
     threshold: float,
+    scope: ReadFilters | None,
     *,
     prefetched: bool,
     subject: bool,
 ) -> list[dict[str, Any]]:
-    """Rows `_verdict_on` weighs.
+    """Rows `_verdict_on` weighs: the nearest `PEER_LIMIT` inside the cosine radius.
 
-    A caller that passes peers has already chosen them, including rows under the
-    threshold that only mark the write for review. A query widened to the subject
-    floor does not: a neighbor past the cosine reach stays out of that verdict
-    unless the subject overlay retires it.
+    A row kept only for the subject floor (`subject_reach_only`) stays out, so a
+    widened Postgres prefetch cannot change a merge, a conflict, or a review mark.
+    A caller that passes its own peers still includes one under that radius, which
+    is how a below-threshold peer marks the write for review.
     """
-    if prefetched or not subject:
-        return rows
+    visible = [row for row in rows if not row.get("subject_reach_only")]
+    cosine, _extras = _partition_peers(visible, new_value, threshold, scope, subject=False)
+    if not prefetched or not subject:
+        return cosine
     cap = _peer_query_distance(threshold)
-    return [row for row in rows if _dist(row) <= cap + 1e-9]
+    seen = {str(row.get("memory_id") or "") for row in cosine}
+    beyond = [
+        row
+        for row in visible
+        if str(row.get("memory_id") or "") not in seen and _dist(row) > cap + 1e-9
+    ]
+    return [*cosine, *beyond]
 
 
 def _judged_ids(
@@ -1295,13 +1356,19 @@ async def _judge_rows(
 ) -> tuple[ConflictResult, list[dict[str, Any]], ConflictResult | None]:
     """The cosine verdict, then a same-subject correction or undo over the rows it kept."""
     _cosine, extras = _partition_peers(rows, new_value, threshold, scope, subject=subject_peers)
-    verdict_rows = _verdict_rows(rows, threshold, prefetched=prefetched, subject=subject_peers)
+    verdict_rows = _verdict_rows(
+        rows,
+        new_value,
+        threshold,
+        scope,
+        prefetched=prefetched,
+        subject=subject_peers,
+    )
     result = await verdict_on(verdict_rows)
-    pool: list[dict[str, Any]] = rows if prefetched else [*verdict_rows, *extras]
     if subject_peers:
         result = await _overlay_subject(
             result,
-            pool,
+            rows,
             org=org,
             namespace=namespace,
             new_value=new_value,
@@ -1315,14 +1382,18 @@ async def _judge_rows(
             plain, new_value, threshold, scope, subject=subject_peers
         )
         plain_verdict = _verdict_rows(
-            plain, threshold, prefetched=prefetched, subject=subject_peers
+            plain,
+            new_value,
+            threshold,
+            scope,
+            prefetched=prefetched,
+            subject=subject_peers,
         )
         unlabelled = await verdict_on(plain_verdict)
-        plain_pool = plain if prefetched else [*plain_verdict, *plain_extras]
         if subject_peers:
             unlabelled = await _overlay_subject(
                 unlabelled,
-                plain_pool,
+                plain,
                 org=org,
                 namespace=namespace,
                 new_value=new_value,

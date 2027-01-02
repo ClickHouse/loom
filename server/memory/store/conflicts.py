@@ -1074,3 +1074,124 @@ async def superseded_predecessors(
             params={"org": org, "ns": namespace, "ids": ids},
         )
     return [_predecessor_row(row) for row in found]
+
+
+def _like_needle(text: str) -> str:
+    """`text` as a LIKE pattern that matches itself, not `%` or `_` in it."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+async def superseded_matching_value(
+    org: str,
+    namespace: str,
+    value: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The newest superseded rows in this namespace whose text contains `value`, at most 8.
+
+    An undo that names the value and not the subject (`it is osaka again`) reads these
+    instead of the history behind whichever neighbors embed nearest. The caller keeps
+    the row whose value is actually that one.
+    """
+    needle = value.strip()
+    if not needle:
+        return []
+    if pg.enabled():
+        with sequential_reads(), decision_reads():
+            return await _pg_matching_value(org, namespace, needle)
+    client = ch or _default_client()
+    with sequential_reads(), decision_reads():
+        found = await client.query_all(
+            """
+            SELECT memory_id, memory_key, value, namespace, agent, user_id, session_id,
+                   status, superseded_by, source_class, pinned, valid_at
+            FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND status = 'superseded'
+              AND positionCaseInsensitive(value, {needle:String}) > 0
+            ORDER BY version DESC
+            LIMIT 8
+            """,
+            params={"org": org, "ns": namespace, "needle": needle},
+        )
+    return [_predecessor_row(row) for row in found]
+
+
+async def _pg_matching_value(org: str, namespace: str, needle: str) -> list[dict[str, Any]]:
+    found = await pg.fetch(
+        """
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_id::text AS memory_id, row
+        FROM loom.memory_current
+        WHERE org = $1 AND namespace = $2
+          AND (row->>'tombstoned_at') IS NULL
+          AND row->>'status' = 'superseded'
+          AND row->>'value' ILIKE $3 ESCAPE '\\'
+        ORDER BY version DESC
+        LIMIT 8
+        """,
+        org,
+        namespace,
+        f"%{_like_needle(needle)}%",
+    )
+    return [_predecessor_row(_pg_head(record)) for record in found]
+
+
+def _pg_head(record: Any) -> dict[str, Any]:
+    stored = record["row"]
+    if isinstance(stored, str):
+        stored = json.loads(stored)
+    stored = stored or {}
+    return {
+        "memory_id": record["memory_id"],
+        "memory_key": record["memory_key"],
+        "namespace": record["namespace"],
+        "agent": record["agent"],
+        "user_id": record["user_id"],
+        "session_id": record["session_id"],
+        "value": stored.get("value"),
+        "status": stored.get("status"),
+        "superseded_by": stored.get("superseded_by"),
+        "source_class": stored.get("source_class") or "",
+        "pinned": stored.get("pinned"),
+        "valid_at": stored.get("valid_at"),
+        "scope_tags": stored.get("tags") or [],
+    }
+
+
+async def memory_head(
+    org: str, namespace: str, memory_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """One live head in this namespace, for the row an undo's predecessor names."""
+    if not memory_id:
+        return None
+    if pg.enabled():
+        with sequential_reads(), decision_reads():
+            found = await pg.fetch(
+                """
+                SELECT namespace, agent, user_id, session_id, memory_key,
+                       memory_id::text AS memory_id, row
+                FROM loom.memory_current
+                WHERE org = $1 AND namespace = $2 AND memory_id = $3::uuid
+                  AND (row->>'tombstoned_at') IS NULL
+                LIMIT 1
+                """,
+                org,
+                namespace,
+                memory_id,
+            )
+        return _predecessor_row(_pg_head(found[0])) if found else None
+    client = ch or _default_client()
+    with sequential_reads(), decision_reads():
+        found = await client.query_all(
+            """
+            SELECT memory_id, memory_key, value, namespace, agent, user_id, session_id,
+                   status, superseded_by, source_class, pinned, valid_at
+            FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND memory_id = {mid:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace, "mid": memory_id},
+        )
+    return _predecessor_row(found[0]) if found else None

@@ -1347,7 +1347,9 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     a head that moved since the capture is in the gap the commit reads."""
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.conflicts import (
+        _peer_query_distance,
         _peer_read_limit,
+        _resolve_threshold,
         namespace_conflict_policy,
         peer_distance,
         peer_rows,
@@ -1381,6 +1383,17 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         per_item=_dry_run_per_item(input),
                         limit=_peer_read_limit(),
                     )
+            # A neighbor past the cosine radius was read for a same-subject correction
+            # or undo. It does not enter the cosine verdict.
+            threshold = cfg.threshold
+            if threshold is None:
+                threshold = await _resolve_threshold(
+                    input.org, input.namespace, memory_type=input.memory_type
+                )
+            cosine_cap = _peer_query_distance(float(threshold))
+            for row in w.peer_rows:
+                if float(row.get("dist") or 0) > cosine_cap + 1e-9:
+                    row["subject_reach_only"] = True
     return str(policy)
 
 

@@ -196,12 +196,52 @@ async def test_an_undo_restores_the_superseded_value(
     async def history(*a: Any, **k: Any) -> list[dict[str, Any]]:
         return [pred]
 
-    monkeypatch.setattr("server.memory.store.conflicts.superseded_predecessors", history)
+    monkeypatch.setattr("server.memory.store.conflicts.superseded_matching_value", history)
     res = await _check("undo that, it is osaka again")
     assert res.verdict == "reverts"
     assert res.restore_peer is not None
     assert res.restore_peer.memory_id == "m-old"
     assert [p.memory_id for p in res.refined_peers] == ["m-live"]
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_undo_ignores_a_nearer_other_subject(
+    env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.rows.append(_row("m-other", "k-other", "the backup window is osaka", dist=0.20))
+    env.rows.append(_row("m-live", "k-live", "the cache region is malmo", dist=0.44))
+    pred = _row("m-old", "k-old", "the cache region is osaka", dist=0.0)
+    pred["status"] = "superseded"
+    pred["superseded_by"] = "m-live"
+
+    async def history(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [pred]
+
+    monkeypatch.setattr("server.memory.store.conflicts.superseded_matching_value", history)
+    res = await _check("undo that, it is osaka again")
+    assert res.verdict == "reverts"
+    assert res.restore_peer is not None and res.restore_peer.memory_id == "m-old"
+    assert [p.memory_id for p in res.refined_peers] == ["m-live"]
+
+
+@pytest.mark.asyncio
+async def test_a_subject_floor_row_does_not_mark_the_cosine_verdict(env: NS) -> None:
+    far = _row("m-old", "k-old", "the cache region is osaka", dist=0.44)
+    far["subject_reach_only"] = True
+    res = await cf.check_on_commit(
+        org="o",
+        namespace="n",
+        agent="ag",
+        memory_type="semantic",
+        memory_key="new_key",
+        new_value="the weather is rain",
+        new_embedding=[0.1, 0.2, 0.3],
+        new_user_id="-",
+        write_scope=EVERYWHERE_KEY,
+        candidate_rows=[far],
+    )
+    assert res.verdict == "clear"
+    assert not res.review and not res.peers
 
 
 @pytest.mark.asyncio

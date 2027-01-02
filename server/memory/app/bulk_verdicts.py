@@ -76,7 +76,7 @@ class BulkVerdictPlan:
 
 # The verdicts that keep an entry's row out of the insert. `reverts` restores a
 # superseded row instead of storing the undo text.
-NOT_LANDING = ("merge", "rejected", "reverts")
+NOT_LANDING = ("merge", "rejected")
 
 # A restatement dated within this many days of its peer's first date keeps its own date.
 _FIRST_DATE_MAX_GAP_DAYS = 2
