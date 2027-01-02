@@ -445,13 +445,16 @@ def _class_inputs(
     module, name = _base_binding(owner, imports)
     job = ""
     if name:
-        matches = {
-            prefix
-            for unit in units
-            if unit.kind == "function"
-            and (prefix := unit.symbol.rpartition("::")[0]).partition("::")[2] == name
-            and (not module or prefix.partition("::")[0] == module)
-        }
+        matches = set()
+        for unit in units:
+            if unit.kind not in {"function", "class_skeleton"}:
+                continue
+            scope = unnumbered(unit.symbol)
+            if unit.kind == "function":
+                scope = scope.rpartition("::")[0]
+            origin, _, owner_name = scope.partition("::")
+            if owner_name == name and (not module or origin == module):
+                matches.add(scope)
         if len(matches) > 1:
             return None
         job = next(iter(matches), "")

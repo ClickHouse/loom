@@ -33,6 +33,7 @@ from server.code.app.search.python_handler_registration import (
     _HandlerImport,
     _imported,
     _items,
+    _method_aliases,
     _registration,
     _result_proof,
     _stable_imports,
@@ -55,7 +56,12 @@ from server.code.app.search.ranked_python import (
     production_source,
     source_lines,
 )
-from server.code.app.search.receiver_methods import _method
+from server.code.app.search.receiver_methods import (
+    _method,
+    _outline_class,
+    _outline_source,
+    _replaced,
+)
 from server.code.app.search.related_methods import _eligible, _order, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -667,6 +673,35 @@ def _method_writes(visible: list[ast.AST], methods: set[str]) -> bool:
     )
 
 
+def _receiver_replaced(units: list[CodeUnit], owners: set[str], methods: set[str]) -> bool:
+    """An inherited call can resolve to a class variable instead of a method."""
+    targets = methods | {"__init__"}
+    remaining = 4 * MAX_BODY_CHARS
+    declarations: dict[str, dict[str, dict[int, str]]] = {}
+    for unit in units:
+        symbol = unnumbered(unit.symbol)
+        outline = unit.kind == "class_skeleton"
+        scope = symbol if outline else symbol.rpartition("::")[0]
+        if scope not in owners:
+            continue
+        name = bare_name(scope)
+        headers = declarations.setdefault(unit.path, {}).setdefault(name, {})
+        if not outline:
+            continue
+        remaining -= len(unit.body)
+        if remaining < 0 or unit.elided:
+            return True
+        source = _outline_source(unit)
+        headers[unit.start_line] = source.partition("\n")[0].strip()
+        if any(target in source for target in targets):
+            cls = _outline_class(source, name)
+            if not cls or _method_aliases(cls, targets):
+                return True
+    return any(
+        _replaced(unit, names, targets) for unit in units if (names := declarations.get(unit.path))
+    )
+
+
 def _callback_sources(
     units: list[CodeUnit],
     hidden: list[CodeUnit],
@@ -765,6 +800,11 @@ def _callback_sources(
                 sources.nodes.extend(body)
     # Initializers omit writes that store an unchanged argument. Even those can shadow a method.
     methods.update(call.name for call in seen if not call.scope)
+    # A class with no bases can implement the ranked protocol structurally.
+    if not factory.owner or factory.owner.bases:
+        owners = {entry.symbol.rpartition("::")[0], factory.job} - {""}
+        if _receiver_replaced(units, owners, methods):
+            return None, False
     if _method_writes(sources.nodes + factory.nodes, methods):
         return None, False
     return sources.nodes, complete

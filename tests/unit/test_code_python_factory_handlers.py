@@ -1880,6 +1880,33 @@ async def test_the_factory_class_can_implement_the_ranked_protocol(
     assert ("Meter::add_fee" in state.body_group) is callback
 
 
+async def test_a_structural_protocol_cannot_override_a_factory_method() -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    class Runner:\n"
+        "        RULES = dict(handlers)\n"
+        "        def __init__(self, data, meter): self.meter = meter\n"
+        "        def apply_rules(self, data): return self.RULES['round'](self, data)\n"
+        "    return Runner",
+        5,
+    )
+    rows.append(
+        _unit(
+            "api",
+            "Job",
+            "class Job(Protocol):\n    def __init__(\n        self, data, meter,\n    ): ...\n    def apply_rules(self, data): ...",
+            6,
+            "class_skeleton",
+        )
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[2].unit_id == "round_off"
+
+
 def _base_case(
     arguments: str, params: str, body: str
 ) -> tuple[_SearchState, list[CodeUnit], CodeUnit]:
@@ -3601,6 +3628,53 @@ async def test_a_delegate_on_the_middle_class_can_override_the_entry_base(
         rows.append(_unit("orders", "Job::run", f"    def run(self, data): {override}", 22))
     order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}"))
     if override == "inherited":
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize("owner", ["Base", "Job"])
+@pytest.mark.parametrize("where", ["class", "module"])
+@pytest.mark.parametrize("target", ["apply_rules", "run", "__init__", "unrelated"])
+async def test_a_class_assignment_can_replace_the_dispatch_method(
+    owner: str, where: str, target: str
+) -> None:
+    state, rows = _inherited_entry("orders", "unrelated")
+    rows[0].body = "    def apply_rules(self, data): return self.run(data)\n"
+    rows[2].body = rows[2].body.replace("self.unrelated = replacement", "self.data = data")
+    rows[4] = _unit("orders", "fixed_round", "def fixed_round(job, data): return 7", 3)
+    rows.extend(
+        [
+            _unit(
+                "api",
+                "Base::run",
+                "    def run(self, data): return self.handlers['round'](self, self.data['round'])",
+                12,
+            ),
+            _unit("plans", "", "from cart.orders import Job", 2, "other"),
+            _unit("orders", "", "from cart.api import Base", 2, "other"),
+        ]
+    )
+    module = "orders" if owner == "Job" else "api"
+    if owner == "Base":
+        rows.append(
+            _unit(
+                "api",
+                "Base",
+                "class Base:\n    def apply_rules(self, data):\n    def run(self, data):",
+                9,
+                "class_skeleton",
+            )
+        )
+    if where == "class":
+        outline = next(u for u in rows if u.unit_id == owner)
+        outline.body += f"    {target} = fixed_round\n"
+        outline.end_line += 1
+    else:
+        rows.append(_unit(module, "", f"{owner}.{target} = fixed_round", 24, "other"))
+    order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}"))
+    if target == "unrelated":
         assert order[2].unit_id == "round_off"
     else:
         assert order[:5] == rows[:5]
