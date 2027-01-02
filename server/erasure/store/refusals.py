@@ -19,6 +19,8 @@ from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.consent import current_policy
 from server.erasure.store.predicates import (
+    NO_CHUNK_USER,
+    NO_CHUNK_USER_SQL,
     SUMMARY_VECTORS_IN,
     UID,
     USER_CHUNKS,
@@ -515,7 +517,7 @@ async def _capture_native_chunk_keys(
         {
             (ns, agent, uid, key)
             for _, ns, agent, source_uid, key in sources
-            for uid in (source_uid, "-")
+            for uid in (source_uid, *NO_CHUNK_USER)
         }
     )
     legacy = sorted({(ns, key) for _, ns, _, source_uid, key in sources if source_uid == user_id})
@@ -541,7 +543,8 @@ async def _capture_native_dependents(
     where = (
         f"org={{org:String}} AND ((namespace, agent, user_id, {parent}) "
         "IN {identities:Array(Tuple(String,String,String,String))} OR "
-        f"(user_id='-' AND (namespace, {parent}) IN {{legacy:Array(Tuple(String,String))}})) "
+        f"(user_id IN {NO_CHUNK_USER_SQL} AND (namespace, {parent}) "
+        "IN {legacy:Array(Tuple(String,String))})) "
         "AND value != {empty_text:String}"
     )
     params = {"org": org, "identities": identities, "legacy": legacy, "empty_text": '""'}

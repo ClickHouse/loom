@@ -88,6 +88,7 @@ from server.erasure.store.predicates import (
     EVENT_SUBJECT_USER,
     EVENT_USER_FORMS,
     JOB_PERSON,
+    NO_CHUNK_USER,
     NS_EQ,
     NS_IN,
     ORG_NS,
@@ -2020,8 +2021,8 @@ async def delete_memory_chunks_by_user(
     ch: _CHClient | None = None,
 ) -> int:
     """Delete the verbatim chunks of a user: the chunks stamped with the
-    user, and the no-user ('-') chunks whose parent (namespace, key) pairs are
-    the user's, read from loom.memory (tombstoned rows included — the memory
+    user, and the no-user chunks (`NO_CHUNK_USER`) whose parent (namespace, key) pairs
+    are the user's, read from loom.memory (tombstoned rows included — the memory
     step runs first and the chunks must follow it, not escape it). Another
     user's chunks of a shared key stay (`CHUNK_KEYS_IN`), matched under their names'
     targets (`under_targets`). The chunks of a summary of the user's memories go too, by
@@ -2054,9 +2055,10 @@ async def _user_chunk_scopes(
         for part in slices_or_one_empty(pairs)
     ]
     identities = (await user_summary_rows(org, user_id, ch=ch)).identities
-    # a legacy no-user chunk of the summary too ('-', which the write path retires as its
-    # own, or the empty string)
-    legacy = {(ns, agent, none, key) for ns, agent, _, key in identities for none in ("-", "")}
+    # a no-user chunk of the summary too, as for the user's own keys
+    legacy = {
+        (ns, agent, no_user, key) for ns, agent, _, key in identities for no_user in NO_CHUNK_USER
+    }
     scopes += [
         (SUMMARY_CHUNKS_IN, {"rows": rows}) for rows in chunks(sorted(set(identities) | legacy))
     ]

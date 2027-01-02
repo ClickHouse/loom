@@ -331,6 +331,7 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
             ("n", "u", "s1", 1, "a", "k"),
             ("n", "u", "s2", 0, "a", "j"),
             ("n", "-", "s3", 0, "a", "k"),
+            ("n", "", "s4", 0, "a", "k"),
             ("other", "u", "s1", 0, "a", "k"),
         )
     ]
@@ -403,8 +404,9 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
         canonical = sorted(json.dumps(r, sort_keys=True) for r in recorded)
         assert count == len(recorded) and len(reads) > 1, table
         assert canonical == sorted(json.dumps(r, sort_keys=True) for r in unpaged), table
-    # a native erasure's capture by parent key, and the '-' chunk of a parent the user wrote
-    identities = [("n", "a", "u", "k"), ("n", "a", "-", "k")]
+    # a native erasure's capture by parent key, and the no-user chunks ('-' and the empty
+    # string) of a parent the user wrote
+    identities = [("n", "a", "u", "k"), ("n", "a", "-", "k"), ("n", "a", "", "k")]
     for table, parent in (
         ("loom.memory_chunks", "parent_memory_key"),
         ("loom.memory_embeddings", "memory_key"),
@@ -418,7 +420,8 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
         unpaged = await query_all(
             f"SELECT {dict(refusals._sources())[table]} FROM {table} WHERE org = 'o' "
             f"AND ((namespace, agent, user_id, {parent}) IN {identities} "
-            f"OR (user_id = '-' AND (namespace, {parent}) IN [('n', 'k')])) AND value != '\"\"'"
+            f"OR (user_id IN ('-', '') AND (namespace, {parent}) IN [('n', 'k')])) "
+            "AND value != '\"\"'"
         )
         canonical = sorted(json.dumps(r, sort_keys=True) for r in recorded)
         assert len(reads) > 1 and len(unpaged) > page and twinned == recorded, table
