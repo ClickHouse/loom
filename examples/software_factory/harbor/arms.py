@@ -37,16 +37,45 @@ PRIMARY = {
 EFFICIENCY_TARGET = 0.20
 
 
+def judge_enabled(protocol) -> bool:
+    """Whether a run's attempts get the blind judgment: every plan freezes
+    `judge.enabled`, and only a plan that froze it off runs without it."""
+    return protocol.get("judge", {}).get("enabled") is not False
+
+
+def select_arms(names):
+    """The primary arms a run compares, in PRIMARY order: known, each once, the baseline
+    and at least one Loom arm, since every comparison is against the baseline."""
+    names = list(names)
+    unknown = sorted(set(names) - set(PRIMARY))
+    if unknown:
+        raise ValueError("Unknown arms: " + ", ".join(unknown))
+    if len(names) != len(set(names)):
+        raise ValueError("Name each arm once")
+    if "baseline" not in names or len(names) < 2:
+        raise ValueError("Compare the baseline with at least one Loom arm")
+    return tuple(name for name in PRIMARY if name in names)
+
+
+def schedule_arms(rows):
+    """The primary arms a schedule holds, in PRIMARY order."""
+    present = {row["arm"] for row in rows}
+    return tuple(name for name in PRIMARY if name in present)
+
+
 def validate_schedule(rows):
     """Reject incomplete rounds, reordered arm batches and changed treatments."""
     if not isinstance(rows, list) or not rows:
-        raise ValueError("Freeze a nonempty five-arm schedule")
+        raise ValueError("Freeze a nonempty schedule")
+    if any(row["arm"] not in PRIMARY for row in rows):
+        raise ValueError("Schedule names an unknown arm")
+    arms = select_arms(schedule_arms(rows))
     tasks = sorted({row["task_id"] for row in rows})
     pilot = any("pilot" in row for row in rows)
     if pilot and (len(tasks) != 1 or any(row.get("pilot") is not True for row in rows)):
         raise ValueError("A pilot requires one scenario and an explicit marker on every arm")
-    repeats = range(1 if pilot and len(rows) == len(PRIMARY) else 3)
-    expected = {(task, repeat, arm) for task in tasks for repeat in repeats for arm in PRIMARY}
+    repeats = range(1 if pilot and len(rows) == len(arms) else 3)
+    expected = {(task, repeat, arm) for task in tasks for repeat in repeats for arm in arms}
     actual = [(row["task_id"], row["repeat"], row["arm"]) for row in rows]
     if len(actual) != len(expected) or set(actual) != expected:
         raise ValueError("Keep every scenario, repeat and arm in the evaluation design")
@@ -59,23 +88,25 @@ def validate_schedule(rows):
             or any(row.get(key) != value for key, value in PRIMARY[row["arm"]].identity().items())
         ):
             raise ValueError("Scheduled treatment identity or order differs")
-    batch_size = len(PRIMARY)
+    batch_size = len(arms)
     task_order = [row["task_id"] for row in rows[: len(tasks) * batch_size : batch_size]]
-    ordered = [(task, repeat, arm) for repeat in repeats for task in task_order for arm in PRIMARY]
+    ordered = [(task, repeat, arm) for repeat in repeats for task in task_order for arm in arms]
     if set(task_order) != set(tasks) or actual != ordered:
-        raise ValueError("Every round must follow the same five-arm order for each scenario")
+        raise ValueError("Every round must follow the same arm order for each scenario")
     return tasks
 
 
-def contrasts():
-    """Keep memory's incremental effect separate from the code-index effect."""
-    return (
+def contrasts(arms):
+    """Keep memory's incremental effect separate from the code-index effect; only pairs
+    whose two arms the run holds."""
+    pairs = (
         *((name, "baseline") for name in PRIMARY if name != "baseline"),
         ("loom-treesitter-memory", "loom-treesitter"),
         ("loom-scip-memory", "loom-scip"),
         ("loom-scip", "loom-treesitter"),
         ("loom-scip-memory", "loom-treesitter-memory"),
     )
+    return tuple(pair for pair in pairs if set(pair) <= set(arms))
 
 
 # The corrections study: one series of tasks per arm and repeat, each attempt

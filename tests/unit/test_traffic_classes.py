@@ -708,7 +708,7 @@ class _CostCH:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("no_mined_source")
+@pytest.mark.usefixtures("no_item_work_cut")
 async def test_cost_summary_groups_and_filters_by_class(monkeypatch) -> None:
     from datetime import date
 

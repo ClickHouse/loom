@@ -63,6 +63,7 @@ from server.knowledge.domain.sources import (
     source_tags,
 )
 from server.memory.domain import lineage
+from server.memory.domain.decision_rederive import OPERATION as REDERIVE_OPERATION
 
 # The migration that creates loom.decision_mining: the worker mines, and an update writes
 # an assigned source's switch, only once every live process runs it, since an older one
@@ -85,6 +86,18 @@ COMPARE_ASKS_MIGRATION: Final = 504
 # The ledger operation the decision mining worker books each document's run to, under the
 # source it mined (`args['source_id']`).
 LEDGER_OPERATION: Final = "worker.decision_mining"
+# The ledger operations whose rows book a source's work on its items to the source
+# (`args['source_id']`): a decision mining run, a re-derivation's call, and a source
+# worker's calls that prove its turn. A per-item source's rows go only where marked spend
+# goes (`source_names.spend_marked`).
+ITEM_WORK_OPERATIONS: Final = (
+    LEDGER_OPERATION,
+    REDERIVE_OPERATION,
+    *(
+        f"knowledge.source.worker.{call}"
+        for call in ("claim", "commit", "put", "put_batch", "put_identities", "renew", "stored")
+    ),
+)
 # The kind and the name of a namespace's uploads as the source they are mined as. No
 # registered source holds the name: a source's name is lower-case letters, digits, `-`
 # and `_`.

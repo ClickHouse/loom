@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -243,6 +244,8 @@ def test_the_statements_read_keys_first_and_final_only_for_them() -> None:
     assert "memory_type" not in prewhere and "tombstoned_at" not in prewhere
     # The namespace condition judges each key's merged row.
     assert "(namespace = {ls_t0:String})" in fetch.rsplit("WHERE", 1)[1]
+    # The row's reader list is read with its labels: a re-embed stub carries both.
+    assert re.search(r"\breaders\b", fetch.split("FROM loom.memory FINAL", 1)[0])
     # The staleness check reads the text each vector embeds, as `profile_embed_text` builds it.
     vectors = ps.profile_vectors_sql("(namespace = {ls_t0:String})")
     assert "content_excerpt" in vectors and "cityHash64" not in vectors + fetch
@@ -263,7 +266,7 @@ def test_the_stub_embeds_label_and_value_where_the_old_vector_lives() -> None:
     orig = mr.insert_embedding_rows
     mr.insert_embedding_rows = _insert  # type: ignore[assignment]
     try:
-        row = {**_row("n", "drinks", "tea"), "scope": "shared"}
+        row = {**_row("n", "drinks", "tea"), "scope": "shared", "readers": ["u-9"]}
         n = asyncio.run(ps.queue_profile_reembed("o", [row], embedder=_Embedder()))
     finally:
         mr.insert_embedding_rows = orig  # type: ignore[assignment]
@@ -272,6 +275,7 @@ def test_the_stub_embeds_label_and_value_where_the_old_vector_lives() -> None:
     assert stub["content_excerpt"] == 'drinks\n"tea"' == ps.profile_embed_text("drinks", '"tea"')
     assert stub["embedding_dim"] == 0 and stub["embedding"] == []  # the insert pads it
     assert stub["scope"] == "shared" and stub["embedding_model"] == "m"
+    assert stub["readers"] == ["u-9"]
     assert stub["created_at"] == "2026-09-01 00:00:00" and stub["memory_type"] == "profile"
 
 

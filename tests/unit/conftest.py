@@ -124,16 +124,30 @@ def no_blacklisted_values(monkeypatch):
 
 
 @pytest.fixture
-def no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No decision mining row books to a source, so a cost summary leaves none out
-    (`test_cost_summary_mining_withheld.py`): its probe answers no source, for a fake
-    client that answers every statement alike."""
-    from server.insights.store import cost as cost_store
+def no_item_work_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cost summary's cut keeps every row of the nine operations of work on a source's
+    items (`mining.ITEM_WORK_OPERATIONS`; `test_cost_summary_item_work_withheld.py` checks
+    which rows it keeps), and its registry read, namespace probe and re-derivation probe
+    answer none without a statement, over a fake client or clickhouse-local alike."""
+    import dataclasses
 
-    async def none(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+    from server.insights.store import cost as cost_store
+    from server.knowledge.app import source_names
+
+    async def none(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
-    monkeypatch.setattr(cost_store, "sources_booked", none)
+    cut = cost_store.source_cut
+    monkeypatch.setattr(source_names.store, "registered_in", none)
+    monkeypatch.setattr(cost_store, "namespaces_worked", none)
+    monkeypatch.setattr(cost_store, "sources_rederived", none)
+    monkeypatch.setattr(
+        cost_store,
+        "source_cut",
+        lambda operations, kept, **more: dataclasses.replace(
+            cut(operations, kept, **more), kept="true"
+        ),
+    )
 
 
 @pytest.fixture

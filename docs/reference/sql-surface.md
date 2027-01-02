@@ -111,9 +111,19 @@ A [marked](../architecture/live-broker.md#marked-requests) row shows who called,
 operation and when, with `latency_ms`, the tokens, `llm_calls`, `upstream_cost_usd`,
 `bytes_written`, `model`, `error_code` and `status_class` zero or empty and `success` false.
 The decision mining worker writes each run of a per-item source, mirrored or observed, as
-such a row (`worker.decision_mining`), since each of the source's documents is read only by
-the people its item's list admits. A run booked before the worker marked them shows whole,
-as any worker row does, until it leaves the window.
+such a row (`worker.decision_mining`), and the re-derivation worker each call it books to
+such a source (`worker.decision_rederive`), since each of the source's documents is read only
+by the people its item's list admits. A source worker's calls that prove a turn of a source
+assigned with mirrored access (`knowledge.source.worker.claim`, `renew`, `stored`, `put`,
+`put_batch`, `put_identities` and `commit`) are marked requests, and so is the replay of one
+from its stored answer. This view lists each of those calls, so where a worker subject
+serves a single per-item source, a reader can count that subject's calls per turn, such as
+its `put` calls between a claim and its commit: a per-turn count of the items it wrote or
+listed, which `cost.summary` and the source's catalogue card withhold. That residual is
+accepted ([access follows the source](../architecture/document-sources.md#access-follows-the-source)).
+These rows sum under `-` in `sql_v1_usage_daily`, as every marked row does. A row of these
+booked before they were marked shows whole, as any other row does, until it leaves the
+window.
 
 ### `sql_v1_usage_daily`
 

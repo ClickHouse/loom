@@ -77,7 +77,9 @@ coverage defines a separate cohort from implementation-only indexes.
 
 ## Execution and artifacts
 
-Three issues, five arms and three repeats produce 45 coding attempts. Each
+Three issues, five arms and three repeats produce 45 coding attempts.
+`--arms baseline,loom-scip,loom-scip-memory` runs three of them, 27 attempts, and
+`--blind-judge off` leaves the grade to the hidden tests alone. Each
 attempt starts a fresh Claude Code session with normal provider caching. Reports
 show the mean session cost and agent time across repeats. Anthropic’s usage
 counters include observed cache token reads and writes.

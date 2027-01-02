@@ -207,10 +207,12 @@ async def register(stack: Stack, count: int = 1, *, resume: bool = False) -> lis
     databases = [stack.database] if count == 1 else [f"{stack.database}_{i}" for i in range(count)]
     if resume:
         await refuse_shared()
-        shards = (await content_directory.registry()).shards.values()
+        registered = (await content_directory.registry()).shards.values()
         found = []
         for database in databases:
-            of = [s.shard for s in shards if s.warehouse == WAREHOUSE and s.database == database]
+            of = [
+                s.shard for s in registered if s.warehouse == WAREHOUSE and s.database == database
+            ]
             if len(of) != 1:
                 raise SharedStack(f"no one shard of database {database!r} to resume on")
             found += of

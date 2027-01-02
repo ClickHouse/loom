@@ -109,6 +109,20 @@ class BlindJudging(unittest.TestCase):
             self.assertIn("-value = 1\n", patch["patch"])
             self.assertIn("+" + before[entry["order"]]["files"][path], patch["patch"])
 
+    def test_a_three_arm_group_gets_three_labels_and_one_candidate_is_refused(self):
+        visible, mapping = blind_input(
+            self.task,
+            list(enumerate(self.candidates[:3])),
+            seed=741,
+            validate_candidate=validate_candidate,
+        )
+        self.assertEqual(set(mapping), {"A", "B", "C"})
+        self.assertNotIn("D", visible)
+        for count in (1, 6):
+            candidates = list(enumerate((self.candidates * 2)[:count]))
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "two to 5"):
+                blind_input(self.task, candidates, seed=741, validate_candidate=validate_candidate)
+
     def test_diff_keeps_special_path_characters_in_quoted_headers(self):
         patch = _file_patch("src/flask/with\ttab\nnewline.py", "x = 1\n", "x = 2\n")
         self.assertIn(r'--- "a/src/flask/with\011tab\012newline.py"', patch["patch"])

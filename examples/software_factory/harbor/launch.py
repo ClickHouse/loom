@@ -19,7 +19,7 @@ from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .arms import PRIMARY, SERIES_REPEATS
+from .arms import PRIMARY, SERIES_REPEATS, select_arms
 from .build_recipe import PYTHON_IMAGE, native_recipe
 from .catalog import load_evaluation
 from .conventions import ConventionsMissing, conventions_path
@@ -37,7 +37,6 @@ HERE = Path("examples/software_factory/harbor")
 OWNER_LABEL = "loom.factory.owner"
 OUTPUT_LABEL = "loom.factory.output"
 SOURCE_LABEL = "loom.factory.source"
-ARMS = tuple(PRIMARY)
 IGNORED = {".git", ".venv", ".task-artifacts", "__pycache__", "node_modules", ".pytest_cache"}
 CAPPED_CACHE_REFUSAL = (
     "--attempt-budget-usd does not apply with --disable-prompt-caching or "
@@ -77,6 +76,14 @@ def budget(value):
     except (InvalidOperation, ValueError):
         raise argparse.ArgumentTypeError("Budget must be a finite positive USD amount") from None
     return format(amount.normalize(), "f")
+
+
+def arm_list(value):
+    """`--arms`: comma-separated primary arm names; an empty part names none."""
+    try:
+        return select_arms(part.strip() for part in value.split(",") if part.strip())
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 def read(path):
@@ -140,16 +147,24 @@ def plan(
     pilot_repeats=1,
     disable_prompt_caching=False,
     attempt_budget_usd=None,
+    arms=tuple(PRIMARY),
+    blind_judge="on",
 ):
     if attempt_budget_usd is not None and disable_prompt_caching:
         raise LaunchError(CAPPED_CACHE_REFUSAL)
+    try:
+        arms = select_arms(arms)
+    except ValueError as error:
+        raise LaunchError(f"--arms: {error}") from None
+    if blind_judge not in ("on", "off"):
+        raise LaunchError("--blind-judge is on or off")
     descriptor = load_evaluation(root, evaluation)
     solver = read(root / HERE / "agent.json")
     locked, histories, memories = (
         read(descriptor["paths"][name])
         for name in ("suite_lock", "scenario_manifest", "memory_catalog")
     )
-    # The suite lock may hold more tasks than the five-arm study runs: the corrections
+    # The suite lock may hold more tasks than the primary study runs: the corrections
     # study's series reads them all.
     primary = set(locked["primary_tasks"])
     task_ids = {row["task_id"] for row in locked["tasks"]} & primary
@@ -165,10 +180,8 @@ def plan(
         raise LaunchError("Set --pilot-task when specifying pilot repeats")
     cases, repeats = len(task_ids | history_ids), pilot_repeats if pilot_task else 3
     mode = "pilot" if pilot_task else "full"
-    memory_attempts = cases * repeats * sum(arm.memory_enabled for arm in PRIMARY.values())
-    seeded_attempts = (
-        len(history_ids) * repeats * sum(arm.history_seeded for arm in PRIMARY.values())
-    )
+    memory_attempts = cases * repeats * sum(PRIMARY[arm].memory_enabled for arm in arms)
+    seeded_attempts = len(history_ids) * repeats * sum(PRIMARY[arm].history_seeded for arm in arms)
     records = memories["records"]
     linked = sum(bool(row["files"]) for row in records)
     if not cases or len({row["key"] for row in records}) != len(records):
@@ -189,15 +202,18 @@ def plan(
             "import_path": FACTORY_AGENT,
             "options": claude_code_options(solver, attempt_budget_usd),
         },
-        "arms": list(ARMS),
+        "arms": list(arms),
         "cases": cases,
         "repeats": repeats,
-        "primary_attempts": cases * repeats * len(ARMS),
-        "total_attempts": cases * repeats * len(ARMS),
+        "primary_attempts": cases * repeats * len(arms),
+        "total_attempts": cases * repeats * len(arms),
+        # Hidden tests grade every attempt; the blind judge, when on, adds one request a
+        # task and repeat.
         "blind_judges": {
+            "enabled": blind_judge == "on",
             "model": locked["model_id"],
             "fixed_only": True,
-            "requests": cases * repeats,
+            "requests": cases * repeats if blind_judge == "on" else 0,
         },
         "embedding": {"model": "local:bge-small", "provider": "local", **model_pin(root)},
         "memory": {
@@ -210,7 +226,7 @@ def plan(
             "historical_knowledge": "Only history-seeded arms receive the frozen historical corpus",
             "memory_namespaces": memory_attempts,
             "seeded_memory_attempts": seeded_attempts,
-            "memory_disabled_primary_attempts": cases * repeats * len(PRIMARY) - memory_attempts,
+            "memory_disabled_primary_attempts": cases * repeats * len(arms) - memory_attempts,
             "delivery": "The Loom plugin at its defaults, session memory off: optional tools "
             "and its hooks",
         },
@@ -579,13 +595,17 @@ def execute(
     corrections=None,
     attempt_budget_usd=None,
     max_spend_usd=None,
+    arms=None,
+    blind_judge=None,
 ):
+    """`arms` and `blind_judge` are frozen by `run` (None there means all arms, judge on);
+    resume reads the frozen values."""
     if amount is not None:
         raise LaunchError("--budget-usd is a gateway allowance, which native runs refuse")
     if study == "corrections" and attempt_budget_usd is not None:
         raise LaunchError(
             "--attempt-budget-usd does not apply to --study corrections, which stops "
-            "between attempts with --max-spend-usd"
+            "before each attempt with --max-spend-usd"
         )
     if study != "corrections" and any(
         (corrections or {}).get(key, default) != default
@@ -594,9 +614,20 @@ def execute(
         raise LaunchError(
             "--repeats, --repeats-from and --qualified-from apply to --study corrections"
         )
+    if study == "corrections" and (arms is not None or blind_judge is not None):
+        raise LaunchError("--arms and --blind-judge apply to the primary study")
+    if action == "run" and study != "corrections":
+        # Refused here, before Docker, like every other launch value.
+        try:
+            arms = list(select_arms(arms or PRIMARY))
+        except ValueError as error:
+            raise LaunchError(f"--arms: {error}") from None
+        blind_judge = blind_judge or "on"
+        if blind_judge not in ("on", "off"):
+            raise LaunchError("--blind-judge is on or off")
     if action == "run":
         if max_spend_usd is None:
-            raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
+            raise LaunchError("A run needs --max-spend-usd, the controller's spend stop")
         if float(max_spend_usd) < PER_ATTEMPT_HIGH_USD:
             raise LaunchError(
                 f"--max-spend-usd {max_spend_usd} admits no attempt: the controller stops "
@@ -625,6 +656,7 @@ def execute(
                 evaluation=evaluation,
                 pilot_task=pilot_task,
                 pilot_repeats=pilot_repeats,
+                arms=arms or tuple(PRIMARY),
             )
         if not docker.key or any(c.isspace() for c in docker.key):
             raise LaunchError("Run requires ANTHROPIC_API_KEY")
@@ -634,7 +666,11 @@ def execute(
             raise LaunchError("The inner controller entry point is missing")
         if manifest_path:
             planned = plan(
-                root=root, evaluation=evaluation, pilot_task=pilot_task, pilot_repeats=pilot_repeats
+                root=root,
+                evaluation=evaluation,
+                pilot_task=pilot_task,
+                pilot_repeats=pilot_repeats,
+                arms=arms,
             )
             docker.workspaces = qualify_workspaces(
                 workspace_manifest(Path(manifest_path).expanduser()),
@@ -664,6 +700,8 @@ def execute(
                     corrections=corrections if study == "corrections" else None,
                     attempt_budget_usd=attempt_budget_usd,
                     max_spend_usd=max_spend_usd,
+                    arms=arms,
+                    blind_judge=blind_judge,
                 )
             finally:
                 if tunnel is not None:
@@ -685,6 +723,8 @@ def _execute(
     corrections=None,
     attempt_budget_usd=None,
     max_spend_usd=None,
+    arms=None,
+    blind_judge=None,
 ):
     path = output / "launch.json"
     if action == "run":
@@ -714,6 +754,8 @@ def _execute(
             record["workspace_ids"] = [binding.id for binding in docker.workspaces]
         if corrections is not None:
             record.update(study="corrections", **corrections)
+        else:
+            record.update(arms=arms, blind_judge=blind_judge)
         save(path, record)
     else:
         record = read(path)
@@ -859,7 +901,9 @@ def main(argv=None):
             child.add_argument(
                 "--max-spend-usd",
                 type=budget,
-                help="Stop between attempts once one more could pass this amount",
+                help="Stop before an attempt or blind judgment that could pass this amount, "
+                f"counting each at ${PER_ATTEMPT_HIGH_USD:.2f}; --study corrections also stops "
+                "before a repeat that could pass it",
             )
             child.add_argument(
                 "--repeats", type=int, default=SERIES_REPEATS, help="Corrections: repeats to run"
@@ -885,6 +929,16 @@ def main(argv=None):
             type=budget,
             help="End each coding session once Claude Code's reported spend passes this amount",
         )
+        command.add_argument(
+            "--arms",
+            type=arm_list,
+            help="Primary study: the arms to compare, comma-separated (default: all five)",
+        )
+        command.add_argument(
+            "--blind-judge",
+            choices=("on", "off"),
+            help="Primary study: run the blind native judge after coding (default: on)",
+        )
     args = parser.parse_args(argv)
     if args.command == "plan":
         try:
@@ -894,6 +948,8 @@ def main(argv=None):
                 pilot_repeats=args.pilot_repeats,
                 disable_prompt_caching=args.disable_prompt_caching,
                 attempt_budget_usd=args.attempt_budget_usd,
+                arms=args.arms or tuple(PRIMARY),
+                blind_judge=args.blind_judge or "on",
             )
         except (LaunchError, OSError, ValueError) as error:
             print(f"Factory launcher refused ({type(error).__name__}): {error}", file=sys.stderr)
@@ -903,7 +959,7 @@ def main(argv=None):
         else:
             print(
                 f"{description['total_attempts']} attempts: {description['cases']} cases × "
-                f"{description['repeats']} repeats × {len(ARMS)} arms"
+                f"{description['repeats']} repeats × {len(description['arms'])} arms"
             )
             print(json.dumps(description, indent=2))
         return 0
@@ -929,6 +985,8 @@ def main(argv=None):
             },
             attempt_budget_usd=getattr(args, "attempt_budget_usd", None),
             max_spend_usd=getattr(args, "max_spend_usd", None),
+            arms=getattr(args, "arms", None),
+            blind_judge=getattr(args, "blind_judge", None),
         )
     except ConventionsMissing as error:
         print(f"launch: {error}", file=sys.stderr)

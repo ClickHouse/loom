@@ -100,6 +100,13 @@ class Decider:
     internal: bool = False
 
     @property
+    def reads_every_row(self) -> bool:
+        """Decides for the namespace whatever its caller may read: a server pass (`internal`)
+        and the team publication (`_PROMOTION`) read every pending row of their keys. A
+        person's decision reads only the rows its label scope admits (`_picked`)."""
+        return self.internal or self is _PROMOTION
+
+    @property
     def writer_only(self) -> bool:
         """Decides only the captures `own_actor` wrote: an own namespace, no admin reach."""
         return bool(self.own_actor) and not self.admin and self.reviewer is None
@@ -475,6 +482,7 @@ async def decide(
         status=want,
         writer=decider.own_actor if decider.writer_only else "",
         reviewed_heads=reviewed_heads,
+        every_row=decider.reads_every_row,
     )
     checks = await _required_checks(org, namespace, picked, decision, ch=ch)
     # Every keep of a capture where the namespace is the decider's own is a person's
@@ -764,6 +772,7 @@ async def _picked(
     status: str = PROPOSED,
     writer: str = "",
     reviewed_heads: dict[str, tuple[str, int]] | None = None,
+    every_row: bool = False,
 ) -> dict[str, Any]:
     """For each key the whole row in `status` a decision is made on (a pending proposal,
     or a rejected one for a reopen), or the `DecideResult` that leaves the key as it is.
@@ -774,14 +783,16 @@ async def _picked(
     `ambiguous`.
 
     One strong read locates every head of the keys in `status` under every identity with
-    no value; only the picked rows are read whole. A key with no such row, or whose
-    located version another write replaced before the whole read, is answered by
-    `_not_pending`."""
+    no value, of the rows the request's label scope admits (every row with `every_row`,
+    `Decider.reads_every_row`); only the picked rows are read whole. A row the caller may
+    not read counts toward no cap and makes no key ambiguous, so the key answers as one
+    without it. A key with no such row, or whose located version another write replaced
+    before the whole read, is answered by `_not_pending`."""
     import server.memory.store as memory_repo
 
     cap = settings.memory_proposals_scan_cap
     heads = await memory_repo.pending_heads_by_keys(
-        org, namespace, keys, cap=cap, status=status, ch=ch
+        org, namespace, keys, cap=cap, status=status, every_row=every_row, ch=ch
     )
     if len(heads) > cap:
         raise ValidationError(
@@ -812,7 +823,14 @@ async def _picked(
         replaced = [k for k in missing if k in chosen]
         out.update(
             await _not_pending(
-                org, namespace, missing, want=status, ch=ch, replaced=replaced, writer=writer
+                org,
+                namespace,
+                missing,
+                want=status,
+                ch=ch,
+                replaced=replaced,
+                writer=writer,
+                every_row=every_row,
             )
         )
     if reviewed_heads is not None:
@@ -829,14 +847,17 @@ async def _not_pending(
     ch: Any,
     replaced: list[str],
     writer: str = "",
+    every_row: bool = False,
 ) -> dict[str, Any]:
     """The result for each key that held no row in `want` when the heads were located, or
     whose located version another write replaced before the whole read (`replaced`).
-    A replaced key that still holds a row in `want`, its text rewritten or another
-    identity's, answers as the same decision sent afterwards: `not_writer` when none is a
-    capture `writer` wrote, else `changed`, naming the row when exactly one waits. Every
-    other key answers from the row a read of it under any agent serves (a live served row
-    first, then the newest): `not_found` without one, `changed` for a row in `want`, else
+    A replaced key that still holds a row in `want` the request's label scope admits (any
+    row with `every_row`), its text rewritten or another identity's, answers as the same
+    decision sent afterwards: `not_writer` when none is a capture `writer` wrote, else
+    `changed`, naming the row when exactly one waits. Every other key answers from the row
+    a read of it under any agent serves under the request's label scope (a live served row
+    first, then the newest): `not_found` without one, so a key whose rows the caller may
+    not read answers as one that holds none, `changed` for a row in `want`, else
     `not_proposed` (`not_rejected` for a reopen), each with that row's status and id."""
     import server.memory.store as memory_repo
 
@@ -844,7 +865,13 @@ async def _not_pending(
     if replaced:
         # Read again: the served row ranks a live row of another identity first.
         pending = await memory_repo.pending_heads_by_keys(
-            org, namespace, replaced, cap=settings.memory_proposals_scan_cap, status=want, ch=ch
+            org,
+            namespace,
+            replaced,
+            cap=settings.memory_proposals_scan_cap,
+            status=want,
+            every_row=every_row,
+            ch=ch,
         )
         for head in pending:
             waiting.setdefault(str(head["memory_key"]), []).append(head)
@@ -1222,6 +1249,7 @@ async def apply_policy(
         keys,
         cap=settings.memory_proposals_scan_cap,
         unambiguous_only=publication_only,
+        every_row=True,
         ch=ch,
     )
     if not heads:

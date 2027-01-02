@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from examples.software_factory.factory.model import digest
 
+from .arms import judge_enabled
 from .cache_start import study_cache_verified
 from .mcp_qualification import STARTUP_COUNTS
 from .native_trace import COUNTERS as TRACE_COUNTERS
@@ -399,6 +400,7 @@ def export_public(protocol, output: Path, *, require_complete=False):
             "metadata": metadata,
             "solver": protocol["solver"],
             "attempt_budget_usd": protocol["attempt_budget_usd"],
+            "blind_judge": judge_enabled(protocol),
             "prompt_cache_isolation": protocol.get("prompt_cache_isolation"),
             "prompt_cache_verified": study_cache_verified(protocol, entries),
             "attempts": public,

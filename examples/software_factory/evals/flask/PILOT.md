@@ -7,6 +7,8 @@ schemas. Every arm uses the same native coding agent, issue, model and test capa
 
 Three issues, five arms and three repeats produce 45 attempts. Seed 741 fixes
 the issue order. Each round runs all five arms for each issue in the order above.
+`--arms` keeps the baseline and at least one of the Loom arms, in that order, and
+`--blind-judge off` skips the blind judgments.
 Each attempt starts a fresh Claude Code session. Set `--disable-prompt-caching`
 to measure uncached requests. Retain nonuse, failures, invalid rewards and
 unknown costs. Analyze paired task clusters.

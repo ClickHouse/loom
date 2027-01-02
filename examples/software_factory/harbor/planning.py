@@ -8,7 +8,7 @@ from pathlib import Path
 from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor.pricing import cost_basis
 
-from .arms import PRIMARY, validate_schedule
+from .arms import PRIMARY, schedule_arms, validate_schedule
 from .charts import METRICS
 from .cohorts import comparison_cohorts
 from .mcp_qualification import verify_catalog
@@ -59,9 +59,12 @@ def freeze_plan(
     inference: dict,
     budget_usd: str | None,
     attempt_budget_usd: str | None,
+    blind_judge: bool = True,
     reporting: dict | None = None,
 ) -> Path:
     validate_schedule(prepared["schedule"])
+    arms = schedule_arms(prepared["schedule"])
+    tiers = {PRIMARY[arm].index_tier for arm in arms} - {None}
     check_files(prepared["public_inputs"])
     check_files(setup["files"])
     runtime = setup["runtime"]
@@ -118,26 +121,28 @@ def freeze_plan(
         "reporting": reporting or {},
         "cost_basis": cost_basis(lock["model_id"]),
         "judge": {
-            "enabled": True,
+            "enabled": blind_judge,
             "model_id": lock["model_id"],
             "seed": 741,
             "runtime": "claude-code",
         },
         "success_target": {
             name: {"quality": 1, "provider_cost_ratio_max": 0.8, "agent_time_ratio_max": 0.8}
-            for name in PRIMARY
+            for name in arms
             if name != "baseline"
         },
-        "arms": {name: {"label": arm.label, **arm.identity()} for name, arm in PRIMARY.items()},
-        "metrics": [dict(metric) for metric in METRICS],
+        "arms": {name: {"label": PRIMARY[name].label, **PRIMARY[name].identity()} for name in arms},
+        "metrics": [
+            dict(metric) for metric in METRICS if blind_judge or metric["key"] != "judge_fixed"
+        ],
         "files": {},
     }
     plan["comparison_cohorts"] = comparison_cohorts(plan)
     for slot in plan["schedule"]:
         binding_for(plan, slot)
         task_inputs(plan, slot["task_id"], slot["index_tier"], slot=slot)
-    if len(selected_scopes(plan)) != len(tasks) * 2:
-        raise PermissionError("Every scenario needs exactly two certified code tiers")
+    if len(selected_scopes(plan)) != len(tasks) * len(tiers):
+        raise PermissionError("Every scenario needs one certified code scope per scheduled tier")
     for task_id, row in plan["memory_histories"].items():
         fixture = frozen_json(row["fixture_file"], row["fixture_sha256"])
         if fixture["case_id"] != task_id:

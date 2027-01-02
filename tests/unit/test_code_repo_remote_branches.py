@@ -498,7 +498,8 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
         if kw["branch"] == "26.3":
             raise BackendTimeoutError("a statement ran past its bound")
         if kw["branch"] == "26.4":
-            raise ValidationError("code-clickhouse-26-4 is already in use", code="REPO_EXISTS")
+            # Taken during the probe: the registration's own refusal, under its claim.
+            raise admin._taken_refusal("code-clickhouse-26-4", admin._way_to_another_namespace())
         registered.append(kw)
         count["n"] += 1
         return CodeRepoAddOutput(
@@ -531,6 +532,7 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
             branches=["26.8", "26.5", "26.4", "26.3", "master", "26.6", "ghost", "..bad", "26.7"],
         )
     )
+    another = "give the index another name"
     # the primary, then 26.8 and 26.7; master is the primary (not twice);
     # 26.6 is indexed already; ghost is not on the remote; ..bad is not a branch
     assert out.branch == "master" and out.remote_head == "sha-master"
@@ -543,9 +545,10 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
     assert (
         {s["branch"]: s["reason"] for s in out.skipped}
         == {
-            "26.6": "the namespace code-clickhouse-26-6 is taken",
+            "26.6": f"the namespace 'code-clickhouse-26-6' is taken in this org; {another}",
             "26.5": "GRANT_BUSY: another change to the account is running; retry shortly",  # busy: a skip
-            "26.4": "code-clickhouse-26-4 is already in use",  # taken during the probe
+            # taken during the probe: the same sentence as a namespace found taken before it
+            "26.4": f"the namespace 'code-clickhouse-26-4' is taken in this org; {another}",
             # its claim's bound: it may be written, so it is not called a clean skip
             "26.3": (
                 "code-clickhouse-26-3: BACKEND_TIMEOUT: a statement ran past its bound; it may be "

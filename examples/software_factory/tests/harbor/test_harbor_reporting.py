@@ -46,12 +46,16 @@ class HarborReporting(unittest.TestCase):
         self.source = self.root / "jobs/live"
         self.start = datetime(2000, 1, 1, tzinfo=UTC)
         self.source_id = uuid5(NAMESPACE_URL, "fixture-study")
-        self.entries, self.raw, self.locks = [], [], []
         self.tasks = ["scenario-a", "scenario-b", "scenario-c"]
+        self.build(tuple(PRIMARY_VIEWS))
+
+    def build(self, arms):
+        """A live job scheduled over `arms`, with no trial yet."""
+        self.entries, self.raw, self.locks = [], [], []
         schedule = []
         for repeat in range(3):
             for task in self.tasks:
-                for arm in PRIMARY_VIEWS:
+                for arm in arms:
                     schedule.append(
                         {
                             "order": len(schedule),
@@ -93,13 +97,14 @@ class HarborReporting(unittest.TestCase):
 
     def sync_job(self):
         results = [TrialResult.model_validate(r) for r in self.raw]
+        total = len(self.protocol["schedule"])
         aggregate = JobResult(
             id=self.source_id,
             started_at=self.start,
             updated_at=self.start + timedelta(seconds=len(results) * 50),
-            finished_at=self.start + timedelta(seconds=2000) if len(results) == 45 else None,
-            n_total_trials=45,
-            stats=JobStats.from_trial_results(results, n_total_trials=45),
+            finished_at=self.start + timedelta(seconds=2000) if len(results) == total else None,
+            n_total_trials=total,
+            stats=JobStats.from_trial_results(results, n_total_trials=total),
         )
         write(self.source / "result.json", aggregate.model_dump(mode="json"))
         write(
@@ -223,12 +228,15 @@ class HarborReporting(unittest.TestCase):
         summary = export(self.protocol)
         self.assertEqual(summary["observed"], 0)
         self.assertEqual(summary["attempt_budget_usd"], "0.6")
+        self.assertIs(summary["blind_judge"], True)
         self.assertEqual(summary["reporting"]["native_views"]["status"], "awaiting_source_job")
         report = read(self.root / "reports/comparison.json")
         self.assertFalse(report["complete"])
         self.assertEqual(report["primary_arms"]["baseline"]["pending"], 9)
         self.assertTrue((self.root / "reports/charts.html").exists())
         self.assertEqual(hashes(self.source), before)
+        self.protocol["judge"] = {"enabled": False}
+        self.assertIs(export(self.protocol)["blind_judge"], False)
 
     def test_historical_primary_keeps_authored_results_separate(self):
         manifest = read(self.root / "historical.json")
@@ -316,6 +324,7 @@ class HarborReporting(unittest.TestCase):
         self.protocol["attempt_budget_usd"] = "0.6"
         report = generate_reports(self.protocol, self.entries)
         self.assertEqual(report["attempt_budget_usd"], "0.6")
+        self.assertIs(report["blind_judge"], True)
         self.assertEqual(report["primary_arms"]["baseline"]["budget_stopped"], 2)
         self.assertEqual(report["primary_arms"]["loom-treesitter"]["budget_stopped"], 0)
         comparison = (self.root / "reports/COMPARISON.md").read_text()
@@ -325,6 +334,27 @@ class HarborReporting(unittest.TestCase):
         for page in ("attempt-00.md", "attempt-05.md"):
             self.assertIn("budget cap ended this session", (pages / page).read_text())
         self.assertNotIn("budget cap", (pages / "attempt-01.md").read_text())
+
+    def test_a_three_arm_run_reports_its_arms_alone_and_an_off_judge(self):
+        cohort = ("baseline", "loom-scip", "loom-scip-memory")
+        self.build(cohort)
+        self.protocol["judge"] = {"enabled": False}
+        self.add(27)
+        report = generate_reports(self.protocol, self.entries)
+        self.assertEqual(list(report["primary_arms"]), list(cohort))
+        self.assertEqual(report["expected_primary_pair_rows"], 9)
+        self.assertEqual(list(report["paired_rows"][0]["cells"]), list(cohort))
+        self.assertIs(report["blind_judge"], False)
+        self.assertEqual(set(report["native_views"]["views"]), set(cohort))
+        self.assertFalse((self.root / "jobs/loom-treesitter").exists())
+        self.assertNotIn("treesitter", report["links"]["comparison"])
+        comparison = (self.root / "reports/COMPARISON.md").read_text()
+        self.assertIn("The blind judge was off: hidden tests alone grade the attempts.", comparison)
+        self.assertNotIn("tree-sitter", comparison)
+        charts = read(self.root / "reports/charts.json")
+        self.assertEqual(list(charts["arms"]), list(cohort))
+        self.assertIs(charts["blind_judge"], False)
+        self.assertNotIn("judge_fixed", [metric["key"] for metric in charts["metrics"]])
 
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)

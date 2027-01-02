@@ -364,6 +364,7 @@ SITES = {
     "server/memory/store/curator.py::opted_in": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/curator.py::pass_mode": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/decision_owners.py::directory_orgs": "ch_only: pg_registry.orgs reads the head under Postgres",
+    "server/memory/store/past_time.py::_registered_window_sql": "builder: past_time_search._window_removed (none under Postgres: app.past_time.window_fallback() is None there)",
     "server/memory/store/past_time.py::bounds_and_heads": "ch_only: no memory window under Postgres",
     "server/memory/store/private_notes.py::owned_namespaces": "ch_only: pg_registry.select reads the head under Postgres",
     "server/memory/store/protected_reads.py::namespaces_with_rule": "ch_only: pg_registry.select reads the head under Postgres",

@@ -47,22 +47,21 @@ the flag, coding sessions have no dollar cap.
 attempt and each blind judgment, the controller stops the run when the spend so far
 plus one more at the $3.60 planning figure could pass that amount. The spend so far is
 metered setup and Loom spend, reservations in flight, and each finished attempt's and
-judgment's reported cost; one whose cost is unknown counts at the planning figure. The
-check bounds only what it sees:
+judgment's reported cost; an unreported solver or judgment cost counts at the planning
+figure. The check bounds only what it sees:
 
 - The last attempt or judgment it admits can pass the amount by what it costs over
   $3.60. `--attempt-budget-usd` limits only the solver session's share of that.
-- An attempt or judgment whose cost goes unreported counts at $3.60, whatever it cost.
+- An unreported solver or judgment cost can be more than the $3.60 it counts at; an
+  attempt's Loom requests are metered beside it.
 - Setup spend before the first attempt is metered but not checked.
 
-The launcher refuses an amount below $3.60, which admits no attempt. For the run to
-reach its end, the amount must hold the setup spend plus the plan's attempts and blind
-judgments (`blind_judges.requests` in `plan`) at $3.60 each. A stopped run exits with
-status 3 and does not resume: `resume` refuses its unfinished live phase. The
-corrections study stops between attempts with its own repeat rule.
+The launcher refuses an amount below $3.60, which admits no attempt. A stopped run
+exits with status 3 and does not resume: `resume` refuses its unfinished live phase.
+The corrections study stops before each attempt with its own repeat rule.
 
 A primary run writes its totals to `spending-summary.json` in the output directory
-before any provider request, at the start of the live job and after each attempt and
+before any paid request, at the start of the live job and after each attempt and
 judgment. The launching user can read that file, while the study folder beside it
 stays the controller's alone, so an operator can watch the spend during the run.
 
@@ -127,7 +126,11 @@ source paths and sizes, reconstructs its own workspace and runs the fixed hidden
 tests. Agent-authored tests do not replace the hidden tests. Full-suite regressions
 are measured against the unchanged base. A posthoc blind judge sees the original
 issue, public historical facts and candidate source differences; it cannot send
-feedback to the coding agent.
+feedback to the coding agent. `run --blind-judge off` freezes the judge off in the
+plan: the live job ends after its attempts, `study judge` refuses, the spend check
+and summary count no judgment, the reports say that hidden tests alone grade, and
+`summary.json` and `results.json` record the judge as off. The launch record freezes
+`--arms` and `--blind-judge`, and resume keeps them.
 
 Harbor's trajectory supplies total tool calls, Loom calls and generation cost,
 including recorded subagent activity. Session input, output and cache token totals
@@ -208,9 +211,12 @@ defaults and do not go to the [results ledger](../benchmarks/results.md).
 ## Comparison and reproducibility
 
 The primary study runs the profile's three primary issues, three repeats and
-five arms: 45 attempts. The corrections study's series also runs the five tasks
-the profile adds for it. Each round runs the five arms for each issue in a fixed
-order, serially and without Harbor retries, so arm position is not randomized.
+five arms: 45 attempts. `run --arms` names fewer: the baseline and at least one
+Loom arm, kept in the fixed order. The seed orders the issues alone, so the issue
+order does not change with the arms; the analysis keeps only the contrasts whose
+two arms ran. The corrections study's series also runs the five tasks the profile
+adds for it. Each round runs the run's arms for each issue in a fixed order,
+serially and without Harbor retries, so arm position is not randomized.
 Every failure remains included. Repeats do not create independent issues, and
 three issues do not establish a general result across repositories.
 

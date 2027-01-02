@@ -13,7 +13,12 @@ from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_fields import defer_private_fields
 from server.code.app.search.private_result import fit_private
 from server.code.app.search.resolved_method import fit_called_methods, fit_resolved_method
-from server.code.app.search.result_windows import _excerpt, field_group, fit_result_windows
+from server.code.app.search.result_windows import (
+    WorkerWindow,
+    _excerpt,
+    field_group,
+    fit_result_windows,
+)
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_declarations import fit_declaration
@@ -275,6 +280,25 @@ def _fit_option_checks(
     return units, used
 
 
+def _extend_worker(st: _SearchState, ranked: list[CodeUnit], budget: int) -> None:
+    """Keep the selected bodies and any space promised to the defaults table."""
+    result = st.result
+    if result.deferred_source:
+        return
+    for i, unit in enumerate(result.units):
+        window = st.result_windows.get(unit.unit_id)
+        if not isinstance(window, WorkerWindow) or unit.granularity not in {"window", "preview"}:
+            continue
+        if unit.body and (extended := _excerpt(ranked[i], window.through_exit)):
+            # A line number on every statement can cost more than the omitted lines.
+            source = min((ranked[i], extended), key=estimate_unit_tokens)
+            cost = estimate_unit_tokens(source) - estimate_unit_tokens(unit)
+            if result.tokens_returned + cost <= budget:
+                result.units[i] = source
+                result.tokens_returned += cost
+        return
+
+
 async def _fit_group(
     st: _SearchState, page: list[CodeUnit], group: tuple[int, ...], budget: int, *, defer: bool
 ) -> tuple[list[CodeUnit], int] | None:
@@ -426,6 +450,8 @@ async def _serve_page(
             result.deferred_source = await defer_private_fields(
                 st, ranked, question, top_k, token_budget
             )
+        if group and st.option_table_id:
+            _extend_worker(st, ranked, token_budget)
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:

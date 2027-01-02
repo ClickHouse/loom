@@ -16,7 +16,7 @@ from statistics import fmean
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid5
 
-from .arms import PRIMARY
+from .arms import PRIMARY, judge_enabled, schedule_arms
 from .cohorts import comparison_cohorts
 
 PRIMARY_VIEWS = {name: "no-loom" if name == "baseline" else name for name in PRIMARY}
@@ -75,7 +75,8 @@ def _tree_hashes(folder):
 
 
 def _groups(schedule):
-    groups = {arm: [s for s in schedule if s["arm"] == arm] for arm in PRIMARY_VIEWS}
+    """The scheduled slots of each arm the run compares."""
+    groups = {arm: [s for s in schedule if s["arm"] == arm] for arm in schedule_arms(schedule)}
     unknown = {s["arm"] for s in schedule} - set(PRIMARY_VIEWS)
     if unknown:
         raise ValueError("Schedule contains an unsupported comparison arm")
@@ -529,7 +530,7 @@ def _generate(
         observed[order] = {"order": order, "result": record}
     groups = _groups(schedule)
     native = _native_views(protocol, observed, groups, jobs, names, job_name)
-    url = base + "/compare?" + urlencode([("job", names[arm]) for arm in PRIMARY_VIEWS])
+    url = base + "/compare?" + urlencode([("job", names[arm]) for arm in groups])
     links = {"comparison": url, "native_time": url + "&color=time"}
     if len(observed) == len(schedule) and all(
         entry["result"].get("generation_cost_usd") is not None for entry in observed.values()
@@ -549,10 +550,7 @@ def _generate(
         "complete": len(observed) == len(schedule),
         "evaluation_complete": len(observed) == len(schedule)
         and (output / "provider-costs.json").exists()
-        and (
-            not protocol.get("judge", {}).get("enabled")
-            or (output / "judgements/summary.json").exists()
-        ),
+        and (not judge_enabled(protocol) or (output / "judgements/summary.json").exists()),
         "report": str(output / "reports" / "comparison.json"),
     }
     charts = generate_charts(protocol, list(observed.values()), views_manifest)
@@ -642,9 +640,7 @@ def _generate(
                 text += "No measured result yet. Cost, time and success remain unknown.\n"
             _atomic(path.with_suffix(".md"), text)
             _atomic(path, item)
-    all_scenarios = {
-        arm: _summary(slots, observed) for arm, slots in groups.items() if arm in PRIMARY_VIEWS
-    }
+    all_scenarios = {arm: _summary(slots, observed) for arm, slots in groups.items()}
     cohorts = comparison_cohorts(protocol)
     cohort_reports = {}
     for family, cohort in cohorts["groups"].items():
@@ -652,8 +648,7 @@ def _generate(
         cohort_reports[family] = {
             **cohort,
             "arms": {
-                arm: _summary([s for s in slots if s["arm"] == arm], observed)
-                for arm in PRIMARY_VIEWS
+                arm: _summary([s for s in slots if s["arm"] == arm], observed) for arm in groups
             },
         }
     primary = cohort_reports[cohorts["default"]]["arms"]
@@ -662,7 +657,7 @@ def _generate(
         {
             (s["task_id"], s["repeat"])
             for s in schedule
-            if s["arm"] in PRIMARY_VIEWS and s["task_id"] in primary_tasks
+            if s["arm"] in groups and s["task_id"] in primary_tasks
         }
     )
     rows = [
@@ -680,7 +675,7 @@ def _generate(
                     ),
                     None,
                 )
-                for arm in PRIMARY_VIEWS
+                for arm in groups
             },
         }
         for task, repeat in paired
@@ -691,8 +686,7 @@ def _generate(
         info = {
             "task_id": task,
             "arms": {
-                arm: _summary([s for s in selected if s["arm"] == arm], observed)
-                for arm in PRIMARY_VIEWS
+                arm: _summary([s for s in selected if s["arm"] == arm], observed) for arm in groups
             },
             "attempts": [a for a in attempts if a["task_id"] == task],
             "comparison_links": links,
@@ -728,6 +722,7 @@ def _generate(
         "prompt_cache_isolation": views_manifest["prompt_cache_isolation"],
         "prompt_cache_verified": views_manifest["prompt_cache_verified"],
         "attempt_budget_usd": protocol["attempt_budget_usd"],
+        "blind_judge": judge_enabled(protocol),
         "pending_orders": sorted(set(slots_by_order) - set(observed)),
         "scenario_count": len(scenarios),
         "expected_primary_pair_rows": len(rows),
@@ -774,6 +769,8 @@ def _generate(
     stopped = sum(entry["result"].get("budget_stopped") is True for entry in observed.values())
     if stopped:
         text += f"The per-attempt budget cap ended {stopped} coding session(s).\n\n"
+    if not report["blind_judge"]:
+        text += "The blind judge was off: hidden tests alone grade the attempts.\n\n"
     text += _table(primary) + "\n"
     text += " · ".join(f"[{key}]({value})" for key, value in links.items())
     for family, cohort in cohort_reports.items():

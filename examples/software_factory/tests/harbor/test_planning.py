@@ -34,7 +34,8 @@ class SharedPlanning(unittest.TestCase):
             paths_sha256="d" * 64,
             file_count=1,
         )
-        counts = {
+        self.source = source
+        self.counts = counts = {
             tier: dict(
                 compiler_definitions=0 if tier == "treesitter" else 2,
                 compiler_references=0 if tier == "treesitter" else 3,
@@ -58,33 +59,6 @@ class SharedPlanning(unittest.TestCase):
         public.write_text(json.dumps({"tasks": [{"task_id": "sample"}]}))
         content = self.root / "index.json"
         content.write_text("{}")
-        bindings = {}
-        for slot in self.rows:
-            tier = slot["index_tier"]
-            binding = dict(
-                task_id="sample",
-                index_tier=tier,
-                base_commit=self.base,
-                org="-",
-                code_namespace="-",
-                token_file=None,
-                memory_namespace=None,
-                memory_history_sha256=None,
-            )
-            if tier is not None:
-                binding.update(
-                    org="org-" + tier,
-                    code_namespace="code",
-                    token_file="private-token",
-                    repository_tag="repo:0123456789",
-                    compiler_rows=counts[tier],
-                    source_scope=source,
-                )
-            if slot["memory_enabled"]:
-                binding.update(
-                    memory_namespace="working-" + str(slot["order"]), memory_history_sha256="e" * 64
-                )
-            bindings[str(slot["order"])] = binding
         self.prepared = dict(
             tasks={
                 "sample": dict(
@@ -104,30 +78,12 @@ class SharedPlanning(unittest.TestCase):
         identity = dict(commit=self.server, dirty=False, relative_files={}, files={})
         mcp_receipt = self.root / "mcp-qualification.json"
         catalogs = {"both": "a" * 64, "code": "b" * 64}
-        mcp_receipt.write_text(
-            json.dumps(
-                dict(
-                    schema_profile="plugin",
-                    attempts={
-                        str(slot["order"]): {
-                            "plane": plane,
-                            "tools_sha256": catalogs[plane],
-                            "tool_names": ["loom_code_grep"],
-                        }
-                        for slot in self.rows
-                        if slot["mode"] != "baseline"
-                        for plane in ["both" if slot["memory_enabled"] else "code"]
-                    },
-                )
-            )
-        )
         self.setup = dict(
             loom_mcp={"schema_profile": "plugin", "tool_catalog_sha256": catalogs},
             mcp_qualification_file=str(mcp_receipt),
             files={
                 str(self.certificate): sha(self.certificate),
                 str(content): sha(content),
-                str(mcp_receipt): sha(mcp_receipt),
             },
             runtime=dict(
                 server_container="owned",
@@ -137,7 +93,7 @@ class SharedPlanning(unittest.TestCase):
                 server_source_identity=identity,
             ),
             tasks={"sample": dict(indexes={"treesitter": {}, "scip": {}})},
-            attempt_scopes=bindings,
+            attempt_scopes={},
             index_certificate_file=str(self.certificate),
             index_certificate_sha256=sha(self.certificate),
             index_content_file=str(content),
@@ -157,8 +113,64 @@ class SharedPlanning(unittest.TestCase):
         self.identity = dict(
             commit="f" * 40, dirty=True, relative_files={"shared.py": "c" * 64}, files={}
         )
+        self.reschedule(self.rows)
 
-    def freeze(self, factory=lambda lock, plan: dict(dataset=dict(repository="example/widget"))):
+    def reschedule(self, rows):
+        """Freeze `rows` with a binding and a plugin qualification for each Loom slot."""
+        self.rows = rows
+        self.prepared["schedule"] = rows
+        bindings = {}
+        for slot in rows:
+            tier = slot["index_tier"]
+            binding = dict(
+                task_id="sample",
+                index_tier=tier,
+                base_commit=self.base,
+                org="-",
+                code_namespace="-",
+                token_file=None,
+                memory_namespace=None,
+                memory_history_sha256=None,
+            )
+            if tier is not None:
+                binding.update(
+                    org="org-" + tier,
+                    code_namespace="code",
+                    token_file="private-token",
+                    repository_tag="repo:0123456789",
+                    compiler_rows=self.counts[tier],
+                    source_scope=self.source,
+                )
+            if slot["memory_enabled"]:
+                binding.update(
+                    memory_namespace="working-" + str(slot["order"]), memory_history_sha256="e" * 64
+                )
+            bindings[str(slot["order"])] = binding
+        self.setup["attempt_scopes"] = bindings
+        catalogs = self.setup["loom_mcp"]["tool_catalog_sha256"]
+        receipt = self.root / "mcp-qualification.json"
+        receipt.write_text(
+            json.dumps(
+                dict(
+                    schema_profile="plugin",
+                    attempts={
+                        str(slot["order"]): {
+                            "plane": plane,
+                            "tools_sha256": catalogs[plane],
+                            "tool_names": ["loom_code_grep"],
+                        }
+                        for slot in rows
+                        if slot["mode"] != "baseline"
+                        for plane in ["both" if slot["memory_enabled"] else "code"]
+                    },
+                )
+            )
+        )
+        self.setup["files"][str(receipt)] = sha(receipt)
+
+    def freeze(
+        self, factory=lambda lock, plan: dict(dataset=dict(repository="example/widget")), **kwargs
+    ):
         with (
             patch.object(planning, "controller_identity", return_value=self.identity),
             patch(
@@ -175,6 +187,7 @@ class SharedPlanning(unittest.TestCase):
                 inference=dict(kind="shared-gateway"),
                 budget_usd="10",
                 attempt_budget_usd="0.6",
+                **kwargs,
             )
         return json.loads(path.read_text())
 
@@ -183,7 +196,8 @@ class SharedPlanning(unittest.TestCase):
         self.assertEqual(plan["suite"]["languages"], ["typescript", "rust"])
         self.assertEqual(plan["tasks"]["sample"]["source_roots"], ["services/widget.ts"])
         self.assertEqual(plan["metrics"], METRICS)
-        self.assertEqual(set(plan["arms"]), set(PRIMARY))
+        self.assertEqual(list(plan["arms"]), list(PRIMARY))
+        self.assertIs(plan["judge"]["enabled"], True)
         self.assertEqual(plan["controller_source_identity"], self.identity)
         self.assertEqual(plan["inference"], dict(kind="shared-gateway"))
         self.assertEqual(plan["attempt_budget_usd"], "0.6")
@@ -198,6 +212,19 @@ class SharedPlanning(unittest.TestCase):
         text = Path(planning.__file__).read_text()
         self.assertNotIn("evals.flask", text)
         self.assertNotIn("src/flask", text)
+
+    def test_a_cohort_plan_holds_its_arms_their_one_tier_and_the_judge_off(self):
+        cohort = ("baseline", "loom-scip", "loom-scip-memory")
+        self.reschedule(schedule(["sample"], seed=741, arms=cohort))
+        plan = self.freeze(blind_judge=False)
+        self.assertEqual(list(plan["arms"]), list(cohort))
+        self.assertEqual(
+            plan["arms"]["loom-scip-memory"]["label"], PRIMARY["loom-scip-memory"].label
+        )
+        self.assertEqual(set(plan["success_target"]), {"loom-scip", "loom-scip-memory"})
+        self.assertIs(plan["judge"]["enabled"], False)
+        self.assertNotIn("judge_fixed", [metric["key"] for metric in plan["metrics"]])
+        self.assertEqual(len(plan["schedule"]), 9)
 
     def test_public_or_execution_profile_drift_is_refused(self):
         plan = self.freeze()

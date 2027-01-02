@@ -7,6 +7,8 @@ from collections import Counter
 from examples.software_factory.harbor.arms import (
     PRIMARY,
     contrasts,
+    schedule_arms,
+    select_arms,
     validate_schedule,
 )
 from examples.software_factory.harbor.charts import paired_orders
@@ -15,7 +17,7 @@ from examples.software_factory.harbor.live_support import schedule
 
 
 class TreatmentContracts(unittest.TestCase):
-    def test_explicit_pilot_requires_exactly_one_task_and_all_five_arms(self):
+    def test_explicit_pilot_requires_one_task_the_baseline_and_a_loom_arm(self):
         full = schedule(["a", "b", "c"], seed=741)
         rows = [
             {**row, "order": i, "pilot": True}
@@ -23,7 +25,8 @@ class TreatmentContracts(unittest.TestCase):
         ]
         self.assertEqual(validate_schedule(rows), ["a"])
         for bad in (
-            rows[:-1],
+            rows[1:],
+            rows[:1],
             rows + [rows[0]],
             [{k: v for k, v in r.items() if k != "pilot"} for r in rows],
         ):
@@ -58,7 +61,7 @@ class TreatmentContracts(unittest.TestCase):
         reordered[0], reordered[1] = reordered[1], reordered[0]
         for index, row in enumerate(reordered):
             row["order"] = index
-        with self.assertRaisesRegex(ValueError, "five-arm order"):
+        with self.assertRaisesRegex(ValueError, "same arm order"):
             validate_schedule(reordered)
 
     def test_schedule_pairs_each_issue_and_repeat(self):
@@ -105,8 +108,62 @@ class TreatmentContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "every scenario"):
                 validate_schedule(altered)
 
+    def test_a_run_compares_the_baseline_with_any_loom_arms_in_primary_order(self):
+        cohort = ("baseline", "loom-scip", "loom-scip-memory")
+        self.assertEqual(select_arms(reversed(cohort)), cohort)
+        self.assertEqual(select_arms(PRIMARY), tuple(PRIMARY))
+        for names, refusal in (
+            (("baseline", "loom-scip", "loom-sci"), "Unknown arms: loom-sci"),
+            (("baseline", "loom-scip", "loom-scip"), "once"),
+            (("loom-scip", "loom-scip-memory"), "baseline"),
+            (("baseline",), "baseline"),
+            ((), "baseline"),
+        ):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, refusal):
+                select_arms(names)
+
+    def test_a_three_arm_schedule_keeps_the_seeded_task_order_and_its_own_batches(self):
+        cohort = ("baseline", "loom-scip", "loom-scip-memory")
+        full = schedule(["a", "b", "c"], seed=741)
+        rows = schedule(["a", "b", "c"], seed=741, arms=cohort)
+        self.assertEqual(len(rows), 27)
+        self.assertEqual(validate_schedule(rows), ["a", "b", "c"])
+        self.assertEqual(schedule_arms(rows), cohort)
+        self.assertEqual(
+            [(r["task_id"], r["repeat"], r["arm"]) for r in rows],
+            [(r["task_id"], r["repeat"], r["arm"]) for r in full if r["arm"] in cohort],
+        )
+        self.assertEqual([r["order"] for r in rows], list(range(27)))
+        self.assertEqual(Counter(map(len, pair_slots(rows))), {3: 9})
+        pilot = [{**row, "pilot": True} for row in rows[:3]]
+        self.assertEqual(validate_schedule(pilot), [rows[0]["task_id"]])
+        with self.assertRaisesRegex(ValueError, "baseline"):
+            schedule(["a"], seed=741, arms=("loom-scip",))
+        # A round that drops one of the run's arms is still incomplete.
+        with self.assertRaisesRegex(ValueError, "every scenario"):
+            validate_schedule(rows[:-1])
+        reordered = copy.deepcopy(rows)
+        reordered[0], reordered[1] = reordered[1], reordered[0]
+        for index, row in enumerate(reordered):
+            row["order"] = index
+        with self.assertRaisesRegex(ValueError, "same arm order"):
+            validate_schedule(reordered)
+        with self.assertRaisesRegex(ValueError, "unknown arm"):
+            validate_schedule([{**rows[0], "arm": "loom-other"}, *rows[1:]])
+
+    def test_contrasts_keep_only_pairs_whose_arms_the_run_holds(self):
+        self.assertEqual(
+            contrasts(("baseline", "loom-scip", "loom-scip-memory")),
+            (
+                ("loom-scip", "baseline"),
+                ("loom-scip-memory", "baseline"),
+                ("loom-scip-memory", "loom-scip"),
+            ),
+        )
+        self.assertEqual(len(contrasts(tuple(PRIMARY))), 8)
+
     def test_memory_is_paired_with_its_own_compiler_and_baseline(self):
-        pairs = set(contrasts())
+        pairs = set(contrasts(tuple(PRIMARY)))
         for tier in ("treesitter", "scip"):
             self.assertIn((f"loom-{tier}-memory", f"loom-{tier}"), pairs)
             self.assertIn((f"loom-{tier}-memory", "baseline"), pairs)

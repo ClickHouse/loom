@@ -177,6 +177,7 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual(plan["evaluation"]["id"], "flask")
         self.assertEqual(plan["primary_attempts"], 45)
         self.assertEqual(plan["blind_judges"]["requests"], 9)
+        self.assertTrue(plan["blind_judges"]["enabled"])
         self.assertTrue(plan["blind_judges"]["fixed_only"])
         self.assertEqual(plan["blind_judges"]["model"], plan["model"])
         self.assertEqual(plan["model"], "claude-opus-5-5")
@@ -212,6 +213,124 @@ class PublicLauncher(unittest.TestCase):
         for task in ("unknown", "pallets__flask-4045"):
             with self.subTest(task), self.assertRaises(launch.LaunchError):
                 launch.plan(pilot_task=task)
+
+    def test_a_cohort_plan_counts_its_arms_and_no_judgments_with_the_judge_off(self):
+        cohort = ["baseline", "loom-scip", "loom-scip-memory"]
+        pilot = launch.plan(
+            pilot_task="pallets__flask-4230", arms=reversed(cohort), blind_judge="off"
+        )
+        self.assertEqual(pilot["arms"], cohort)
+        self.assertEqual((pilot["primary_attempts"], pilot["total_attempts"]), (3, 3))
+        self.assertEqual(pilot["blind_judges"]["requests"], 0)
+        self.assertFalse(pilot["blind_judges"]["enabled"])
+        self.assertEqual(pilot["memory"]["memory_namespaces"], 1)
+        self.assertEqual(pilot["memory"]["memory_disabled_primary_attempts"], 2)
+        full = launch.plan(arms=cohort)
+        self.assertEqual(full["total_attempts"], 27)
+        self.assertEqual(full["blind_judges"]["requests"], 9)
+        self.assertEqual(full["memory"]["memory_namespaces"], 9)
+        stdout = io.StringIO()
+        argv = ["plan", "--arms", "loom-scip,baseline", "--blind-judge", "off", "--json"]
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(launch.main(argv), 0)
+        described = json.loads(stdout.getvalue())
+        self.assertEqual(described["arms"], ["baseline", "loom-scip"])
+        self.assertEqual(described["blind_judges"]["requests"], 0)
+        for arms, refusal in (
+            (("loom-scip",), "baseline"),
+            (("baseline", "loom-sci"), "Unknown arms"),
+            (("baseline", "loom-scip", "loom-scip"), "once"),
+        ):
+            with self.subTest(arms=arms), self.assertRaisesRegex(launch.LaunchError, refusal):
+                launch.plan(arms=arms)
+        with self.assertRaisesRegex(launch.LaunchError, "on or off"):
+            launch.plan(blind_judge="no")
+
+    def test_arms_and_the_judge_are_frozen_by_run_and_refused_before_docker(self):
+        docker = FakeDocker()
+        for arms, judge, study, refusal in (
+            (["loom-scip", "loom-scip-memory"], None, "primary", "--arms: .*baseline"),
+            (["baseline", "loom-other"], None, "primary", "--arms: Unknown arms: loom-other"),
+            (["baseline", "loom-scip", "baseline"], None, "primary", "--arms: Name each"),
+            (None, "maybe", "primary", "on or off"),
+            (["baseline", "loom-scip"], None, "corrections", "apply to the primary study"),
+            (None, "off", "corrections", "apply to the primary study"),
+        ):
+            with (
+                self.subTest(arms=arms, judge=judge, study=study),
+                self.assertRaisesRegex(launch.LaunchError, refusal),
+            ):
+                launch.execute(
+                    "run",
+                    self.output,
+                    root=self.root,
+                    docker=docker,
+                    study=study,
+                    max_spend_usd="5",
+                    arms=arms,
+                    blind_judge=judge,
+                )
+        self.assertEqual(docker.calls, [])
+        self.assertFalse(self.output.exists())
+        stderr = io.StringIO()
+        run = ["run", "--output", str(self.output), "--max-spend-usd", "5"]
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            launch.main([*run, "--arms", "baseline,nope"])
+        self.assertIn("Unknown arms: nope", stderr.getvalue())
+        with patch.object(launch, "execute", return_value=0) as execute:
+            self.assertEqual(launch.main(run), 0)
+            self.assertIsNone(execute.call_args.kwargs["arms"])
+            self.assertIsNone(execute.call_args.kwargs["blind_judge"])
+            self.assertEqual(launch.main([*run, "--arms", "baseline, loom-scip,"]), 0)
+            self.assertEqual(execute.call_args.kwargs["arms"], ("baseline", "loom-scip"))
+            cohort = "loom-scip-memory,baseline,loom-scip"
+            self.assertEqual(launch.main([*run, "--arms", cohort, "--blind-judge", "off"]), 0)
+            self.assertEqual(
+                execute.call_args.kwargs["arms"], ("baseline", "loom-scip", "loom-scip-memory")
+            )
+            self.assertEqual(execute.call_args.kwargs["blind_judge"], "off")
+        self.assertFalse(self.output.exists())
+        launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5")
+        record = launch.read(self.output / "launch.json")
+        self.assertEqual((record["arms"], record["blind_judge"]), (list(PRIMARY), "on"))
+
+    def test_run_freezes_the_arms_and_judge_it_names(self):
+        docker = FakeDocker()
+        cohort = ["baseline", "loom-scip", "loom-scip-memory"]
+        launch.execute(
+            "run",
+            self.output,
+            root=self.root,
+            docker=docker,
+            max_spend_usd="5",
+            arms=cohort,
+            blind_judge="off",
+        )
+        record = launch.read(self.output / "launch.json")
+        self.assertEqual((record["arms"], record["blind_judge"]), (cohort, "off"))
+
+    def test_a_workspace_run_qualifies_one_workspace_per_scheduled_attempt(self):
+        cohort = ["baseline", "loom-scip", "loom-scip-memory"]
+        stop = launch.LaunchError("qualified")
+        manifest = {launch.MANIFEST_ENV: str(self.root / "workspaces.json")}
+        with (
+            patch.dict(os.environ, manifest),
+            patch.object(launch, "Docker", FakeDocker),
+            patch.object(launch, "workspace_manifest", return_value=[]),
+            patch.object(launch, "qualify_workspaces", side_effect=stop) as qualify,
+            self.assertRaisesRegex(launch.LaunchError, "qualified"),
+        ):
+            launch.execute(
+                "run",
+                self.output,
+                root=self.root,
+                docker=FakeDocker(),
+                max_spend_usd="5",
+                arms=cohort,
+            )
+        # One workspace per attempt of the named arms, not of all five.
+        five = launch.plan(root=self.root)["primary_attempts"]
+        self.assertEqual(qualify.call_args.kwargs["expected"], five * 3 // 5)
 
     def test_run_is_one_command_with_owned_images_and_identical_readonly_paths(self):
         docker = FakeDocker()

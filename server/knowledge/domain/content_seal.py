@@ -38,6 +38,7 @@ _SEALING_LABEL = b"loom content shard: original seal"
 _DIGEST_LABEL = b"loom content shard: vector input digest"
 _HOLD_WRAP_LABEL = b"loom content hold: document key wrap"
 _HOLD_SEALING_LABEL = b"loom content hold: original seal"
+_LOOKUP_KEYS_LABEL = b"loom content shard: lookup key hmac"
 # How `document_blobs.sha256` spells a digest.
 _HEX_DIGITS = "0123456789abcdef"
 
@@ -73,7 +74,8 @@ class DocumentKey(_Key):
 
 
 class SpeakerKey(_Key):
-    """An org's speaker key as its read unwrapped it: keys the HMACs of its speaker keys."""
+    """An org's speaker key as its read unwrapped it: keys the HMACs of its speaker keys
+    and, through a subkey, of its chunks' lookup keys."""
 
 
 class HoldKey(_Key):
@@ -259,6 +261,17 @@ def open_original(sealed: bytes, key: SealingKey, at: bytes) -> bytes:
 def speaker_hmacs(key: SpeakerKey, speaker_keys: Iterable[str]) -> list[str]:
     """The HMAC-SHA-256, in hex, of each speaker key (`discussion.speaker_key`, already
     normalised) under the org's speaker key: what a content shard's
-    `discussion_turns.speaker_keys` holds, and what a speaker preview asks it for."""
+    `discussion_turns.speaker_keys` holds, and what a speaker preview asks it for. A chunk's
+    lookup keys take a subkey of their own (`lookup_key_hmacs`)."""
     _expect(key, SpeakerKey)
     return [hmac.new(key.secret, k.encode(), hashlib.sha256).hexdigest() for k in speaker_keys]
+
+
+def lookup_key_hmacs(key: SpeakerKey, lookup_keys: Iterable[str]) -> list[str]:
+    """The HMAC-SHA-256, in hex, of each of a chunk's exact lookup keys (`Chunk.keys`) under
+    a subkey of the org's speaker key, derived under a label of its own, so a lookup key
+    spelled as a speaker key (`email:ann@example.com`) never takes that speaker's HMAC: what
+    a content shard's `chunk_terms.keys` holds, and what a search naming keys asks for."""
+    _expect(key, SpeakerKey)
+    subkey = _derive(key.secret, _LOOKUP_KEYS_LABEL)
+    return [hmac.new(subkey, k.encode(), hashlib.sha256).hexdigest() for k in lookup_keys]

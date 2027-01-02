@@ -20,7 +20,7 @@ ORIGINALS = "/* content:originals */"
 # Each part of the originals asked for, its newest row; the digest read as text (a
 # FixedString reads as bytes), the sealed part as base64 (`shard_writes`).
 _PARTS = (
-    f"{ORIGINALS} SELECT toString(sha256) AS sha256, part, size, base64Encode(data) AS sealed "
+    f"{ORIGINALS} SELECT toString(sha256) AS digest, part, size, base64Encode(data) AS sealed "
     "FROM document_blobs FINAL "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND sha256 IN {shas:Array(String)} AND hold_no = 0 ORDER BY sha256, part"
@@ -46,7 +46,7 @@ async def parts(
         return []
     rows = await c.query_all(_PARTS, {"org_id": org_id, "ns_id": ns_id, "shas": sorted(shas)})
     return [
-        Part(str(r["sha256"]), int(r["part"]), int(r["size"]), base64.b64decode(r["sealed"]))
+        Part(str(r["digest"]), int(r["part"]), int(r["size"]), base64.b64decode(r["sealed"]))
         for r in rows
     ]
 

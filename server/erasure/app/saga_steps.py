@@ -188,6 +188,22 @@ class NoncurrentUnexpiredError(ErasureResidueError):
         self.args = (NONCURRENT_UNEXPIRED_REASON,)
 
 
+class SpeakerShardsHeld(ErasureResidueError):
+    """Documents on content shards that hold the person and that an active legal hold names
+    (`speaker_saga.SHARD_HELD`), which no wait keeps for the hold's release: a speaker
+    census that finds nothing else left raises it, and so does a restore's replay, which
+    runs no census, once every step ran. The saga gives the attempt back
+    (`saga._gives_back_attempt`) and runs `speaker.rewrite` again at each retry, which
+    reaches them once no hold names them."""
+
+    def __init__(self, per_table: dict[str, int]) -> None:
+        super().__init__(per_table)
+        self.args = (
+            f"an active legal hold names {self.count:,} of the documents on content shards "
+            "that hold the person: the erasure reaches them once no hold names them",
+        )
+
+
 class ErasureStepError(RuntimeError):
     """A saga step failed. Names the step and `caller_text` of the cause, which the
     ledger's `failure_reason` and the `erasure.failed` audit event carry to the

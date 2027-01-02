@@ -9,10 +9,9 @@ from statistics import fmean
 from bench.bootstrap import paired_bootstrap
 from examples.software_factory.factory.model import digest
 
-from .arms import EFFICIENCY_TARGET, PRIMARY, contrasts, validate_schedule
+from .arms import EFFICIENCY_TARGET, PRIMARY, contrasts, schedule_arms, validate_schedule
 from .cohorts import comparison_cohorts
 
-ARMS = tuple(PRIMARY)
 EFFICIENCY_METRICS = ("generation_cost_usd", "agent_time_s")
 MEMORY_PEERS = {
     "loom-treesitter-memory": "loom-treesitter",
@@ -275,7 +274,8 @@ def analyze(schedule: dict, entries: list[dict], *, seed=741, resamples=2000) ->
             "Input provenance and billing require independent qualification."
         ),
     }
-    for arm in ARMS:
+    arms = schedule_arms(rows)
+    for arm in arms:
         slots = [r["order"] for r in rows if r["arm"] == arm]
         present = [i for i in slots if i in observed]
         costs = [metrics[i]["generation_cost_usd"] for i in present]
@@ -310,7 +310,7 @@ def analyze(schedule: dict, entries: list[dict], *, seed=741, resamples=2000) ->
         return report  # Missing attempts are visible; no partial-cohort selection.
     lookup = {(r["task_id"], r["repeat"], r["arm"]): metrics[r["order"]] for r in rows}
     repeats = sorted({row["repeat"] for row in rows})
-    for left, right in contrasts():
+    for left, right in contrasts(arms):
         contrast = {}
         efficiency = {}
         qualifies = verified and right == "baseline"

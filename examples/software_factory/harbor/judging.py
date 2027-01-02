@@ -14,7 +14,7 @@ from pathlib import Path
 from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor.runtime import read, task_inputs, verify, write
 
-from .arms import PRIMARY
+from .arms import PRIMARY, judge_enabled, schedule_arms
 from .native_judge import judge as native_judge
 from .profiles import load_profile
 from .scopes import frozen_json
@@ -95,8 +95,8 @@ def _file_patch(path: str, before: str | None, after: str | None) -> dict[str, s
 
 def blind_input(task, candidates, *, seed, validate_candidate, public_documents=None):
     """Return the judge-visible data and a separate private order mapping."""
-    if len(candidates) != len(PRIMARY):
-        raise ValueError("Judging requires a complete five-arm group")
+    if not 2 <= len(candidates) <= len(PRIMARY):
+        raise ValueError(f"Judging takes two to {len(PRIMARY)} candidates")
     documents = {} if public_documents is None else public_documents
     if not isinstance(documents, dict) or any(
         not isinstance(key, str) or not key or not isinstance(value, str)
@@ -175,8 +175,8 @@ def pair_slots(schedule):
     groups = {}
     for slot in schedule:
         groups.setdefault((slot["task_id"], slot["repeat"]), []).append(slot)
+    expected = set(schedule_arms(schedule))
     for _, slots in sorted(groups.items()):
-        expected = set(PRIMARY)
         if len(slots) != len(expected) or {slot["arm"] for slot in slots} != expected:
             raise ValueError("Judge input does not contain complete frozen groups")
         yield slots
@@ -203,8 +203,7 @@ def apply_verdict(record, verdicts, path):
 
 
 def run_judging(protocol, entries, *, meter=None, judge=None, on_update=None, before_pair=None):
-    settings = protocol.get("judge") or {}
-    if settings.get("enabled") is not True:
+    if not judge_enabled(protocol):
         return {"status": "disabled", "attempts": {}}
     observed = {entry["order"]: entry["result"] for entry in entries}
     if set(observed) != {slot["order"] for slot in protocol["schedule"]}:
@@ -244,7 +243,7 @@ def run_judging(protocol, entries, *, meter=None, judge=None, on_update=None, be
         visible, mapping = blind_input(
             task,
             candidates,
-            seed=settings["seed"] + ordinal,
+            seed=protocol["judge"]["seed"] + ordinal,
             validate_candidate=load_profile(protocol).validate_candidate,
             public_documents=public_documents,
         )

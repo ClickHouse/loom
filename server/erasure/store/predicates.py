@@ -142,20 +142,37 @@ def chunk_source_user(keys: str) -> str:
 # reason. A chunk carries its writer's `user_id`, which reaches the chunks no
 # parent key names (a conversation's transcript chunks). Users of one namespace
 # share extractor keys, so the pair reaches only the chunks stamped with no user
-# ('-'): a legacy chunk of the user's memory can carry '-', and the write path
-# retires those as the writer's own too (`set_chunks._key_chunks`). Another
-# user's chunks of the key stay. The pair is matched under its target
-# (`_under_target`): a no-user chunk stored in a derived shadow (an import's or a
-# capture's under a label) names a key whose row its target can hold, and one of
-# the target a key whose row a label stored in the shadow.
-USER_CHUNKS = (
-    "(user_id = {uid:String} OR (user_id = '-' AND "
-    f"{_under_target('parent_memory_key', USER_TARGET_KEYS_SUBQ)}))"
-)
-CHUNK_KEYS_IN = (
-    "(user_id = {uid:String} OR (user_id = '-' AND "
-    f"{_under_target('parent_memory_key', TARGET_KEYS_PARAM)}))"
-)
+# (`NO_CHUNK_USER`): a legacy chunk of the user's memory can carry '-', and the
+# write path retires those as the writer's own too (`set_chunks._key_chunks`);
+# search's chunk leg serves one stamped with the empty string as a '-' one
+# (`retrieval.chunks`). Another user's chunks of the key stay. The pair is
+# matched under its target (`_under_target`): a no-user chunk stored in a derived
+# shadow (an import's or a capture's under a label) names a key whose row its
+# target can hold, and one of the target a key whose row a label stored in the
+# shadow.
+NO_CHUNK_USER = ("-", "")
+
+
+def no_user_literals(users: Sequence[str]) -> str:
+    """`users` as SQL string literals, comma-separated: spellings a table's rows stamped
+    with no user carry (`NO_CHUNK_USER`), fixed in the code. Any other value raises, so
+    no caller's value is formatted into a statement."""
+    if not set(users) <= set(NO_CHUNK_USER):
+        raise ValueError("only a spelling of NO_CHUNK_USER is formatted into SQL")
+    return ", ".join(f"'{user}'" for user in users)
+
+
+def chunk_user(keys: str) -> str:
+    """The chunks of a user: those stamped with the user, and one stamped with no user
+    (`NO_CHUNK_USER`) whose parent key is in `keys`, the user's `(namespace, memory_key)`
+    pairs under their targets (`_under_target`)."""
+    no_user = no_user_literals(NO_CHUNK_USER)
+    parents = _under_target("parent_memory_key", keys)
+    return f"(user_id = {{uid:String}} OR (user_id IN ({no_user}) AND {parents}))"
+
+
+USER_CHUNKS = chunk_user(USER_TARGET_KEYS_SUBQ)
+CHUNK_KEYS_IN = chunk_user(TARGET_KEYS_PARAM)
 USER_RECORDS_SUBQ = (
     "(SELECT record_id FROM loom.memory_records "
     "WHERE org = {org:String} AND user_id = {uid:String})"
@@ -231,10 +248,12 @@ _USER_SUMMARY_IDENTITIES = (
     f"(SELECT toString(namespace), agent, user_id, memory_key {SUMMARY_ROWS_FROM})"
 )
 _IDENTITIES = "{rows:Array(Tuple(String, String, String, String))}"
-# a legacy '-' chunk at a summary's key is the summary's too, as for the user's own keys
+# a no-user chunk (`NO_CHUNK_USER`) at a summary's key is the summary's too, as for the
+# user's own keys
 USER_SUMMARY_CHUNKS = (
     "(namespace, agent, user_id, parent_memory_key) IN "
-    f"(SELECT toString(namespace), agent, arrayJoin([user_id, '-']), memory_key "
+    "(SELECT toString(namespace), agent, "
+    f"arrayJoin([user_id, {no_user_literals(NO_CHUNK_USER)}]), memory_key "
     f"{SUMMARY_ROWS_FROM})"
 )
 SUMMARY_CHUNKS_IN = f"(namespace, agent, user_id, parent_memory_key) IN {_IDENTITIES}"

@@ -11,11 +11,10 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
-from .arms import EFFICIENCY_TARGET, PRIMARY
+from .arms import EFFICIENCY_TARGET, PRIMARY, judge_enabled, schedule_arms
 from .cohorts import comparison_cohorts
 from .source import reporting_identity
 
-ARMS = {name: arm.label for name, arm in PRIMARY.items()}
 METRICS = [
     {"key": "resolved", "title": "Solved (hidden tests)", "kind": "rate"},
     {"key": "judge_fixed", "title": "Fixed, per blind judge", "kind": "rate"},
@@ -84,9 +83,12 @@ def chart_data(protocol, entries, views_manifest):
         for task in json.loads(Path(manifest).read_text())["tasks"]:
             titles[task["task_id"]] = (task.get("problem") or task["task_id"]).splitlines()[0]
     base = protocol.get("reporting", {}).get("viewer_base_url", "http://127.0.0.1:8080")
+    arms = {name: PRIMARY[name].label for name in schedule_arms(protocol["schedule"])}
+    # A run with the judge off has no blind judgments to chart; hidden tests grade it.
+    judge_off = not judge_enabled(protocol)
     rows = []
     for slot in protocol["schedule"]:
-        if slot["arm"] not in ARMS:
+        if slot["arm"] not in arms:
             continue
         result = observed.get(slot["order"])
         view = views_manifest.get("views", {}).get(slot["arm"], {})
@@ -163,7 +165,7 @@ def chart_data(protocol, entries, views_manifest):
                     + quote(Path(result["harbor_trial"]).name, safe="")
                 )
         rows.append(row)
-    paired = paired_orders(rows, ARMS)
+    paired = paired_orders(rows, arms)
     for row in rows:
         row["comparison_included"] = row["order"] in paired
     complete = len(observed) == len(protocol["schedule"])
@@ -183,8 +185,9 @@ def chart_data(protocol, entries, views_manifest):
         "memory_treatment": protocol.get("public_reproduction", {}).get("memory_treatment", {}),
         "reporting_implementation": reporting_identity(),
         "run_id": hashlib.sha256(str(output).encode()).hexdigest()[:16],
-        "arms": ARMS,
-        "metrics": METRICS,
+        "arms": arms,
+        "metrics": [m for m in METRICS if not (judge_off and m["key"] == "judge_fixed")],
+        "blind_judge": not judge_off,
         "titles": titles,
         "cohorts": comparison_cohorts(protocol),
         "attempts": rows,
@@ -245,7 +248,9 @@ def generate_charts(protocol, entries, views_manifest):
             "scheduled": data["scheduled"],
             "url": "/assets/factory-charts/" + name + ".html",
             "jobs": [
-                v["job_name"] for k, v in views_manifest.get("views", {}).items() if k in ARMS
+                v["job_name"]
+                for k, v in views_manifest.get("views", {}).items()
+                if k in data["arms"]
             ],
         }
         atomic(index, json.dumps(registry, ensure_ascii=False) + "\n")

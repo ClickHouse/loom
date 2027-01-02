@@ -20,8 +20,8 @@ from typing import Any, Literal
 
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
-from server.core.ch_params import one_of
-from server.core.datetimes import naive_utc_now
+from server.core.ch_params import chunks, one_of
+from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import IdentifiedHashes
 from server.memory.domain.decision_verdicts import Kept
@@ -96,6 +96,12 @@ PREVIEW_ADDED = "preview_added"
 # it. A confirmation stores the keys in its scope, since only the preview holds the ids
 # in clear, and no saga copies the row.
 PREVIEW_PERSON_KEYS = "preview_person_keys"
+# Under the Postgres authority, beside each namespace's marker: one row (key '') whose `keys`
+# are the HMACs content shards keep of the speaker keys of the upstream ids the preview
+# found there by the person's stored identity, under the org's speaker key, [] when it found
+# none, written while the org has that key. A confirmation stores them in its scope, since
+# only the preview holds the ids in clear, and no saga copies the row.
+PREVIEW_SHARD_KEYS = "preview_shard_keys"
 # not a setting: rows one insert or one page read carries
 WRITE_PAGE = 1000
 # not a setting: value bytes one insert of the record carries (a document's run hashes
@@ -220,9 +226,17 @@ async def _insert_pg(org: str, erasure_id: str, rows: Sequence[Item]) -> None:
 
 
 async def _insert_ch(
-    org: str, erasure_id: str, requested_at: datetime, rows: Sequence[Item], ch: _CHClient
+    org: str,
+    erasure_id: str,
+    requested_at: datetime,
+    rows: Sequence[Item],
+    ch: _CHClient,
+    *,
+    version: int | None = None,
 ) -> None:
-    version = time.time_ns()
+    """`rows` written in ClickHouse, stamped `version` (now when None): the time the
+    lineage worker bounds a `decision` item's purge by (`recorded_decisions`)."""
+    version = time.time_ns() if version is None else version
     await ch.insert(
         TABLE,
         [
@@ -348,7 +362,11 @@ async def page(
     """One page of a saga's items of `kind`, in `namespace` (None: every one), after the
     (namespace, key) `after`, in that order: the union of both stores, at least `limit`
     items unless it is the last page. The items one store lacks are written back to it
-    before the answer, so a replay after a restore of either finds them in both."""
+    before the answer, so a replay after a restore of either finds them in both. One
+    written back to ClickHouse where it holds none is stamped at the request, not now, as
+    the read that writes it back may follow the saga's purge of it (`recorded_decisions`);
+    one that replaces another value there is stamped now, so `FINAL` reads it over the
+    value it replaces."""
     client = ch or _default_client()
     ch_rows = await _page_ch(org, erasure_id, kind, namespace, after, limit, client)
     if not pg.enabled():
@@ -358,7 +376,12 @@ async def page(
     if missing := sorted(set(out) - set(pg_rows)):
         await _insert_pg(org, erasure_id, missing)
     if missing := sorted(set(out) - set(ch_rows)):
-        await _insert_ch(org, erasure_id, requested_at, missing, client)
+        held = {(ns, key) for _kind, ns, key, _value in ch_rows}
+        if fresh := [r for r in missing if (r[1], r[2]) not in held]:
+            at = int(as_aware_utc(requested_at).timestamp()) * 10**9
+            await _insert_ch(org, erasure_id, requested_at, fresh, client, version=at)
+        if replacing := [r for r in missing if (r[1], r[2]) in held]:
+            await _insert_ch(org, erasure_id, requested_at, replacing, client)
     return out
 
 
@@ -398,6 +421,55 @@ async def values(
         )
         rows += [(kind, namespace, str(r["key"]), str(r["value"])) for r in stored]
     return {key: value for (_k, _n, key), value in _latest(rows).items()}
+
+
+async def recorded_decisions(
+    org: str,
+    erasure_ids: Collection[str],
+    namespace: str,
+    keys: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], int]:
+    """(erasure id, key) -> when ClickHouse recorded it (the newest `version` of its row,
+    Unix nanoseconds; 0 for one only Postgres holds), for each of `keys` (`key_text`) under
+    `namespace` that a saga of `erasure_ids` recorded for its decision purge
+    (`decision_item`). A saga records a key before it purges it, and a run that records it
+    again purges it again, so a version of the decision at or before that time was one a
+    purge of it saw; an item written back from Postgres is stamped at the request (`page`).
+    Read in both stores, ClickHouse a form field's worth of ids and of keys a statement.
+    What it answers decides what the lineage worker purges, so it is a decision read. The
+    id's alias is not `erasure_id`, the UUID column the filter binds."""
+    if not erasure_ids or not keys:
+        return {}
+    ids, wanted = sorted(set(erasure_ids)), sorted(set(keys))
+    client = ch or _default_client()
+    out: dict[tuple[str, str], int] = {}
+    with decision_reads():
+        for part in chunks(ids):
+            for r in await query_all_sliced(
+                client,
+                f"SELECT toString(erasure_id) AS eid, key, max(version) AS at FROM {TABLE}"
+                " WHERE org = {org:String} AND erasure_id IN {ids:Array(UUID)}"
+                " AND kind = 'decision' AND namespace = {ns:String}"
+                " AND key IN {keys:Array(String)} GROUP BY erasure_id, key",
+                {"org": org, "ids": part, "ns": namespace, "keys": wanted},
+                "keys",
+            ):
+                out[(str(r["eid"]), str(r["key"]))] = int(r["at"])
+    if pg.enabled():
+        stored = await pg.fetch(
+            "SELECT erasure_id::text AS eid, key FROM loom.speaker_erasure_items"
+            " WHERE org = $1 AND erasure_id = ANY($2::uuid[]) AND kind = 'decision'"
+            " AND namespace = $3 AND key = ANY($4)",
+            org,
+            ids,
+            namespace,
+            wanted,
+        )
+        for r in stored:
+            out.setdefault((str(r["eid"]), str(r["key"])), 0)
+    return out
 
 
 # ---- The preview record ----
@@ -647,6 +719,36 @@ async def read_identified(
     return IdentifiedHashes(frozenset(by_kind["slack_id"]), frozenset(by_kind["uid"]))
 
 
+async def read_shard_keys(
+    org: str,
+    preview_id: str,
+    namespaces: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """Each of `namespaces` whose `PREVIEW_SHARD_KEYS` row the preview record holds -> the
+    HMACs it holds; none of a record too old to confirm (PREVIEW_CONFIRMABLE), and none for
+    a row that holds no list. One statement, a decision read."""
+    if not namespaces:
+        return {}
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT namespace, any(value) AS value FROM {TABLE} WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {nss:Array(String)} AND requested_at > {since:DateTime}"
+            " GROUP BY namespace",
+            {
+                "org": org,
+                "id": preview_id,
+                "kind": PREVIEW_SHARD_KEYS,
+                "nss": sorted(set(namespaces)),
+                "since": naive_utc_now() - PREVIEW_CONFIRMABLE,
+            },
+        )
+    found = {str(r["namespace"]): loads(r["value"]).get("keys") for r in rows}
+    return {ns: [str(k) for k in keys] for ns, keys in found.items() if isinstance(keys, list)}
+
+
 async def preview_markers(
     org: str,
     preview_id: str,
@@ -820,6 +922,7 @@ __all__ = [
     "PREVIEW_PERSON_KEYS",
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
+    "PREVIEW_SHARD_KEYS",
     "RUNS_PAGE",
     "TABLE",
     "WRITE_PAGE",
@@ -855,6 +958,8 @@ __all__ = [
     "quote_key",
     "read_identified",
     "read_preview",
+    "read_shard_keys",
+    "recorded_decisions",
     "values",
     "write_preview",
 ]

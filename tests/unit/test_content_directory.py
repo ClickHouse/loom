@@ -51,7 +51,7 @@ from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 from server.knowledge.app import content_cutover
 from server.knowledge.domain import content_cutover as cc
-from server.knowledge.domain.content_seal import DIRECT
+from server.knowledge.domain.content_seal import DIRECT, SpeakerKey
 from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import document_text, source_keys
 from server.settings import settings
@@ -1249,6 +1249,7 @@ async def test_a_cutover_that_left_heads_out_names_their_namespace(
         await content_cutover._copy_documents(
             object(),  # type: ignore[arg-type]
             _entry(org),
+            SpeakerKey(bytes(32)),
             content_cutover.Expected(),
         )
     assert str(refused.value) == (
@@ -1284,6 +1285,7 @@ async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
             _entry(org, models=("prefix:4:served",)),
             [_head("doc://a")],
             cc.Sources(),
+            SpeakerKey(bytes(32)),
             content_cutover._Groups(),
             content_cutover.Expected(),
         )
@@ -1385,6 +1387,8 @@ CALLER_ROLES = {
     ("server/erasure/app/content_masking.py", "_waited"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",
+    ("server/knowledge/app/content_erasure.py", "_reached_pages"): "writer",
+    ("server/knowledge/app/content_erasure.py", "outside_on_shards"): "writer",
     ("server/knowledge/app/content_holds.py", "lacking_rows"): "writer",
     ("server/knowledge/app/content_holds.py", "_read_back"): "writer",
     ("server/knowledge/app/content_holds.py", "kept_source_keys"): "writer",
@@ -1394,6 +1398,13 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_search.py", "held_on"): "search",
     ("server/knowledge/store/shard_segments.py", "_held"): "search",
     ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
+    # A speaker erasure reads the heads, turns and groups its rewrite is checked against on
+    # the writer service, as the writer reads them.
+    ("server/knowledge/app/content_speaker.py", "found"): "writer",
+    ("server/knowledge/app/content_speaker.py", "load"): "writer",
+    ("server/knowledge/app/content_speaker.py", "_turn_maps"): "writer",
+    ("server/knowledge/app/content_speaker.py", "_access_lists"): "writer",
+    ("server/knowledge/app/content_speaker.py", "held"): "writer",
     ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
     ("server/knowledge/app/content_move.py", "_check_target"): "writer",
     # The placement rows of each shard the namespace spans, which the flip moves to the
