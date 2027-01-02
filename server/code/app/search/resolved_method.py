@@ -96,13 +96,18 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
             for target in re.split(r"(?<![=!<>])=(?!=)", line.partition("#")[0])[:-1]:
                 members.update(re.findall(r"\b\w+\b", target.partition(":")[0]))
         members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*:", fields))
-        # A constructor can supply a requested default. A parameter on
-        # another method, such as put(value), is not a field of the type.
-        parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
-        for method, args in zip(parts[1::2], parts[2::2], strict=True):
-            if method in {"__init__", "__new__"} and method not in targets:
-                # A type annotation can contain nested tuples and commas.
-                members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
+        # A constructor parameter is not necessarily a field. It matters
+        # for defaults or a separate question about the instance.
+        if subject.count("?") > 1 or re.search(
+            r"\b(?:defaults?|parameters?|arguments?|initial\w*|start\w*|construct\w*)\b"
+            r"|\band (?:what|which|how)\b",
+            subject,
+            re.I,
+        ):
+            parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
+            for method, args in zip(parts[1::2], parts[2::2], strict=True):
+                if method in {"__init__", "__new__"} and method not in targets:
+                    members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
     elif outline.path.endswith(".rs"):
         # The field scan sees both public visibility forms as pub.
         members.update(

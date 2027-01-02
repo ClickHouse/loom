@@ -283,6 +283,23 @@ async def test_an_unrelated_parameter_can_be_a_word_in_the_question(
     assert after[0].elided and after[1] == page[1]
 
 
+@pytest.mark.parametrize(
+    ("parameter", "query"),
+    [
+        ("items=()", "What does Queue.take_one return when there are no items?"),
+        ("value=None", "I use Queue.take_one. What value do I get if it is empty?"),
+    ],
+)
+async def test_a_constructor_parameter_need_not_be_a_field(parameter: str, query: str) -> None:
+    st, page, cap = _example(True)
+    declaration = f"def __init__(self, {parameter}):"
+    page[0].body = page[0].body.replace("# An unrelated entry in the outline.", declaration, 1)
+    before, _ = budget_units(page, cap)
+    assert declaration in before[0].body and before[1].elided
+    after = await _reply(st, page, cap, query)
+    assert after[0].elided and after[1] == page[1]
+
+
 async def test_an_ordinary_verb_does_not_request_a_special_method() -> None:
     st, page, cap = _example(True)
     page[0].body = page[0].body.replace(
