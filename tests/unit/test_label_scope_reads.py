@@ -1321,7 +1321,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.document_drafts:_served",
-            "server.memory.store.graph_support:support_sql",
+            "server.memory.store.graph_support:_marked_sql",
+            "server.memory.store.graph_support:_redacted_sql",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
             "server.memory.store.reads:evidence_marks",

@@ -136,8 +136,8 @@ def test_a_past_time_read_counts_no_link_of_a_redacted_version_or_up_to_an_anony
     # another time, or over the keys of more than one identity; reads the marks of rows
     # no link names, or holds more of a key's marks than that one version; reads the
     # link columns of a key that holds no version with a redaction time or reason;
-    # gathers a version no link names; or reads the stored versions in the test of
-    # pairs.
+    # gathers a version no link names; or reads the stored versions when the read is
+    # not at a past time.
     sql = _flat(
         support_sql(f"SELECT {TRIPLE} FROM t", TRIPLE.split(", "), fact=RELATIONS, past=True)
     )
@@ -163,8 +163,8 @@ def test_a_past_time_read_counts_no_link_of_a_redacted_version_or_up_to_an_anony
         f") AS h USING ({KEY}, memory_id) WHERE ({of_link}) NOT IN ("
         f" SELECT {link} FROM redacted) GROUP BY {TRIPLE}"
     ) in sql
-    pairs = _flat(support_sql("SELECT src, dst FROM t", ["src", "dst"], past=True))
-    assert "memory_versions" not in pairs and "redacted" not in pairs
+    now = _flat(support_sql(f"SELECT {TRIPLE} FROM t", TRIPLE.split(", "), fact=RELATIONS))
+    assert "memory_versions" not in now and "redacted" not in now
 
 
 def test_a_relation_stored_only_as_facet_edges_passes_without_a_row() -> None:
