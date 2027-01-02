@@ -2724,7 +2724,7 @@
         "code_search_file_saturation": {
           "default": 0.5,
           "type": "number",
-          "description": "Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by decay^excess before the cut; a file's best unit never decays. 0 = off. Skipped under path_prefix, symbol routes and test intent."
+          "description": "Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by decay^excess in the first page; a file's best unit never decays. A unit the decay moves past that page stays in the pool in the order the legs ranked it, and every page depth uses that same cut. 0 = off. Skipped under path_prefix, symbol routes and test intent."
         },
         "code_search_generated_globs": {
           "default": "",
