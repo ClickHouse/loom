@@ -503,9 +503,18 @@ Each link then resolves in this order:
    is the mentioning item's facet of the field the rule names, such as `partition`: an item with
    no value of it, or with several, gives none, and the rule falls to recency. A pick is `strong`,
    its rule `context:<attribute>` or `recency:<seconds>`, `exact` or `verified` by how the record
-   was reached. No pick leaves every record a `lead`, `tied`. Records in several namespaces are
-   never tie-broken: two admins' catalogues are separate authorities, and a key two namespaces
-   hold is two records, its address named once.
+   was reached. With no pick, the leads (`lead`, `tied`) are the records the rule keeps: those
+   whose context attribute equals the item's value, when at least one does, then, of those, the
+   ones no more than `window_s` older than the newest of them; a `window_s` of 0 drops none. One
+   record left would be the pick, so the rule keeps two or more, and a two-way tie it does not
+   break keeps both. The resolution's rule names what removed a record, comma-separated in that
+   order (`context:<attribute>,recency:<seconds>`), and is unset when nothing did. Of three
+   records tied under one address, two in region `eu` and one in `us`, an item in `eu` whose two
+   `eu` records are seen within the window lists those two, its rule `context:region`. The rule
+   reads only the records the caller reaches in that namespace, so a record the caller cannot
+   read moves no lead in or out. Records in several namespaces are never tie-broken, and each is
+   a lead: two admins' catalogues are separate authorities, and a key two namespaces hold is two
+   records, its address named once.
 5. **Names.** An address no alias or record answers is a name-only mention. It never resolves to a
    record: it is `suggested` when an open suggestion names it in a readable namespace, else
    `unresolved`. Suggestions are stored for a namespace admin, and no answer names their records.
