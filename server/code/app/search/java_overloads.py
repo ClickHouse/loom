@@ -33,8 +33,9 @@ def _literal(arg: str) -> str:
     return ""
 
 
-def _arguments(text: str, owner: str, name: str) -> tuple[str, ...]:
+def _arguments(query: str, owner: str, name: str) -> tuple[str, ...]:
     """A bare name accepts one literal. A type can also identify a static overload."""
+    text = _mask(query)
     if len(re.findall(rf"\b{name}\b", text)) != 1:
         return ()
     call = re.search(rf"(?<![\w$]){name}\s*\(([^()]*)\)", text)
@@ -50,9 +51,12 @@ def _arguments(text: str, owner: str, name: str) -> tuple[str, ...]:
         len(args) < 2
         or any(token in text for token in ("/*", "*/", "//"))
         or not re.fullmatch(r"[A-Z]\w*", owner)
+        # Two possessives can hide another call or a receiver declaration
+        # inside what looks like a quoted example. Check the original words.
+        or len(re.findall(rf"\b{name}\b", query)) != 1
+        or len(re.findall(rf"\b{owner}\b", query)) != 1
         or not (target := re.search(rf"(?<![\w.$]){owner}\s*\.$", before))
         or before[: target.start()].rstrip().endswith((".", "::"))
-        or re.search(rf"\b{owner}\s*=(?!=)|\b(?:var|[A-Z]\w*)\s+{owner}\s*[;,)]", text)
     ):
         return ()
     return args
@@ -153,7 +157,6 @@ def prefer_literal_overload(st: _SearchState, fused: list[tuple[_Row, float]], q
         or not asks_for_behavior_source(query)
     ):
         return
-    text = _mask(query)
     names = [str(row.get("scope", "")).rpartition(".")[2] for row in rows]
     for i, (row, name) in enumerate(zip(rows, names, strict=True)):
         owner = str(row.get("scope", "")).rpartition("::")[2].rpartition(".")[0]
@@ -162,7 +165,7 @@ def prefer_literal_overload(st: _SearchState, fused: list[tuple[_Row, float]], q
             or names.count(name) != 1
             or row.get("kind") != "function"
             or not str(row.get("path", "")).endswith(".java")
-            or not (kinds := _arguments(text, owner, name))
+            or not (kinds := _arguments(query, owner, name))
             or (len(kinds) > 1 and not asks_for_implementation(query))
         ):
             continue
@@ -294,7 +297,7 @@ def select_static_overload(
         or unit.symbol != f"{root.symbol}.{direct.name}"
         or not direct.declaration.startswith("public static ")
         or len(params := _parameters(direct)) <= 1
-        or _arguments(_mask(query), direct.owner, direct.name) != tuple(params.values())
+        or _arguments(query, direct.owner, direct.name) != tuple(params.values())
         or not _declares(root, unit, direct)
         or not (kinds := _forwarded(unit, direct, params))
         or not group_subject(query, ranked[:_FIRST_PAGE], (unit.unit_id,))

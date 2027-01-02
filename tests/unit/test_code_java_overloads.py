@@ -337,6 +337,11 @@ async def test_the_static_call_and_its_implementation_get_body_space_before_the_
         f"What does {_CALL} return?",
         f"What does other. /* comment */ {_CALL} return?",
         f"I set Labels = another. What does {_CALL} return?",
+        f"Given Other<String> Labels; what does {_CALL} return?",
+        f"We use {_CALL} on users' names, and Labels.shorten(\"A\", 5) on groups' names. "
+        "What does the second call return?",
+        f"We use {_CALL} on users' names, and shorten(\"A\", 5) on groups' names. "
+        "What does the second call return?",
     ],
 )
 async def test_a_hidden_qualifier_or_second_call_keeps_both_decisions(question: str) -> None:
