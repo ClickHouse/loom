@@ -761,15 +761,19 @@ async def test_the_ask_chunk_lookups_serve_no_chunk_that_reads_as_a_credential()
 
     asked: list[int] = []
 
+    def chunk(index: int, text: str) -> dict[str, Any]:
+        # a conversation's chunk, which names no parent key
+        return {"memory_key": f"chunk:s:{index}", "parent_memory_key": "", "content_excerpt": text}
+
     async def find(*, limit: int, **_: Any) -> list[dict[str, Any]]:
         asked.append(limit)
         return [
-            {"memory_key": "chunk:s:0", "content_excerpt": f"deploy key {OPENAI_KEY}"},
-            {"memory_key": "chunk:s:1", "content_excerpt": f"deploy {_PLAIN}"},
-            {"memory_key": "chunk:s:2", "content_excerpt": "deploy notes"},
+            chunk(0, f"deploy key {OPENAI_KEY}"),
+            chunk(1, f"deploy {_PLAIN}"),
+            chunk(2, "deploy notes"),
         ]
 
-    rows = await _plain_chunks(find, limit=2, org="o")
+    rows = await _plain_chunks(find, limit=2, org="o", namespace="n")
     assert [r["memory_key"] for r in rows] == ["chunk:s:1", "chunk:s:2"]
     assert asked == [2 + _HELD_MARGIN]
 

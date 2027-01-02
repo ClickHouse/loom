@@ -90352,7 +90352,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "write the labels and retire the embedding rows and chunks of each live high row that still has a live embedding row (default: dry run)",
+       "help": "write the labels and retire the embedding rows and chunks of each live high row that still has a live embedding row or a live chunk (default: dry run)",
        "metavar": null
       },
       {
@@ -93647,12 +93647,12 @@
     },
     {
      "dest": "sensitivity-sweep",
-     "help": "Label live rows the sensitivity detector would have labelled on write but a path skipped. Dry run by default: counts by level, probe shape and namespace. --apply writes one new version per row, tombstones a high row's embedding rows and tags a medium row's, then retires the embedding rows and chunks of each live high row that still has a live embedding row. The closing line is the high-sensitivity invariant (high rows with a live embedding).",
+     "help": "Label live rows the sensitivity detector would have labelled on write but a path skipped. Dry run by default: counts by level, probe shape and namespace. --apply writes one new version per row, tombstones a high row's embedding rows and tags a medium row's, then retires the embedding rows and chunks of each live high row that still has a live embedding row or a live chunk. The closing lines are the two high-sensitivity invariants (high rows with a live embedding row, and with a live chunk).",
      "metavar": "sensitivity-sweep"
     },
     {
      "dest": "integrity-repair",
-     "help": "Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search can return them again. Drift, valid_to and the links that end at a deleted or expired memory are listed, not repaired.",
+     "help": "Read the row-level integrity gauges and, with --apply, re-emit the dim-0 rows that hold a vector with their true dimension so search can return them again. The other gauges and the links that end at a deleted or expired memory are listed, not repaired; `loom sensitivity-sweep --apply` repairs the two `high` gauges.",
      "metavar": "integrity-repair"
     },
     {

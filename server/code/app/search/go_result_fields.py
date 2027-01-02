@@ -34,8 +34,7 @@ from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.deadline import Budget
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.extract.tree_walk import named_descendants
-from server.code.domain.symbol_body import retained_source_lines
-from server.code.domain.units import CodeUnit, budget_units
+from server.code.domain.units import CodeUnit
 
 
 def _observed(
@@ -796,39 +795,3 @@ async def result_writer(
     return await callback_lookup(
         lambda: _writer(ranked, duplicates, producer, steps, fields, query, deadline), deadline
     )
-
-
-def fit_result_fields(
-    page: list[CodeUnit],
-    windows: dict[str, tuple[int, int]],
-    group: tuple[int, ...],
-    budget: int,
-) -> tuple[list[CodeUnit], int] | None:
-    """Try the complete package function before using just its dispatch and return."""
-    positions = {u.unit_id: i for i, u in enumerate(page)}
-    if not windows.keys() <= positions.keys():
-        return None
-    trial = page.copy()
-    required = (*group, *(positions[key] for key in windows))
-    for key, (start, end) in windows.items():
-        i = positions[key]
-        unit = page[i]
-        lines = retained_source_lines(
-            dict(start_line=unit.start_line, end_line=unit.end_line, content=unit.body)
-        )
-        if not lines or not unit.start_line <= start <= end <= unit.end_line:
-            return None
-        trial[i] = unit.model_copy(
-            update={
-                "body": "".join(lines[start - unit.start_line : end - unit.start_line + 1]),
-                "start_line": start,
-                "end_line": end,
-                "granularity": "window",
-                "signature": "",
-                "description": "",
-            }
-        )
-        units, used = budget_units(trial, budget, body_group=required)
-        if len(units) == len(page) and all(units[j].body and not units[j].elided for j in required):
-            return units, used
-    return None

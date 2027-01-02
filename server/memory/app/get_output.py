@@ -75,6 +75,7 @@ def row_output(
         found=True,
         canonical_key=canonical_key,
         memory_id=str(row.memory_id),
+        seq=row.seq,
         value=row.value,
         memory_type=row.memory_type,
         confidence=row.confidence,
@@ -185,6 +186,7 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
     return MemoryGetOutput(
         found=True,
         memory_id=str(row.memory_id),
+        seq=row.seq,
         memory_type=row.memory_type,
         version=row.version,
         created_at=row.created_at,

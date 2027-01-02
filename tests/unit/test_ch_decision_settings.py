@@ -356,6 +356,7 @@ from server.memory.store import (
     entity_records,
     hidden_keys,
     history,
+    holds_high_head,
     keys_held_in_scope,
     label_heads_by_identity_keys,
     label_heads_by_keys,
@@ -372,6 +373,7 @@ from server.memory.store import (
     rows_read,
     shadow_holds_other_sets,
     withheld_writer_keys,
+    without_chunks_under_high,
 )
 from server.memory.store import blacklist as blacklist_store
 from server.memory.store import change_requests as change_request_store
@@ -4401,12 +4403,36 @@ async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
-    # Which live `high` heads have a live embedding row, whose rows the sweep retires.
+    # Which live `high` heads have a live embedding row or a live chunk, whose rows the
+    # sweep retires.
     "high rows with an embedding row": lambda c: sensitivity_sweep.retire_under_high(
         org="acme",
         namespace="team",
         page_size=10,
         max_keys=None,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Which writers of a long value's chunks hold a live `high` head: `memory.get` and the
+    # `memory.ask` chunk lookups leave their chunks out.
+    "long value chunks under a high head": lambda c: without_chunks_under_high(
+        [
+            {
+                "memory_key": "chunk:memory.set:k:0",
+                "namespace": "team",
+                "parent_memory_key": "k",
+                "agent": "a",
+                "user_id": "-",
+            }
+        ],
+        org="acme",
+        namespace="team",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether a chunk writer's own writer holds a live `high` head of the key: it keeps
+    # the chunks it inserted only when it holds none.
+    "a chunk writer's high heads": lambda c: holds_high_head(
+        "acme",
+        ("team", "a", "-", "k"),
         ch=c,  # type: ignore[arg-type]
     ),
     "duplicate preview": _duplicate_preview,

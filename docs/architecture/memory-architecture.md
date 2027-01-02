@@ -2445,7 +2445,7 @@ that drives them are in [entity identity](entity-identity.md).
 | `projection_repair`       | `memory_projection_failures` (Postgres: its jobs)            | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
 | `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
 | `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
-| `sensitivity_sweep`       | Recent rows that skipped detection; embedded `high` rows     | A labelled version; `high` rows' embedding rows tombstoned, and an embedded `high` row's chunks               | No  |
+| `sensitivity_sweep`       | Recent rows that skipped detection; `high` rows' leftovers   | A labelled version; `high` rows' embedding rows tombstoned, and the chunks a `high` row still has             | No  |
 | `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |
 | `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                                     | Yes |
 | `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                                      | Yes |
@@ -5278,7 +5278,12 @@ both tables (`server/memory/app/webhook_boot.py`).
   review ([standing](#standing-of-a-retiring-row)). A write that names its row, a
   writer's keep in review of the rows it was shown it replaces, and a person's accept of
   a suggestion that one decision replaces another are not held to it.
-- A `high`-sensitivity row and a non-searchable type have no embedding row.
+- A `high`-sensitivity row and a non-searchable type have no embedding row, and the writer
+  of a `high`-sensitivity row has no live chunk of a long value at the row's key,
+  whichever session set it. The integrity census counts the `high` rows that break either
+  (`loom.integrity.high_with_embedding`, `loom.integrity.high_with_chunk`), and a chunk
+  left under a `high` row is answered as a missing one by `memory.get` and no `memory.ask`
+  chunk lookup puts it in its pool ([sensitivity](security.md#sensitivity)).
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM
   judge may run after it.
