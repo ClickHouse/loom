@@ -12,12 +12,12 @@ tombstoned. Bounded per pass and limited to the shapes in `sensitivity_sweep_sha
 matches run ids and integer limits); the historical backlog is the operator's
 `loom sensitivity-sweep --apply`, not this worker's.
 
-Once its cursor is stored, and while the integrity census reads `high_with_embedding`
-above 0, the pass also retires what a live `high` row still has
+Once its cursor is stored, and while the integrity census reads `high_with_embedding` or
+`high_with_chunk` above 0, the pass also retires what a live `high` row still has
 (`sensitivity_sweep.retire_under_high`): the chunks, entity vectors and embedding rows of
-up to `sensitivity_sweep_max_rows_per_pass` keys the sensitivity invariant lists for orgs
-that take work, in sort key order from the first, whatever the window. It keeps no cursor
-for them, so keys behind that many that fail or are left every pass wait for the
+up to `sensitivity_sweep_max_rows_per_pass` keys the two sensitivity invariants list for
+orgs that take work, in sort key order from the first, whatever the window. It keeps no
+cursor for them, so keys behind that many that fail or are left every pass wait for the
 operator's command, as every such key does where the census gives no reading: the pass
 then looks under no `high` row and its outcome says so (`under_high_census`).
 
@@ -128,17 +128,21 @@ async def _retire_under_high(
 ) -> tuple[HighRetireResult, bool]:
     """Retire what live `high` rows still have (`sensitivity_sweep.retire_under_high`) for
     up to `limit` keys of the orgs that take work, while the integrity census reads
-    `high_with_embedding` above 0, and say whether the census gave a reading. The key list
-    joins both tables whole, so the pass reads it only for a count the census, which reads
-    them in slices, already made; with no reading it reads no key and logs that the
-    command is the repair. A read that fails, the census's or a page of keys, is noted on
-    the pass and counted as one error: the relabels and the cursor are in, and the pass
-    keeps their counts and those of the keys it retired."""
+    `high_with_embedding` or `high_with_chunk` above 0, and say whether the census gave a
+    reading. The key list reads the memory and embedding tables whole, and of the chunk
+    table the chunk sessions of the keys that hold a `high` version, so the pass reads it
+    only for a count the census, which reads them in slices, already made; with no reading
+    it reads no key and logs that the command is the repair. A read that fails, the
+    census's or a page of keys, is noted on the pass and counted as one error: the relabels
+    and the cursor are in, and the pass keeps their counts and those of the keys it
+    retired."""
     from server.memory.app import sensitivity_sweep as sweep
     from server.observability import integrity_census
 
     try:
-        reading = await integrity_census.stored_reading("high_with_embedding", ch=ch)
+        reading = await integrity_census.stored_reading(
+            "high_with_embedding", "high_with_chunk", ch=ch
+        )
     except Exception as e:  # noqa: BLE001 — the relabels and the cursor are in
         log.warning(
             "sensitivity_sweep: the integrity census's stored walk was not read: %s",
@@ -149,8 +153,8 @@ async def _retire_under_high(
     if reading is None:
         log.info(
             "sensitivity_sweep: the integrity census gave no reading of "
-            "high_with_embedding, so no key under a live high row was read; "
-            "`loom sensitivity-sweep --apply` is the repair"
+            "high_with_embedding or high_with_chunk, so no key under a live high row was "
+            "read; `loom sensitivity-sweep --apply` is the repair"
         )
     if not reading:
         return sweep.HighRetireResult(), reading is not None

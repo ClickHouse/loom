@@ -4710,6 +4710,7 @@ async def test_the_listener_refuses_vectors_without_its_secret_or_bucket_or_a_re
         {"content": b"not json"},
         {"json": {"org": "acme", "namespace": "team", "bucket": 0}},
         {"json": {**body, "vectors": [{"d": wide}]}},
+        {"json": {**body, "vectors": [{"d": []}]}},
     ]
     async with httpx.AsyncClient(transport=transport, base_url="http://writer") as client:
         wrong = {"authorization": "Bearer extractor-token"}
