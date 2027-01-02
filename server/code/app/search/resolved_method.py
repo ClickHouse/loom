@@ -75,7 +75,10 @@ def _field_lines(body: str) -> str:
             signature = indent
             continue
         signature = None
-        lines.append(_without_arguments(line))
+        # Parentheses can also group assignment targets in an outline.
+        lines.append(
+            line if re.match(r"\s*\([^()]*\)\s*=(?!=)", line) else _without_arguments(line)
+        )
     return "\n".join(lines)
 
 
@@ -118,7 +121,15 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     ]
     prose = "\n".join(" " + " ".join(words) + " " for words in sentences)
     defaults = [set(words) for words in sentences if "default" in words]
-    request_words = set(re.findall(r"\w+", _requests(subject).casefold()))
+    # A bare name can denote an explicitly supplied argument. Only infer
+    # a default from that name for a separate question about the member.
+    requests = re.split(r"\?|\band\b", _requests(subject).casefold())
+    properties = [
+        set(re.findall(r"\w+", s))
+        for s in requests
+        if re.search(r"\b(?:what(?:'s| is| are)?|which|how|is|are)\b", s)
+        and not re.search(r"\b(?:return\w*|get|when|if|given|with [0-9])\b", s)
+    ]
     for name in members - targets - {bare_name(outline.symbol)}:
         if f" {name.casefold()} " in prose:
             return True
@@ -132,7 +143,11 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
         # "What capacity does it use by default?" names DEFAULT_CAPACITY.
         if "default" in parts and any(words.issuperset(parts) for words in defaults):
             return True
-        if len(parts) > 1 and parts[0] == "default" and request_words.issuperset(parts[1:]):
+        if (
+            len(parts) > 1
+            and parts[0] == "default"
+            and any(words.issuperset(parts[1:]) for words in properties)
+        ):
             return True
     return False
 

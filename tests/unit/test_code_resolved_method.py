@@ -300,6 +300,23 @@ async def test_a_constructor_parameter_need_not_be_a_field(parameter: str, query
     assert after[0].elided and after[1] == page[1]
 
 
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        ("TIMEOUT", "What does Queue.take_one return when timeout is 3?"),
+        ("VALUE", "I use Queue.take_one. What value do I get if it is empty?"),
+    ],
+)
+async def test_the_result_or_an_explicit_argument_need_not_request_a_default(
+    name: str, query: str
+) -> None:
+    st, page, cap = _example(True)
+    declaration = f"DEFAULT_{name} = 30"
+    page[0].body = page[0].body.replace("# An unrelated entry in the outline.", declaration, 1)
+    after = await _reply(st, page, cap, query)
+    assert after[0].elided and after[1] == page[1]
+
+
 async def test_an_ordinary_verb_does_not_request_a_special_method() -> None:
     st, page, cap = _example(True)
     page[0].body = page[0].body.replace(
@@ -623,6 +640,7 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
         "capacity = 7",
         "_capacity = 7",
         "limit = capacity = 7",
+        "(capacity, limit) = (2, 4)",
         "CAPACITY = 7\n    def __init__(self, limit=CAPACITY):",
         "DEFAULT_CAPACITY = 7\n    def __init__(self, limit=DEFAULT_CAPACITY):",
         "def __init__(self, capacity: int = 7):",
