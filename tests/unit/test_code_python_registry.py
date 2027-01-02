@@ -317,6 +317,67 @@ def test_a_second_definition_cannot_supply_part_of_a_registered_call(index: int)
     assert place_python_registry(_state(), rows, _QUERY, [second]) is rows
 
 
+def test_another_package_function_cannot_stand_in_for_the_named_entry_point() -> None:
+    rows = _rows()
+    rows[2].symbol = "filters.runtime::Viewer::format"
+    rows[2].body = "    def format(self, expr, data): return display(expr, data)\n"
+    state = _state()
+    query = "I use filters.apply. What does filters.format('bottom(rows)', data) return?"
+    assert place_python_registry(state, rows, query, []) is rows
+    assert not state.body_group
+
+
+async def test_the_setup_cannot_take_the_budget_of_a_later_operation() -> None:
+    rows = _rows()
+    rows[1], rows[7] = rows[7], rows[1]
+    rows.insert(
+        5,
+        rows[4].model_copy(
+            update={
+                "unit_id": "top",
+                "symbol": "filters.runtime::Filters::run_top",
+                "body": "    def run_top(self, rows): return list(sorted(rows, key=lambda x: x['score'], reverse=True)[:3])\n",
+                "start_line": 31,
+                "end_line": 31,
+            }
+        ),
+    )
+    state = _state()
+    query = "I use filters.apply('bottom(rows)', data). What does top return?"
+    repo = cast(Any, Mock(spec_set=[]))
+    ranked = await _order_window(
+        repo,
+        "o",
+        "ns",
+        state,
+        rows,
+        query=query,
+        top_k=6,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    cap = 500
+    assert budget_units(rows[:6], cap)[0][5].body == rows[5].body
+    await _serve_page(
+        repo,
+        "o",
+        "ns",
+        state,
+        ranked,
+        top_k=6,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert not state.body_group
+    assert state.result.units[5].body == rows[5].body
+
+
 def test_the_readers_class_keeps_its_slot_ahead_of_a_second_helper() -> None:
     rows = _rows()
     rows[0].body = "def apply(expr, rows): return Reader().run(expr, rows)\n"

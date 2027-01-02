@@ -332,11 +332,16 @@ def place_python_registry(
         and other.startswith(prefix)
         and other.removeprefix(prefix) in mentioned
     )
-    # A competing operation on the first page could lose its body.
-    # Never lift a call in the setup past a better ranked alternative.
-    if competing and competing[0] < max(_FIRST_PAGE, selected[0]):
+    # A pinned method can still lose its body to an example in the
+    # setup, even on a page larger than the default.
+    if competing and (
+        competing[0] < max(_FIRST_PAGE, selected[0])
+        or not any(f"{name}(" in s and s.endswith("?") for s in re.split(r"(?<=[.?!])\s+", query))
+    ):
         return ranked
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))
+    if len(entries) != 1:
+        return ranked
     calls = _entry_calls(ranked, package, entries)
     if calls is None:
         return ranked
