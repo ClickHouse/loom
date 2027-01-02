@@ -3744,6 +3744,64 @@ async def test_a_caller_that_gives_up_leaves_its_batchs_other_callers_their_answ
     assert sorted(r["chunk"] for r in _inserted(fakes)["vectors"]) == [0, 1]
 
 
+async def test_vectors_queued_while_the_batch_runs_land_in_the_next_with_no_later_change(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    running, go_on = asyncio.Event(), asyncio.Event()
+    batch = cw._batch
+
+    async def held(*args: Any) -> Any:
+        running.set()
+        await go_on.wait()
+        return await batch(*args)
+
+    monkeypatch.setattr(cw, "_batch", held)
+    first = asyncio.create_task(cw.take_vectors("acme", "team", 0, [_vector(100)]))
+    await running.wait()
+    # Queued once the batch took the queue, as `submit_vectors` queues a step after its
+    # bucket's lock was let go, and no change after it.
+    later = asyncio.create_task(cw._vectors_on(b, [_vector(100, chunk=1)]))
+    await asyncio.sleep(0)
+    go_on.set()
+
+    assert await asyncio.wait_for(asyncio.gather(first, later), 5) == [[True], [True]]
+    assert b.batch == 2 and len(_logs(fakes)) == 2 and not b.vectors
+    inserted = [r["chunk"] for n, rows in fakes.calls if n == "vectors" for r in rows]
+    assert inserted == [0, 1]
+
+
+async def test_vectors_queued_while_a_batch_fails_land_in_the_next(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    b = _bucket(VECTORS)
+    running, go_on = asyncio.Event(), asyncio.Event()
+    calls: list[int] = []
+
+    async def failing_first(bucket: cw.Bucket, entries: Any, vectors: list[Any]) -> Any:
+        calls.append(len(vectors))
+        if len(calls) > 1:
+            return [], [True] * len(vectors)
+        running.set()
+        await go_on.wait()
+        raise RuntimeError("batch log not written")
+
+    monkeypatch.setattr(cw, "_batch", failing_first)
+    first = asyncio.create_task(cw.take_vectors("acme", "team", 0, [_vector(100)]))
+    await running.wait()
+    later = asyncio.create_task(cw._vectors_on(b, [_vector(100, chunk=1)]))
+    await asyncio.sleep(0)
+    go_on.set()
+
+    with pytest.raises(RuntimeError):
+        await asyncio.wait_for(first, 5)
+    assert await asyncio.wait_for(later, 5) == [True]
+    assert calls == [1, 1] and not b.vectors
+
+
 async def test_a_change_to_a_document_of_another_bucket_is_refused(fakes: _Fakes) -> None:
     b = _bucket(VECTORS_TWO, 0)
     own, other = _two_buckets()
@@ -5326,6 +5384,22 @@ async def test_the_lowest_bucket_on_a_shard_starts_a_training_check_at_most_ever
     # A stopping bucket's training stops with it.
     b.stopping = True
     assert not trainer.held()
+
+
+async def test_a_check_started_now_runs_at_once_within_the_interval(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_training_check_seconds", 3600)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    await cw._batch(b, [], [_vector(100)])
+    assert b.training is not None
+    await b.training
+    # A batch now would leave its check for the interval's end; this one runs at once.
+    cw.check_training_now(b, "shard")  # type: ignore[arg-type]
+    assert b.training is not None
+    await asyncio.wait_for(b.training, 5)
+    assert len(fakes.trainings) == 2
 
 
 async def test_a_batch_that_lands_while_a_check_runs_is_checked_after_it(

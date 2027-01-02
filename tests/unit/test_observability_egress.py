@@ -240,35 +240,49 @@ def _problems(**state: Any) -> dict[str, Any]:
 
 
 def test_reported_calls_are_info_and_name_no_host_to_anyone() -> None:
-    p = _problems(egress_refusals=(_row("a.example.com"), _row("b.example.com", component="cli")))
-    problem = p["egress_refused"]
+    """The hosts are counted only where `counts_shown`: they can be hosts an org set."""
+    rows = (_row("a.example.com"), _row("b.example.com", component="cli"))
+    problem = _problems(egress_refusals=rows, counts_shown=True)["egress_refused"]
     assert problem.severity == "info"
     assert (
         problem.message == "Calls to 2 unlisted hosts in the last hour; each was reported and sent."
+    )
+    anyone = _problems(egress_refusals=rows)["egress_refused"]
+    assert (anyone.severity, anyone.fix) == ("info", problem.fix)
+    assert anyone.message == (
+        "Calls to one or more unlisted hosts in the last hour; each was reported and sent."
     )
 
 
 def test_a_refused_call_is_a_warning_and_an_admin_sees_the_hosts() -> None:
     rows = tuple(_row(f"h{i}.example.com", mode="enforce") for i in range(7))
-    problem = _problems(egress_refusals=rows, egress_names="hosts")["egress_refused"]
+    problem = _problems(egress_refusals=rows, egress_names="hosts", counts_shown=True)[
+        "egress_refused"
+    ]
     assert problem.severity == "warn"
     assert problem.message.startswith("Calls to 7 unlisted hosts in the last hour, newest first:")
     assert "h0.example.com from web (refused)" in problem.message
     assert "h4.example.com" in problem.message and "h5.example.com" not in problem.message
     assert "outbound_hosts_allowlist" in problem.fix
     anonymous = _problems(egress_refusals=rows)["egress_refused"]
-    assert anonymous.message == "Calls to 7 unlisted hosts in the last hour; some were refused."
+    assert anonymous.message == (
+        "Calls to one or more unlisted hosts in the last hour; some were refused."
+    )
 
 
 def test_both_messages_count_distinct_hosts_and_a_full_read_as_at_least() -> None:
     one = (_row("a.example.com"), _row("a.example.com", component="workers"))
     for names in ("hosts", "none"):
-        message = _problems(egress_refusals=one, egress_names=names)["egress_refused"].message
+        state = {"egress_names": names, "counts_shown": True}
+        message = _problems(egress_refusals=one, **state)["egress_refused"].message
         assert message.startswith("Calls to 1 unlisted host in the last hour"), message
     full = tuple(_row(f"h{i % 10}.example.com", component=f"c{i}") for i in range(REFUSALS_READ))
     for names in ("hosts", "none"):
-        message = _problems(egress_refusals=full, egress_names=names)["egress_refused"].message
+        state = {"egress_names": names, "counts_shown": True}
+        message = _problems(egress_refusals=full, **state)["egress_refused"].message
         assert message.startswith("Calls to at least 10 unlisted hosts"), message
+    message = _problems(egress_refusals=full)["egress_refused"].message
+    assert message.startswith("Calls to one or more unlisted hosts in the last hour;"), message
 
 
 def test_no_rows_no_problem_and_pending_is_its_own_warning() -> None:

@@ -427,8 +427,8 @@ async def held_dependents(
     not read. No edges, no read."""
     if not edges:
         return 0
-    versions, _ = await upstream_reads.ladder_versions(
+    ladder = await upstream_reads.ladder_versions(
         org, namespace, sorted({e.from_key for e in edges}), scope=scope, states=False
     )
-    held = upstream.held_keys(versions, datetime.now(UTC))
+    held = upstream.held_keys(ladder.versions, datetime.now(UTC))
     return sum(e.from_key in held for e in edges)

@@ -28,7 +28,7 @@ from server.auth import context
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import audit_label, label_scope
+from server.core import audit_label, label_scope, request_work
 from server.core.errors import (
     BackendUnavailableError,
     ScopeTooLargeError,
@@ -207,6 +207,75 @@ def test_rows_past_the_bound_of_their_label_lists_refuse_the_summary(
     # Both reads of per-item decisions are one list: four in all.
     monkeypatch.setattr(admin_repo, "SUMMARY_LABEL_LISTS_MAX", 4)
     assert _summary(summary)["total"] == 2
+
+
+# Rows of one document filed in TARGET, which carry no label, beside a plain row.
+_DOCUMENT_ROWS = (
+    _row(_ago(5), "memory.set"),
+    _row(_ago(6), "knowledge.document.removed", subject={"address_hmac": "0" * 16}),
+    _row(_ago(7), "knowledge.document.purged", subject={"address_hmac": "0" * 16}),
+)
+
+
+@pytest.mark.parametrize(
+    ("unheld", "counted"),
+    [
+        ({}, {"memory.set": 1, "knowledge.document.removed": 1, "knowledge.document.purged": 1}),
+        ({TARGET: ("e-1",)}, {"memory.set": 1}),
+    ],
+    ids=["whole", "cut"],
+)
+def test_the_summary_counts_the_rows_of_one_document_where_the_scope_leaves_no_row_out(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unheld: dict[str, tuple[str, ...]],
+    counted: dict[str, int],
+) -> None:
+    """A row of one document names a copy the caller's labels may hide and carries no
+    label, so `audit.list` serves it only to a caller whose scope of its namespace leaves no
+    row out. Fails when the summary counts such a row for a caller whose scope leaves a row
+    of the namespace out, or counts none for one whose scope leaves none out."""
+    from server import settings as settings_mod
+
+    rows = KeptCH(tmp_path, ddl("audit_log"), *_DOCUMENT_ROWS)
+    monkeypatch.setattr(settings_mod.settings, "auth_required", False)
+    monkeypatch.setattr(admin_repo, "_default_client", lambda: rows)
+    _scope(monkeypatch, LabelScope(targets=(TARGET,), unheld=unheld))
+    app = FastAPI()
+    app.include_router(admin_routes.admin_router)
+    register_exception_handler(app)
+    out = _summary(TestClient(app))
+    assert {r["event_type"]: r["count"] for r in out["rows"]} == counted
+    assert out["total"] == sum(counted.values())
+
+
+async def test_the_keys_served_note_the_scope_of_a_namespace_they_serve_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A platform grant admits the caller on each namespace, which a real scope notes each
+    time a read takes it, unless it is taken unnoted (`label_scope.unnoted_scope`,
+    `namespace_labels._note_taken`). `served_keys` judges the namespace of rows of one
+    document by the scope alone, taken unnoted, and takes again the scopes of those it
+    serves. Fails when the scope of a namespace whose rows are not counted leaves a
+    `namespace.platform_access` row, or the scope of one whose rows are counted leaves none."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        access = frozenset((org, target) for target in targets or ())
+        if label_scope.noting():
+            for pair in sorted(access):
+                request_work.note_platform_access(*pair)
+        unheld = {t: ("e-1",) for t in targets or () if t == "cut"}
+        return LabelScope(targets=targets, unheld=unheld, platform_access=access)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    whole, cut = audit_label.DOCUMENT_KEY + "whole", audit_label.DOCUMENT_KEY + "cut"
+    request_work.begin()
+    try:
+        shown = await audit_label.served_keys(ORG, ["", whole, cut])
+        noted = request_work.take_platform_access()
+    finally:
+        request_work._current.set(None)
+    assert (shown, noted) == ({"", whole}, [(ORG, "whole")])
 
 
 async def test_the_reads_of_per_item_decisions_fold_into_one_list(summary_ch: KeptCH) -> None:
@@ -686,6 +755,45 @@ async def test_collections_that_cannot_be_read_withhold_every_last_activity(
     assert [n.split(" (")[0] for n in notes] == ["identity: last_active_unread"]
     assert await users.last_active_by_subject(ORG) is None
     assert client.sent == []
+
+
+# ann's newest row is a person's removal of one document in TARGET, which carries no label.
+_DOCUMENT_ACTIVITY_ROWS = (
+    _row("'2026-09-01 00:00:00'", "memory.get", "ann"),
+    _row(
+        "'2026-09-08 00:00:00'",
+        "knowledge.document.removed",
+        "human:ann",
+        {"address_hmac": "0" * 16},
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("unheld", "last"),
+    [({}, datetime(2026, 9, 8)), ({TARGET: ("e-1",)}, datetime(2026, 9, 1))],
+    ids=["whole", "cut"],
+)
+async def test_a_row_of_one_document_moves_the_last_activity_where_the_scope_leaves_no_row_out(
+    users: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unheld: dict[str, tuple[str, ...]],
+    last: datetime,
+) -> None:
+    """A row of one document names a copy the caller's labels may hide and carries no
+    label, so `audit.list` serves it only to a caller whose scope of its namespace leaves no
+    row out. Fails when such a row moves an account's last activity, in the listing or in
+    the pack's grants file, for a caller whose scope of the namespace leaves a row out, or
+    moves it for no caller."""
+    path = tmp_path / "documents"
+    path.mkdir()
+    rows = _CH(path, _DOCUMENT_ACTIVITY_ROWS)
+    monkeypatch.setattr(users, "get_client", lambda: rows)
+    _scope(monkeypatch, LabelScope(targets=(TARGET,), unheld=unheld))
+    listed, _, notes = await _listed(users)
+    assert (listed["ann"][0], notes) == (last, [])
+    assert await users.last_active_by_subject(ORG) == {"ann": last}
 
 
 # What a listing of the org leaves out beside the labels, with what `audit.list` leaves out

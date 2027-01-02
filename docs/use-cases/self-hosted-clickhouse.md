@@ -280,8 +280,10 @@ ORDER BY ts, request_id;
 
 Read the timestamps, operation statuses and request IDs to see what the agent did
 during the run. The query matches the saved memory's org, namespace, agent, user,
-session and run ID. It returns no rows for a memory without a run or for a run
-with no requests in the [ledger's retention window](../reference/sql-surface.md#sql_v1_agent_events).
+session and run ID. It returns no rows for a memory without a run, for a memory
+[the view leaves out](../reference/sql-surface.md#what-the-views-never-show) or for
+a run with no requests in the
+[ledger's retention window](../reference/sql-surface.md#sql_v1_agent_events).
 Allow the [ledger to flush](../reference/sql-surface.md#freshness) before checking
 requests that just finished.
 
@@ -306,8 +308,10 @@ ORDER BY agent, source_class;
 ```
 
 `withheld_values` counts active rows whose values the view suppresses for sensitivity or
-redaction. It is a count within `active_memories`. In a reporting job, provision a reader
-for the namespaces the job covers. The view reads the
+redaction. It is a count within `active_memories`. Neither count includes a memory
+[the view leaves out](../reference/sql-surface.md#what-the-views-never-show), such as one
+whose row carries a label removal. In a reporting job, provision a reader for the
+namespaces the job covers. The view reads the
 [granted scope](../reference/sql-surface.md#what-a-read-costs) before applying the report's filters.
 
 Run this in the Loom container when finished.

@@ -43,6 +43,7 @@ from server.operations.reply_shape import ReplyChars
 
 # Longest code.search query kept; longer text is clipped, not refused.
 QUERY_MAX_CHARS = 20000
+SEARCH_MAX_RESULTS = 25
 
 
 class CodeDeliveredRange(ClosedModel):
@@ -107,7 +108,7 @@ class CodeSearchInput(
         return v[:QUERY_MAX_CHARS] if isinstance(v, str) else v
 
     # At most this many results per page (1-25).
-    top_k: int = Field(default=5, ge=1, le=25)
+    top_k: int = Field(default=5, ge=1, le=SEARCH_MAX_RESULTS)
     # Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET
     # (default 0). Whole unit bodies that exceed a finite budget are elided, and `lessons`
     # take at most what the page leaves of it.

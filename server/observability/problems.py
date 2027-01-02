@@ -224,6 +224,11 @@ class HealthState:
     # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
     # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
     out_of_date_names: bool = False
+    # Whether a message counts what every org holds or what the process did for every org
+    # (repositories, code-index tiers, audit rows lost): the doctor, and `/v1/health` for a
+    # platform admin and with auth off (`health._figures_shown`). Anyone else reads what is
+    # wrong without the number.
+    counts_shown: bool = False
     # Audit rows this process could not write, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
@@ -1360,17 +1365,23 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 def _ingest_trigger_problems(settings: Any, state: HealthState) -> list[Problem]:
     """Repositories are configured and nothing indexes them (`ingest_trigger`), so
-    their index never follows a push. A count only: `/v1/health` answers anyone, and
-    `code.repos` names each entry to whoever may read it."""
+    their index never follows a push. No entry is named, since `/v1/health` answers
+    anyone, and the count only where `counts_shown`: `code.repos` names each entry to
+    whoever may read it."""
     count = state.code_repos_untriggered or 0
     if settings.code_ingest_enabled or not count:
         return []
-    noun, them = ("repository is", "it") if count == 1 else ("repositories are", "them")
+    if not state.counts_shown:
+        noun, them = ("One or more configured repositories are", "them")
+    elif count == 1:
+        noun, them = ("1 configured repository is", "it")
+    else:
+        noun, them = (f"{count} configured repositories are", "them")
     return [
         Problem(
             "code_repos_untriggered",
             "error",
-            f"{count} configured {noun} not indexed after a push: LOOM_CODE_INGEST_ENABLED "
+            f"{noun} not indexed after a push: LOOM_CODE_INGEST_ENABLED "
             f"is false, no ingest pass ran in the last day and code.refresh was never "
             f"called for {them}.",
             "Set LOOM_CODE_INGEST_ENABLED=true (its default) so the code_ingest worker "
@@ -1661,10 +1672,28 @@ def _code_tier_problems(st: HealthState) -> list[Problem]:
     fix of each kind. `/v1/health` answers anyone and an entry may be restricted, so
     an entry is named (repository@branch, org and namespace, and the error line that
     says why) only as `code_tier_names` allows; `code.repos` and the repository page
-    name them to whoever may read them. Its severity is the worst row's."""
+    name them to whoever may read them. A caller not `counts_shown` reads each failing
+    tier and reason once, with no count of entries, passes or commits. Its severity is the
+    worst row's."""
     rows = st.code_tier_failures or ()
     if not rows:
         return []
+    severity: Literal["warn", "error"] = (
+        "error" if any(r["severity"] == "error" for r in rows) else "warn"
+    )
+    fixes = list(dict.fromkeys(str(r["fix"]) for r in rows))
+    if not st.counts_shown:
+        kinds = "; ".join(sorted({f"{r['tier']}: {r['reason']}" for r in rows}))
+        return [
+            Problem(
+                "code_tier_failing",
+                severity,
+                "Code-index tiers are failing, so what they answer trails the branch: "
+                f"{kinds}. code.repos and the repository page name each entry.",
+                " ".join(fixes),
+                source="workers",
+            )
+        ]
 
     def named(r: Mapping[str, Any]) -> str:
         lag, passes = int(r["lag_commits"]), int(r["failed_passes"])
@@ -1699,11 +1728,10 @@ def _code_tier_problems(st: HealthState) -> list[Problem]:
     more = len(rows) - len(shown)
     tail = f" and {more} more" if more > 0 else ""
     noun, it = ("tier is", "it answers") if len(rows) == 1 else ("tiers are", "they answer")
-    fixes = list(dict.fromkeys(str(r["fix"]) for r in rows))
     return [
         Problem(
             "code_tier_failing",
-            "error" if any(r["severity"] == "error" for r in rows) else "warn",
+            severity,
             f"{len(rows)} code-index {noun} failing, so what {it} trails the "
             f"branch: {'; '.join(shown)}{tail}."
             + (
@@ -1719,8 +1747,9 @@ def _code_tier_problems(st: HealthState) -> list[Problem]:
 
 def _code_tier_far_behind_problems(settings: Any, st: HealthState) -> list[Problem]:
     """One `code_tier_far_behind` warning for the entries whose tier passes but trails the
-    fetched tip by more than `code_tier_far_behind_commits`: a count per tier, since
-    `/v1/health` answers anyone. A failing tier is `code_tier_failing`'s."""
+    fetched tip by more than `code_tier_far_behind_commits`: no entry named, since
+    `/v1/health` answers anyone, and a count per tier only where `counts_shown`. A failing
+    tier is `code_tier_failing`'s."""
     limit = settings.code_tier_far_behind_commits
     counts = {
         tier: n
@@ -1730,13 +1759,18 @@ def _code_tier_far_behind_problems(settings: Any, st: HealthState) -> list[Probl
     if not counts:
         return []
     total = sum(counts.values())
-    noun = "tier trails" if total == 1 else "tiers trail"
-    tiers = ", ".join(f"{tier} {n}" for tier, n in counts.items())
+    if st.counts_shown:
+        noun = (
+            f"{total} code-index tier trails" if total == 1 else f"{total} code-index tiers trail"
+        )
+        tiers = ", ".join(f"{tier} {n}" for tier, n in counts.items())
+    else:
+        noun, tiers = "Code-index tiers trail", ", ".join(counts)
     return [
         Problem(
             "code_tier_far_behind",
             "warn",
-            f"{total} code-index {noun} the fetched branch tip by more than {limit} "
+            f"{noun} the fetched branch tip by more than {limit} "
             f"commits without failing ({tiers}), so code answers there are that far "
             "behind the branch. code.repos gives each entry's lag per tier "
             "(tier_health[].lag_commits).",
@@ -1752,20 +1786,28 @@ def _code_tier_far_behind_problems(settings: Any, st: HealthState) -> list[Probl
     ]
 
 
+def _repositories(count: int, st: HealthState) -> str:
+    """`count` repositories, or `one or more repositories` for a caller not
+    `counts_shown`: the repositories of every org."""
+    if not st.counts_shown:
+        return "one or more repositories"
+    return f"{count} {'repository' if count == 1 else 'repositories'}"
+
+
 def _memory_link_problems(st: HealthState) -> list[Problem]:
     """One `memory_links_behind` warning for the repositories whose memory links trail
-    their indexed head: a count, since `/v1/health` answers anyone."""
+    their indexed head: no repository named, since `/v1/health` answers anyone
+    (`_repositories`)."""
     count = st.memory_links_behind
     if not count:
         return []
-    noun = "repository" if count == 1 else "repositories"
     return [
         Problem(
             "memory_links_behind",
             "warn",
-            f"The memory links of {count} {noun} have trailed the indexed code for longer "
-            "than a link pass may take: a memory linked there reads `fresh`, `changed` or "
-            "`missing` as of an older commit.",
+            f"The memory links of {_repositories(count, st)} have trailed the indexed code "
+            "for longer than a link pass may take: a memory linked there reads `fresh`, "
+            "`changed` or `missing` as of an older commit.",
             "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
             "a failed leg names the repository, `skipped` names one whose git mirror is "
             "not on the worker's host and why, and a pass cut at its deadline needs a "
@@ -1778,18 +1820,17 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
 def _code_audience_problems(st: HealthState) -> list[Problem]:
     """One `code_audience_config_unversioned` warning when an operator entry's audience
     grants changed without a new configuration generation: only the narrowing applies.
-    A count, since `/v1/health` answers anyone."""
+    No repository named, since `/v1/health` answers anyone (`_repositories`)."""
     count = st.code_audience_drift
     if not count:
         return []
-    noun = "repository" if count == 1 else "repositories"
     return [
         Problem(
             "code_audience_config_unversioned",
             "warn",
-            f"configuration changed without a new generation: the audience grants of {count} "
-            f"{noun} differ from the stored ones at the same generation, and only what both "
-            "allow is served.",
+            "configuration changed without a new generation: the audience grants of "
+            f"{_repositories(count, st)} differ from the stored ones at the same generation, "
+            "and only what both allow is served.",
             "raise configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out",
             source="runtime",
         )
@@ -1798,17 +1839,18 @@ def _code_audience_problems(st: HealthState) -> list[Problem]:
 
 def _document_anchor_problems(st: HealthState) -> list[Problem]:
     """One `document_anchors_behind` warning for the repositories whose document anchors
-    trail their indexed head: a count, since `/v1/health` answers anyone."""
+    trail their indexed head: no repository named, since `/v1/health` answers anyone
+    (`_repositories`)."""
     count = st.document_anchors_behind
     if not count:
         return []
-    noun = "repository" if count == 1 else "repositories"
     return [
         Problem(
             "document_anchors_behind",
             "warn",
-            f"The document anchors of {count} {noun} have trailed the indexed code for longer "
-            "than an anchor pass may take: sections there may be stale and not yet marked.",
+            f"The document anchors of {_repositories(count, st)} have trailed the indexed code "
+            "for longer than an anchor pass may take: sections there may be stale and not yet "
+            "marked.",
             "Read the code_doc_anchors worker's last passes in /v1/admin/workers.status: a "
             "failed repository names its error, `skipped` names one whose git mirror is not "
             "on the worker's host, and `gate: documents` one whose repository documents are "
@@ -1925,8 +1967,9 @@ def _out_of_date_problems(st: HealthState) -> list[Problem]:
     """One `out_of_date_checks_<cause>` problem per row of the coverage gaps. Every one is
     `info`: a coverage switch left off is a configuration choice, and `warn` would put a
     banner on every signed-in user's dashboard. `/v1/health` answers anyone, so only the
-    doctor (`out_of_date_names`) names the repositories and forge hosts; elsewhere
-    `{host}` reads `their`, after the count it refers to. The doctor grades `info` as
+    doctor (`out_of_date_names`) names the repositories and forge hosts, and a caller not
+    `counts_shown` reads no count of them (`_repositories`); elsewhere `{host}` reads
+    `their`, after the repositories it refers to. The doctor grades `info` as
     PASS, so its message starts `(optional) `, which keeps a line that starts
     `unavailable:` from reading as working."""
     named = st.out_of_date_names
@@ -1937,10 +1980,9 @@ def _out_of_date_problems(st: HealthState) -> list[Problem]:
             "{host}", _first_few(hosts) if named and hosts else "their"
         )
         if names:
-            noun = "repository" if len(names) == 1 else "repositories"
             message = (
-                f"{row['word']}: out-of-date checks — {len(names)} {noun} whose memories "
-                f"name a PR or issue: {reason}"
+                f"{row['word']}: out-of-date checks — {_repositories(len(names), st)} whose "
+                f"memories name a PR or issue: {reason}"
             )
         else:  # the link worker is off: no repository is read
             message = f"{row['word']}: out-of-date checks — {reason}, so no memory is checked"
@@ -1958,30 +2000,37 @@ def _out_of_date_problems(st: HealthState) -> list[Problem]:
 
 def _audit_problems(st: HealthState) -> list[Problem]:
     """One `audit_writes_dropped` warning while this process counts an audit row it could
-    not write (`audit.stats`): the total and the event types with the most rows, which the
-    server names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: every
-    caller was answered, and an `error` would fail every health gate over a past loss."""
+    not write (`audit.stats`), naming no tenant, since `/v1/health` answers anyone. Where
+    `counts_shown`, the total and the event types with the most rows, which the server
+    names itself; anyone else reads neither, as the rows lost during an outage count every
+    org's audited writes. A `warn`: every caller was answered, and an `error` would fail
+    every health gate over a past loss."""
     dropped = st.audit_dropped or {}
     total = sum(dropped.values())
     if not total:
         return []
-    by_rows = sorted(dropped.items(), key=lambda item: (-item[1], item[0]))
-    types = _first_few(tuple(f"{event_type} {rows}" for event_type, rows in by_rows))
-    noun = "audit row" if total == 1 else "audit rows"
+    if st.counts_shown:
+        by_rows = sorted(dropped.items(), key=lambda item: (-item[1], item[0]))
+        types = _first_few(tuple(f"{event_type} {rows}" for event_type, rows in by_rows))
+        noun = "audit row" if total == 1 else "audit rows"
+        lost = f"{total} {noun} since it started ({types}): each row"
+        left_out, resets = "this count", "The count returns to 0 when the process restarts."
+    else:
+        lost = "audit rows since it started: each"
+        left_out, resets = "this warning", "The warning clears when the process restarts."
     return [
         Problem(
             "audit_writes_dropped",
             "warn",
-            f"This process could not write {total} {noun} since it started ({types}): each "
-            "row may be missing from the audit log. Under the ClickHouse authority a memory "
+            f"This process could not write {lost} "
+            "may be missing from the audit log. Under the ClickHouse authority a memory "
             "write that failed with 503 (memory.set.audit) stored its memory and is counted "
             "under memory.set; every other operation succeeded.",
             "Read this process's log for the `audit.emit` failure lines, which name the "
             "event type and the error, and for the `memory.set: audit receipt was not "
             "acknowledged` lines of the memory writes that failed with 503. Read "
             "ClickHouse's system.asynchronous_insert_log for rows that failed after "
-            "ClickHouse queued them, which this count leaves out. The count returns to 0 "
-            "when the process restarts.",
+            f"ClickHouse queued them, which {left_out} leaves out. {resets}",
             source="runtime",
         )
     ]
@@ -1990,16 +2039,20 @@ def _audit_problems(st: HealthState) -> list[Problem]:
 def _trace_problems(st: HealthState) -> list[Problem]:
     """One `trace_orphans` warning while this process exported trace roots, in the last
     hour, that no entry point or registered origin opened. A `warn`: every request was
-    served. `/v1/health` answers anyone, so it names a count, never a span or a tenant."""
+    served. `/v1/health` answers anyone, so it names no span or tenant, and the count,
+    which grows with the work done for every org, only where `counts_shown`."""
     n = st.trace_orphans or 0
     if n <= 0:
         return []
-    noun = "trace root" if n == 1 else "trace roots"
+    if st.counts_shown:
+        roots = f"{n} {'trace root' if n == 1 else 'trace roots'}"
+    else:
+        roots = "trace roots"
     return [
         Problem(
             "trace_orphans",
             "warn",
-            f"This process exported {n} {noun} in the last hour that no request, worker "
+            f"This process exported {roots} in the last hour that no request, worker "
             "pass or registered origin opened: their spans show apart from the work that "
             "caused them.",
             "Find them in the trace store your exporter writes to (otel_exporter: the "
@@ -2022,8 +2075,9 @@ _EGRESS_DONE = {"enforce": "refused", "report": "reported"}
 def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
     """`egress_refused` while the last hour holds a call to an unlisted host: `warn` when a
     call was refused, `info` when every one was only reported. `/v1/health` answers anyone,
-    so only a platform admin's answer and the doctor name the hosts and components. Either
-    counts distinct hosts, as "at least" once the read is full (`REFUSALS_READ`).
+    so only a platform admin's answer and the doctor name the hosts and components. An
+    answer `counts_shown` counts distinct hosts, as "at least" once the read is full
+    (`REFUSALS_READ`); another counts none, as the hosts can be ones an org configured.
     `egress_pending` while enforce waits for a live process that runs no check or, with
     `outbound_hosts_implicit` false, one that runs none or still lists the endpoint
     settings' hosts (one fleet read answers for both, so the message names both): a
@@ -2040,7 +2094,10 @@ def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
         refused = any(r.mode == "enforce" for r in rows)
         hosts = len({r.host for r in rows})
         at_least = "at least " if len(rows) >= REFUSALS_READ else ""
-        counted = f"Calls to {at_least}{hosts} unlisted {'host' if hosts == 1 else 'hosts'}"
+        if st.counts_shown:
+            counted = f"Calls to {at_least}{hosts} unlisted {'host' if hosts == 1 else 'hosts'}"
+        else:
+            counted = "Calls to one or more unlisted hosts"
         if st.egress_names == "hosts":
             named = "; ".join(
                 f"{r.host} from {r.component} ({_EGRESS_DONE.get(r.mode, r.mode)})"
@@ -2219,22 +2276,26 @@ NOT_DEPLOYMENT_FAULTS = frozenset(
 def _embedding_route_problems(st: HealthState) -> list[Problem]:
     """An org's embedding route that failed its verification, and the orgs a queued model
     change's rebuild waits on. `/v1/health` answers anyone and an org's name is a tenant's,
-    so the orgs are named only as `embedding_route_names` allows; `org.embedding_endpoint`
+    so the orgs are named only as `embedding_route_names` allows, and counted only where
+    `counts_shown`, since a count of them is a count of orgs; `org.embedding_endpoint`
     shows each org's admins its route's state and last error."""
     out: list[Problem] = []
 
     def which(names: tuple[str, ...]) -> str:
         return f": {_first_few(names)}" if st.embedding_route_names else ""
 
+    def orgs(names: tuple[str, ...], noun: str) -> str:
+        return f"{len(names)} {noun}(s)" if st.counts_shown else f"one or more {noun}s"
+
     if failing := st.embedding_routes_failing:
         out.append(
             Problem(
                 "embedding_route_failing",
                 "warn",
-                f"{len(failing)} org embedding route(s) failed verification against the "
-                f"deployment's vectors and serve nothing{which(failing)}. Their orgs' calls "
-                "go to the deployment's embedder where the route's fallback is on, and wait "
-                "where it is off.",
+                f"{orgs(failing, 'org embedding route').capitalize()} failed verification "
+                f"against the deployment's vectors and serve nothing{which(failing)}. Their "
+                "orgs' calls go to the deployment's embedder where the route's fallback is on, "
+                "and wait where it is off.",
                 "The org's admin fixes the endpoint, or saves the route again "
                 "(org.set_embedding_endpoint); the recheck worker verifies a failed route at "
                 "each pass, and a platform admin can clear it (/v1/admin/embedding_endpoint.set).",
@@ -2246,7 +2307,7 @@ def _embedding_route_problems(st: HealthState) -> list[Problem]:
             Problem(
                 "embedding_route_rebuild_waiting",
                 "warn",
-                f"The queued embedding model change's rebuild waits on {len(waiting)} org(s) "
+                f"The queued embedding model change's rebuild waits on {orgs(waiting, 'org')} "
                 f"whose embedding route is not verified for the new model and whose fallback "
                 f"is off{which(waiting)}: their rows are not re-embedded until it is.",
                 "The org's endpoint serves the new model and its admin saves the route again, "

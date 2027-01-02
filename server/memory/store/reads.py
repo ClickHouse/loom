@@ -3542,6 +3542,38 @@ async def shadow_holds_other_sets(
     return bool(rows)
 
 
+# `memory_shadows_holding_other_sets`: the shadows with a memory row outside their own sets.
+_OTHER_SETS_BY_SHADOW_SQL: Final = """
+SELECT DISTINCT namespace
+FROM loom.memory
+WHERE org = {org:String} AND namespace IN {shadows:Array(String)} AND /*outside*/
+LIMIT {most:UInt64}
+"""
+
+
+async def memory_shadows_holding_other_sets(
+    org: str, sets_by_shadow: Mapping[str, Collection[int]], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Those of the shadows of `sets_by_shadow` holding a memory row of a label set other
+    than the shadow's own: `shadow_holds_other_sets` over loom.memory for many shadows in
+    one statement, each (shadow, set) pair of their own sets bound, which stops once every
+    shadow is found. Every stored version is read, with no merge. It reads label set ids
+    alone. No shadow, no statement. A decision read."""
+    if not sets_by_shadow:
+        return set()
+    shadows = sorted(sets_by_shadow)
+    pairs = [(shadow, known) for shadow in shadows for known in sorted(set(sets_by_shadow[shadow]))]
+    outside, bound = ch_params.none_of(
+        "(namespace, label_set_id)", pairs, "sets", of="Tuple(String, UInt64)"
+    )
+    with query_step_tag("memory_shadows_holding_other_sets"), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            _OTHER_SETS_BY_SHADOW_SQL.replace("/*outside*/", outside),
+            {"org": org, "shadows": shadows, "most": len(shadows), **bound},
+        )
+    return {str(r["namespace"]) for r in rows}
+
+
 def _key(row: dict[str, Any]) -> str:
     return str(row["memory_key"])
 
