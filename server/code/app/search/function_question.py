@@ -571,6 +571,38 @@ _BOUND_VALUE = re.compile(
 )
 _EXAMPLE_INPUT = re.compile(r"(?m)\b\w+[ \t]*\(|^[ \t]*\w+[ \t]*[:=]")
 _FIELD_QUESTION = re.compile(r"(?i:\bwhat is) `(\w+)(?:\.\w+|\[\d+\])+`(?:, in order)?\?")
+_CONTENTS = re.compile(
+    r"\bwhat (?:is|are) (?:the )?(?:(?:exact|final) )?"
+    r"(contents|elements|keys|entries|rows|slices|items|pairs) "
+    r"(?:of|in|under|for) (?:(?:the|my|our) )?\w+(?: and \w+)?(?: afterwards?)?\?$",
+    re.I,
+)
+
+
+def _collection_result(query: str, prose: str) -> str:
+    """A question about container contents needs an operation and a point in time."""
+    if prose.count("?") != 1 or not (request := _CONTENTS.search(prose)):
+        return ""
+    setup = prose[: request.start()]
+    if not (
+        re.search(r"\bafter it,?\s*$", setup, re.I) or re.search(r"\bafterwards?\?$", prose, re.I)
+    ):
+        return ""
+    if not any(
+        re.search(r"\b\w+\s*\(.*\)", _QUOTED_INPUT.sub("it", snippet))
+        for snippet in re.findall(r"`([^`\n]+)`", query)
+    ):
+        return ""
+    # The source object in a copy operation describes input data.
+    setup = re.sub(
+        r"\bsource (struct|list|object|map|array|slice) (has|contains|holds)\b",
+        r"input \1 \2",
+        setup,
+        flags=re.I,
+    )
+    # Only change the observation word. A request for the contents of
+    # a module or directory still needs the ordinary lookup checks.
+    return setup + prose[request.start() : request.start(1)] + "values" + prose[request.end(1) :]
 
 
 def asks_for_coding_source(query: str) -> bool:
@@ -602,6 +634,9 @@ def asks_for_coding_source(query: str) -> bool:
     if any(m in outside or (block and m in block["code"]) for m in ("```", "~~~")):
         return False
     prose = _QUOTED_INPUT.sub("it", outside)
+    collection = "" if block else _collection_result(outside, prose)
+    if collection:
+        prose = collection
     if (
         _LOOKUP.search(prose)
         or _EVIDENCE.search(prose)
@@ -611,6 +646,8 @@ def asks_for_coding_source(query: str) -> bool:
     ):
         return False
 
+    if collection:
+        return asks_for_behavior_source(collection)
     snippets = re.findall(r"`([^`\n]+)`", outside)
     if block:
         snippets.append(block["code"])
