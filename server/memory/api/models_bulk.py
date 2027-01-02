@@ -30,6 +30,7 @@ from server.memory.api.models_common import (
     ChecksHeld,
     MemorySetPeer,
     MemoryType,
+    ReadersField,
     _Identity,
 )
 from server.memory.api.models_crud import (
@@ -122,6 +123,17 @@ class _BulkSetEntry(LabelFields):
     evidence_class: EvidenceClass = ""
     ttl_seconds: int | None = None
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Who may read this memory, as memory.set's `readers`. Left out keeps the stored list.
+    readers: ReadersField = Field(
+        default=None,
+        max_length=64,
+        fail_fast=True,
+        description=(
+            "Principal ids allowed to read this memory: left out keeps the stored list, "
+            "empty keeps today's reach, and any other list replaces that reach so only "
+            "these ids can read it."
+        ),
+    )
     # Whether anyone decided it, and where it applies, as memory.set's.
     stage: MemoryStage = ""
     only_for: OnlyFor = ""

@@ -11980,6 +11980,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.changes": 1500,
     "memory.get": 25,
     "memory.get_by_id": 50,
+    # The row, one version that changes only its reader list, the embedding rows
+    # restated at that version, and the audit row.
+    "memory.grant": 200,
     "memory.health": 400,
     "memory.history": 80,
     # Up to 200 items in one embed batch, each conflict-checked, then the insert, as for
@@ -12047,6 +12050,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.related": 120,
     "memory.resolve_orphan_duplicates": 5000,
     "memory.restore": 80,
+    # The same work as memory.grant: one version, its embedding rows, the audit row.
+    "memory.revoke": 200,
     # Covers semantic / hybrid / all_mine fan-out (auto_touch is async, no
     # contribution). Reranker hop is EXCLUDED — the operator endpoint owns its
     # own latency, and builtin:local's in-process inference counts as a provider
