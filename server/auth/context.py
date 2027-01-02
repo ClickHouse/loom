@@ -880,15 +880,17 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
 
 async def repositories_admitted(auth: AuthInfo, org: str) -> list[str] | None:
     """The repositories of `org` an org-wide view by `auth` shows where the gate decides
-    `auth` there by its platform grants alone (`authz.decided_by_platform_grants`): of the
-    namespaces a live platform grant names, those that are repositories and that the gate
-    admits at viewer. There the gate admits no repository a platform grant does not name
-    (`authz._check_other_org`), so no other is looked up, and a read that leaves out every
-    other repository of the org (the registry's, as the read itself takes them, and the
-    operator's entries, `directory.operator_repositories`) leaves out what
-    `repositories_hidden` would name. None where the gate decides `auth` otherwise:
-    `repositories_hidden` answers. Raises `ClassificationUnavailable` when the registry
-    cannot be read."""
+    `auth` there by its platform grants alone (`authz.decided_by_platform_grants`), sorted:
+    of the namespaces a live platform grant names, those that are repositories and that the
+    gate admits at viewer, and of the branches that take the readers of one of those
+    (`directory.inheriting_branches`, from the cached snapshot), those the gate admits. There
+    the gate admits a repository only by a platform grant on it (`authz._check_other_org`)
+    or, for such a branch, on its trunk (`authz._check_caller`), so no other is looked up,
+    and a read that leaves out every other repository of the org (the registry's, as the
+    read itself takes them, and the operator's entries, `directory.operator_repositories`)
+    leaves out what `repositories_hidden` would name. None where the gate decides `auth`
+    otherwise: `repositories_hidden` answers. Raises `ClassificationUnavailable` when the
+    registry cannot be read."""
     from server.auth.authz import CachedGate, decided_by_platform_grants
     from server.operations.base import Role
 
@@ -906,7 +908,13 @@ async def repositories_admitted(auth: AuthInfo, org: str) -> list[str] | None:
     except ClassificationUnavailable:
         note_answered_unverified()
         raise
-    return [ns for ns in names if await gate.admits_without_reach(ns, Role.VIEWER)]
+    shown = [ns for ns in names if await gate.admits_without_reach(ns, Role.VIEWER)]
+    # A branch that takes its trunk's readers is admitted through the trunk's grant, as the
+    # gate retries a refused read of it on the trunk.
+    taking = directory().inheriting_branches(org, shown).values()
+    branches = sorted({b for found in taking for b in found} - set(shown))
+    shown += [ns for ns in branches if await gate.admits_without_reach(ns, Role.VIEWER)]
+    return sorted(shown)
 
 
 async def org_wide_read_hidden(org: str) -> list[str]:

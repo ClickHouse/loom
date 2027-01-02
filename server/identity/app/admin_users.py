@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, NamedTuple
+from typing import Any, Final
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.auth import alias_rows
-from server.auth import context as auth_context
+from server.auth import alias_rows, fail_closed
 from server.auth.context import (
-    collections_where,
+    OrgScopeFilter,
     current_auth,
     listing_hidden_from,
-    named_claims,
-    readable_collections,
-    readable_named_claims,
+    resolve_org_scope,
 )
 from server.auth.login import platform_roles
 from server.auth.namespace_labels import LabelStateUnavailable
@@ -28,7 +24,6 @@ from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
 from server.core.principals import (
-    COLLECTION_PREFIX,
     EVERYONE,
     HUMAN_PREFIX,
     PLATFORM,
@@ -221,73 +216,45 @@ async def _clickhouse_page(
     return picked, int(counted[0]["n"]) if counted else 0, rows
 
 
-class _AccountScope(NamedTuple):
-    """The namespaces of an org whose rows tell of an account (`_account_scope`): every one
-    but those `hidden` names, and of the collections those `collections` names alone (None:
-    every one)."""
-
-    hidden: list[str]
-    collections: list[str] | None
-
-    def where(self) -> tuple[str, dict[str, Any]]:
-        """The scope as a ClickHouse AND term over `namespace`, and its parameters."""
-        # Always bound, empty included, as the listing binds it (`_narrow_and_note`).
-        not_hidden, params = none_of("namespace", self.hidden, "ns_hidden")
-        readable, bound = collections_where(self.collections)
-        return f" AND {not_hidden}{readable}", {**params, **bound}
-
-    def pg_terms(self, column: str, bind: Callable[[Any], str]) -> list[str]:
-        """The same scope as Postgres terms over `column`, for a read of the rows the head
-        holds: `bind` binds a value and returns its placeholder."""
-        terms = [f"{column} <> ALL({bind(pg.storable(self.hidden))}::text[])"]
-        if self.collections is not None:
-            prefix, readable = bind(COLLECTION_PREFIX), bind(pg.storable(self.collections))
-            terms.append(
-                f"(NOT starts_with({column}, {prefix}::text) OR {column} = ANY({readable}::text[]))"
-            )
-        return terms
-
-
-async def _account_scope(org: str, hidden: list[str]) -> _AccountScope:
-    """The namespaces of `org` whose rows give an account's contacts and last activity, as
-    an org-wide `audit.list` by the caller reads them (`context.every_namespace_scope`):
-    every one but the `hidden` names a listing of the org leaves out
-    (`listing_hidden_from`: the restricted namespaces the gate refuses the caller and those
-    whose default label the request does not hold), the repositories an org admin's own
-    reach does not cover (`context.repositories_hidden`) and the namespaces its claim names
-    that the gate refuses it (a claim capped at a revoked grant), and of the collections
-    those the caller reads (`readable_collections`). Raises BackendUnavailableError (503)
-    where the repository registry cannot be read, and `LabelStateUnavailable` where the
-    collections the caller reads cannot be told."""
-    auth = current_auth()
-    if auth is not None:
-        repositories = await auth_context.repositories_hidden(auth, org)
-        if "*" in repositories:
-            raise BackendUnavailableError("the repositories of an org cannot be read yet")
-        refused = set(named_claims(auth, org)) - set(await readable_named_claims(auth, org))
-        hidden = sorted({*hidden, *repositories, *refused})
-    return _AccountScope(hidden, await readable_collections(org))
+async def _account_scope(org: str) -> OrgScopeFilter:
+    """The namespaces of `org` whose rows give an account's contacts and last activity:
+    those an org-wide `audit.list` by the caller reads (`context.resolve_org_scope`). A
+    caller that reads the org whole reads every one but the restricted namespaces the gate
+    refuses it, the repositories its reach does not cover, the namespaces its claim names
+    that the gate refuses it, those whose default label the request does not hold, the
+    collections it cannot read and the reserved names; any other caller, the namespaces it
+    reads (`context.rollup_member_namespaces`); either under the request's narrowed
+    audience. Raises BackendUnavailableError (503) where the scope left a namespace out
+    because a read it needed failed (a grant, the restricted set or the repository
+    registry), as the evidence pack's scope read does (`compliance_sections.in_scope`), and
+    `LabelStateUnavailable` where the label state, the collections' included, cannot be
+    read."""
+    read = fail_closed.noting_failures(resolve_org_scope(org))
+    (scope, cut), unverified = await fail_closed.noting_unverified(read)
+    if cut or unverified:
+        raise BackendUnavailableError(
+            f"the namespaces of org {org} the caller reads could not be told"
+        )
+    return scope
 
 
 async def _contacts(
-    ch: CHClient, org: str, subjects: list[str], scope: _AccountScope
+    ch: CHClient, org: str, subjects: list[str], scope: OrgScopeFilter
 ) -> list[dict[str, Any]]:
     """Each subject's contact email, verified email, password presence and whether it is a
-    person by its rows of the namespaces `scope` holds (`_PERSON_ROW`): a row of one the
-    caller may not read tells nothing of its owner. Under Postgres from the registry's head
-    within the org, with the links' head read by key, and counted. Under ClickHouse-only one
-    statement that reads every account of the org and the org's SSO links, with the rest of
-    their granules (`VERIFIED_EMAIL_SQL`), so inside a request it is private work and the
-    request counts none of it, the org's own rows included, as with a grant fold; a failure
-    still raises."""
+    person by its rows of the namespaces `scope` admits (`_PERSON_ROW`): a row of one the
+    caller may not read tells nothing of its owner, and a scope that admits none reads
+    nothing. Under Postgres from the registry's head within the org, with the links' head
+    read by key, and counted. Under ClickHouse-only one statement that reads every account
+    of the org and the org's SSO links, with the rest of their granules
+    (`VERIFIED_EMAIL_SQL`), so inside a request it is private work and the request counts
+    none of it, the org's own rows included, as with a grant fold; a failure still
+    raises."""
+    if not scope.accessible:
+        return []
     if pg.enabled():
-        args: list[Any] = [org, pg.storable(subjects), PROVISIONED_NAMESPACE_PREFIX]
-
-        def bind(value: Any) -> str:
-            args.append(value)
-            return f"${len(args)}"
-
-        scoped = "".join(f" AND {term}" for term in scope.pg_terms("n.namespace", bind))
+        args = pg.Args(org, pg.storable(subjects), PROVISIONED_NAMESPACE_PREFIX)
+        scoped = "".join(f" AND {term}" for term in scope.pg_terms(args))
         return await pg.fetch_rows(
             """
             SELECT n.owner_email AS subject,
@@ -301,9 +268,8 @@ async def _contacts(
             WHERE n.org = $1 AND n.owner_email = ANY($2::text[]){scope}
             GROUP BY n.owner_email
             """.replace("{verified}", pg_grants.VERIFIED_EMAIL).replace("{scope}", scoped),
-            *args,
+            *args.values,
         )
-    scoped, bound = scope.where()
     sql = (
         """
         SELECT owner_email AS subject,
@@ -317,9 +283,14 @@ async def _contacts(
         GROUP BY owner_email
         """.replace("{verified}", VERIFIED_EMAIL_SQL)
         .replace("{person}", _PERSON_ROW)
-        .replace("{scope}", scoped)
+        .replace("{scope}", scope.where)
     )
-    params = {"org": org, "subjects": subjects, "personal": PROVISIONED_NAMESPACE_PREFIX, **bound}
+    params = {
+        **scope.params,
+        "org": org,
+        "subjects": subjects,
+        "personal": PROVISIONED_NAMESPACE_PREFIX,
+    }
     with uncounted_in_request():
         return await ch.query_all(sql, params=params)
 
@@ -345,15 +316,16 @@ class ActivityUnjudged(Exception):
 
 
 async def _activity(
-    ch: CHClient, org: str, scope: _AccountScope, actors: list[str] | None = None
+    ch: CHClient, org: str, scope: OrgScopeFilter, actors: list[str] | None = None
 ) -> list[dict[str, Any]]:
     """Each actor's last audit event in `org` that the current request is served, of
     `actors` alone when given, from audit_log.actor (the JWT principal), not
     agent_events.user_id (the end user the agent acts for, not the subject). An event
     records the bare subject or, as a memory write does, its `human:` or `process:` actor.
-    Both statements read only the rows of the namespaces `scope` holds, without the erasure
-    rows under `-` that name one it leaves out (`erasure_rows_shown`), as an org-wide
-    `audit.list` leaves them out.
+    Both statements read only the rows of the namespaces `scope` admits, none where it admits
+    none, as an org-wide `audit.list` reads them (`audit.org_wide_scope`): a scope of the
+    whole org also admits the erasure rows under `-` that name no namespace it leaves out
+    (`erasure_rows_shown`), and a member's, which lists namespaces, none of them.
 
     The label lists the actors' rows carry (`audit_label.COUNTED_LABELS_SQL`) are read
     first, and each is judged once, as `audit.list` judges the rows that carry it
@@ -363,12 +335,19 @@ async def _activity(
     `ActivityUnjudged` past `ACTIVITY_LABEL_LISTS_MAX` lists, served or not, where a last
     event taken over the lists a cut kept could be one the caller is not served or miss one
     it is, and where the label scope cannot be read. A failed statement raises as it is."""
-    scoped, bound = scope.where()
-    erasures, erasure_params = erasure_rows_shown(org, scope.hidden, scope.collections)
-    where = f"org = {{org:String}}{scoped}{erasures}" + (
+    if not scope.accessible:
+        return []
+    erasures = ""
+    erasure_params: dict[str, Any] = {}
+    if scope.names is None:
+        # A scope of the whole org holds a collection term unless auth is off, which reads
+        # every collection.
+        collections = None if current_auth() is None else scope.collections()
+        erasures, erasure_params = erasure_rows_shown(org, scope.hidden, collections)
+    where = f"org = {{org:String}}{scope.where}{erasures}" + (
         "" if actors is None else " AND actor IN {actors:Array(String)}"
     )
-    params: dict[str, Any] = {**bound, **erasure_params, "org": org}
+    params: dict[str, Any] = {**scope.params, **erasure_params, "org": org}
     if actors is not None:
         params["actors"] = actors
     lists = await ch.query_all(
@@ -392,10 +371,10 @@ async def _activity(
 
 
 async def _last_active(
-    ch: Any, org: str, subjects: list[str], scope: _AccountScope
+    ch: Any, org: str, subjects: list[str], scope: OrgScopeFilter
 ) -> tuple[dict[str, Any], set[str]] | None:
     """Each subject's last audit event the caller is served (`_activity`) in the namespaces
-    `scope` holds, under either form its actor takes. Also the subjects with a served
+    `scope` admits, under either form its actor takes. Also the subjects with a served
     `human:` row there: a person's token made it. None, neither answered, where the rows
     were not judged (`ActivityUnjudged`), noted as `identity: last_active_unread`."""
     actors = [
@@ -427,14 +406,11 @@ async def last_active_by_subject(org: str) -> dict[str, datetime] | None:
     it from (`_account_scope`). A subject with none is left out. None where the listing
     withholds it: the rows not judged (`ActivityUnjudged`), or the label state, the
     collections' included, unread. Raises BackendUnavailableError (503) where the
-    namespaces it leaves out cannot be told otherwise, the restricted set or the repository
-    registry unread, as the evidence pack's scope read (`compliance_sections.in_scope`)
-    refuses then."""
+    namespaces the caller reads cannot be told otherwise (a grant, the restricted set or
+    the repository registry unread), as the evidence pack's scope read
+    (`compliance_sections.in_scope`) refuses then."""
     try:
-        hidden = await listing_hidden_from(org)
-        if hidden == ["*"]:
-            raise BackendUnavailableError("the restricted namespaces of an org cannot be read yet")
-        scope = await _account_scope(org, hidden)
+        scope = await _account_scope(org)
     except LabelStateUnavailable:
         return None
     try:
@@ -482,7 +458,8 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     `total_active_last_7d` is null, and `degraded` names `identity: last_active_unread`.
     Where the collections the caller reads cannot be told, no user has a contact email, a
     password flag or any evidence of a person either, and `degraded` also names
-    `identity: contacts_unread`. A repository registry that cannot be read answers 503.
+    `identity: contacts_unread`. Where a read the scope needs fails otherwise (a grant or
+    the repository registry), it answers 503.
     """
     from server.settings import settings as _settings
 
@@ -522,7 +499,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     contact_map: dict[str, dict[str, Any]] = {}
     if subjects:
         try:
-            account_scope = await _account_scope(input.org, hidden)
+            account_scope = await _account_scope(input.org)
         except LabelStateUnavailable as e:
             # Which collections the rows may come from cannot be told: neither part is read.
             degradations.partial("identity", "last_active_unread", e)

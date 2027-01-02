@@ -781,7 +781,11 @@ async def test_on_postgres_the_contacts_read_no_row_the_caller_may_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the Postgres read of the contacts binds no term for the namespaces the
-    caller may not read: the hidden names and, of the collections, those it reads."""
+    caller may not read: for a caller that reads the org whole, the collections it reads,
+    the reserved names and the names it is hidden; for any other, the namespaces it reads."""
+    from server.auth import sharing
+    from server.core.naming import NOT_RESERVED_PG
+
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -790,9 +794,72 @@ async def test_on_postgres_the_contacts_read_no_row_the_caller_may_not_read(
 
     monkeypatch.setattr(admin_users.pg, "enabled", lambda: True)
     monkeypatch.setattr(admin_users.pg, "fetch_rows", fetch_rows)
-    scope = admin_users._AccountScope(hidden=["cellar", "vault"], collections=["col-open"])
-    await admin_users._contacts(None, "o", ["eve"], scope)  # type: ignore[arg-type]
-    [(sql, args)] = sent
-    assert "n.namespace <> ALL($4::text[])" in sql
-    assert "NOT starts_with(n.namespace, $5::text) OR n.namespace = ANY($6::text[])" in sql
-    assert args[3:] == (["cellar", "vault"], "col-", ["col-open"])
+    monkeypatch.setattr(
+        context, "org_wide_read_hidden", AsyncMock(return_value=["cellar", "vault"])
+    )
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-open"]))
+    monkeypatch.setattr(context, "rollup_member_namespaces", AsyncMock(return_value=["eve"]))
+    for caller in (_caller("boss", "*"), _session("eve")):
+        context.set_current_auth(caller)
+        try:
+            scope = await admin_users._account_scope("o")
+        finally:
+            context.set_current_auth(None)
+        await admin_users._contacts(None, "o", ["eve"], scope)  # type: ignore[arg-type]
+    [(every, every_args), (member, member_args)] = sent
+    assert "(NOT starts_with(namespace, $4::text) OR namespace = ANY($5::text[]))" in every
+    assert NOT_RESERVED_PG in every
+    assert "NOT (namespace = ANY($6::text[]))" in every
+    assert every_args[3:] == ("col-", ["col-open"], ["cellar", "vault"])
+    assert "namespace = ANY($4::text[])" in member
+    assert member_args[3:] == (["eve"],)
+
+
+def _session(*namespaces: str) -> AuthInfo:
+    """An org admin's token for a third-party client's session, whose claim names
+    `namespaces` and no `*`: no org admin's reach, so it reads as a member does."""
+    return AuthInfo(
+        subject="boss",
+        org="o",
+        namespaces=namespaces,
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+        session_id="s1",
+    )
+
+
+@needs_clickhouse
+async def test_an_org_admin_token_that_reads_as_a_member_gives_no_contact_or_activity_outside(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org admin's token that reads the org as a member does, one whose claim
+    names `eve` alone and holds no org admin's reach (a third-party client's session, or a
+    child token), reads eve's contact, password flag or last activity from `cellar`, a
+    standard namespace its `audit.list` does not read: the listing and the evidence pack's
+    read of every actor answer only what `eve`'s rows give."""
+    rows = _contact_rows("cellar", "standard")
+    session = _session("eve")
+    child = AuthInfo(
+        subject="boss",
+        org="o",
+        namespaces=("eve",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+        parents=("t1",),
+    )
+    for caller in (session, child):
+        assert not context.reads_every_namespace(caller, "o")
+        users = await _listed_users(monkeypatch, rows, caller)
+        assert {u.subject: (u.contact_email, u.has_password_auth) for u in users} == {
+            "eve": ("", False),
+            "fay": ("", False),
+        }
+        assert {u.subject: str(u.last_active)[:10] for u in users if u.last_active} == {
+            "eve": "2026-09-01"
+        }
+        context.set_current_auth(caller)
+        try:
+            found = await admin_users.last_active_by_subject("o")
+        finally:
+            context.set_current_auth(None)
+        assert {s: str(at)[:10] for s, at in (found or {}).items()} == {"eve": "2026-09-01"}

@@ -734,8 +734,10 @@ the gate does not show it, of a namespace whose default label the request does n
 of a collection it cannot read, nor an erasure row under `-` that names one, as an
 org-wide `audit.list` lists none of them. The summary is a platform admin's: in an org
 other than its token's own it counts the rows of the repositories a platform grant there
-admits it to and of no other repository. Both answer 503 where the repository registry
-cannot be read.
+admits it to, on each or on the trunk whose readers a branch takes, and of no other
+repository. The last activity of a caller that does not read the org whole, such as an org
+admin's token for a third-party client's session, comes from the namespaces it reads
+alone. Both answer 503 where the repository registry cannot be read.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

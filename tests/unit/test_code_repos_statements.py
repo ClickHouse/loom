@@ -99,10 +99,9 @@ SITES = {
     "server/erasure/store/org_scope.py::pg_counts": "pg",
     "server/erasure/store/steps_pg.py::pg_holds_namespace": "pg",
     "server/identity/store/namespace_census.py::in_use": "orgs",
-    # The admin audit summary's statements, which leave out the registry's repositories of
-    # the orgs where a platform admin's grants alone admit it to one.
-    "server/insights/store/admin.py::audit_label_lists": "orgs",
-    "server/insights/store/admin.py::audit_summary": "orgs",
+    # The block the admin audit summary's statements run in, which leave out the registry's
+    # repositories of the orgs where a platform admin's grants alone admit it to one.
+    "server/insights/store/admin.py::_registry_hidden": "orgs",
     "server/insights/store/sql_access.py::restricted": "ch_only",
 }
 KINDS = ("pg", "copy", "ch_only", "orgs", "journal", "mention")

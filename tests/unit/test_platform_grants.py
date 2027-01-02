@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import authz, org_host
+from server.auth import authz, context, org_host
 from server.auth import directory as directory_module
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
@@ -322,6 +322,59 @@ async def test_an_org_admin_of_another_org_reaches_nothing_here(
     _grant_operator(held, "writer")
     with pytest.raises(PermissionError):
         await authz.check_authorized(_org_admin(OPS), Role.VIEWER, ORG, NS)
+
+
+# ---- the repositories an org-wide view shows -----------------------------------------------
+
+NOTES = "notes"  # a standard namespace, no repository
+
+
+class _Repositories(_Directory):
+    """`_Directory`, where `shop`, its branch `shop-dev`, `billing-repo` and the restricted
+    `payroll` are repositories, and `shop-dev` takes the readers of `shop`, which the
+    snapshot answers with no I/O (`inheriting_branches`). `unread` reads as a registry
+    outage."""
+
+    def __init__(self, *, unread: bool = False) -> None:
+        super().__init__()
+        self.unread = unread
+
+    async def is_repository(self, org: str, namespace: str, **_kw: Any) -> bool:
+        if self.unread:
+            raise ClassificationUnavailable("registry down")
+        return namespace in (NS, BRANCH, REPO, RESTRICTED)
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {NS: (BRANCH,)} if NS in trunks else {}
+
+
+async def test_the_repositories_of_another_org_an_operator_is_shown(
+    held: dict[tuple[str, str], dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`context.repositories_admitted`, driven through the real gate: fails when it shows
+    the operator a repository whose platform grant is at rank 0, a granted namespace that
+    is no repository, a restricted repository the gate refuses although a grant names it,
+    or leaves out a branch the gate admits through its trunk's grant. In its token's own
+    org the gate decides by other means, and it answers None; a registry it cannot read
+    raises."""
+    monkeypatch.setattr(directory_module, "_directory", _Repositories())
+    held[(ORG, PLATFORM_SUBJECT)] = {NS: "viewer", NOTES: "viewer", RESTRICTED: "viewer"}
+
+    async def grant_map(org: str, subject: str) -> GrantMap:
+        roles = held.get((org, subject), {})
+        ranks = {ns: grant_rank(r) for ns, r in roles.items()}
+        return GrantMap(ranks={**ranks, REPO: 0} if subject == PLATFORM_SUBJECT else ranks)
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    request_work.begin()
+    gate = authz.CachedGate(_operator(), ORG)
+    assert await gate.admits(BRANCH, Role.VIEWER)
+    assert not await gate.admits(REPO, Role.VIEWER)
+    assert await context.repositories_admitted(_operator(), ORG) == [NS, BRANCH]
+    assert await context.repositories_admitted(_operator(), OPS) is None
+    monkeypatch.setattr(directory_module, "_directory", _Repositories(unread=True))
+    with pytest.raises(ClassificationUnavailable):
+        await context.repositories_admitted(_operator(), ORG)
 
 
 # ---- grants.create -----------------------------------------------------------------------

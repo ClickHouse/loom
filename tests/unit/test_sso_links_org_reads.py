@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, reader_identity, sso_links
+from server.auth import alias_rows, aliases, context, reader_identity, sso_links
 from server.core import grant_cache
 from server.core.grant_sql import org_links_sql
 from server.identity.api.models_grants import GrantsListInput
@@ -187,7 +187,7 @@ async def _admins_mailed() -> Any:
 
 
 async def _users_contacts() -> Any:
-    every = admin_users._AccountScope(hidden=[], collections=None)
+    every = await context.resolve_org_scope(ORG)  # auth off: every namespace
     rows = await admin_users._contacts(_client(), ORG, ["eve", "max", "kim"], every)
     return sorted((r["subject"], r["contact"], r["verified_email"]) for r in rows)
 

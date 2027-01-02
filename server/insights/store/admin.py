@@ -6,7 +6,8 @@ dicts; the handler builds the wire Pydantic shape on top.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, Final, NamedTuple
 
 from clickhouse_connect.driver.external import ExternalData
@@ -84,23 +85,33 @@ class RegistryShown(NamedTuple):
     admitted: Pairs
 
 
-# The registry's repositories, as `CodeRepo.registered_repository_namespaces` reads them:
-# under the Postgres authority the head's mirror, read behind its barrier
-# (`pg_mirrors.orgs`). Each read that takes it is a decision statement at sequential
-# consistency, as that read is: a repository another replica just registered is left out.
+# The registry's repositories, as `CodeRepo.registered_repository_namespaces` reads them.
 _REGISTERED = (
     "SELECT org, namespace FROM loom.code_repos FINAL WHERE active AND row_kind != 'access'"
 )
 
+# A statement and its parameters.
+_Statement = tuple[str, dict[str, Any]]
 
-def _registry_hidden(registered: str, shown: RegistryShown) -> tuple[str, dict[str, Any]]:
-    """The statement of the `(org, namespace)` pairs of the repositories `registered` holds
-    of `shown`'s orgs that it does not admit, and its parameters."""
+
+@contextmanager
+def _registry_hidden(shown: RegistryShown | None) -> Iterator[_Statement | None]:
+    """The statement of the `(org, namespace)` pairs of the repositories the registry holds
+    of `shown`'s orgs that `shown` does not admit, and its parameters, for a block whose
+    statements take it: they read the registry as `CodeRepo.registered_repository_namespaces`
+    does, under the Postgres authority the head's mirror behind its barrier
+    (`pg_mirrors.orgs`), and as decision statements at sequential consistency, so a
+    repository another replica just registered is left out. None, and no setting, without
+    `shown`."""
+    if shown is None:
+        yield None
+        return
     in_orgs, params = one_of("org", list(shown.orgs), "repo_orgs")
     not_admitted, pairs = none_of(
         "(org, namespace)", list(shown.admitted), "repo_admitted", of="Tuple(String, String)"
     )
-    return f"{registered} AND {in_orgs} AND {not_admitted}", {**params, **pairs}
+    with pg_mirrors.reading(pg_mirrors.orgs(shown.orgs)), sequential_reads(), decision_reads():
+        yield f"{_REGISTERED} AND {in_orgs} AND {not_admitted}", {**params, **pairs}
 
 
 # not a setting: bounds the label lists one summary judges; the docs state it. The read
@@ -118,15 +129,13 @@ def _summary_where(
     hidden: Pairs,
     collections: Pairs | None,
     namespace: str | None,
-    repositories: RegistryShown | None = None,
-    registered: str = "",
-) -> tuple[str, dict[str, Any]]:
+    registry: _Statement | None = None,
+) -> _Statement:
     """The summary's rows: the window's, of `orgs` alone (None: every org), without the
     `hidden` namespaces and the reserved ones, of each org's collections only those the
-    `collections` pairs name (None: every one), of the registry's repositories of
-    `repositories`' orgs only those it admits (`registered` reads them), without the
-    erasure rows under `-` that name what that leaves out (`erasure_rows_shown_by_org`),
-    and of `namespace` alone when given."""
+    `collections` pairs name (None: every one), without the repositories `registry` reads
+    (`_registry_hidden`), without the erasure rows under `-` that name what that leaves out
+    (`erasure_rows_shown_by_org`), and of `namespace` alone when given."""
     extra_where, params = _orgs_filter(orgs, hidden)
     params = {**params, "since": int(since_seconds)}
     if collections is not None:
@@ -135,9 +144,7 @@ def _summary_where(
         )
         extra_where += f" AND (NOT startsWith(namespace, {{col_prefix:String}}) OR {readable})"
         params.update({**bound, "col_prefix": COLLECTION_PREFIX})
-    registry: tuple[str, dict[str, Any]] | None = None
-    if repositories is not None:
-        registry = _registry_hidden(registered, repositories)
+    if registry is not None:
         extra_where += f" AND (org, namespace) NOT IN ({registry[0]})"
         params.update(registry[1])
     if orgs is not None:
@@ -166,13 +173,12 @@ async def audit_label_lists(
 ) -> list[dict[str, Any]]:
     """Each org and label list (`audit_label.COUNTED_LABELS_SQL`) the summary's rows carry
     (`_summary_where`), at most `SUMMARY_LABEL_LISTS_MAX` and one more: the caller judges
-    them and counts the rows of those it is served (`audit_summary`). A decision statement,
-    as the registry read it takes is (`_REGISTERED`)."""
-    where, params = _summary_where(
-        since_seconds, orgs, hidden, collections, namespace, repositories, _REGISTERED
-    )
-    registry_orgs = () if repositories is None else repositories.orgs
-    with pg_mirrors.reading(pg_mirrors.orgs(registry_orgs)), sequential_reads(), decision_reads():
+    them and counts the rows of those it is served (`audit_summary`). A decision statement
+    where it reads the registry for `repositories` (`_registry_hidden`)."""
+    with _registry_hidden(repositories) as registry:
+        where, params = _summary_where(
+            since_seconds, orgs, hidden, collections, namespace, registry
+        )
         return await (ch or _default_client()).query_all(
             f"SELECT DISTINCT org, {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
             f" WHERE {where} LIMIT {{lists:UInt32}}",
@@ -194,12 +200,11 @@ async def audit_summary(
     """Each event type's count of the summary's rows (`_summary_where`) whose org and label
     list are among `served`, with its first and last time, the largest count first. The
     pairs travel as an external table, so none is written into the query log. A decision
-    statement, as `audit_label_lists` is."""
-    where, params = _summary_where(
-        since_seconds, orgs, hidden, collections, namespace, repositories, _REGISTERED
-    )
-    registry_orgs = () if repositories is None else repositories.orgs
-    with pg_mirrors.reading(pg_mirrors.orgs(registry_orgs)), sequential_reads(), decision_reads():
+    statement where it reads the registry, as `audit_label_lists` is."""
+    with _registry_hidden(repositories) as registry:
+        where, params = _summary_where(
+            since_seconds, orgs, hidden, collections, namespace, registry
+        )
         return await (ch or _default_client()).query_all(
             f"""
             SELECT event_type, count() AS cnt, min(ts) AS first_ts, max(ts) AS last_ts

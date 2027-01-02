@@ -393,6 +393,7 @@ export function Users() {
                 onUsersChanged={() => setReads((n) => n + 1)}
                 aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
                 activityUnread={activityUnread(data)}
+                contactsUnread={contactsUnread(data)}
               />
               <ListPager
                 label="Users pages"
@@ -458,6 +459,15 @@ const ACTIVITY_UNREAD_NOTE = "identity: last_active_unread";
 /** Whether the answer withholds every account's last activity. */
 const activityUnread = (d: AdminUsersResult): boolean =>
   (d.degraded ?? []).some((n) => n.startsWith(ACTIVITY_UNREAD_NOTE));
+
+/** The note of an answer whose contacts Loom could not read from the namespaces the caller
+ *  may read: no account shows a password or the evidence of a person, so how it signs in is
+ *  unknown, not "token / SA". */
+const CONTACTS_UNREAD_NOTE = "identity: contacts_unread";
+
+/** Whether the answer withholds every account's contacts. */
+const contactsUnread = (d: AdminUsersResult): boolean =>
+  (d.degraded ?? []).some((n) => n.startsWith(CONTACTS_UNREAD_NOTE));
 
 /** The loaded accounts the filter keeps; the pages are cut here. */
 function filtered(data: AdminUsersResult | null, filter: Filter): AdminUserRow[] {
@@ -637,6 +647,7 @@ function UserListTable({
   onUsersChanged,
   aliasesOf,
   activityUnread,
+  contactsUnread,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
@@ -650,6 +661,9 @@ function UserListTable({
   aliasesOf: string | null;
   /** The answer withholds every last activity: a missing one is unknown, not "never". */
   activityUnread: boolean;
+  /** The answer withholds every account's contacts: how one signs in is unknown, but for a
+   *  service account, which its form shows. */
+  contactsUnread: boolean;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
@@ -721,9 +735,11 @@ function UserListTable({
                   ? "password"
                   : u.is_service_account === true
                     ? "service account"
-                    : u.is_service_account === false
-                      ? "token or SSO"
-                      : "token / SA"}
+                    : contactsUnread
+                      ? "unknown"
+                      : u.is_service_account === false
+                        ? "token or SSO"
+                        : "token / SA"}
               </span>
             ),
           },

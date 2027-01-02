@@ -440,6 +440,26 @@ describe("Users, what the list holds", () => {
     expect(notice()).toHaveTextContent("identity: last_active_unread (past_bound)");
   });
 
+  // Fails when an account whose contacts the answer withholds is drawn as signing in by a
+  // token or as a service account, which only its form shows.
+  it("draws how an account signs in as unknown where the answer withholds the contacts", async () => {
+    adminListUsers.mockResolvedValue({
+      ...result([
+        { ...user(1), has_password_auth: false, is_service_account: null },
+        { ...user(2), has_password_auth: false, is_service_account: true },
+      ]),
+      total_active_last_7d: null,
+      degraded: ["identity: last_active_unread (label_state)", "identity: contacts_unread (label_state)"],
+    });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    const [account, bot] = bodyRows();
+    expect(within(account).getAllByText("unknown")).toHaveLength(2);
+    expect(within(account).queryByText("token / SA")).toBeNull();
+    expect(within(bot).getByText("service account")).toBeInTheDocument();
+    expect(notice()).toHaveTextContent("identity: contacts_unread (label_state)");
+  });
+
   // Fails when the Active filter counts 0 accounts, or says none was active, while every
   // last activity is withheld.
   it("shows no active count and says it could not judge when the last activity is withheld", async () => {

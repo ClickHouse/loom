@@ -464,10 +464,10 @@ async def admin_audit_summary(
     request does not hold and of a collection it cannot read, and an erasure row under
     `-` that names one of them. In any org but its token's own, the gate shows the
     operator only the repositories an org admin there gave its `platform:<subject>` a
-    grant on; in its own org, those its claim, a grant or org-wide readability admits. A
-    call that names such a namespace answers as for a namespace with no audit rows. It
-    answers 503 when the restricted set or the repository registry of an org it counts
-    cannot be read.
+    grant on, and the branches that take the readers of one of them; in its own org, those
+    its claim, a grant or org-wide readability admits. A call that names such a namespace
+    answers as for a namespace with no audit rows. It answers 503 when the restricted set
+    or the repository registry of an org it counts cannot be read.
 
     A row counts, and moves its event type's first and last time, only where `audit.list`
     would serve it to the caller. The label lists of each org's rows are read first and
@@ -550,14 +550,15 @@ async def _summary_hidden(
 
     The repositories: in an org where the gate decides `auth` by its platform grants alone
     (`authz.decided_by_platform_grants`: every org but the token's own), it is shown only
-    the repositories a platform grant admits it to (`context.repositories_admitted`), and
-    the summary leaves out every other one there: the registry's, which its statements read
-    themselves (`admin_repo.RegistryShown`), and the operator's configured entries, by
-    name. In the token's own org it is hidden those `context.repositories_hidden` names: a
-    `*` claim's, the repositories it names whose grant is not live, and a narrower claim's,
-    those no claim, grant or org-wide readability admits. Raises BackendUnavailableError
-    (503) when the repository registry of an org cannot be read, and
-    `LabelStateUnavailable` (503) when its label state cannot."""
+    the repositories a platform grant admits it to, on each or on the trunk whose readers a
+    branch takes (`context.repositories_admitted`), and the summary leaves out every other
+    one there: the registry's, which its statements read themselves
+    (`admin_repo.RegistryShown`), and the operator's configured entries, by name. In the
+    token's own org it is hidden those `context.repositories_hidden` names: a `*` claim's,
+    the repositories it names whose grant is not live, and a narrower claim's, those no
+    claim, grant or org-wide readability admits. Raises BackendUnavailableError (503) when
+    the repository registry of an org cannot be read, and `LabelStateUnavailable` (503)
+    when its label state cannot."""
     from server.auth import context, namespace_labels, sharing
     from server.auth.directory import ClassificationUnavailable, directory
 

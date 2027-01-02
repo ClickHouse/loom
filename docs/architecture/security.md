@@ -996,18 +996,19 @@ activity, contact email and password flag `admin.users` answers for an account w
 evidence of a person they give, and the last activity of an evidence pack's `grants` file,
 leave out the same repositories, and answer 503 where the registry cannot be read. The
 summary is a platform admin's: in an org other than its token's own it shows the
-repositories a platform grant there admits it to and no other, and its statements read that
-org's registry themselves, so they bind the repositories it is admitted to, not the org's
-others. `ops.incidents`, and `ops.health` with no namespace, read only the whole org, since
-a caller that reads part of it could subtract the namespaces it reads from the org's
-counts: they answer `not_permitted` where a restricted namespace or a repository is left
-out and `unread` where the registry cannot be read. `ops.incidents`' `quota` entry is the
-exception: any viewer of the org gets it, since it names only the unit and the share of the
-limit the org holds, rounded down to a whole percent, with neither the count nor the limit,
-so a caller gets no count to subtract the namespaces it reads from. That is less than the
-409 `QUOTA_EXCEEDED` any writer of the org gets at the limit, which names both. A request
-reads the org's repositories once (`directory.repositories_read_once`), then makes one gate
-check per repository.
+repositories a platform grant there admits it to, on each or on the trunk whose readers a
+branch takes, and no other, and its statements read that org's registry themselves, so they
+bind the repositories it is admitted to, not the org's others. `ops.incidents`, and
+`ops.health` with no namespace, read only the whole org, since a caller that reads part of
+it could subtract the namespaces it reads from the org's counts: they answer
+`not_permitted` where a restricted namespace or a repository is left out and `unread` where
+the registry cannot be read. `ops.incidents`' `quota` entry is the exception: any viewer of
+the org gets it, since it names only the unit and the share of the limit the org holds,
+rounded down to a whole percent, with neither the count nor the limit, so a caller gets no
+count to subtract the namespaces it reads from. That is less than the 409 `QUOTA_EXCEEDED`
+any writer of the org gets at the limit, which names both. A request reads the org's
+repositories once (`directory.repositories_read_once`), then makes one gate check per
+repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,
@@ -2035,7 +2036,11 @@ exist:
   (its grants, its requests and its owner row), and answers a call that names it as a
   call that names a namespace with no members. Its audit rows move no account's last
   activity there or in an evidence pack's `grants` file, and its owner row gives no
-  account a contact email, a password flag or the evidence of a person.
+  account a contact email, a password flag or the evidence of a person: both read only the
+  namespaces an `audit.list` by the caller that names no namespace reads
+  (`context.resolve_org_scope`), which for a caller that does not read the org whole, an
+  org admin's token for a third-party client's session or a child token included, are the
+  namespaces it reads.
 - The platform-admin diagnostics that name a namespace, an agent or a request
   (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` in every
   grouping), and the counts of `audit.summary`, leave the namespace's rows out in their
@@ -2047,11 +2052,11 @@ exist:
   answer 503. `audit.summary` also leaves out, as an org-wide `audit.list` does, the rows
   of a namespace whose default label the request does not hold, of a collection the caller
   cannot read and of a repository the gate does not show it (in an org other than its
-  token's own, each one a platform grant there does not admit it to; 503 where the
-  repository registry cannot be read), an erasure row under `-` that names one, and a row
-  that names a labelled row the caller's label scope does not admit. Such a row counts for
-  no event type and moves no first or last time
-  ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).
+  token's own, each one a platform grant there, on it or on the trunk whose readers it
+  takes, does not admit it to; 503 where the repository registry cannot be read), an
+  erasure row under `-` that names one, and a row that names a labelled row the caller's
+  label scope does not admit. Such a row counts for no event type and moves no first or
+  last time ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
   for a code read an answer that is no error), and a code read that names no namespace

@@ -24,7 +24,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import context
+from server.auth import context, fail_closed
 from server.auth.context import set_current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
@@ -646,6 +646,29 @@ async def test_in_another_org_the_summary_counts_only_the_repositories_a_platfor
     assert await _hiding_summary(ch, monkeypatch, org=OTHER) == {"memory.update": 3}
 
 
+def test_the_operators_repositories_are_its_configured_entries_of_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `operator_repositories`, which the summary leaves out by name in another
+    org, names an entry the registry holds (a repository registered from the page) or an
+    entry of another org: those the registry read leaves out, or no read of the org
+    names."""
+    from server.code.domain.index import repos
+    from server.identity.app.directory import IdentityDirectory
+    from tests.unit.code_fixtures import repo_config
+
+    entries = [
+        repo_config(org=OTHER, namespace="code-ops"),
+        repo_config(org=OTHER, namespace="code-a", source="registry"),
+        repo_config(org=ORG, namespace="code-own"),
+    ]
+    monkeypatch.setattr(repos, "config_entries", lambda: entries)
+    directory = IdentityDirectory()
+    assert directory.operator_repositories(OTHER) == frozenset({"code-ops"})
+    assert directory.operator_repositories(ORG) == frozenset({"code-own"})
+    assert directory.operator_repositories("nobody") == frozenset()
+
+
 # ---- admin.users and the evidence pack ---------------------------------------------
 
 # ann's newest rows are hidden from a reader of `READ_SET` alone; bob's one row, a person's,
@@ -800,13 +823,15 @@ async def test_collections_that_cannot_be_read_withhold_every_last_activity(
     not be, where a row of a collection it cannot read could move it: the listing and the
     pack withhold it, the listing the contacts with it, and no audit row is read."""
 
-    async def unread(org: str) -> list[str]:
+    from server.auth import sharing
+
+    async def unread(auth: Any, org: str) -> list[str]:
         raise LabelStateUnavailable()
 
-    monkeypatch.setattr(users, "readable_collections", unread)
+    monkeypatch.setattr(sharing, "readable", unread)
     _scope(monkeypatch, READS_ONE)
     with pytest.raises(LabelStateUnavailable):
-        await users._account_scope(ORG, [])
+        await users._account_scope(ORG)
     listed, active, notes = await _listed(users)
     assert listed == {"ann": (None, None), "bob": (None, None)}
     assert active is None
@@ -896,7 +921,13 @@ async def test_an_unread_repository_registry_answers_503_before_any_audit_row_is
 ) -> None:
     """Fails when `admin.users` or the evidence pack answers a last activity or a contact
     while the repositories hidden from the caller cannot be told."""
-    monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=["*"]))
+
+    async def unread(auth: Any, org: str) -> list[str]:
+        # As `repositories_hidden` answers a registry it cannot read: marked unverified.
+        fail_closed.note_answered_unverified()
+        return ["*"]
+
+    monkeypatch.setattr(context, "repositories_hidden", unread)
     _scope(monkeypatch, READS_ONE)
     with pytest.raises(BackendUnavailableError):
         await _listed(users)
