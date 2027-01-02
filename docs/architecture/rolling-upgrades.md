@@ -40928,37 +40928,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
       migration, no setting, no stored form; on the wire, one value added: `mirrored` `true`
       on the answer of a `knowledge.source.worker.*` call that proves a turn of a source
-      assigned with mirrored access, and on its replay; `source_worker_turns._booked_to`,
-      `source_worker_turns._given_back_untold`, `decision_rederive._source`,
-      `decision_rederive._call`, `gates.idempotency_check`, `mining.ITEM_WORK_OPERATIONS`,
-      `source_names.spend_kept`, `source_names.rederive_kept`, `sources.registered_in`,
-      `sources.judged_by_id`, `cost._source_cut`, `cost_store.namespaces_worked`,
-      `cost_store.sources_rederived`, `cost_store.source_cut`, `catalog_costs.cost_views`).
-      N marks each call of the source worker that proves a turn of a source whose copies
-      live in its namespace's mirror (a claim that takes its turn lease, whichever source's
-      turn the claim then answers, `stored`, `put`, `put_batch`, `put_identities`, `commit`,
-      `renew`) from the proof on: its row is a marked request's, in `agent_events_private`,
-      naming no source, and the rest of the request keeps its log lines, metrics and spans
-      out of shared sinks. So does a file sent to `POST /v1/knowledge.upload` with the
-      turn's claim, a route that writes no ledger row, from the proof on rather than from
-      its copy's landing in the mirror. N-1 marks only such a source's upload whose copy
-      lands in the mirror and a `put_batch` sent once the mirror exists, and writes its
-      other calls as ordinary rows in `agent_events` booked to the source, with their
-      latency, their reads and the size of their answers. A marked request's row is a
-      required write (`request_tail.defer_required`), so each call N newly marks waits on
-      its row's write and answers an error when the write fails, though what it wrote has
-      landed (a commit's turn state), where N-1 queues an ordinary row and answers. N's
-      claim that started a turn gives its turn lease and budget share back when its response
-      ends undelivered (that write failed, the status is not 2xx, or the server cancelled
-      the response), where N-1's holds them until the lease lapses; a dropped connection and
-      a handler error the MCP tool channel answers with status 200 read as delivered, so
-      under both builds such a claim holds them until they lapse. In an MCP batch of more
-      than one entry N runs each `commit`, `renew` and `stored` it newly marks and answers
-      that it must be sent alone, as it does any marked call, though what the call wrote has
-      landed, where N-1 answers it; both builds refuse a claim and the uploads in such a
-      batch before they run. N replays a stored answer that carries `mirrored` as a marked
-      request, where N-1 books the replay as an ordinary row naming no source. N books the
-      re-derivation worker's call as a marked worker row
+      assigned with mirrored access, and on its replay, and MCP refuses `commit`, `renew`
+      and `stored` inside a multi-entry batch; `Operation.sent_alone`,
+      `source_worker_turns._booked_to`, `source_worker_turns._given_back_untold`,
+      `decision_rederive._source`, `decision_rederive._call`, `gates.idempotency_check`,
+      `mining.ITEM_WORK_OPERATIONS`, `source_names.spend_kept`,
+      `source_names.rederive_kept`, `sources.registered_in`, `sources.judged_by_id`,
+      `cost._source_cut`, `cost_store.namespaces_worked`, `cost_store.sources_rederived`,
+      `cost_store.source_cut`, `catalog_costs.cost_views`). N marks each call of the source
+      worker that proves a turn of a source whose copies live in its namespace's mirror (a
+      claim that takes its turn lease, whichever source's turn the claim then answers,
+      `stored`, `put`, `put_batch`, `put_identities`, `commit`, `renew`) from the proof on:
+      its row is a marked request's, in `agent_events_private`, naming no source, and the
+      rest of the request keeps its log lines, metrics and spans out of shared sinks. So
+      does a file sent to `POST /v1/knowledge.upload` with the turn's claim, a route that
+      writes no ledger row, from the proof on rather than from its copy's landing in the
+      mirror. N-1 marks only such a source's upload whose copy lands in the mirror and a
+      `put_batch` sent once the mirror exists, and writes its other calls as ordinary rows
+      in `agent_events` booked to the source, with their latency, their reads and the size
+      of their answers. A marked request's row is a required write
+      (`request_tail.defer_required`), so each call N newly marks waits on its row's write
+      and answers an error when the write fails, though what it wrote has landed (a commit's
+      turn state), where N-1 queues an ordinary row and answers. N's claim that started a
+      turn gives its turn lease and budget share back when its response ends undelivered
+      (that write failed, the status is not 2xx, or the server cancelled the response),
+      where N-1's holds them until the lease lapses; a dropped connection and a handler
+      error the MCP tool channel answers with status 200 read as delivered, so under both
+      builds such a claim holds them until they lapse. In an MCP batch of more than one
+      entry N refuses every `commit`, `renew` and `stored` before it runs
+      (`Operation.sent_alone`), as both builds refuse a claim and the uploads, since N may
+      mark any of them once it proves a per-item source's turn and withholds a marked
+      entry's result in a batch; N-1 runs them there and answers. The source worker sends
+      each over HTTP, one call per request. N replays a stored answer that carries
+      `mirrored` as a marked request, where N-1 books the replay as an ordinary row naming
+      no source. N books the re-derivation worker's call as a marked worker row
       (`cost_event.write_marked_cost_event_for`) booked to a per-item source, mirrored or
       observed, whenever one of the sources it reads is one, and a call that reads uploads
       alone to the uploads of the first upload's namespace; N-1 books an ordinary row to the

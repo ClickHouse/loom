@@ -1082,3 +1082,69 @@ def test_a_claim_in_an_mcp_batch_is_refused_before_it_takes_a_lease(
     assert alone.status_code == 200 and "error" not in alone.json(), alone.text
     assert (ran, written) == ([src.name], [op.name])
     assert world.leases and upstream_budgets.holds(key)
+
+
+@pytest.mark.parametrize("call", ["commit", "renew", "stored"])
+def test_a_turn_s_call_in_an_mcp_batch_is_refused_before_it_runs(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    call: str,
+) -> None:
+    """A `commit`, `renew` or `stored` of a per-item source's turn is marked once it proves
+    the turn, and an MCP batch of more than one entry never sends a marked entry's result:
+    each is refused there before it runs (`Operation.sent_alone`), so nothing of it lands
+    and the call sent again alone writes once. Fails when the call reaches the turn in the
+    batch, or is answered to be sent alone after it ran; sent alone, it runs, marked."""
+    from unittest.mock import AsyncMock
+
+    from server.knowledge.api import ops_source_worker
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerClaimInput
+    from server.observability import events, ledger
+    from server.transport import mcp
+    from tests.unit.nesting_transports import wire
+
+    src = _mirrored(world)
+    claimed, _, _ = _booked(
+        lambda: turns.handle_knowledge_source_worker_claim(
+            KnowledgeSourceWorkerClaimInput(
+                org=ops.ORG, readers=["pages"], profile_digests=[ops.DIGEST]
+            )
+        )
+    )
+    op = getattr(ops_source_worker, f"knowledge_source_worker_{call}")
+    extra = {"commit": {"seq": 1}, "renew": {"budget_want_rps": 1.0}, "stored": {}}[call]
+    body = {"org": ops.ORG, "namespace": ops.HOME, "name": src.name, "claim": claimed.claim}
+    dispatch = ledger._dispatch_event
+    wired = wire(monkeypatch, [op], [], tail=True)
+    # The marked row goes where it goes in service; the stand-in drops every other row.
+    monkeypatch.setattr(
+        ledger, "_dispatch_event", lambda event: event.mirror_marked and dispatch(event)
+    )
+    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=ops._worker()))
+    written: list[str] = []
+
+    async def write(event: Any) -> None:
+        written.append(event.operation)
+
+    monkeypatch.setattr(events, "write_marked_request_event", write)
+    # The calls that reached the turn's proof, where a call of a per-item source is marked.
+    proved: list[str] = []
+    prove = turns.current
+
+    async def proving(*a: Any, **k: Any) -> Any:
+        proved.append(call)
+        return await prove(*a, **k)
+
+    monkeypatch.setattr(turns, "current", proving)
+    answered = wired.frames(op, {**body, **extra}, batch=True)
+    assert answered.status_code == 200, answered.text
+    entry, ping = answered.json()
+    assert entry["error"]["message"] == mcp._SEND_ALONE and "result" not in entry
+    assert ping["result"] == {}
+    assert proved == written == []
+    alone = wired.frames(op, {**body, **extra}, batch=False)
+    assert alone.status_code == 200 and "error" not in alone.json(), alone.text
+    assert (proved, written) == ([call], [op.name])

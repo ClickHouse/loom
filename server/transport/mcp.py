@@ -153,7 +153,7 @@ from server.transport.mcp_op import (
     envelope_of,
     invalid_request_id,
     op_of,
-    private_op_name,
+    sent_alone_op_name,
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
@@ -755,8 +755,8 @@ async def _dispatch_batch(
                 # It runs nothing and files no row, so it holds none of the request's
                 # time: the clock is not restarted after it.
                 continue
-            private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
-            if private is not None:
+            alone = sent_alone_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
+            if alone is not None:
                 # Refused for its framing before any dispatch, so like a bad request id
                 # it writes no ledger row.
                 req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]

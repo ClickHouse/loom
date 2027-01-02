@@ -290,6 +290,14 @@ def retains_no_payload(name: str) -> bool:
     return op is not None and op.retains_no_payload
 
 
+def sent_alone(name: str) -> bool:
+    """Whether MCP refuses the op a caller names inside a multi-entry batch before it
+    runs: it retains no payload (`Operation.retains_no_payload`) or is sent alone
+    (`Operation.sent_alone`); False for a name no op has."""
+    op = OPERATIONS_BY_NAME.get(name)
+    return op is not None and (op.retains_no_payload or op.sent_alone)
+
+
 def criticality(name: str) -> Criticality:
     """`Operation.criticality` for a caller holding only the op's name; interactive for
     a name no op has."""
@@ -303,4 +311,5 @@ __all__ = [
     "criticality",
     "index_by_name",
     "retains_no_payload",
+    "sent_alone",
 ]

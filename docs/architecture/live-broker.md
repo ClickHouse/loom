@@ -875,11 +875,13 @@ idempotency key, so no worker holds a claim nobody received. A client that drops
 connection reads as delivered, and so does a handler error the MCP tool channel answers in
 a response of status 200: such a claim keeps both until they lapse. A claim that takes a
 per-item source's turn lease is marked from then on, whichever source's turn it answers.
-In an MCP batch of more than one entry the transport refuses a claim, a `put`, a
-`put_batch` and a `put_identities` page before they run, as it does every call that
-retains no payload, so a claim takes no lease there. A marked `commit`, `renew` or
-`stored` in such a batch runs, and is answered that it must be sent alone, as any marked
-call is, though what it wrote has landed.
+In an MCP batch of more than one entry the transport refuses every call of a turn before
+it runs, answering that it must be sent alone: a claim, a `put`, a `put_batch` and a
+`put_identities` page retain no payload, and a `commit`, a `renew` and a `stored` are sent
+alone (`Operation.sent_alone`). Any of them may prove a per-item source's turn and be
+marked, and a marked entry's result never goes out in a batch, so refusing them first
+means nothing of a turn lands there: a claim takes no lease, and a worker that sends a
+call again alone repeats no write.
 
 The decision mining worker books each run of a per-item source, mirrored or observed, as a
 marked row as well, and the re-derivation worker each call it books to such a source, so
