@@ -1588,3 +1588,138 @@ async def test_a_receiving_constructor_must_forward_the_callback_to_its_base(arg
     order = await _order(state, rows, _CALLBACK)
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is (argument in {"meter", "meter=meter"})
+
+
+@pytest.mark.parametrize(
+    ("setup", "uses_registered"),
+    [
+        ("table = self.handlers", True),
+        ("table = dict(self.handlers)", True),
+        ("table = self.handlers.copy()", True),
+        ("table = dict(self.handlers, round=fixed_round)", False),
+        ("table = self.handlers | {'round': fixed_round}", False),
+        ("table = {**self.handlers, 'round': fixed_round}", False),
+        ("table = self.handlers.copy(); table.update(round=fixed_round)", False),
+        ("table = dict(self.handlers); table['round'] = fixed_round", False),
+        ("table = self.handlers; replace(table)", False),
+        ("table = rewrite(self.handlers)", False),
+        ("table = self.handlers; table = defaults", False),
+        ("handlers = self.handlers.copy(); handlers = defaults", False),
+        ("table = self.handlers or defaults", False),
+        ("table = defaults if strict else self.handlers", False),
+        ("rules = self.handlers; table = rules.copy(); table.clear()", False),
+        (
+            "self.active = self.handlers.copy(); self.active.update(round=fixed_round); table = self.active",
+            False,
+        ),
+    ],
+)
+async def test_dispatch_through_a_local_table_requires_an_unchanged_copy(
+    setup: str, uses_registered: bool
+) -> None:
+    state, rows = _case(callback=True)
+    name = "handlers" if setup.startswith("handlers = ") else "table"
+    rows[0].body = f"    def apply_rules(self, data): {setup}; return {name}['round'](self, data)\n"
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers): self.handlers = handlers; self.meter = meter",
+        6,
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, value): return 0", 3)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if uses_registered:
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+def _base_case(
+    arguments: str, params: str, body: str
+) -> tuple[_SearchState, list[CodeUnit], CodeUnit]:
+    state, rows = _case(callback=True)
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        f"    def __init__(self, data, meter, handlers): super().__init__({arguments})",
+        6,
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, value): return 0", 3)
+    rows.append(
+        _unit(
+            "api",
+            "Job",
+            "class Job(Base):\n    def __init__(self, data, meter, handlers):\n"
+            "    # … body elided …\n    def apply_rules(self, data):\n    # … body elided …",
+            5,
+            "class_skeleton",
+        )
+    )
+    base = _unit("api", "Base::__init__", f"    def __init__(self, {params}): {body}", 2)
+    return state, rows, base
+
+
+@pytest.mark.parametrize(
+    ("params", "arguments", "handlers", "callback"),
+    [
+        ("data, meter, handlers", "data, meter, handlers", True, True),
+        ("data, meter, defaults, handlers", "data, meter, handlers, fixed", False, False),
+        ("data, logger, meter, handlers", "data, meter, Fixed(), handlers=handlers", True, False),
+        ("data, handlers, meter", "data, meter, handlers", False, False),
+        ("data, handlers, meter", "data, meter=meter, handlers=handlers", True, True),
+    ],
+)
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_super_uses_the_receiving_class_parameter_order(
+    params: str, arguments: str, handlers: bool, callback: bool, hidden: bool
+) -> None:
+    state, rows, base = _base_case(
+        arguments, params, "self.handlers = handlers; self.meter = meter"
+    )
+    if not hidden:
+        rows.append(base)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await place_factory_handlers(state, rows, query, [base] if hidden else [])
+    assert ("round_off" in state.body_group) is handlers
+    assert ("Meter::add_fee" in state.body_group) is callback
+    if not handlers:
+        assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "handlers.update(round=fixed_round)",
+        "replace(handlers)",
+        "self.handlers = dict(handlers, round=fixed_round)",
+    ],
+)
+async def test_a_visible_base_can_replace_the_forwarded_table(write: str) -> None:
+    params = "data, meter, handlers"
+    state, rows, base = _base_case(params, params, f"self.handlers = handlers; {write}")
+    assert await place_factory_handlers(state, rows, _CALLBACK, [base]) is rows
+
+
+@pytest.mark.parametrize("field", ["meter", "meter.add_fee", "unrelated"])
+async def test_the_base_can_replace_a_stored_callback(field: str) -> None:
+    params = "data, meter, handlers"
+    state, rows, base = _base_case(
+        params, params, f"self.handlers = handlers; self.meter = meter; self.{field} = other"
+    )
+    order = await place_factory_handlers(state, rows, _CALLBACK, [base])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is (field == "unrelated")
+
+
+@pytest.mark.parametrize("args", ["data, meter", "data, replacement"])
+async def test_a_local_class_must_keep_the_base_callback(args: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory(f"super().__init__({args})")
+    base = _unit(
+        "api", "Job::__init__", "    def __init__(self, data, meter): self.meter = meter", 2
+    )
+    order = await place_factory_handlers(state, rows, _CALLBACK, [base])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is (args == "data, meter")
