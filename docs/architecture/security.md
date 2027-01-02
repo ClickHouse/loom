@@ -5502,8 +5502,9 @@ no search leg returns it. The other reads that could serve its value follow thre
   to ClickHouse and the row's head there; no read waits for a delivery. The statements that
   read the head (`pg_records._WRITER_HIGH`, `pg_records.high_writers`) read
   `loom.memory_current`, which holds a row's newest version alone; a version that is not the
-  newest is judged from ClickHouse, where the publication lanes put it, a pass every
-  `LOOM_PG_PUBLISH_INTERVAL_MS` ([delivery](storage-authority.md#delivery)).
+  newest is judged from ClickHouse once its delivery lands there
+  ([delivery](storage-authority.md#delivery)), and a keyed write judges the delivered
+  versions as it read them before it waited for the key's lock.
   `memory.record.query` with no time field and `memory.record.write` test that head where
   they read the record's own head; `memory.record.history`, a query at a past time, the
   conflict read and the search records leg test it with a statement of their own, sent when

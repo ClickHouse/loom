@@ -13,7 +13,7 @@ import functools
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -136,7 +136,7 @@ from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import operator_edges as operator_edges_repo
-from server.memory.store import protection_gate, record_query
+from server.memory.store import pg_records, protection_gate, record_query
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
@@ -1684,7 +1684,7 @@ async def _purge_kind_records(
     )
     # Every record is its writer's at the key: the reads that take
     # `record_writers.writer_high` serve none of them where a version of that row is `high`.
-    high = await _key_is_high((org, home, *writer), heads.values())
+    high = await _key_is_high((org, home, *writer))
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.
     await namespace_write_marks.bump(org, home, "record")
@@ -1697,16 +1697,19 @@ async def _purge_kind_records(
     return len(await label_scope.kept_rows(org, home, purged))
 
 
-async def _key_is_high(key: IdentityKey, heads: Iterable[MemoryRow]) -> bool:
+async def _key_is_high(key: IdentityKey) -> bool:
     """Whether the memory row at `key` (org, namespace, agent, user, session and memory
-    key) is `high` in any version: a version ClickHouse holds (`high_identity_keys`, one
-    keyed read, sent whatever the heads carry), or one of its live `heads`, which under
-    the Postgres authority ClickHouse may not hold yet."""
+    key) is `high` in any version: a version ClickHouse holds (`high_identity_keys`), or
+    under the Postgres authority the row's head there, deleted or not, which ClickHouse
+    may not hold yet (`pg_records.high_writers`), as a record read judges it
+    (`record_query.served_by_authority`). Each is one keyed read, sent whatever the other
+    answers."""
     import server.memory.store as memory_repo
 
     written = key[2:]
     held = written in await memory_repo.high_identity_keys(key[0], key[1], [written])
-    return held or any(head.sensitivity == "high" for head in heads)
+    ahead = pg.enabled() and written in await pg_records.high_writers(key[0], key[1], [key[5]])
+    return held or ahead
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:

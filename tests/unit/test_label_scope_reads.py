@@ -1322,9 +1322,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "head's closed version with the head's label and the record with its own writer's"
     ),
     "server.memory.store.pg_records:heads_by_ids": (
-        f"{_WRITER_TESTED}; its own read of the writer's memory head (`_WRITER_HIGH`) leaves "
-        "out the record of a `high` row, whatever the request's scope reads, and serves no "
-        "memory row"
+        "keeps to the heads `_served` admits, which tests each writer's memory head under the "
+        "condition; its own read of the writer's memory head (`_WRITER_HIGH`) leaves out the "
+        "record of a `high` row, whatever the request's scope reads, and serves no memory row"
     ),
     **dict.fromkeys(
         (

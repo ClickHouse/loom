@@ -119,10 +119,9 @@ def no_high_version(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("server.memory.store.high_identity_keys", none)
 
 
-def _live(version: int = 20, name: str = "team", sensitivity: str = "") -> dict[str, Any]:
-    """The key's live heads by name (`KeyHeads.by_name`): one at `version` under `name`,
-    labelled `sensitivity`, by default with no label."""
-    return {name: SimpleNamespace(memory_id=_MEMORY, version=version, sensitivity=sensitivity)}
+def _live(version: int = 20, name: str = "team") -> dict[str, Any]:
+    """The key's live heads by name (`KeyHeads.by_name`): one at `version` under `name`."""
+    return {name: SimpleNamespace(memory_id=_MEMORY, version=version)}
 
 
 def _ch(
@@ -418,6 +417,8 @@ async def _count_purged(
     writer_removed: Sequence[str] | None = None,
     high: bool = False,
     asked: list[Any] | None = None,
+    head_high: bool = False,
+    asked_head: list[Any] | None = None,
 ) -> tuple[int, list[str]]:
     """`_purge_kind_records` of the `redacted` versions stored under `namespace` (the
     target `team`'s version 10 by default, the first named the target), the key's
@@ -429,7 +430,9 @@ async def _count_purged(
     by (`record_query.hidden_records`). With `high`, a version of that row ClickHouse
     holds is `high` (`high_identity_keys`); `asked` takes the identity keys each such read
     names. With `journal`, under the Postgres authority, whose journal holds those
-    versions by name, read through `pg_memory.key_versions`."""
+    versions by name, read through `pg_memory.key_versions`; with `head_high`, the
+    writer's head there is `high` (`pg_records.high_writers`), and `asked_head` takes the
+    keys each such read names."""
     by_name = {
         name: [
             {"version": v, "sha": _sha(text), "tomb": int(tomb), "red": int(v in scrubbed)}
@@ -473,8 +476,15 @@ async def _count_purged(
             asked.append(list(keys))
         return set(keys) if high else set()
 
+    async def high_heads(org: str, namespace: str, keys: Any) -> set[Any]:
+        assert (org, namespace) == ("acme", "team")
+        if asked_head is not None:
+            asked_head.append(list(keys))
+        return {("agent-1", "u1", "-", _KEY)} if head_high else set()
+
     monkeypatch.setattr(record_query, "label_heads_by_identity_keys", label_heads)
     monkeypatch.setattr("server.memory.store.high_identity_keys", high_versions)
+    monkeypatch.setattr(pg_records, "high_writers", high_heads)
     ch.install(monkeypatch)
 
     async def bump(*_a: Any) -> None:
@@ -855,32 +865,46 @@ async def test_a_purged_record_its_writers_newer_row_hides_is_not_counted(
     assert purged == (1 if holds else 0, [_rid(11)])
 
 
-@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-@pytest.mark.parametrize("high", ["a version ClickHouse holds", "the live head", ""])
+@pytest.mark.parametrize(
+    ("authority", "high"),
+    [
+        ("clickhouse", "a version ClickHouse holds"),
+        ("clickhouse", ""),
+        ("postgres", "a version ClickHouse holds"),
+        ("postgres", "the authority's head"),
+        ("postgres", "both"),
+        ("postgres", ""),
+    ],
+)
 async def test_a_purged_record_of_a_memory_with_a_high_version_is_not_counted(
     monkeypatch: pytest.MonkeyPatch, authority: str, high: str
 ) -> None:
-    """`decision.record` writes X at 10 with record 11 and Y at 20, the live head. The row
-    is `high` in a version ClickHouse holds while the live head is not, in the live head
-    alone, as under the Postgres authority before ClickHouse holds it, or in neither. An
-    admin redacts version 10: record 11 goes, and `records_deleted` counts it only where
-    the row is `high` in neither, under either authority. Each call asks ClickHouse for
-    the versions of the key's writer once, whatever the live head carries. Fails when the
-    count judges a record by the live head alone or by ClickHouse's versions alone, or
-    when the read of the versions follows the live head."""
+    """`decision.record` writes X at 10 with record 11 and Y at 20, the live head, which
+    is not `high`. The row is `high` in a version ClickHouse holds, in the authority's head
+    alone (a head ClickHouse does not hold yet, deleted or not, so no live head carries
+    it), in both, or in neither. An admin redacts version 10: record 11 goes, and
+    `records_deleted` counts it only where the row is `high` in neither. Each call asks
+    ClickHouse for the versions of the key's writer once and, under Postgres, the
+    authority for the writer's head once, whatever the other answers. Fails when the count
+    judges a record by the live heads, by ClickHouse's versions alone or by the
+    authority's head alone, or when one read follows the other's answer."""
     team = [(10, "x", False), (20, "y", False)]
     asked: list[Any] = []
+    asked_head: list[Any] = []
     purged = await _count_purged(
         monkeypatch,
         {"team": team},
         [(_rid(11), 11, "x")],
-        _live(20, sensitivity="high" if high == "the live head" else ""),
-        high=high == "a version ClickHouse holds",
+        _live(20),
+        high=high in ("a version ClickHouse holds", "both"),
         asked=asked,
+        head_high=high in ("the authority's head", "both"),
+        asked_head=asked_head,
         journal={"team": team} if authority == "postgres" else None,
     )
     assert purged == (0 if high else 1, [_rid(11)])
     assert asked == [[("agent-1", "u1", "-", _KEY)]]
+    assert asked_head == ([[_KEY]] if authority == "postgres" else [])
 
 
 async def test_a_record_of_overlapping_calls_stays_with_its_unscrubbed_version(
