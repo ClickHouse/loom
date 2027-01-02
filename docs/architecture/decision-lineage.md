@@ -1840,15 +1840,18 @@ shadow ([the decision purge](#the-decision-purge)).
 A cut page marks the pass behind, as the cascade's does, so the next page is read at the
 next pass, `decision_cascade_behind_interval_seconds` later: a shadow of n extractor keys
 is read in n / 2,000 passes, rounded up, one page each, and read again from its first key
-six hours after its last page. A key left on a cut page (a head at another version, a
-purge not confirmed) waits for the next reading; a key left on the last page marks the
-turn behind and the next one reads that page again. The cursor lives in the process's
-memory, so a restart reads the shadow again from its first key.
+six hours after its last page. A key left on a cut page (a purge not confirmed) waits for
+the next reading, and a key left on the last page marks the turn behind and the next one
+reads that page again; a key held (below) marks nothing, and the next walk reads it again.
+The cursor lives in the process's memory, so a restart reads the shadow again from its
+first key.
 
 Each residue key is judged as the cascade judges a decision's row in the shadow, over the
-head read at the version the page read: a head at another version (a write since the
-page's read, or under the Postgres authority a version not yet in ClickHouse's history)
-leaves the key for the next turn. Where that head is a move's tombstone
+head read at the version the page read: a head at another version (a write since the page's
+read, or under the Postgres authority a version not yet in ClickHouse's history, such as
+one whose delivery is parked) holds the key for the next walk. The turn counts the keys it
+holds (`residue_waiting`, not public) and logs their number with the namespace, one line a
+turn, and the walk moves on. Where that head is a move's tombstone
 (`labels.left_by_a_move`: a keyed write, a copy, a restore or a declassify stored the
 memory under the namespace's name, with its id), the pass reads the keys' rows under the
 namespace's name, one statement a page. Where a key's newest row there holds the
@@ -1939,8 +1942,8 @@ deleted every edge too and left a key with no edge at all in the shadow, which i
 cannot tell from a decision whose edges the cascade dropped when its documents left with
 no privacy cause, which stays served. Of a page's keys with no edge whose newest version
 there is over an hour old, the worker reads three records of such a purge
-(`decision_residue.erased`), each counting only while that version is at or before the
-time it gives:
+(`decision_residue.recorded_by_erasures`), each counting only while that version is at or
+before the time it gives:
 
 - A completed speaker erasure's `decision` item (`ledger_reads.decisions_erased`): the key
   in the saga's list of the decisions it purges (`loom.speaker_erasure_items`), under an
@@ -1998,7 +2001,10 @@ shadow until ClickHouse holds every memory row committed under them
 is parked or still owed past the wait, or Postgres does not answer, the turn holds those
 keys: it logs the namespace, counts them (`residue_waiting`, not public) and moves on, and
 the keys stay on the shadow's pages for the next walk. A parked delivery anywhere under the
-two names holds them until it is released.
+two names holds them until it is released. The wait can publish a person's older version
+just before the turn reads it, so that history, and the authors of the texts after it, are
+read at sequential consistency (`decision_sources.written_by_people`,
+`decision_residue._authors`): a replica that trails would leave the version out.
 
 A key written since its record and one with no record are left. A key whose head in the
 shadow is a move's tombstone is judged as above, and its row living on under the
@@ -2010,10 +2016,13 @@ purge brings the memory back with its id, under the restoring person's name. The
 there is read at sequential consistency, as the row is, so a version written seconds before
 counts (`decision_sources.histories_here`). Under the Postgres authority the row is read
 from Postgres, and that history after the wait above. A key whose history there lacks the
-row's version is held as above, but for a row whose versions the memory retention window
-removed while its own expiry keeps it (`decision_residue._aged_out`), which is judged by
-its writer and what the history holds. A row there newer than `SETTLE_NS` leaves its key
-for a later turn too, as a key of the shadow does: a mining writes its row before its edge,
+row's version is held, counted and logged as one whose head is at another version, but for
+a row whose versions the memory retention window removed while its own expiry keeps it
+(`decision_residue._aged_out`): one the extractor wrote is judged by what the history
+holds, and one another writer wrote reads as restored, since a namespace's restore keeps
+the snapshot's `created_at`, which the versions written over it keep, so the window can
+remove a person's restore with them. A row there newer than `SETTLE_NS` leaves its key for
+a later turn too, as a key of the shadow does: a mining writes its row before its edge,
 which the page may not have read. A move's version there names the last writer before the
 move, a pinner among them, so such a row reads as restored too; the pass keeps more than it
 must rather than purge a row a person brought back. Where the pass keeps that row, its

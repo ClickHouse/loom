@@ -1952,11 +1952,13 @@ async def written_by_people(
     """The keys of `keys` whose history under `namespace`'s derived shadow holds a version
     of the extractor's row a person wrote (`by_a_person`), whose record on the key's edges
     an erasure's purge deleted. What it answers decides what the lineage worker purges, so
-    it is a decision read. The versions it reads are of keys whose newest version there is
-    over an hour old."""
+    it is a decision read, and it reads at sequential consistency: under the Postgres
+    authority a version reaches that history once its commit is published, in no fixed
+    order, so a person's older version can land last, and a replica that trails would
+    leave it out."""
     if not keys:
         return set()
-    with decision_reads():
+    with decision_reads(), sequential_reads():
         rows = await query_all_sliced(
             ch or _default_client(),
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions

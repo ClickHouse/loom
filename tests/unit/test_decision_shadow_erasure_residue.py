@@ -15,6 +15,7 @@ the memory lives on."""
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from collections import Counter
@@ -732,6 +733,27 @@ async def test_a_redaction_left_under_the_namespace_s_name_is_made_at_the_next_t
     assert world.purged == [] and world.purged_both == [] and world.audited == []
 
 
+def _on_a_trailing_replica(
+    monkeypatch: pytest.MonkeyPatch, world: _Pass, fresh: Sequence[str]
+) -> None:
+    """`world`'s reads not at sequential consistency answered as by a replica that trails,
+    which holds none of the statements `fresh` yet (a replica fetches parts in no fixed
+    order)."""
+    local, read = world.local, world.local.query_all
+
+    async def trailing(sql: str, params: Any = None, **kw: Any) -> Any:
+        if ch_mod.sequential_reads_active():
+            return await read(sql, params, **kw)
+        setup = local.setup
+        local.setup = [st for st in setup if st not in fresh]
+        try:
+            return await read(sql, params, **kw)
+        finally:
+            local.setup = setup
+
+    monkeypatch.setattr(local, "query_all", trailing)
+
+
 async def test_a_row_a_person_brought_back_seconds_before_the_turn_stays_on_a_trailing_replica(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -745,29 +767,17 @@ async def test_a_row_a_person_brought_back_seconds_before_the_turn_stays_on_a_tr
     reads the row's author from the shadow, the extractor, and takes the row a person
     brought back."""
     world = _whole_living_on(monkeypatch, MINED, OTHER, sha=MINED, pinned=False)
-    local, read = world.local, world.local.query_all
     fresh = [
         st
-        for st in local.setup
+        for st in world.local.setup
         if st.startswith("INSERT INTO loom.memory_versions") and f"'{NS}'" in st
     ]
-    local.setup.append(
+    world.local.setup.append(
         _version("decision:k1", M1, namespace=NS, version=SINCE + 2, actor=WORKER, sha=MINED)
     )
     row = world.here["decision:k1"]
     row.version, row.actor = SINCE + 2, WORKER
-
-    async def trailing(sql: str, params: Any = None, **kw: Any) -> Any:
-        if ch_mod.sequential_reads_active():
-            return await read(sql, params, **kw)
-        setup = local.setup
-        local.setup = [st for st in setup if st not in fresh]
-        try:
-            return await read(sql, params, **kw)
-        finally:
-            local.setup = setup
-
-    monkeypatch.setattr(local, "query_all", trailing)
+    _on_a_trailing_replica(monkeypatch, world, fresh)
     await world.run()
     assert len(fresh) == 2
     assert world.purged == [] and world.purged_both == [] and world.audited == []
@@ -789,17 +799,42 @@ async def test_a_row_whose_history_the_retention_window_removed_is_judged_by_wha
     judges one whose history should hold its version."""
     world = _whole_living_on(monkeypatch, sha=MINED, actor=SYNC_WORKER_ACTOR, pinned=False)
     world.here["decision:k1"].created_at = datetime.now(UTC) - timedelta(days=age_days)
+    _window_of_30_days(monkeypatch)
+    counts = await world.run()
+    assert [names for names, _cause, _held in world.purged_both] == (
+        [["decision:k1"]] if taken else []
+    )
+    assert counts["residue_waiting"] == (0 if taken else 1) and world.failures == []
+
+
+def _window_of_30_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A memory retention window of 30 days on the namespace."""
 
     async def window_days(org: str, namespace: str) -> int:
         assert (org, namespace) == (ORG, NS)
         return 30
 
     monkeypatch.setattr(past_time, "window_days", window_days)
+
+
+async def test_a_row_a_worker_wrote_over_a_restore_the_retention_window_removed_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saga took k1 whole; a person's restore of a snapshot brought its memory back under
+    the namespace's name with the snapshot's `created_at`, 40 days ago, and a worker then
+    wrote the row, which keeps it. The memory retention window, 30 days, removed both
+    versions there while the row's own expiry keeps it, so the history there holds none.
+    The turn keeps the row as restored, and the key's history in the shadow loses every
+    text. Fails when the pass judges the row by its writer and the shadow's history: the
+    worker is no person, the text's author read from the shadow is the extractor, and the
+    row a person brought back goes with the key's rows under both names."""
+    world = _whole_living_on(monkeypatch, sha=MINED, actor=WORKER, pinned=False)
+    world.here["decision:k1"].created_at = datetime.now(UTC) - timedelta(days=40)
+    _window_of_30_days(monkeypatch)
     counts = await world.run()
-    assert [names for names, _cause, _held in world.purged_both] == (
-        [["decision:k1"]] if taken else []
-    )
-    assert counts["residue_waiting"] == (0 if taken else 1) and world.failures == []
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert world.redacted == _KEPT_K1 and counts["residue_waiting"] == 0
+    assert "decision:k1" in world.here and world.failures == []
 
 
 async def test_a_row_mined_again_after_the_page_s_read_is_left_with_its_new_edge(
@@ -883,6 +918,12 @@ def _restored_under_postgres(
     monkeypatch.setattr(decision_lineage, "content_authors_of", CONTENT_AUTHORS_OF)
     row = world.moved_here("decision:k1", M1, content_sha256=MINED, value="Decided.")
     row.version, row.actor = SINCE + 1, actor
+    _saga_in_postgres(monkeypatch)
+    return world, _Deliveries(monkeypatch, world, held)
+
+
+def _saga_in_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Postgres's ledger and its copy of the items hold the saga of `_SAGA_K1`."""
     items = [{"eid": E1, "key": _key("decision:k1")}]
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -891,7 +932,6 @@ def _restored_under_postgres(
         return [r for r in items if r["eid"] in args[1] and r["key"] in args[3]]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    return world, _Deliveries(monkeypatch, world, held)
 
 
 # What the turn keeps of k1 of `_restored_under_postgres`: every version in the shadow
@@ -899,6 +939,23 @@ def _restored_under_postgres(
 _KEPT_K1 = [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD])]
 # the names the turn's wait for publication is for
 _BOTH = [NS, SHADOW]
+
+
+def _lagging(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The lines the turns logged for the keys they held while a history lacked their
+    row's version, at most one a turn."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == decision_residue.__name__ and "lacks" in r.getMessage()
+    ]
+
+
+def _lagging_line(held: int) -> str:
+    return (
+        f"decision residue: {ORG}/{NS} holds for the next walk keys whose history lacks"
+        f" their row's version: {held}"
+    )
 
 
 async def _next_walk(world: _Pass) -> Counter[str]:
@@ -943,19 +1000,22 @@ async def test_under_postgres_a_worker_s_row_over_a_restore_is_judged_once_publi
 
 
 async def test_under_postgres_a_history_that_lacks_the_row_s_version_holds_the_key(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Workers alone wrote the row under the namespace's name, and ClickHouse's history
     there holds their older version, not the row's, though the wait passed. The turn holds
     the key, counted, and the walk goes on: the next turn reads no page. Once the version
     is published, the next walk judges the row, which no one stands behind, and takes it
     with the key's rows under both names. Fails when the pass judges the row by the history
-    it has, or when the held key holds the walk on the shadow's last page."""
+    it has, when the held key holds the walk on the shadow's last page, or when the turn
+    does not log the key it held."""
+    caplog.set_level(logging.INFO, logger=decision_residue.__name__)
     world, deliveries = _restored_under_postgres(monkeypatch, WORKER, first=WORKER, owed=(1,))
     deliveries.sends = False
     counts = await world.run()
     assert world.purged == [] and world.purged_both == [] and world.redacted == []
     assert counts["residue_waiting"] == 1 and deliveries.waits == [_BOTH]
+    assert _lagging(caplog) == [_lagging_line(1)]
     deliveries.sends = True
     counts = await _next_walk(world)
     assert world.pages == ["", ""] and counts["residue_waiting"] == 0
@@ -987,19 +1047,15 @@ async def test_under_postgres_a_restore_whose_delivery_is_parked_keeps_the_row_a
     assert "decision:k1" in world.here and world.failures == []
 
 
-async def test_under_postgres_a_restore_in_the_shadow_whose_delivery_is_parked_stays(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """In the shadow: the extractor's text, a person's restore whose delivery to ClickHouse
-    is parked, then a worker's version, published, which is the head; the cascade's purge
-    under the erasure cause audited the key. ClickHouse's history there holds the head's
-    version and not the person's. The wait at the delivery barrier refuses, so the key is
-    held, counted, and nothing is purged; once the delivery is released, the next walk
-    publishes it, reads the person's version, and keeps the row, its history losing the
-    extractor's text. Fails when the pass reads the shadow's history without that wait:
-    no person's version shows, the row's author is the extractor, and the row is
-    purged."""
-    parked = _version("decision:k1", M1, version=OLD - 1, actor=PERSON, sha=KEPT)
+# a person's restore in the shadow of `_restored_in_the_shadow`, owed to ClickHouse
+_RESTORE_THERE = _version("decision:k1", M1, version=OLD - 1, actor=PERSON, sha=KEPT)
+
+
+def _restored_in_the_shadow(monkeypatch: pytest.MonkeyPatch) -> tuple[_Pass, _Deliveries]:
+    """Under the Postgres authority, in the shadow: the extractor's text, a person's
+    restore not in ClickHouse's history yet (`_RESTORE_THERE`), then a worker's version,
+    published, which is the head; the cascade's purge under the erasure cause audited the
+    key, and Postgres's ledger holds no erasure."""
     world = _world(
         monkeypatch,
         _version("decision:k1", M1, version=OLD - 2, actor=SYNC_WORKER_ACTOR, sha=MINED),
@@ -1009,10 +1065,29 @@ async def test_under_postgres_a_restore_in_the_shadow_whose_delivery_is_parked_s
     world.head("decision:k1", M1, content_sha256=KEPT, value="Decided pin.")
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        return []  # no erasure in Postgres's ledger
+        return []
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    deliveries = _Deliveries(monkeypatch, world, [parked])
+    return world, _Deliveries(monkeypatch, world, [_RESTORE_THERE])
+
+
+# what the turn keeps of k1 of `_restored_in_the_shadow`: its history there loses the
+# extractor's text
+_KEPT_THERE = [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2])]
+
+
+async def test_under_postgres_a_restore_in_the_shadow_whose_delivery_is_parked_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's restore in the shadow whose delivery to ClickHouse is parked, under a
+    worker's head (`_restored_in_the_shadow`): ClickHouse's history there holds the head's
+    version and not the person's. The wait at the delivery barrier refuses, so the key is
+    held, counted, and nothing is purged; once the delivery is released, the next walk
+    publishes it, reads the person's version, and keeps the row, its history losing the
+    extractor's text. Fails when the pass reads the shadow's history without that wait:
+    no person's version shows, the row's author is the extractor, and the row is
+    purged."""
+    world, deliveries = _restored_in_the_shadow(monkeypatch)
     deliveries.parked = True
     counts = await world.run()
     assert world.purged == [] and world.redacted == [] and world.audited == []
@@ -1020,8 +1095,82 @@ async def test_under_postgres_a_restore_in_the_shadow_whose_delivery_is_parked_s
     deliveries.parked = False
     await _next_walk(world)
     assert world.pages == ["", ""] and world.purged == [] and world.audited == []
-    assert world.redacted == [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2])]
+    assert world.redacted == _KEPT_THERE
     assert "decision:k1" in world.heads and world.failures == []
+
+
+async def test_under_postgres_a_shadow_restore_the_wait_publishes_stays_on_a_trailing_replica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's restore in the shadow under a worker's head (`_restored_in_the_shadow`),
+    which the turn's wait at the delivery barrier publishes. A replica that trails holds the
+    head's version but not yet the person's, which was published after it. Fails when the
+    pass reads the shadow's history for a person's version off such a replica: it finds
+    none, reads the row's author, the extractor, and purges a row a person restored."""
+    world, deliveries = _restored_in_the_shadow(monkeypatch)
+    _on_a_trailing_replica(monkeypatch, world, [_RESTORE_THERE])
+    counts = await world.run()
+    assert world.purged == [] and world.audited == [] and world.redacted == _KEPT_THERE
+    assert deliveries.waits == [_BOTH] and counts["residue_waiting"] == 0
+    assert "decision:k1" in world.heads and world.failures == []
+
+
+async def test_under_postgres_a_text_s_author_the_wait_publishes_is_read_on_a_trailing_replica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saga took k1 whole, and its memory lives on under the namespace's name in a row
+    the extractor wrote there, nothing freezing it, whose text a person first wrote in the
+    shadow before the saga. That version reaches ClickHouse's history there only at the
+    turn's wait at the delivery barrier, and a replica that trails holds the other versions
+    but not yet that one. The turn keeps the row, whose text's author is the person, and the
+    key's history in the shadow loses every text. Fails when the pass reads the text's
+    author off such a replica: it misses the person's version, reads the extractor's under
+    the namespace's name as the author, and takes a row whose text a person wrote."""
+    world = _whole_living_on(
+        monkeypatch, WRITTEN, sha=WRITTEN, actor=SYNC_WORKER_ACTOR, pinned=False
+    )
+    person = _SAGA_K1[2]
+    world.local.setup.remove(person)
+    _saga_in_postgres(monkeypatch)
+    deliveries = _Deliveries(monkeypatch, world, [person])
+    _on_a_trailing_replica(monkeypatch, world, [person])
+    counts = await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert world.redacted == _KEPT_K1 and deliveries.waits == [_BOTH]
+    assert counts["residue_waiting"] == 0 and "decision:k1" in world.here
+    assert world.failures == []
+
+
+async def test_a_key_taken_whole_whose_head_is_ahead_of_the_history_does_not_hold_the_walk(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A saga took k3 whole, the one key of the shadow's last page, of two; its head there
+    stands at a version the history the page read does not hold (under the Postgres
+    authority, a write since the saga whose delivery to ClickHouse is parked). The turn
+    holds the key, counted, purges nothing, and the walk moves on: the next turn reads no
+    page, and the next walk starts from the shadow's first key. Fails when the key holds
+    the walk, the last page read again at each turn while the delivery is parked, so the
+    residue on the shadow's other pages waits for the delivery's release, or when the turn
+    does not log the key it held."""
+    caplog.set_level(logging.INFO, logger=decision_residue.__name__)
+    monkeypatch.setattr(decision_residue, "PAGE_KEYS", 2)
+    world = _world(
+        monkeypatch,
+        _version("decision:k1", M1, actor=SYNC_WORKER_ACTOR),
+        _version("decision:k2", M2, actor=SYNC_WORKER_ACTOR),
+        _version("decision:k3", M3, actor=SYNC_WORKER_ACTOR),
+        records=[_item(E1, "decision:k3"), _ledger(E1)],
+    )
+    world.head("decision:k1", M1)
+    world.head("decision:k2", M2)
+    world.head("decision:k3", M3, version=OLD + 1)
+    await world.run()  # the first page, cut: the pass owes the next at the next pass
+    counts = await world.run()
+    assert world.pages == ["", "decision:k2"] and counts["residue_waiting"] == 1
+    assert world.purged == [] and world.audited == [] and world.redacted == []
+    assert _lagging(caplog) == [_lagging_line(1)]
+    await _next_walk(world)
+    assert world.pages == ["", "decision:k2", ""] and world.failures == []
 
 
 # `decision_purge._redact_versions` as the server runs it, which the turn's world fakes

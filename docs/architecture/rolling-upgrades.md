@@ -40138,7 +40138,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1481. **The lineage worker purges the rows a purge under the erasure cause of the
       namespace's name alone left in its derived shadow, found by the erasure's records**
-      (no migration, no setting, no wire field; `decision_residue.erased`,
+      (no migration, no setting, no wire field; `decision_residue.recorded_by_erasures`,
       `ledger_reads.decisions_erased`, `ledger_reads.decisions_released`,
       `ledger.speaker_erasures`, `ledger.decisions_started`, `pg_ledger.speaker_erasures`,
       `speaker_items.recorded_decisions`, `speaker_items.page`,
@@ -40185,20 +40185,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       it waits at the delivery barrier of the namespace's name and its shadow until
       ClickHouse, which a commit reaches once published, in no fixed order, holds every
       memory row committed under those names; while a delivery there is parked or owed past
-      the wait, or Postgres does not answer, the keys are held. In either mode a key whose
-      history under the namespace's name lacks the row's version is held too, but for a row
-      whose versions the memory retention window removed, and a row there written within
-      the hour before the read leaves its key for a later turn, since a mining writes its
-      row before its edge. A held key is counted and logged with its namespace, stays on
-      the shadow's pages and is read again at the next walk, which moves on past it: a
-      parked delivery anywhere under the namespace's name or its shadow holds these keys
-      until it is released. Where N keeps that row, the history in the shadow of a key the
-      saga takes whole loses every version, that row's text and the move's tombstone's
-      among them, in place (`decision_purge.stating_under_other_name`'s `every`), and its
-      rows stay, so N judges the key again at each walk and takes it with the row once
-      nothing keeps the row, over the rows it read under both names, while the saga's
-      record lasts. So N takes an N-1 replica's leftovers at its first reading of the
-      namespace after the erasure completed, the release wrote its row, or the cascade
+      the wait, or Postgres does not answer, the keys are held; the wait can publish a
+      person's older version just before, so that history, and the authors of the texts
+      after it, are read at sequential consistency. In either mode a key whose history
+      lacks its row's version (a head in the shadow at another version than the page read,
+      or a row under the namespace's name) is held too, but for a row under the namespace's
+      name whose versions the memory retention window removed: the extractor's is judged by
+      what is left, and another writer's is kept as restored, since a namespace's restore
+      keeps the snapshot's creation time, which the versions written over it keep. A row
+      there written within the hour before the read leaves its key for a later turn, since
+      a mining writes its row before its edge. A held key is counted and logged with its
+      namespace, stays on the shadow's pages and is read again at the next walk, which
+      moves on past it: a parked delivery anywhere under the namespace's name or its shadow
+      holds these keys until it is released. Where N keeps that row, the history in the
+      shadow of a key the saga takes whole loses every version, that row's text and the
+      move's tombstone's among them, in place (`decision_purge.stating_under_other_name`'s
+      `every`), and its rows stay, so N judges the key again at each walk and takes it with
+      the row once nothing keeps the row, over the rows it read under both names, while the
+      saga's record lasts. So N takes an N-1 replica's leftovers at its first reading of
+      the namespace after the erasure completed, the release wrote its row, or the cascade
       audited the purge. Each process keeps, in its memory alone with its turns in the
       namespace, when its last whole walk through the shadow's pages started and the ids
       the audit named, and reads a key's audit from a day before that walk started; a

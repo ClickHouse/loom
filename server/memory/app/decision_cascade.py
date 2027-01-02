@@ -627,7 +627,7 @@ async def _residue_leg(org: str, namespace: str, entry: _Seen, counts: Counter[s
     shadow (`decision_residue.sweep`), from where the last turn stopped while it was
     behind; a page cut or a key left is owed at the next pass, and a page cut marks the
     pass behind, as the cascade's does (`counts["page_cut"]`), so the walk goes on at the
-    worker's behind interval. The keys a turn held for a publication are counted
+    worker's behind interval. The keys a turn held for the next walk are counted
     (`counts["residue_waiting"]`) and owe no turn: the next walk reads them again."""
     after = entry.residue_after if entry.residue_behind else ""
     try:
