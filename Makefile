@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version test-mixed-version-pg test-deployment-moves write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-decision-strata-check bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version test-mixed-version-pg test-deployment-moves write-shapes write-parity previous-release test-unit-cov cl100k ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-decision-strata-check bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -140,10 +140,16 @@ onboard:
 # Tests
 test: test-integration
 
-# Unit tests reach no network, so the cl100k file the hosted embedders count with is put in
-# tiktoken's cache first.
-test-unit:
+# The cl100k file the hosted embedders count with, into tiktoken's cache. Unit tests reach
+# no network to fetch it, so the unit targets run this first. tiktoken keeps quiet when it
+# cannot write its default cache directory, so the file is checked after the fetch. The file
+# is then missing only when that default directory is not writable or the cache directory is
+# set empty; a writable directory in TIKTOKEN_CACHE_DIR fixes both.
+cl100k:
 	$(PYTHON) -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+	@$(PYTHON) -c "import sys; from server.embedding import _provider; m = _provider.cl100k_missing(); sys.exit(m and f'{m}: name a writable directory in TIKTOKEN_CACHE_DIR')"
+
+test-unit: cl100k
 	$(PYTHON) -m pytest tests/unit -q -n auto
 	$(PYTHON) -m pytest bench -q
 
@@ -264,8 +270,7 @@ write-parity:
 
 # Unit suite + coverage, as the CI `unit` parts and `unit-coverage` measure it
 # together: branch coverage, the 40% floor, then the per-module floors.
-test-unit-cov:
-	$(PYTHON) -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+test-unit-cov: cl100k
 	$(PYTHON) -m pytest tests/unit -q -n auto \
 		--cov=server --cov=sdk/python/loom --cov-branch \
 		--cov-report=term-missing --cov-report=xml --cov-report=json:coverage.json \

@@ -266,6 +266,7 @@ async def test_actor_filter_keeps_only_the_named_actors(
         "document_hmacs": None,
         "document_sha256s": None,
         "document_sha256_of": None,
+        "documents_withheld": None,
     }
 
     # A token that reaches another namespace only: the filter names an actor of `ns`,

@@ -3320,6 +3320,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
             "reason": "revoked",
             "mechanism": "revocation",
             "profile_digest": DIGEST,
+            "label_hmacs": [],
         },
     )
     retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
@@ -3616,6 +3617,7 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
         "mechanism": "feed",
         "profile_digest": DIGEST,
         "address_hmacs": [address_hmac(ORG, HOME, uri)],
+        "label_hmacs": [],
     }
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (
