@@ -197,6 +197,17 @@ def _slice_assignments(block: Any, field: str, value: str) -> bool:
     return True
 
 
+def _base_name(expr: Any) -> str:
+    while expr and expr.type in {
+        "selector_expression",
+        "parenthesized_expression",
+        "index_expression",
+        "unary_expression",
+    }:
+        expr = _field(expr, "operand") or _one(expr)
+    return _text(expr)
+
+
 def _passes_outer_value(method: _Function, block: Any, field: str, destination: str) -> bool:
     """A call inside an initializer can mutate a parameter or a bound pointer."""
     names = {
@@ -221,6 +232,13 @@ def _passes_outer_value(method: _Function, block: Any, field: str, destination: 
     # The caller already checks all uses of the destination. The field
     # describes the tested type used to allocate the collection.
     names.difference_update((destination, field.partition(".")[0]))
+    if method.receiver:
+        names.add(method.receiver)
+    # A pointer can pass through one or more aliases local to the loop.
+    for step, left in _writes(block):
+        right = _parts(step, "value" if step.type == "var_spec" else "right")
+        if any(_base_name(value) in names for value in right):
+            names.add(_text(left))
     for node in named_descendants(block):
         if node.type != "call_expression":
             continue
@@ -235,13 +253,8 @@ def _passes_outer_value(method: _Function, block: Any, field: str, destination: 
                 or _text(arg, "type") != result
             ):
                 return True
-        for arg in _parts(node, "arguments"):
-            while arg.type in {"selector_expression", "parenthesized_expression"}:
-                arg = _field(arg, "operand") or _one(arg)
-                if not arg:
-                    return True
-            if _text(arg) in names:
-                return True
+        if any(_base_name(a) in names for a in _parts(node, "arguments")):
+            return True
     return False
 
 
