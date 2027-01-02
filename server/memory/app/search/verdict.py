@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.memory_readers import keep_search_hits
+from server.memory.app.memory_readers import note_withheld, search_reader_denied
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.scope import _SearchRun
@@ -17,6 +17,7 @@ from server.memory.domain.search_types import REPLACED_LIFT, TIER_COMPONENTS
 from server.observability import degradations
 
 if TYPE_CHECKING:
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.domain.retrieval_calibration import RetrievalCalibration
 
 
@@ -146,17 +147,26 @@ def _flag_below_threshold(hits: list[Any], abstain_threshold: float) -> int:
     return flagged
 
 
+async def split_flagged(
+    input: MemorySearchInput, hits: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], tuple[_MemorySearchHit, ...], int]:
+    """Return the kept hits, every flagged hit, and the count of readable flagged hits."""
+    omitted = tuple(hit for hit in hits if hit.below_threshold)
+    # These rows will no longer reach the reader check on the returned results.
+    denied = await search_reader_denied(input, omitted)
+    note_withheld(len(denied))
+    kept = [hit for hit in hits if not hit.below_threshold]
+    return kept, omitted, len(omitted) - len(denied)
+
+
 async def omit_flagged(ctx: SearchContext, hits: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
     """Under `omit_below_threshold`, `hits` without the rows flagged `below_threshold`,
-    which no later page or reader block serves either. Count the readable ones as
-    omitted and keep their scope for later pages. The verdict uses the ranked hits.
+    which no later page or reader block serves either. Count the readable ones as omitted
+    and keep every flagged row's scope for later pages. The verdict uses the ranked hits.
     A pass another search merges keeps its flags and rows for that search to judge."""
     if not ctx.input.omit_below_threshold or ctx.input._merged_into_parent:
         return hits
-    # These rows will no longer reach the reader check on the returned results.
-    readable = await keep_search_hits(ctx.input, [h for h in hits if h.below_threshold])
-    kept = [h for h in hits if not h.below_threshold]
-    ctx.below_threshold_dropped = len(readable)
+    kept, ctx.omitted_page, ctx.below_threshold_dropped = await split_flagged(ctx.input, hits)
     ctx.unomitted_page = hits
     ctx.omitted_tail = [h for h in ctx.page_tail if h.below_threshold]
     ctx.page_tail = [h for h in ctx.page_tail if not h.below_threshold]

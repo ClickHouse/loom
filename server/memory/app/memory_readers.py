@@ -305,6 +305,13 @@ async def keep_search_hits(
     return kept
 
 
+async def search_reader_denied(input: MemorySearchInput, rows: Sequence[Any]) -> set[int]:
+    """Which rows the reader list excludes from a candidate count."""
+    if not rows:
+        return set()
+    return await _denied_hits(input.org, rows, caller_principals(input.user_id))
+
+
 async def hold_search(
     search_input: MemorySearchInput, out: MemorySearchOutput
 ) -> MemorySearchOutput:
@@ -343,22 +350,23 @@ async def hold_ask(ask_input: Any, out: MemoryAskOutput) -> MemoryAskOutput:
 async def _keep_hits(
     org: str, hits: Sequence[Any], principals: frozenset[str]
 ) -> tuple[list[Any], int]:
+    denied = await _denied_hits(org, hits, principals)
+    return [hit for i, hit in enumerate(hits) if i not in denied], len(denied)
+
+
+async def _denied_hits(org: str, hits: Sequence[Any], principals: frozenset[str]) -> set[int]:
     table = await _reader_table(org, hits)
-    kept: list[Any] = []
-    dropped = 0
-    for hit in hits:
-        if _hit_blocked(hit, table, principals):
-            dropped += 1
-            continue
-        kept.append(hit)
-    return kept, dropped
+    return {i for i, hit in enumerate(hits) if _hit_blocked(hit, table, principals)}
+
+
+def _hit_field(hit: Any, name: str) -> str:
+    """A field of a live hit or its stored omitted scope."""
+    value = hit.get(name) if isinstance(hit, dict) else getattr(hit, name, None)
+    return str(value or "")
 
 
 def _hit_key(hit: Any) -> str:
-    parent = str(getattr(hit, "parent_memory_key", "") or "")
-    if parent:
-        return parent
-    return str(getattr(hit, "memory_key", "") or "")
+    return _hit_field(hit, "parent_memory_key") or _hit_field(hit, "memory_key")
 
 
 def _hit_blocked(
@@ -367,15 +375,15 @@ def _hit_blocked(
     key = _hit_key(hit)
     if not key:
         return False
-    namespace = str(getattr(hit, "namespace", "") or "")
+    namespace = _hit_field(hit, "namespace")
     rows = table.get((namespace, key), [])
     if not rows:
         return False
     # A lookup that failed holds the hit back. The marker names no real row.
     if any(row.get("blocked") for row in rows):
         return True
-    user = str(getattr(hit, "user_id", "") or "")
-    agent = str(getattr(hit, "agent", "") or "")
+    user = _hit_field(hit, "user_id")
+    agent = _hit_field(hit, "agent")
     if user:
         matched = [
             row for row in rows if row["user_id"] == user and (not agent or row["agent"] == agent)
@@ -396,7 +404,7 @@ async def _reader_table(
     by_ns: dict[str, set[str]] = {}
     for hit in hits:
         key = _hit_key(hit)
-        namespace = str(getattr(hit, "namespace", "") or "")
+        namespace = _hit_field(hit, "namespace")
         if key and namespace:
             by_ns.setdefault(namespace, set()).add(key)
     table: dict[tuple[str, str], list[dict[str, Any]]] = {}

@@ -1315,6 +1315,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     _omit_choice: bool | None = None
     # The rows it left out, which its pages keep the scope of (`encode_page`). Private.
     _omitted_rows: tuple[Any, ...] = ()
+    # The candidate total before checking omitted rows' reader lists. A cut can be read
+    # by another caller and checks those lists again. Private, never on the wire.
+    _parked_candidates_total: int | None = None
     # Identities of earlier answers that explain a requested historical result.
     # A later page uses them only for ranking. They stay off the wire.
     _page_successors: tuple[dict[str, Any], ...] = ()

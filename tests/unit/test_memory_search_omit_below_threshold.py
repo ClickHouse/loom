@@ -48,15 +48,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def row_readers(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     readers: dict[str, list[str]] = {}
 
-    async def table(
-        org: str, hits: list[_MemorySearchHit]
-    ) -> dict[tuple[str, str], list[dict[str, Any]]]:
-        return {
-            (hit.namespace, hit.memory_key): [
-                {"agent": "a", "user_id": "-", "readers": readers[hit.memory_key]}
-            ]
+    async def table(org: str, hits: list[Any]) -> dict[tuple[str, str], list[dict[str, Any]]]:
+        keys = [
+            (hit.get("namespace"), hit.get("memory_key"))
+            if isinstance(hit, dict)
+            else (hit.namespace, hit.memory_key)
             for hit in hits
-            if hit.memory_key in readers
+        ]
+        return {
+            (ns, key): [{"agent": "a", "user_id": "-", "readers": readers[key]}]
+            for ns, key in keys
+            if key in readers
         }
 
     monkeypatch.setattr(memory_readers, "_reader_table", table)
@@ -131,6 +133,7 @@ async def test_first_page_counts_only_readable_weak_rows(
     out = await handler.handle_memory_search_op(_asked(omit_below_threshold=True))
 
     assert _keys(out) == ["strong"]
+    assert out.candidates_total == 2
     assert out.below_threshold_dropped == 1
     assert out.coverage is not None and out.coverage.withheld == {"readers": 1}
 
@@ -597,6 +600,29 @@ async def test_a_reply_cut_of_a_later_page_counts_what_that_page_left_out(
     assert await _later_total(cut.arguments["page"]) == 3
 
 
+async def test_a_reply_cut_keeps_the_scope_of_a_restricted_flagged_row_on_page_two(
+    world: SimpleNamespace, row_readers: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch, "ns", "team")
+    _hold(world, a=0.6, c=0.5, w=0.2, d=0.45)
+    world.hits_by_ns["team"] = [_team_row("t", 0.6, 0.895), _team_row("u", 0.55, 0.885)]
+    first = await _a_page_over_two_namespaces(world)
+    row_readers["w"] = ["other"]
+    asked = _asked(page=first.next_page, omit_below_threshold=True)
+    second = await handler.handle_memory_search_op(asked)
+    cut = await search_pages.memory_search_parker(second, None, asked)(
+        [{}], len(second.results) - 1
+    )
+    assert cut is not None
+
+    monkeypatch.setattr(memory_readers, "caller_principals", lambda _: frozenset({"other"}))
+    # Losing the team namespace forces a recount from the cut's stored rows.
+    _reads(monkeypatch, "ns")
+    assert await _later_total(cut.arguments["page"]) == 3
+    _reads(monkeypatch, "ns", "team")
+    assert await _later_total(cut.arguments["page"]) == first.candidates_total == 6
+
+
 async def test_a_page_keeps_no_text_of_an_omitted_row(world: SimpleNamespace) -> None:
     _hold(world, w=0.2, a=0.6, c=0.5, x=0.1)
     await handler.handle_memory_search_op(_asked(paging=True, top_k=2, omit_below_threshold=True))
@@ -653,6 +679,28 @@ async def _cut_to_one_row(page: str) -> str:
     cut = await parker([{}] * (len(answer.results) - 1), 1)
     assert cut is not None
     return cut.arguments["page"]
+
+
+async def test_a_restricted_flagged_row_counts_only_as_withheld_on_page_two(
+    world: SimpleNamespace, row_readers: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold(world, first=0.9, second=0.8, weak=0.2, third=0.7)
+    monkeypatch.setattr(settings, "memory_search_pool_multiplier_standard", 4)
+    first = await handler.handle_memory_search_op(_asked(top_k=1, paging=True))
+    row_readers["weak"] = ["other"]
+    asked = _asked(top_k=3, page=first.next_page, omit_below_threshold=True)
+    second = await handler.handle_memory_search_op(asked)
+
+    assert _keys(second) == ["second", "third"]
+    assert (second.candidates_total, second.below_threshold_dropped) == (3, 0)
+    assert second.coverage is not None and second.coverage.withheld == {"readers": 1}
+
+    cut = await search_pages.memory_search_parker(second, None, asked)([{}], 1)
+    assert cut is not None
+    page = await handler.handle_memory_search_op(MemorySearchInput(**cut.arguments))
+    assert _keys(page) == ["third"]
+    assert (page.candidates_total, page.below_threshold_dropped) == (2, 0)
+    assert page.coverage is not None and page.coverage.withheld == {}
 
 
 @pytest.mark.parametrize("omit", [False, True], ids=["default", "omitting"])

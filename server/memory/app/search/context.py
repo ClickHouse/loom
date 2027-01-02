@@ -133,12 +133,13 @@ class SearchContext:
     # The served rows in the order they had before `kinds_first`: the reader block reads them
     # in this order, as `memory.ask` does. Empty = the served order.
     reader_order: list[_MemorySearchHit] = field(default_factory=list)
-    # The served rows `omit_below_threshold` left out (`verdict.omit_flagged`); None = the
-    # call did not ask.
+    # The count of readable rows `omit_below_threshold` left out; None = the call did not ask.
     below_threshold_dropped: int | None = None
     # The served rows as they were before it left any out: `candidates_total` and its
     # private notes are counted over these. Empty = the call did not ask.
     unomitted_page: list[_MemorySearchHit] = field(default_factory=list)
+    # All flagged rows taken off the page, whose scope later pages keep.
+    omitted_page: tuple[_MemorySearchHit, ...] = ()
     # The rows it took out of `page_tail`, whose scope the parked tail keeps.
     omitted_tail: list[_MemorySearchHit] = field(default_factory=list)
     # What the term leg did (`MemorySearchOutput.term_leg`), set when it is joined.

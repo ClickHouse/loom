@@ -23,7 +23,7 @@ from server.memory.api.models_search import (
     TypeCheck,
     _MemorySearchHit,
 )
-from server.memory.app.memory_readers import keep_search_hits
+from server.memory.app.memory_readers import search_reader_denied
 from server.memory.app.read_receipts import hit_item
 from server.memory.app.search import (
     date_window,
@@ -73,6 +73,7 @@ from server.memory.app.search.tiers import (
     _prepend_anchor,
     _prepend_recent,
 )
+from server.memory.app.search.verdict import split_flagged
 from server.memory.app.search_pages import history_row, parked_notes
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.app.serve_line import drop_off_line_search_hits, drop_unsettled
@@ -383,7 +384,11 @@ def _parked_total(
     }
     if not hidden:
         return hidden, stored
-    return hidden, sum(i not in hidden and not row.get("apart") for i, row in enumerate(rows))
+    return hidden, _count_parked_rows(rows, hidden)
+
+
+def _count_parked_rows(rows: Sequence[dict[str, Any]], hidden: set[int]) -> int:
+    return sum(i not in hidden and not row.get("apart") for i, row in enumerate(rows))
 
 
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
@@ -441,14 +446,28 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     )
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
-    hidden, total = _parked_total(
+    hidden, parked_total = _parked_total(
         parked_rows, denied, readable, same_scope, int(payload.get("candidates_total") or 0)
     )
     if input.snippet_chars is not None:
         input = input.model_copy(update={"query": payload.get("query") or input.query})
     # Read with the flagged rows: a page that omits them all has not exhausted the list.
     verdict = _page_verdict(hits, nxt, offset)
-    left_out = await _omit_flagged_page(input, payload, hits, served_at)
+    left_out, dropped = await _omit_flagged_page(input, payload, hits, served_at)
+    omitted_rows = payload.get("omitted_scope") or []
+    prior_omissions = [
+        (i, row)
+        for i, row in enumerate(omitted_rows, len(parked_rows) - len(omitted_rows))
+        if i not in hidden
+    ]
+    # Earlier omissions contribute only to the candidate total. The current slice's
+    # reader check supplies its own withheld count.
+    reader_denied = await search_reader_denied(input, [row for _, row in prior_omissions])
+    unreadable = len(left_out) - (dropped or 0)
+    total = parked_total
+    if reader_denied or unreadable:
+        reader_hidden = {prior_omissions[i][0] for i in reader_denied}
+        total = _count_parked_rows(parked_rows, hidden | reader_hidden) - unreadable
     unit_counts = await _shape_page_hits(
         hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
     )
@@ -474,26 +493,17 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
         type_check=checked,
-        below_threshold_dropped=None if left_out is None else len(left_out),
+        below_threshold_dropped=dropped,
     )
     # Kept apart from `type_check`, as a first page keeps it (`_build_search_output`).
     out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters.from_payload(payload)
-    # A reply cut of this page takes the scope of every row left out so far, the ones left
-    # out before this page marked `apart` (`_parked_total`), less those `total` already lacks.
-    omitted_rows = payload.get("omitted_scope") or []
-    out._omit_choice, out._omitted_rows = (
-        left_out is not None,
-        (
-            *(
-                {**row, "apart": True}
-                for i, row in enumerate(omitted_rows, len(parked_rows) - len(omitted_rows))
-                if i not in hidden
-            ),
-            *(left_out or ()),
-        ),
-    )
+    # A reply cut keeps the reader-list checks for its own reader. Older omissions count
+    # in the stored total only (`apart`), when they passed the namespace and label checks.
+    out._parked_candidates_total = parked_total
+    out._omit_choice = dropped is not None
+    out._omitted_rows = (*({**row, "apart": True} for _, row in prior_omissions), *left_out)
     out._page_query = str(payload.get("query") or "")
     omitted = frozenset(payload.get("history_omitted") or ())
     if any(h.superseded_by for h in hits):
@@ -527,22 +537,21 @@ async def _omit_flagged_page(
     payload: dict[str, Any],
     hits: list[_MemorySearchHit],
     served_at: list[int],
-) -> tuple[_MemorySearchHit, ...] | None:
+) -> tuple[tuple[_MemorySearchHit, ...], int | None]:
     """Under `omit_below_threshold`, take the rows flagged `below_threshold` out of a parked
-    page's `hits` and their places out of `served_at`; return the readable rows among them,
-    or None when omission is off. A call that says nothing does as the first call did, since
-    this read can flag a row anew (`recheck_promoted`); a page stored without that choice
-    uses the deployment default for the op."""
+    page's `hits` and their places out of `served_at`; return their scope and the readable
+    count, or an empty tuple and None when omission is off. A call without a choice follows
+    the first call, since this read can flag a row anew (`recheck_promoted`). A page stored
+    without that choice uses the deployment default for the op."""
     omit = input.omit_below_threshold
     if omit is None or input._omit_defaulted:
         omit = payload.get("omit_below_threshold", omit)
     if not omit:
-        return None
-    left_out = await keep_search_hits(input, [hit for hit in hits if hit.below_threshold])
-    kept = [(at, hit) for at, hit in zip(served_at, hits, strict=True) if not hit.below_threshold]
-    served_at[:] = [at for at, _ in kept]
-    hits[:] = [hit for _, hit in kept]
-    return tuple(left_out)
+        return (), None
+    kept, omitted, dropped = await split_flagged(input, hits)
+    served_at[:] = [at for at, hit in zip(served_at, hits, strict=True) if not hit.below_threshold]
+    hits[:] = kept
+    return omitted, dropped
 
 
 async def serve_parked_rows(
@@ -1425,12 +1434,15 @@ async def _finish_search_output(
     input = ctx.input
     embedder = ctx.embedder
     search_budget = ctx.search_budget
-    # The count is free and always on; the handle costs one small insert and is made only when
-    # asked for and only when there is a tail to serve.
+    # The handle costs one small insert and is made only when asked for and when there is
+    # a tail to serve.
     # A row a retry added is outside the pool's count, and `omit_below_threshold` may have
     # taken it off the page: count the page as it was before.
     page = ctx.unomitted_page or final_hits
-    _output.candidates_total = max(int(ctx.candidates_total), len(page))
+    parked_total = max(int(ctx.candidates_total), len(page))
+    unreadable = len(ctx.omitted_page) - (ctx.below_threshold_dropped or 0)
+    _output.candidates_total = parked_total - unreadable
+    _output._parked_candidates_total = parked_total
     _output._counted_notes = private.counted(ctx, page)
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
@@ -1438,7 +1450,7 @@ async def _finish_search_output(
     _output._looked = ctx.looked
     _output._omit_choice = bool(input.omit_below_threshold)
     # The rows left out of the answer, which a later page or a reply cut's page counts.
-    _output._omitted_rows = tuple(h for h in ctx.unomitted_page if h.below_threshold)
+    _output._omitted_rows = ctx.omitted_page
     if getattr(input, "_merged_into_parent", False):
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
@@ -1466,7 +1478,7 @@ async def _finish_search_output(
                 _content = _pages.encode_page(
                     query=input.query,
                     top_k=int(input.top_k),
-                    candidates_total=_output.candidates_total,
+                    candidates_total=parked_total,
                     tail=tail,
                     first_page=_output.results,
                     namespaces_searched=_output.namespaces_searched,
