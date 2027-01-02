@@ -67,8 +67,9 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # The ranking returns this many times the page: a tie group that ends inside it is
-# ordered by exact distance, and it bounds the row read at that many keys.
-_PAGES_RANKED = 2
+# ordered by exact distance, and it bounds the row read at that many keys. A content
+# shard's exact-key leg ranks the same window (`content_search`).
+PAGES_RANKED = 2
 # The windows a postings ranking reads at most, each twice the one before: 62 times
 # the page in all. Past them the page is returned short. The postings worker removes
 # the ids whose chunks are gone, at most 500 versions of a namespace every two minutes.
@@ -407,7 +408,7 @@ async def keys_page(
     where, common = await search._where(q, ch)
     named = {**common, "query_keys": list(q.keys)}
     top_k = int(q.top_k)
-    window = _PAGES_RANKED * top_k
+    window = PAGES_RANKED * top_k
     ranking = await lexical.keys_ranked(ch, where, named, window=window)
     plan = ranked_page.plan([int(r["matched_n"]) for r in ranking], top_k=top_k, window=window)
     _count_keys(plan.resolution)
@@ -459,7 +460,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     scope, common, held = await search._held_where(q, ch)
     where = search._leaving_out(scope, common, held)
     scored = _scored(q, common)
-    window = _PAGES_RANKED * int(q.top_k)
+    window = PAGES_RANKED * int(q.top_k)
 
     async def rank(counted: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         # served: hidden_text.served
@@ -601,7 +602,7 @@ class _Postings:
     async def next(self) -> list[dict[str, Any]]:
         """The ranking's next window: twice the page first, then twice the one before,
         after the last row of that one."""
-        self.window = 2 * self.window or _PAGES_RANKED * int(self.q.top_k)
+        self.window = 2 * self.window or PAGES_RANKED * int(self.q.top_k)
         self.depth += self.window
         if self.pruned:
             self.pruning = await self._prune()
@@ -914,7 +915,7 @@ async def _held_ranked(
             reads.ch,
             [*scope, term],
             scored,
-            window=_PAGES_RANKED * int(q.top_k),
+            window=PAGES_RANKED * int(q.top_k),
             counted=stale_column(stale, audience),
         )
 

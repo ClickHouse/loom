@@ -1283,13 +1283,29 @@ async def slice_stats(
     return out
 
 
+def vector_score(
+    models: Sequence[str], queries: Mapping[str, LegQuery]
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """The score of a `vectors` row against the query under the row's model, one of
+    `models`: the query's dot product with its int8 values times its scale, which the
+    reference recall is measured against. Its expression, the values it binds (each model
+    and its query's vector) and the settings sent beside a statement that holds it
+    (`_each_model_alone`)."""
+    params: dict[str, Any] = {}
+    for i, model in enumerate(models):
+        params[f"m{i}"] = model
+        params[f"q{i}"] = [float(x) for x in queries[model].vector]
+    dot = _by_model(models, lambda i: f"dotProduct(vector, {{q{i}:Array(Float32)}})")
+    return f"{dot} * scale", params, _each_model_alone(models)
+
+
 def rescore_sql(
     org_id: int, candidates: Sequence[Candidate], queries: Mapping[str, LegQuery]
 ) -> LegStatement:
     """The rescoring of `candidates` of one shard: each one's `vectors` row under its model,
-    read by key, content version first, as `vectors`' key leads, with the query's dot
-    product with its int8 values times its scale, its `hidden` flag and passage. Its
-    settings go beside the keyed-read ones."""
+    read by key, content version first, as `vectors`' key leads, with its score
+    (`vector_score`), its `hidden` flag and passage. Its settings go beside the keyed-read
+    ones."""
     models = sorted({c.model for c in candidates})
     keys = sorted({(c.content_version, c.ns_id, c.doc_key, c.chunk, c.model) for c in candidates})
     term, bound = ch_params.one_of(
@@ -1298,20 +1314,15 @@ def rescore_sql(
         "rk",
         of="Tuple(UInt64, UInt64, FixedString(16), UInt32, String)",
     )
-    params = {
-        **_query_params(models, queries),
-        **bound,
-        "org_id": org_id,
-        "versions": sorted({k[0] for k in keys}),
-    }
-    dot = _by_model(models, lambda i: f"dotProduct(vector, {{q{i}:Array(Float32)}})")
+    score, scored, run_with = vector_score(models, queries)
+    params = {**scored, **bound, "org_id": org_id, "versions": sorted({k[0] for k in keys})}
     sql = (
         "/* content:vector_rescore */ SELECT ns_id, model, hex(doc_key) AS doc_key_hex, "
-        f"content_version, chunk, {dot} * scale AS score, hidden, hidden_passage FROM vectors "
+        f"content_version, chunk, {score} AS score, hidden, hidden_passage FROM vectors "
         "WHERE content_version IN {versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
         f"AND {term} LIMIT 1 BY content_version, ns_id, doc_key, chunk, model"
     )
-    return LegStatement(sql, params, _each_model_alone(models))
+    return LegStatement(sql, params, run_with)
 
 
 async def rescore(

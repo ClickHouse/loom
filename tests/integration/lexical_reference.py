@@ -211,7 +211,7 @@ def _past_window(ranked: list[ChunkHit], top_k: int) -> bool:
     past it: the tie group the page rule hands to the statement that orders by the
     bare distance (`ranked_page.plan`, case 3). The leg's ranking orders the rows of
     one score by key, so they hold the same places in it."""
-    window = lexical_leg._PAGES_RANKED * top_k
+    window = lexical_leg.PAGES_RANKED * top_k
     group = ranked[top_k - 1 : window]
     return len(ranked) >= window and all(
         hit.lexical_score == group[0].lexical_score for hit in group

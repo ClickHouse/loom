@@ -41,6 +41,12 @@ With the glossary leg (`content_glossary`), the query's match against governed d
 runs beside the scope resolution and the embeds, its other names join each candidate
 statement's lexical leg and completion, and at most a quarter of the page is a passage they
 alone found, each served with the name its text holds.
+
+A search given the query's candidate keys also runs the exact-key leg beside rescoring
+(`_keys_leg`): the keys hashed under the org's speaker key, one ranking statement a shard
+that answered, the chunks that hold the most keys first as main's leg ranks them, the page's
+exact distances by key and a tie group's nearest, fused with the other legs by its own
+weight. A search with no key sends none of its statements.
 """
 
 from __future__ import annotations
@@ -51,6 +57,7 @@ import dataclasses
 import functools
 import hashlib
 import logging
+import math
 import time
 import uuid
 from collections import Counter
@@ -91,11 +98,12 @@ from server.knowledge.app import (
     vector_leg,
 )
 from server.knowledge.app.content_glossary import Match
+from server.knowledge.app.lexical_leg import PAGES_RANKED
 from server.knowledge.app.search_legs import fused_rows, read_fusion
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.vector_leg import ShardCandidates
 from server.knowledge.domain import content_glossary as glossary_domain
-from server.knowledge.domain import content_postings, content_seal, segments
+from server.knowledge.domain import content_postings, content_seal, ranked_page, segments
 from server.knowledge.domain import content_search as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
 from server.knowledge.domain.content_glossary import Synonyms
@@ -117,7 +125,7 @@ from server.knowledge.domain.content_search import (
 from server.knowledge.domain.vector_lists import Candidate, Rescored, SliceStats
 from server.knowledge.store import content_search as store
 from server.knowledge.store import shard_holds, source_keys, vector_codes
-from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswer
+from server.knowledge.store.content_search import HeadCheck, KeyRead, PageKey, ShardAnswer
 from server.knowledge.store.vector_codes import LegQuery
 from server.llm.embedding_route import Reads
 from server.memory.domain.definitions import Name
@@ -139,6 +147,8 @@ RESCORE: Final = "rescore"
 COMPLETION: Final = "completion"
 PAGE: Final = "page"
 SEGMENTS: Final = "segments"
+KEYS: Final = "keys"
+KEY_GROUP: Final = "key_group"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
 # The coverage reason of the namespaces whose chunks wait for a vector, or are outside their
@@ -165,7 +175,8 @@ class ContentHit:
     """One passage of the page: its document's namespace, address, title and tags, its
     content version, chunk and window text, its fused score, its rank in each leg, for one
     only the glossary leg's names found, the name its text holds, its head's stored class
-    and revision, and whether its segment's section is noise."""
+    and revision, whether its segment's section is noise, and the query's keys its chunk
+    holds, when the exact-key leg ranked it."""
 
     namespace: str
     source_uri: str
@@ -181,6 +192,8 @@ class ContentHit:
     source_class: str = ""
     revision: int = 0
     noise: bool = False
+    keys_rank: int | None = None
+    keys_matched: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1213,6 +1226,194 @@ async def _complete(
     return [c for _, part in sorted(parts.items()) for c in part]
 
 
+# -- the exact-key leg ---------------------------------------------------------------------
+
+
+async def _key_hmacs(org: str, keys: Sequence[str], lost: _Lost, until: float) -> dict[str, str]:
+    """Each of the query's `keys` by its keyed HMAC under the org's speaker key, as a shard
+    keeps a chunk's (`content_seal.speaker_hmacs`), in the query's order, read from Postgres
+    by `until`: none when the read is cut, which `lost` notes, and none for an org with no
+    key, of which no shard holds a chunk."""
+    if time.monotonic() >= until:
+        lost.cut = True
+        return {}
+    try:
+        async with asyncio.timeout(until - time.monotonic()):
+            async with pg.connection() as conn:
+                speaker = await source_keys.speaker_key(conn, org)
+    except TimeoutError:
+        lost.cut = True
+        return {}
+    if speaker is None:
+        return {}
+    return dict(zip(content_seal.speaker_hmacs(speaker, keys), keys, strict=True))
+
+
+def _key_reads(
+    scope: _Scope,
+    found: _Round,
+    hmacs: Mapping[str, str],
+    vectors: Mapping[str, LegQuery],
+    check: HeadCheck,
+    shown: frozenset[UUID],
+) -> dict[int, KeyRead]:
+    """Each shard's read of the exact-key leg: the namespaces its answered candidate
+    statement serves there whose serving model embedded the query, as the cell's leg reads
+    embedded chunks alone."""
+    out: dict[int, KeyRead] = {}
+    for shard, served in found.served.items():
+        entries = scope.shards[shard].entries
+        models = {
+            e.ns_id: e.models[0]
+            for e in entries
+            if e.ns_id in served and e.models and e.models[0] in vectors
+        }
+        if models and hmacs:
+            owned = content_directory.owned_keys(entries, shard)
+            out[shard] = KeyRead(models, list(hmacs), scope.access, check, owned, shown)
+    return out
+
+
+def _key_row(shard: int, row: Mapping[str, Any], hmacs: Mapping[str, str]) -> domain.Keyed:
+    """A row of the leg's statements: the query's keys it holds, of the HMACs it returned,
+    and the distance its `score` gives, when it returned one."""
+    held = set(row["matched"])
+    matched = tuple(key for hmac, key in hmacs.items() if hmac in held)
+    distance = 1.0 - float(row["score"]) if "score" in row else math.inf
+    hidden, passage = bool(row["hidden"]), int(row["hidden_passage"])
+    return domain.Keyed(shard, _key_of(row), matched, hidden, passage, distance)
+
+
+async def _key_distances(
+    org_id: int,
+    rows: Sequence[domain.Keyed],
+    reads: Mapping[int, KeyRead],
+    vectors: Mapping[str, LegQuery],
+    lost: _Lost,
+    until: float,
+) -> list[domain.Keyed]:
+    """`rows` with their exact distances, from their vectors' scores read by key as
+    rescoring reads them (`vector_codes.rescore`): one statement a shard holding any, all at
+    once, by `until`. A row whose vector is gone, or whose shard's statement failed or was
+    cut (`lost`), keeps its infinite distance."""
+    by_shard: dict[int, list[Candidate]] = {}
+    for r in rows:
+        ns, doc, version, chunk = r.key
+        model = reads[r.shard].models[ns]
+        by_shard.setdefault(r.shard, []).append(
+            Candidate(r.shard, ns, model, doc, version, chunk, 0)
+        )
+
+    async def one(shard: int, part: list[Candidate]) -> list[Rescored]:
+        return await hedged(
+            shard,
+            RESCORE,
+            lambda client, qid: vector_codes.rescore(client, org_id, part, vectors, query_id=qid),
+            {c.ns_id for c in part},
+        )
+
+    answers = await lost.wait({s: one(s, p) for s, p in sorted(by_shard.items())}, until)
+    scores = {
+        (c.ns_id, c.doc_key, c.content_version, c.chunk): r.score
+        for part in answers.values()
+        for r in part
+        if (c := r.candidate)
+    }
+    return [
+        dataclasses.replace(r, distance=1.0 - scores[r.key]) if r.key in scores else r for r in rows
+    ]
+
+
+async def _key_group(
+    org_id: int,
+    reads: Mapping[int, KeyRead],
+    hmacs: Mapping[str, str],
+    vectors: Mapping[str, LegQuery],
+    plan: ranked_page.Plan,
+    lost: _Lost,
+    until: float,
+) -> list[domain.Keyed]:
+    """The nearest rows of the tie group at the page's cut that runs past the ranked rows,
+    `plan.places` of each shard of `reads` (`store.keys_group_sql`), with their distances,
+    all at once, by `until`. A shard whose statement failed or was cut loses its rows
+    (`lost`)."""
+
+    async def one(shard: int, read: KeyRead) -> list[domain.Keyed]:
+        sql, params, run_with = store.keys_group_sql(
+            org_id, read, vectors, matched_n=plan.bits, places=plan.places
+        )
+        rows = await hedged(
+            shard,
+            KEY_GROUP,
+            lambda client, qid: store.keys(client, sql, params, qid, run_with),
+            read.models.keys(),
+        )
+        return [_key_row(shard, r, hmacs) for r in rows]
+
+    answers = await lost.wait({s: one(s, r) for s, r in sorted(reads.items())}, until)
+    return [r for part in answers.values() for r in part]
+
+
+async def _keys_leg(
+    org: str,
+    scope: _Scope,
+    found: _Round,
+    keys: Sequence[str],
+    vectors: Mapping[str, LegQuery],
+    check: HeadCheck,
+    shown: frozenset[UUID],
+    limit: int,
+    lost: _Lost,
+    until: float,
+) -> list[domain.Keyed]:
+    """The exact-key leg's page (docs/architecture/content-shards.md#the-exact-key-leg), as
+    the cell's leg ranks and cuts it (`lexical_leg.keys_page`) for the rows each leg of a
+    fused search fetches (`fused_rows`): the query's `keys` hashed under the org's speaker
+    key; one ranking statement a shard of `_key_reads` (`store.keys_ranked_sql`), all at
+    once, of `PAGES_RANKED` times the leg's page; the merged ranking's plan
+    (`ranked_page.plan`); then the exact distances of the page's ranked rows, beside the
+    nearest rows of a tie group that runs past the ranked rows from the shards that may hold
+    more of it. Every statement answers by `until` or loses its part (`lost`). No key: no
+    statement."""
+    if not keys:
+        return []
+    hmacs = await _key_hmacs(org, keys, lost, until)
+    reads = _key_reads(scope, found, hmacs, vectors, check, shown)
+    top_k = fused_rows(limit)
+    window = PAGES_RANKED * top_k
+    org_id = scope.entries[0].org_id
+
+    async def ranked(shard: int, read: KeyRead) -> list[domain.Keyed]:
+        sql, params = store.keys_ranked_sql(org_id, read, window=window)
+        rows = await hedged(
+            shard,
+            KEYS,
+            lambda client, qid: store.keys(client, sql, params, qid),
+            read.models.keys(),
+        )
+        return [_key_row(shard, r, hmacs) for r in rows]
+
+    answers = await lost.wait({s: ranked(s, r) for s, r in sorted(reads.items())}, until)
+    ranking = domain.keys_ranked((r for part in answers.values() for r in part), window)
+    plan = ranked_page.plan([len(r.matched) for r in ranking], top_k=top_k, window=window)
+    head = ranking[: plan.head]
+    tied = ranking[plan.start : plan.end] if plan.resolution == "rows" else []
+    measured = _key_distances(org_id, [*head, *tied], reads, vectors, lost, until)
+    if plan.resolution != "shortlist":
+        rows = await measured
+        return domain.keys_page(rows[: len(head)], rows[len(head) :], plan.places)
+    # A shard that ranked fewer rows than the window and none of the group holds none.
+    more = {
+        s: reads[s]
+        for s, part in answers.items()
+        if len(part) >= window or any(len(r.matched) == plan.bits for r in part)
+    }
+    rows, group = await asyncio.gather(
+        measured, _key_group(org_id, more, hmacs, vectors, plan, lost, until)
+    )
+    return domain.keys_page(rows, group, plan.places)
+
+
 # -- the page -----------------------------------------------------------------------------
 
 
@@ -1521,6 +1722,8 @@ async def _hits(
             source_class=str(c.head["source_class"]),
             revision=int(c.head["revision"]),
             noise=opened[0].noise,
+            keys_rank=f.keys_rank,
+            keys_matched=f.keys_matched,
         )
     return out, unnamed
 
@@ -1644,6 +1847,32 @@ def _ranked(r: Rescored) -> domain.Ranked:
     return domain.Ranked(r.candidate.shard, r.candidate.key, r.score, r.hidden, r.hidden_passage)
 
 
+def _offer_recall(
+    org: str,
+    scope: _Scope,
+    found: _Round,
+    lost: _Lost,
+    rescoring: vector_leg.Rescoring,
+    vectors: Mapping[str, LegQuery],
+    shown: frozenset[UUID],
+) -> None:
+    """Offer the recall check the vector leg's rescoring: only one nothing cut short or
+    lost a part of is a sample of the leg's recall, and only of the shards that read their
+    slices' own lists."""
+    if rescoring.cut or found.late or found.failed or found.cut or lost.failed or lost.cut:
+        return
+    slices = {
+        shard: s.planned.slices
+        for shard, s in scope.shards.items()
+        if shard in found.answers and s.planned.org_lists is None
+    }
+    names = {e.ns_id: e.namespace for e in scope.entries}
+    org_id = scope.entries[0].org_id
+    recall_check.offer(
+        org, org_id, slices, names, vectors, scope.access, rescoring.rescored, shown=shown
+    )
+
+
 async def search(
     org: str,
     namespaces: Sequence[str],
@@ -1663,6 +1892,7 @@ async def search(
     glossary: bool | None = None,
     glossary_namespaces: Sequence[str] = (),
     vector_only: bool = False,
+    keys: Sequence[str] = (),
 ) -> ContentAnswer:
     """Search `namespaces` of `org`, the token's org, each one the caller reads (all the
     org's with `whole_org`), for `query`, as a caller of `principals`, for a page of `limit`
@@ -1675,8 +1905,10 @@ async def search(
     it has no default, so each caller passes the weight it serves. `glossary`: run the
     glossary leg (None: as `content_search_glossary` says) over the definitions of
     `glossary_namespaces`, or of the first of `namespaces`, each checked as a read before
-    anything is read (`content_glossary`). `vector_only`: no term is read and no glossary leg
-    runs, so the vector leg alone ranks, as a semantic read does."""
+    anything is read (`content_glossary`). `vector_only`: no term is read and no glossary or
+    exact-key leg runs, so the vector leg alone ranks, as a semantic read does. `keys`: the
+    query's candidate keys (`exact_keys.leg_keys`), which the exact-key leg ranks by
+    (`_keys_leg`), as main's hybrid search does; none runs no statement of the leg."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     started = time.monotonic()
@@ -1723,9 +1955,9 @@ async def search(
                 reason="namespace_moved",
                 retry_after_s=1,
             )
-        # What rescoring and its follow-ups lose. Completion notes its losses apart, so they
-        # do not void the vector leg's recall sample, and the page its own, for its stage's
-        # time; both are added here.
+        # What rescoring and its follow-ups lose. Completion and the exact-key leg note their
+        # losses apart, so they do not void the vector leg's recall sample, and the page its
+        # own, for its stage's time; each is added here.
         lost = _Lost()
         if not scope.entries:
             empty = _Page([], {})
@@ -1785,28 +2017,20 @@ async def search(
             room + settings.content_page_margin,
         )
         count = completion_count(scope.entries)
-        completing = _Lost()
+        completing, keying = _Lost(), _Lost()
         depth = fusion_depth(limit)
-        rescoring, completed = await asyncio.gather(
+        check = HeadCheck(labels, include_hidden, shared_only)
+        keyed = () if vector_only else keys
+        rescoring, completed, key_page = await asyncio.gather(
             vector_leg.rescore_rounds(vector, send=rescore, more=more, until=until, least=depth),
             _complete(org_id, lexical[:count], scope.plan, completing, until, scope.synonyms),
+            _keys_leg(org, scope, found, keyed, vectors, check, shown, limit, keying, until),
         )
-        _timed(scope.shape, Stage.RESCORING, stage_started, sent=lost.sent or completing.sent)
-        # Only a rescoring nothing cut short or lost a part of is a sample of the leg's
-        # recall, and only of the shards that read their slices' own lists.
-        if not (
-            rescoring.cut or found.late or found.failed or found.cut or lost.failed or lost.cut
-        ):
-            slices = {
-                shard: s.planned.slices
-                for shard, s in scope.shards.items()
-                if shard in found.answers and s.planned.org_lists is None
-            }
-            names = {e.ns_id: e.namespace for e in scope.entries}
-            recall_check.offer(
-                org, org_id, slices, names, vectors, scope.access, rescoring.rescored, shown=shown
-            )
+        sent = lost.sent or completing.sent or keying.sent
+        _timed(scope.shape, Stage.RESCORING, stage_started, sent=sent)
+        _offer_recall(org, scope, found, lost, rescoring, vectors, shown)
         lost.add(completing)
+        lost.add(keying)
         fusion = read_fusion(lexical_weight)
         fused = domain.fuse(
             [_ranked(r) for r in rescoring.rescored],
@@ -1817,8 +2041,8 @@ async def search(
             depth=depth,
             k=fusion.k,
             weights=fusion.weights,
+            keys=key_page,
         )
-        check = HeadCheck(labels, include_hidden, shared_only)
         page, hits = await _page_stage(org, fused, limit, scope, check, shown, plans, lost)
         coverage = _coverage(
             found,
@@ -1839,6 +2063,8 @@ __all__ = [
     "CANDIDATES",
     "COMPLETION",
     "FOLLOW_UP",
+    "KEYS",
+    "KEY_GROUP",
     "ONE",
     "ORG",
     "PAGE",
