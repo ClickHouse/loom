@@ -324,6 +324,40 @@ async def test_a_call_can_reject_an_absent_key(statement: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("binding", "expression"),
+    [
+        ("", "opts.format.key"),
+        ("", "opts.format[0]"),
+        ("var format = opts.format;", "format.key"),
+        ("const { key } = opts.format;", "key"),
+    ],
+)
+async def test_evaluating_an_unused_property_can_throw(binding: str, expression: str) -> None:
+    rows = _rows(large=True)
+    if binding:
+        _replace(rows[0], "var seed", f"{binding}\n    var seed")
+    _replace(rows[0], "return { fold:", f"return {{\n        format: {expression},\n        fold:")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=740,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    check = st.result.units[0]
+    assert binding in check.body and f"format: {expression}," in check.body
+    assert st.result.tokens_returned <= 740
+
+
+@pytest.mark.parametrize(
     "statement",
     [
         "if (isCompact) defaults.max = 1;",
@@ -444,6 +478,103 @@ async def test_an_omitted_option_can_reuse_only_its_own_default(
     fitted = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2, 3), 650)
     assert fitted
     assert (f"limit: {setting}," in fitted[0][0].body) == visible
+
+
+@pytest.mark.parametrize("top_k", [3, 5])
+@pytest.mark.parametrize(
+    ("binding", "value"),
+    [
+        ("", "opts.max || defaults.max"),
+        ("var max = opts.max || defaults.max;", "max"),
+        ("", "!!opts.max"),
+    ],
+)
+async def test_a_hidden_table_keeps_the_assignment_that_sets_a_limit(
+    top_k: int, binding: str, value: str
+) -> None:
+    from server.code.app.search.handler import _charge_annotations
+
+    rows = _rows(large=True)
+    _replace(rows[8], "max: 8", "max: false" + "".join(f", field{i}: 0" for i in range(60)))
+    if binding:
+        _replace(rows[0], "var seed", f"{binding}\n    var seed")
+    _replace(rows[0], "return { fold:", f"return {{\n        max: {value},\n        fold:")
+    _replace(rows[7], "return out;", "return out.slice(0, settings.max);")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY, k=top_k)
+    cap = 650 if top_k == 3 else 540
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=top_k,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+        defer_body=True,
+    )
+    res = st.result
+    assert res.tokens_returned <= cap
+    assert all(u.body for u in res.units[:3])
+    assert "settings.max" in res.units[2].body
+    assert binding in res.units[0].body and f"max: {value}," in res.units[0].body
+    if top_k == 5:
+        assert res.units[3].elided
+        pending = res.deferred_source
+        assert pending
+        total = res.tokens_returned + pending.extra_tokens + 1
+        _charge_annotations(res, spent=1, reserve=340, token_budget=total)
+        assert res.units[3].body == rows[8].body
+        assert res.tokens_returned <= total
+    assert res.pool == ranked
+
+
+@pytest.mark.parametrize("fits", [False, True])
+async def test_a_table_and_the_shorter_checks_must_fit_together(fits: bool) -> None:
+    from server.code.app.search.handler import _charge_annotations
+
+    rows = _rows(large=True)
+    _replace(rows[8], "max: 8", "max: 8" + "".join(f", field{i}: 0" for i in range(60)))
+    setting = "max: opts.max || defaults.max,"
+    _replace(
+        rows[0], "return { fold:", f"return {{\n        {setting} //{' note' * 100}\n        fold:"
+    )
+    _replace(rows[7], "return out;", "return out.slice(0, settings.max);")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=540,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+        defer_body=True,
+    )
+    res = st.result
+    assert setting in res.units[0].body and res.units[3].elided
+    assert any(u.elided for u in res.units[1:3])
+    pending = res.deferred_source
+    assert pending
+    total = res.tokens_returned + pending.extra_tokens + int(fits)
+    _charge_annotations(res, spent=1, reserve=340, token_budget=total)
+    assert res.tokens_returned <= total
+    if fits:
+        assert setting not in res.units[0].body
+        assert res.units[3].body == rows[8].body
+        assert all(u.body for u in res.units[:4])
+    else:
+        assert setting in res.units[0].body and res.units[3].elided
+    assert res.pool == ranked
 
 
 async def test_numbered_statements_preserve_code_and_strip_only_whole_comment_lines() -> None:

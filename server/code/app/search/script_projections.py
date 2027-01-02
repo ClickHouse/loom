@@ -53,6 +53,12 @@ class Projection(NamedTuple):
     request: str
 
 
+class ValidationLines(frozenset[int]):
+    """The defaults table can replace assignments only on pages that show it."""
+
+    without_table: frozenset[int]
+
+
 class _Argument(NamedTuple):
     position: int
     keys: set[bytes]
@@ -458,6 +464,33 @@ def _false_defaults(table: CodeUnit) -> set[bytes]:
     return fields
 
 
+def _may_throw(node: Any, reads: set[Any], defaults: bytes) -> bool:
+    # Reading a missing option is safe. Reading another property from
+    # its value, including through a local or destructuring, can throw.
+    for part in named_descendants(node):
+        if part.type in {
+            "call_expression",
+            "new_expression",
+            "subscript_expression",
+            "object_pattern",
+            "array_pattern",
+            "spread_element",
+        }:
+            return True
+        if (
+            part.type == "member_expression"
+            and part not in reads
+            and part.child_by_field_name("object").text != defaults
+        ):
+            return True
+        if part.type == "binary_expression" and part.child_by_field_name("operator").type in {
+            "in",
+            "instanceof",
+        }:
+            return True
+    return False
+
+
 def _validation_lines(
     fn: _Procedure,
     steps: list[Any],
@@ -465,12 +498,15 @@ def _validation_lines(
     reads: set[Any],
     mentioned: set[bytes],
     normalized: set[bytes],
-    defaults: bytes,
-    disabled: set[bytes],
+    table: CodeUnit,
 ) -> frozenset[int]:
     # Keep references to a follow-up option even when the output key was renamed.
     wanted = {r for r in reads if r.child_by_field_name("property").text in mentioned}
     kept = set()
+    from_table = set()
+    defaults = bare_name(table.symbol).encode()
+    declared = {key.encode() for key in _table_fields(table)}
+    disabled = _false_defaults(table)
     shared = {fn.params[0].text, defaults}
     nodes = []
     for node in [*steps[:-1], *_children(result)]:
@@ -492,36 +528,24 @@ def _validation_lines(
         if pair:
             key = node.child_by_field_name("key").text
             value = node.child_by_field_name("value")
-            if (
-                key not in mentioned
-                and key in disabled
-                and value.type == "unary_expression"
-                and value.text == b"!!" + fn.params[0].text + b"." + key
-                and _absent_test(
-                    value.child_by_field_name("argument").child_by_field_name("argument"),
-                    reads,
-                    mentioned,
-                )
-                is False
-            ):
-                continue
-        if (
-            (
-                pair
-                and key in mentioned | normalized
-                and (
-                    key in mentioned
-                    or not _table_value(
-                        fn,
-                        node.child_by_field_name("value"),
+            if key in normalized and key not in mentioned and key in declared:
+                flag = (
+                    key in disabled
+                    and value.type == "unary_expression"
+                    and value.text == b"!!" + fn.params[0].text + b"." + key
+                    and _absent_test(
+                        value.child_by_field_name("argument").child_by_field_name("argument"),
                         reads,
                         mentioned,
-                        defaults + b"." + key,
                     )
+                    is False
                 )
-            )
+                if flag or _table_value(fn, value, reads, mentioned, defaults + b"." + key):
+                    from_table.add(node)
+        if (
+            (pair and key in mentioned | normalized and node not in from_table)
             or (not pair and _exits(node))
-            or any(n.type in {"call_expression", "new_expression"} for n in named_descendants(node))
+            or _may_throw(node, reads, defaults)
             or any(node.start_byte <= r.start_byte < node.end_byte for r in wanted)
         ):
             kept.add(node)
@@ -529,9 +553,18 @@ def _validation_lines(
     lines = set(range(fn.function.body.start_point[0] + 1))
     lines.update(range(steps[-1].start_point[0], result.start_point[0] + 1))
     lines.update(range(result.end_point[0], fn.function.body.end_point[0] + 1))
-    for node in kept:
-        lines.update(range(node.start_point[0], node.end_point[0] + 1))
-    return frozenset(fn.start + n for n in lines)
+
+    def numbered(selected: set[Any]) -> frozenset[int]:
+        visible = lines.copy()
+        for node in selected:
+            visible.update(range(node.start_point[0], node.end_point[0] + 1))
+        return frozenset(fn.start + n for n in visible)
+
+    if from_table <= kept:
+        return numbered(kept)
+    checks = ValidationLines(numbered(kept))
+    checks.without_table = numbered(_dependencies(nodes, kept | from_table, shared))
+    return checks
 
 
 def _reads_defaults(fn: _Procedure, defaults: bytes) -> bool:
@@ -599,9 +632,7 @@ def _validation(
         for r in reads
     ):
         return None
-    return _validation_lines(
-        fn, steps, result, reads, mentioned, normalized, defaults.encode(), _false_defaults(table)
-    )
+    return _validation_lines(fn, steps, result, reads, mentioned, normalized, table)
 
 
 def _verify(
