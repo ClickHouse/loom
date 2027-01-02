@@ -4350,6 +4350,52 @@ def test_questions_of_another_tenant_answer_as_missing(control_plane_url, seed, 
     assert found.status_code == 200 and found.json()["precedents"] == [], found.text[:300]
 
 
+def test_registering_an_inbox_name_of_namespace_a_tells_b_nothing_of_a(
+    control_plane_url, seed, tokens
+) -> None:
+    """B's admin registers, from namespace B, A's question inbox, which A's first question
+    registered, and a question inbox name nobody holds: both answer the same 422, so the
+    answer tells nothing of whether A exists or asks questions. An ordinary inbox A holds
+    answers 409 INBOX_OWNED_ELSEWHERE without A's name (inbox names are unique in the org),
+    and no call writes an inbox."""
+    assert seed.question_inbox and seed.inbox, "the seed registered no inbox"
+    ident = {"org": seed.org, "namespace": seed.ns_b, "agent": "b"}
+    free = f"questions-tenant-z-{uuid.uuid4().hex[:6]}"
+    refusals = []
+    for name in (seed.question_inbox, free):
+        r = _post(
+            control_plane_url,
+            tokens["b_admin"],
+            "inbox.register",
+            {**ident, "inbox": name, "owner_agent": "b"},
+        )
+        assert r.status_code == 422, (name, r.status_code, r.text[:300])
+        refusals.append(_missing(r, name))
+    assert refusals[0] == refusals[1]
+    r = _post(
+        control_plane_url,
+        tokens["b_admin"],
+        "inbox.register",
+        {**ident, "inbox": seed.inbox, "owner_agent": "b"},
+    )
+    assert r.status_code == 409, r.text[:300]
+    assert r.json()["detail"]["code"] == "INBOX_OWNED_ELSEWHERE", r.text[:300]
+    assert seed.ns_a not in r.text and not seed.leaked(r.text), r.text[:300]
+    listed = _post(control_plane_url, tokens["b_admin"], "inbox.list", ident)
+    assert listed.status_code == 200, listed.text[:300]
+    names = {i["inbox"] for i in listed.json()["inboxes"]}
+    assert names.isdisjoint({seed.question_inbox, free, seed.inbox}), names
+    held = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "inbox.list",
+        {"org": seed.org, "namespace": seed.ns_a, "agent": "a"},
+    )
+    assert held.status_code == 200, held.text[:300]
+    owners = {i["inbox"]: i["owner_namespace"] for i in held.json()["inboxes"]}
+    assert owners.get(seed.question_inbox) == seed.ns_a and owners.get(seed.inbox) == seed.ns_a
+
+
 def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
     control_plane_url, seed, tokens
 ) -> None:
@@ -6348,6 +6394,76 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
         description="the rejected proposal to leave the list",
     )
     assert _pending() == []
+
+
+def test_a_proposal_its_label_hides_is_decided_by_no_admin_who_cannot_read_it(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A pending proposal carries a removal entry that lapsed. A human admin of the
+    namespace who does not read the removed namespace names its key with the hash of its
+    text, beside a key nothing holds: each decision answers the two keys alike, with no
+    status or id, and decides nothing. An admin who reads the removed namespace too then
+    decides it with the same hash, so the proposal was still pending and the calls above
+    were no malformed ones."""
+    base, tag = control_plane_url, uuid.uuid4().hex[:6]
+    org = unique_org("leak-decide-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    writer = mint_test_token(org=org, namespaces=[eng], roles=["writer"], subject="sa:writer")
+    key, absent = "badge_office", "badge_desk"
+    wrote = _post(
+        base,
+        writer,
+        "memory.set",
+        {
+            "labels": [],
+            "org": org,
+            "namespace": eng,
+            "agent": "a",
+            "memory_key": key,
+            "value": "Badges are issued on the second floor",
+            "proposed": True,
+        },
+    )
+    assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text[:300]
+    memory_id, sha = wrote.json()["memory_id"], wrote.json()["content_sha256"]
+    entry = lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    make_older(ch_client, org, eng, key, removed=entry)
+    # A call may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    def _decide(token: str, decision: str) -> httpx.Response:
+        body = {"org": org, "namespace": eng, "memory_keys": [key, absent]}
+        hashes = {key: sha, absent: sha}
+        return _post(
+            base,
+            token,
+            "memory.proposal_decide",
+            {**body, "decision": decision, "approved_sha256": hashes},
+        )
+
+    admin = mint_test_token(
+        org=org, namespaces=[eng], roles=["admin"], subject="ada", is_service_account=False
+    )
+    for decision in ("accept", "reject"):
+        r = _decide(admin, decision)
+        assert r.status_code == 200, r.text[:300]
+        hidden, missing = r.json()["results"]
+        assert r.json()["decided"] == 0, r.text[:300]
+        assert (missing["code"], missing["status"], missing["memory_id"]) == ("not_found", "", "")
+        assert hidden == {**missing, "memory_key": key}, r.text[:300]
+        assert memory_id not in r.text
+
+    holder = mint_test_token(
+        org=org,
+        namespaces=[eng, removed],
+        roles=["admin"],
+        subject="ivy",
+        is_service_account=False,
+    )
+    decided = _decide(holder, "reject")
+    assert decided.status_code == 200 and decided.json()["decided"] == 1, decided.text[:300]
+    assert decided.json()["results"][0]["memory_id"] == memory_id
 
 
 def test_a_proposals_cursor_reads_back_only_in_its_own_scope(

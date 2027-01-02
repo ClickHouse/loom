@@ -270,6 +270,43 @@ async def get_by_key_for_write(
     )
 
 
+async def get_shared_by_key(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    principals: Collection[str],
+    *,
+    agent: str = "*",
+    ch: _CHClient | None = None,
+) -> MemoryRow | None:
+    """A live row of `memory_key` whose reader list names one of `principals`, under
+    another user than the caller's own lookup. None when `principals` is empty."""
+    if not principals:
+        return None
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "key": memory_key,
+        "reader_ids": list(principals),
+    }
+    agent_sql = ""
+    if agent not in ("", "*", "-"):
+        agent_sql = " AND agent = {agent:String}"
+        params["agent"] = agent
+    row = await ch.query_one(
+        f"""{_MEMORY_FINAL_PROJECTION}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_key = {{key:String}} AND tombstoned_at IS NULL
+          AND hasAny(readers, {{reader_ids:Array(String)}})
+          {agent_sql}
+        LIMIT 1
+        """,
+        params=params,
+    )
+    return _hydrate(row) if row else None
+
+
 async def _get_by_key(
     identity: Identity,
     memory_key: str,
@@ -2531,38 +2568,52 @@ async def pending_heads_by_keys(
     cap: int,
     status: str = "proposed",
     unambiguous_only: bool = False,
+    every_row: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every live row in `status` (pending proposals by default; `rejected` for a reopen)
-    under `memory_keys`, of every identity of the namespace: the key columns, the stored
-    `content_sha256`, the writer's `actor` and the row's `source_class`, with no value. At
-    most `cap + 1` rows, so the caller can tell that the keys hold more than `cap`.
-    Sequentially consistent, since a decision is written from the answer; under Postgres,
-    the authority's heads, which are whole rows. Publication excludes ambiguous
-    keys before applying the cap so their identities cannot displace other keys. The rows
-    are read whatever the request's label scope admits, so in an org that may hold one its
-    caller is not served the request holds its store figures back
-    (`request_work.withhold_store_parts_in`)."""
+    under `memory_keys`, of every identity of the namespace's own name, that the request's
+    label scope admits: the key columns, the stored `content_sha256`, the writer's `actor`
+    and the row's `source_class`, with no value. The condition applies before the cap and
+    before a key's rows are counted, so a row the caller may not read takes no place in
+    either and the caller's answer is that of a key without it. At most `cap + 1` rows, so
+    the caller can tell that the keys hold more than `cap`. Sequentially consistent, since
+    a decision is written from the answer; under Postgres, the authority's heads, which
+    are whole rows, judged by `admits` (the read holds no bound). Publication excludes
+    ambiguous keys before applying the cap so their identities cannot displace other keys.
+    `every_row` reads every row of the namespace whatever its caller may read, for server
+    passes (an internal `Decider`: the owner's rules, the team maintenance rule, capture
+    expiry) and the team publication, which decide for the namespace. The read holds the
+    request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
-    await request_work.withhold_store_parts_in(org)
+    label = (
+        label_scope.every_row(namespace) if every_row else await label_scope.scope(org, [namespace])
+    )
+    await request_work.withhold_store_parts_under(org, label)
+    # The namespace's own rows: a decision writes over no row of its derived shadow.
+    label = label_scope.without_shadows(label)
     if pg.enabled():
         rows = await pg_memory.live_key_heads(
             org, namespace, keys, scope=WHOLE_NAMESPACE, status=status
         )
+        rows = [r for r in rows if label_scope.admits(r, label)]
         if unambiguous_only:
             counts = Counter(r["memory_key"] for r in rows)
             rows = [r for r in rows if counts[r["memory_key"]] == 1][: cap + 1]
     else:
         ch = ch or _default_client()
         unique = "QUALIFY count() OVER (PARTITION BY memory_key) = 1" if unambiguous_only else ""
+        params: dict[str, Any] = {"org": org, "keys": keys, "status": status, "cap": cap + 1}
+        in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
         rows = await ch.query_all(
             f"""
             SELECT {_LOCATE_COLUMNS}, content_sha256, actor, source_class
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
+              AND {in_label}
               AND memory_key IN {{keys:Array(String)}}
               AND tombstoned_at IS NULL
               AND status = {{status:String}}
@@ -2570,7 +2621,7 @@ async def pending_heads_by_keys(
             LIMIT {{cap:UInt32}}
             {_SEQUENTIAL if read_your_writes_enabled() else ""}
             """,
-            params={"org": org, "ns": namespace, "keys": keys, "status": status, "cap": cap + 1},
+            params=params,
         )
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
@@ -3977,6 +4028,8 @@ def _identity_where(
     params: dict[str, Any],
     own_kept: OwnKept | None = None,
     label: LabelScope | None = None,
+    *,
+    share: bool = False,
 ) -> OwnKept | None:
     """The identity axes `list_by_namespace` and `count_by_namespace` share: `*` on an axis
     drops it from WHERE; a user they name takes the caller's own kept rows beside it with
@@ -3991,7 +4044,16 @@ def _identity_where(
     else:
         own_kept = own_kept_read(own_kept, label, identity.namespace)
     if identity.user_id != "*":
-        where.append(user_sql(identity.user_id, identity.namespace, own_kept, params))
+        term = user_sql(identity.user_id, identity.namespace, own_kept, params)
+        if share:
+            from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+            term = reach_sql(term, params, caller_principals(identity.user_id))
+        where.append(term)
+    elif share:
+        from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+        where.append(reach_sql(None, params, caller_principals(identity.user_id)))
     if identity.session_id != "*":
         where.append("session_id = {sid:String}")
         params["sid"] = identity.session_id
@@ -4250,7 +4312,7 @@ async def list_by_namespace(
     if repo_tags:
         where.append(fact_scope.SAME_REPOSITORY_SQL)
         params["repo_tags"] = list(repo_tags)
-    own_kept = _identity_where(identity, where, params, own_kept, label)
+    own_kept = _identity_where(identity, where, params, own_kept, label, share=True)
     where.extend(user_session_bounds(None, None, list(session_ids), params, alias=""))
     where.extend(scope_where(scope, params))
     where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
@@ -4694,7 +4756,7 @@ async def count_by_namespace(
         where.append("status != 'superseded'")  # as list_by_namespace
     if not include_proposed:
         where.append("status != 'proposed'")  # as list_by_namespace
-    own_kept = _identity_where(identity, where, params, own_kept, label)
+    own_kept = _identity_where(identity, where, params, own_kept, label, share=True)
     where.extend(scope_where(scope, params))
     where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(

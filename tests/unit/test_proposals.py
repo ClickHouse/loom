@@ -800,13 +800,16 @@ async def test_postgres_publication_skips_ambiguous_keys_before_the_cap(monkeypa
     from server.memory.store import pending_heads_by_keys, pg_memory
 
     rows = [
-        {"memory_key": key, "agent": agent, "content_sha256": _HASH}
+        {"namespace": "n", "memory_key": key, "agent": agent, "content_sha256": _HASH}
         for key, agent in [("tips/a", "-"), ("tips/a", "other"), ("tips/b", "-")]
     ]
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_key_heads", AsyncMock(return_value=rows))
     keys = ["tips/a", "tips/b"]
-    assert await pending_heads_by_keys("o", "n", keys, cap=2, unambiguous_only=True) == [rows[2]]
+    unique = await pending_heads_by_keys(
+        "o", "n", keys, cap=2, unambiguous_only=True, every_row=True
+    )
+    assert unique == [rows[2]]
     assert await pending_heads_by_keys("o", "n", keys, cap=2) == rows
 
 

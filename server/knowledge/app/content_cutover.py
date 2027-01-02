@@ -5,6 +5,14 @@ of a shard lost before its backup are `content_cutover_run`'s. No path calls it 
 
 For a namespace it:
 
+0. gives each live document main keeps in ClickHouse with no head in Postgres a head at its
+   newest row (`pg_documents.first_heads`), its live addresses read `HEADLESS_PAGE` at a
+   time and the rows of those with no head a page of `content_cutover_page_documents` at a
+   time: a document written before its namespace had heads, which main's reads serve from
+   ClickHouse, such as a decided assistant rule's (`pg_learnings.rule_promoted`), is copied
+   as every other is, since step 9 drops main's rows. One whose address, keys or revision
+   Postgres cannot store stays headless and is not copied, and one whose `doc_id` the
+   erasure evidence names is left;
 1. makes its directory row, naming the served embedder's vectors cut to the content width
    (`settings.content_provider_model()`), or sets a row a stopped copy made to that model
    alone when it names anything else (another model, a switch, or a retired model), and
@@ -55,6 +63,7 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import batched
 from typing import Any, Final
 from uuid import UUID
 
@@ -98,6 +107,7 @@ from server.knowledge.store import (
     document_text,
     hold_keys,
     pg_blobs,
+    pg_documents,
     shard_sync,
     shard_writes,
     source_keys,
@@ -141,8 +151,8 @@ _WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
 
 
 class CutoverMismatch(RuntimeError):
-    """A namespace's copy did not verify: its shard holds other rows than main holds, or
-    main holds a head whose text the copy would not hold."""
+    """The copy cannot carry a namespace onto its shard as main holds it; the message says
+    why."""
 
 
 @dataclass
@@ -205,9 +215,8 @@ async def cutover_org(org: str) -> list[str]:
 
 async def cutover_namespace(org: str, namespace: str) -> bool:
     """Copy one namespace to its shard and verify it; False for one already verified.
-    CutoverMismatch when a head's segments would not hold main's text, or when the shard
-    holds other rows than main holds. Its reads of main's document tables pass the guard
-    on them (`shard_replaced_tables.migrating`)."""
+    CutoverMismatch when the copy cannot carry it as main holds it. Its reads of main's
+    document tables pass the guard on them (`shard_replaced_tables.migrating`)."""
     with shard_replaced_tables.migrating():
         return await _cutover_namespace(org, namespace)
 
@@ -217,6 +226,7 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
         return False
     # Before the placement: a namespace its waits refuse is neither placed nor copied.
     waiting = await carried_waits(org, namespace)
+    await adopt_headless(org, namespace)
     entry, fresh = await _place(org, namespace)
     [shard] = entry.shard_ids()
     c = await content_directory.writer_client(shard)
@@ -250,6 +260,37 @@ async def copy_namespace(
     await _waits(c, entry, waiting, expected)
     await verify(c, entry, expected)
     await _verify_holds(entry, holds)
+
+
+async def adopt_headless(org: str, namespace: str) -> int:
+    """Step 0: a head for each live document main keeps of the namespace in ClickHouse with
+    none in Postgres (`pg_documents.first_heads`), its addresses read a page of
+    `store.HEADLESS_PAGE` at a time and the rows of those with no head a page of
+    `content_cutover_page_documents`, as the copy reads texts. How many it gave one."""
+    made = unstorable = erased = headed = 0
+    after = ""
+    while True:
+        uris, after = await store.headless_page(org, namespace, after)
+        for part in batched(uris, settings.content_cutover_page_documents):
+            rows = await store.headless_rows(org, namespace, part)
+            found = await pg_documents.first_heads(org, namespace, rows)
+            made += len(found.made)
+            unstorable += found.unstorable
+            erased += found.erased
+            headed += found.headed
+        if not after:
+            break
+    if made or unstorable or erased or headed:
+        log.info(
+            "content cutover: %s: %d headless documents given a head; left headless: %d "
+            "Postgres cannot store, %d erased, %d a writer gave a head first",
+            quoted_scope(org, namespace),
+            made,
+            unstorable,
+            erased,
+            headed,
+        )
+    return made
 
 
 async def _place(org: str, namespace: str) -> tuple[Entry, bool]:

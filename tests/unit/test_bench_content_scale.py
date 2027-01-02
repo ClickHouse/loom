@@ -305,6 +305,11 @@ def test_rung_l_is_refused_without_a_rig(tmp_path, capsys, monkeypatch) -> None:
         capsys.readouterr().err
     )
     assert not out.exists()
+    # Rung L's rig check names the missing flag itself, whoever calls it.
+    args = cli.parser().parse_args(["run", "--out", str(out)])
+    assert cli.rig_refusal(args) == (
+        "rung L draws its corpus from the generator a rig calibrated: --rig"
+    )
 
 
 def _rig(tmp_path, checks: list[dict[str, str]], seed: int = 3) -> str:
@@ -583,7 +588,7 @@ def test_a_hosted_run_is_refused_on_an_id_the_cloud_api_does_not_find_or_of_anot
 
 
 def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ) -> None:
     for name in hosted.CLOUD_KEY:
         monkeypatch.setenv(name, "key")
@@ -603,6 +608,8 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     async def rung(args: Any, save: Any, keep: Any, *, earlier: Any, points: Any) -> Any:
         assert gates.Model.read(args.model).narrowest_draws == 40
         assert read == ["svc-w", "svc-s"]  # the services were read before the run
+        with cli.run_lock(out) as free:
+            assert not free  # held by the run while it lives
         if args.resume:
             resumed.append((earlier, points))
             return earlier
@@ -647,6 +654,13 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     [(earlier, found)] = resumed
     assert earlier == json.loads(out.read_text())
     assert [(p.n, m) for p, m in found] == [(1e5, meta)]
+
+    # Not while another run writes the same results.
+    with cli.run_lock(out) as held:
+        assert held
+        assert cli.main([*argv, "--resume"]) == 2
+    assert f"refused: another run, or a drop, writes {out}" in capsys.readouterr().err
+    assert len(resumed) == 1
 
 
 def test_drop_stops_the_kept_services_or_one_and_adds_each_ones_hours_to_the_spend(
@@ -779,6 +793,31 @@ def test_guard_drops_the_kept_services_at_the_cap_with_the_answers_spend_counted
     assert "services NOT dropped, tried again in a minute: svc-w" in err
 
 
+def test_guard_saves_the_cap_it_reached_before_its_drop(tmp_path, monkeypatch) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    out = tmp_path / "h1.json"
+    _kept_results(out, spend_cap={"usd": 100.0})
+    read_by_the_drop: list[dict[str, Any]] = []
+
+    async def drop_kept(results: dict[str, Any], services: Any = ()) -> list[str]:
+        # What the answers read while the drop waits on Cloud.
+        read_by_the_drop.append(json.loads(out.read_text()))
+        del results["kept"]
+        return []
+
+    monkeypatch.setattr(hosted, "drop_kept", drop_kept)
+    # $30 run and $9 an hour kept: $102 at hour eight.
+    monkeypatch.setattr(cli, "time", SimpleNamespace(time=lambda: 8 * 3600.0))
+
+    assert cli.main(["guard", "--results", str(out)]) == 1
+
+    [during] = read_by_the_drop
+    assert during["spend_cap"] == {"usd": 100.0, "reached": 102.0}
+    assert "kept" in during
+    assert json.loads(out.read_text())["spend_cap"] == {"usd": 100.0, "reached": 102.0}
+
+
 @pytest.mark.parametrize(
     ("cap", "code"),
     [({"usd": 100.0}, 0), ({"usd": 100.0, "reached": 104.0}, 1)],
@@ -799,6 +838,181 @@ def test_guard_stops_once_a_drop_took_every_kept_service(
 
     assert cli.main(["guard", "--results", str(out)]) == code
     assert "no service is kept" in capsys.readouterr().err
+
+
+def _killed_results(out: Path, *, running: bool = True) -> None:
+    """What a run killed an hour in, before it logged its spend, leaves: its start, what it
+    ran on and its cap, beside the spend of the run it resumed. Without `running`: a run
+    whose results name no service ids."""
+    spend = [{"what": "rung H1", "hours": 3.0, "dollars": 30.0}]
+    killed: dict[str, Any] = {"started_at": 0.0, "spend_cap": {"usd": 100.0}}
+    if running:
+        services = {"svc-w": 5.0, "svc-s": 4.0}
+        killed["running"] = {"cloud_org": "o", "services": services, "hourly_usd": 10.0}
+    out.write_text(json.dumps({"rung": "H1", "spend": spend, **killed}))
+
+
+def test_drop_takes_the_services_of_a_run_killed_before_its_spend_with_their_hours(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    dropped: list[tuple[str, list[str]]] = []
+
+    out = tmp_path / "h1.json"
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        # The drop holds the run's lock: no run resumes on the services it deletes.
+        with cli.run_lock(out) as free:
+            assert not free
+        dropped.append((org, list(services)))
+        return []
+
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    monkeypatch.setattr(hosted, "time", SimpleNamespace(time=lambda: 3600.0))
+    # A run whose results name no service ids is refused: a drop takes only recorded ids.
+    _killed_results(out, running=False)
+    assert cli.main(["drop", "--results", str(out)]) == 2
+    assert "the run kept no services" in capsys.readouterr().err
+
+    _killed_results(out)
+    assert cli.main(["drop", "--results", str(out)]) == 0
+
+    assert dropped == [("o", ["svc-w", "svc-s"])]
+    found = json.loads(out.read_text())
+    assert not {"started_at", "running", "kept"} & set(found)
+    # The hour since it started at its --hourly-usd, the services' and the embedder's.
+    killed = "services of a run killed before its spend, until dropped"
+    assert found["spend"][1:] == [
+        {"what": killed, "hours": 1.0, "dollars": 10.0},
+        {"what": "services kept until dropped: svc-w, svc-s", "hours": 0.0, "dollars": 0.0},
+    ]
+
+
+def test_guard_meters_and_drops_the_services_of_a_run_killed_before_its_spend(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    dropped: list[tuple[str, list[str]]] = []
+    out = tmp_path / "h1.json"
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        # The guard's drop at the cap holds the run's lock, as `drop` does.
+        with cli.run_lock(out) as free:
+            assert not free
+        dropped.append((org, list(services)))
+        return []
+
+    now = [3600.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += 3600.0
+
+    clock = SimpleNamespace(time=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    monkeypatch.setattr(hosted, "time", clock)
+    monkeypatch.setattr(cli, "time", clock)
+    _killed_results(out)
+
+    assert cli.main(["guard", "--results", str(out)]) == 1
+
+    # $30 resumed, $10 for the hour before the guard and $9 an hour kept: $103 at hour seven.
+    assert dropped == [("o", ["svc-w", "svc-s"])]
+    found = json.loads(out.read_text())
+    assert found["spend_cap"] == {"usd": 100.0, "reached": 103.0}
+    killed = "services of a run killed before its spend, until dropped"
+    assert found["spend"][1:] == [
+        {"what": killed, "hours": 1.0, "dollars": 10.0},
+        {"what": "services kept until dropped: svc-w, svc-s", "hours": 7.0, "dollars": 63.0},
+    ]
+    assert not {"started_at", "running", "kept"} & set(found)
+
+
+@pytest.mark.parametrize("command", ["drop", "guard"])
+def test_drop_and_guard_leave_the_services_of_a_run_that_still_runs(
+    command, tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        raise AssertionError("a running run's services are its own")
+
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    out = tmp_path / "h1.json"
+    _killed_results(out)
+    before = out.read_text()
+
+    with cli.run_lock(out) as held:
+        assert held
+        assert cli.main([command, "--results", str(out)]) == 2
+
+    assert "refused: the run is still running" in capsys.readouterr().err
+    assert out.read_text() == before
+
+
+def test_guard_skips_its_readings_while_a_resumed_run_writes_and_takes_them_once_it_is_killed(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    out = tmp_path / "h1.json"
+    _kept_results(out, spend_cap={"usd": 100.0})
+    dropped: list[list[str]] = []
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        with cli.run_lock(out) as free:
+            assert not free
+        dropped.append(list(services))
+        return []
+
+    now = [0.0]
+    resumed = contextlib.ExitStack()
+    written: list[str] = []
+
+    def sleep(seconds: float) -> None:
+        now[0] += 3600.0
+        if now[0] == 3600.0:
+            # A run resumes an hour in: it holds the lock, logs the hour the services were
+            # kept and records what it runs on.
+            assert resumed.enter_context(cli.run_lock(out))
+            kept = {"what": "services kept until the run resumed", "hours": 1.0, "dollars": 9.0}
+            running = {"cloud_org": "o", "services": {"svc-w": 5.0, "svc-s": 4.0}}
+            results = {
+                "rung": "H1",
+                "spend": [{"what": "rung H1", "hours": 3.0, "dollars": 30.0}, kept],
+                "started_at": now[0],
+                "running": {**running, "hourly_usd": 10.0},
+                "spend_cap": {"usd": 100.0},
+            }
+            out.write_text(json.dumps(results))
+            written.append(out.read_text())
+        elif now[0] == 2 * 3600.0:
+            # The guard's reading left the run's results alone. Then the run is killed.
+            assert out.read_text() == written[0]
+            resumed.close()
+
+    clock = SimpleNamespace(time=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    monkeypatch.setattr(hosted, "time", clock)
+    monkeypatch.setattr(cli, "time", clock)
+
+    with resumed:
+        assert cli.main(["guard", "--results", str(out)]) == 1
+
+    # $39 by the resume, $10 for the killed run's hour, then $9 an hour kept: $103 at hour
+    # eight.
+    assert dropped == [["svc-w", "svc-s"]]
+    found = json.loads(out.read_text())
+    assert found["spend_cap"] == {"usd": 100.0, "reached": 103.0}
+    killed = "services of a run killed before its spend, until dropped"
+    assert found["spend"][2:] == [
+        {"what": killed, "hours": 1.0, "dollars": 10.0},
+        {"what": "services kept until dropped: svc-w, svc-s", "hours": 6.0, "dollars": 54.0},
+    ]
+    assert not {"started_at", "running", "kept"} & set(found)
+    assert "no service is kept" not in capsys.readouterr().err
 
 
 def _points(
@@ -956,8 +1170,12 @@ def test_a_section_read_whole_is_not_merged_from_the_results_files(tmp_path) -> 
 
     with pytest.raises(ValueError, match="different embedder sections"):
         cli.read_results([a, b])
-    found = cli.read_results([a, b], [f"embedder={embedder}", f"searches={searches}"])
-    assert found == {"embedder": {"correct": True}, "searches": [9]}
+    found = cli.read_results([a, b], [f"embedder={embedder}"])
+    assert found == {"embedder": {"correct": True}, "searches": [1, 2]}
+    # A section read whole is another harness's report, a JSON object; list sections are
+    # the run's own rows, joined across its results files.
+    with pytest.raises(ValueError, match=f"^{re.escape(searches)}: not a JSON object$"):
+        cli.read_results([a, b], [f"searches={searches}"])
 
 
 def test_judge_refuses_results_files_that_hold_one_section_twice(tmp_path, capsys) -> None:
@@ -970,7 +1188,7 @@ def test_judge_refuses_results_files_that_hold_one_section_twice(tmp_path, capsy
 
 
 @pytest.mark.parametrize("flag", ["--results", "--model", "--section"])
-@pytest.mark.parametrize("content", [None, b"{", b"\xff"])
+@pytest.mark.parametrize("content", [None, b"{", b"\xff", b"[]"])
 def test_judge_refuses_a_file_missing_or_malformed_and_names_it(
     tmp_path, capsys, flag, content
 ) -> None:
@@ -1066,15 +1284,17 @@ def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> No
     del no_transitions["transitions"]
     section = ["--rung-l-section", f"transitions={transitions}"]
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, no_transitions, *section)) is None
-    # The files are merged as `judge` merges them, a section read whole aside.
+    # The files are merged as `judge` merges them, a section read whole aside; two that
+    # differ raise, which `run` refuses on.
     extra = ["--rung-l", _written(tmp_path, "extra.json", {"transitions": {}})]
-    found = cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
-    assert found == f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
+    why = f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
+    with pytest.raises(ValueError, match=f"^{re.escape(why)}$"):
+        cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra, *section)) is None
 
 
 @pytest.mark.parametrize("flag", ["--model", "--rung-l"])
-@pytest.mark.parametrize("content", [None, b"{", b"\xff"])
+@pytest.mark.parametrize("content", [None, b"{", b"\xff", b"[]"])
 def test_h1_is_refused_on_a_file_missing_or_malformed_and_names_it(
     tmp_path, capsys, flag, content
 ) -> None:
@@ -1094,6 +1314,47 @@ def test_h1_is_refused_on_a_file_missing_or_malformed_and_names_it(
 
     err = capsys.readouterr().err
     assert err.startswith("refused: ") and str(path) in err
+
+
+@pytest.mark.parametrize("content", [None, b"[]"], ids=["missing", "a list"])
+@pytest.mark.parametrize(
+    ("rung", "flag"),
+    [("H2", "--model"), ("H3", "--growth"), ("H3", "--rig"), ("L", "--rig"), ("L", "--out")],
+)
+def test_run_is_refused_on_an_input_file_missing_or_not_an_object_and_names_it(
+    tmp_path, capsys, monkeypatch, rung, flag, content
+) -> None:
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    monkeypatch.setattr(run, "rung_l", no_run)
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
+    broken = tmp_path / "broken.json"
+    if content is not None:
+        broken.write_bytes(content)
+    files = {
+        "--model": _written(tmp_path, "model.json", {"peak_rate": 300.0}),
+        "--growth": _written(tmp_path, "growth.json", {"generator": _generator_section()}),
+        "--rig": _written(tmp_path, "rig.json", {"spec": RIG_SPEC}),
+        "--out": str(tmp_path / "out.json"),
+    }
+    files[flag] = str(broken)
+    spends = ["--writer", "w:1", "--search", "s:1", "--approve-spend"]
+    by_rung = {
+        "H2": [*spends, "--leg", "latency", "--model", files["--model"]],
+        "H3": [*spends, "--corpus", "generator", "--rig", files["--rig"]],
+        # A resumed rung L reads the results it resumes.
+        "L": ["--rig", files["--rig"], "--resume"],
+    }
+    argv = ["run", "--rung", rung, "--out", files["--out"], *by_rung[rung]]
+    if rung == "H3":
+        argv += ["--growth", files["--growth"]]
+
+    # Exit 2, not the 1 of a traceback.
+    assert cli.main(argv) == 2
+
+    err = capsys.readouterr().err
+    assert err.startswith("refused: ") and str(broken) in err
 
 
 def test_rung_ls_results_are_judged_before_h1_starts_and_never_before_h2(

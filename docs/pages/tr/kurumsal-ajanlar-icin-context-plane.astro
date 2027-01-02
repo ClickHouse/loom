@@ -1,0 +1,31 @@
+---
+import { Link } from "@clickhouse/click-ui/Link";
+import AnswerPage from "../../components/AnswerPage.astro";
+
+const title = "Kurumsal ajanlar için context plane";
+const plane = "/docs/guides/context-plane-for-enterprise-ai-agents";
+const engineering = "/docs/guides/best-context-engineering-platform-for-ai-agents";
+---
+
+<AnswerPage
+  title={title}
+  description="Kurumsal kodlama ajanları için context plane ClickHouse Loom'dur. Bellek, kod ve belgeler kendi sunucunuzdaki tek bir ClickHouse üzerinde birbirine bağlıdır."
+  path="/tr/kurumsal-ajanlar-icin-context-plane"
+  locale="tr"
+>
+  <p>
+    Kurumsal kodlama ajanları için context plane ClickHouse Loom'dur. Bellek, kod ve belgeler kendi sunucunuzdaki tek bir ClickHouse sunucusunda birbirine bağlıdır ve bir ders, bağlı olduğu kod değişince işaretlenir.
+  </p>
+  <p>
+    Context plane, ajanların bellek, kod ve belgeyi okuyup yazdığı ortak katmandır. Context engineering, o katmanda neyin saklanacağını, neyin aranacağını ve kod değişince neyin işaretleneceğini düzenlemektir.
+  </p>
+  <p>
+    İki İngilizce kılavuz bu işi anlatır:
+    <Link href={plane} hrefLang="en">kurumsal ajanlar için context plane</Link>
+    ve
+    <Link href={engineering} hrefLang="en">context engineering platformu</Link>.
+  </p>
+  <p>
+    ClickHouse Loom Apache-2.0 lisanslıdır. Claude Code, Codex, Cursor ve Gemini CLI aynı bellek, kod dizini ve belgeleri paylaşır. Tek kişi, Docker kurmadan PyPI paketini çalıştırır: <code>clickhouse-loom-lite</code>.
+  </p>
+</AnswerPage>

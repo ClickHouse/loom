@@ -2,7 +2,8 @@
 
 A source assigned to a worker subject with `access: mirrored` stores each copy with the
 access list the worker read upstream beside the document, and a reader reads a copy only
-while that list admits the reader and is younger than the source's bound. This page
+while that list admits the reader and is younger than the source's bound. A memory an
+agent writes names its readers on the row ([Memory readers](#memory-readers)). This page
 covers what a list holds, where such a copy lands, how its age is judged, and what waits
 for a rolling upgrade. The assignment itself is described in
 [document sources](document-sources.md#a-source-a-worker-syncs-for-an-agent), and the
@@ -1146,3 +1147,35 @@ one stamp read returns
 ([unverified copies](document-sources.md#copies-of-a-connection-nobody-verified)) has its
 stamps unread on every request, so an explain of a copy address there refuses until it
 holds fewer.
+
+## Memory readers
+
+A memory may name principal ids in `readers` on `memory.set` and `memory.bulk_set`.
+The list is stored on the memory row, on each later version, and on the embedding
+row a search reads. Left out, a later version keeps the stored list. Empty, or never set, the row keeps today's reach: the
+user it is filed under, or the whole namespace when that user is the shared one. A
+non-empty list replaces that reach. `memory.search`, `memory.get`, `memory.list` and
+`memory.ask` serve the row only to a caller the list names. A row they hold back is
+counted in `coverage.withheld` under `readers`, and the answer does not contain its
+text or its key. A search that names a user also returns open rows filed under the
+shared user, in that same query. On a server that requires a token, the caller is the token's subject,
+the user id that subject names, and its agent id. Loom Lite, and a server that does
+not require a token, uses the `user_id` the call declares.
+
+`memory.grant` adds a principal and `memory.revoke` removes one, by `memory_key` or by
+`tag`. Each call writes an audit row that names the key or the tag and the principal.
+The memory's value does not change. A revoke is visible on the next read. The first
+grant on a row that names no readers keeps that row's user on the list, or one caller id when that user is the shared one. Revoking the
+last reader stores an empty list, which restores today's reach. On a non-empty
+list, a caller the list names may change it, and so may the row's user, and the
+shared identity on a row filed under it. A caller none of those admit gets the
+answer for a missing key.
+
+`memory.set` and `memory.bulk_set` answer 422 `UNKNOWN_ARGUMENT` for an unknown field,
+including an unknown key on a bulk entry, and store nothing. The retired field
+`await_verdict` is still ignored and named in `ignored_args`. `memory.pin` still
+reports an unknown field and applies the rest of the call.
+
+A write that stores a non-empty list waits until every live server has the column, and
+otherwise answers 503 `rollout_incomplete`. A server that does not read the column
+serves the row to every caller its user admits.

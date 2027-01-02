@@ -4112,12 +4112,16 @@ class KnowledgeSettings(BaseModel):
     # forwarded write and handover request; a request without it is refused. Required with
     # content_writer_port.
     content_writer_secret: str = ""
-    # Document versions a user erasure reads from a content shard at a time, and those the
-    # release of a held erasure ends at a time
+    # Document versions a user erasure reads from a content shard at a time, and those a
+    # label reach or the release of a held erasure ends at a time
     # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to
     # its writers as one batch per writer bucket, with a head row per version. Read at each
     # page; the default is an estimate.
     content_erasure_page_versions: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Documents a label reach reads from a content shard at a time, each with the versions
+    # it ends there (docs/architecture/content-shards.md#erasure). Read at each page; the
+    # default is an estimate.
+    content_label_reach_page_documents: Annotated[int, LIVE] = Field(default=1000, ge=1, le=10_000)
     # Released legal holds a release pass takes, the rest waiting for the next pass, and
     # the waiting documents of a content namespace, or the finished waits of a shard the
     # compaction pass deletes, read at a time
@@ -11980,6 +11984,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.changes": 1500,
     "memory.get": 25,
     "memory.get_by_id": 50,
+    # The row, one version that changes only its reader list, the embedding rows
+    # restated at that version, and the audit row.
+    "memory.grant": 200,
     "memory.health": 400,
     "memory.history": 80,
     # Up to 200 items in one embed batch, each conflict-checked, then the insert, as for
@@ -12047,6 +12054,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.related": 120,
     "memory.resolve_orphan_duplicates": 5000,
     "memory.restore": 80,
+    # The same work as memory.grant: one version, its embedding rows, the audit row.
+    "memory.revoke": 200,
     # Covers semantic / hybrid / all_mine fan-out (auto_touch is async, no
     # contribution). Reranker hop is EXCLUDED — the operator endpoint owns its
     # own latency, and builtin:local's in-process inference counts as a provider
