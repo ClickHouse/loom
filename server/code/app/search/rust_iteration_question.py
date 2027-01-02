@@ -31,18 +31,20 @@ _COORDINATE = (
     r"(?:paths?|files?|links?|lines?(?: numbers?)?|(?:file|path) ?names?|"
     r"locations?|citations?|references?)\b"
 )
-# Check the request at the start of a clause. A directory with files
-# or a program that lists files is setup, even when it mentions source.
+# A request can override an existing source page. Require an imperative
+# or explicit coordinates. A path after "with" can be the input and
+# "no source files exist" can describe the contents of a directory.
 _COORDINATE_CLAUSE = re.compile(
     r"(?:^|[.?!;,] *)(?:please )?(?:"
-    rf"(?:(?:with|including|include|provide|show|list) {_COORDINATE}|"
+    rf"(?:(?:include|provide|show|list) {_COORDINATE}|"
     rf"(?:I|we) (?:would )?(?:also )?(?:need|want|like) {_COORDINATE})"
     rf"(?=$|[.,;?!]| (?:and|or) {_COORDINATE}| please\b|"
     r" (?:to|for|of) (?:the )?(?:source|code|implementation|definition|function|method)\b)|"
     rf"{_COORDINATE} (?:only|please)\b|"
-    r"(?:with |including )?file *: *line\b|"
+    r"(?:with |including )?(?:file *: *line\b|"
+    r"(?:(?:file )?(?:paths?|names?|files?) and )?line numbers?(?=$|[.,;?!]))|"
     r"(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
-    r"(?:code|snippets?|sources?|implementation)\b)",
+    r"(?:code|snippets?|sources?|implementation)(?=$|[.,;?!]| please\b))",
     re.I,
 )
 _OUTPUT = (
