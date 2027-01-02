@@ -290,6 +290,15 @@ def _collected(
         and (n.lineno, n.col_offset) < last
         and n not in iterations
     ]
+    # A setup method can replace the input, including through a local alias.
+    # Before collection only the known mapping, table and cache reads are safe.
+    fields = {inputs.mapping, inputs.field, *loaded}
+    reads_of_job = {n.value for n in before if isinstance(n, ast.Attribute) and n.attr in fields}
+    if any(
+        isinstance(n, ast.Name) and n.id == inputs.receiver and n not in reads_of_job
+        for n in before
+    ):
+        return set()
     return set() if _mutated(before, inputs.mapping) else slots
 
 
@@ -313,6 +322,8 @@ def _iterates_handlers(
     factory: _Factory,
     initializers: list[ast.FunctionDef | ast.AsyncFunctionDef | None],
     action: ast.Call | None,
+    *,
+    multiple: bool,
 ) -> bool:
     """A factory can collect indexed handlers and pass the job to each one in a loop."""
     if not any(isinstance(n, ast.For) for n in nodes) or not (
@@ -342,6 +353,10 @@ def _iterates_handlers(
             for i, item in enumerate(loop.target.elts)
             if i in slots and isinstance(item, ast.Name) and counts[item.id] == 1
         }
+        if multiple and any(
+            isinstance(n, (ast.Break, ast.Return, ast.Raise)) for n in ast.walk(loop)
+        ):
+            continue
         if _calls_handler(loop.body[0], handlers, receiver):
             return True
     return False

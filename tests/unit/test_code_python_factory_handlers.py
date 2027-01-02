@@ -2424,6 +2424,61 @@ async def test_the_loop_must_select_keys_from_the_supplied_mapping(
         assert not state.body_group
 
 
+@pytest.mark.parametrize(
+    "dispatch",
+    [
+        "return transform(self, value)",
+        "yield transform(self, value)\n            break",
+        "yield transform(self, value)\n            if value: return",
+    ],
+)
+async def test_a_loop_can_stop_before_the_second_registered_key(dispatch: str) -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _loop_entry()
+    rows[0].body = rows[0].body.replace("yield transform(self, value)", dispatch)
+    rows[0].end_line += dispatch.count("\n")
+    rows[9].body = "def bundle(job, parts): return len(parts)\n"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'bundle': [1], 'round': 2}")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "dispatch",
+    [
+        "return 7 if not parts['round'] else CALL",
+        "if not parts['round']: return 7\n    return CALL",
+        "if parts['round']: return CALL\n    return 7",
+    ],
+)
+async def test_a_registered_handler_can_skip_the_nested_dispatch(dispatch: str) -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _loop_entry()
+    body = dispatch.replace("CALL", "job.handlers['round'](job, parts['round'])")
+    rows[9].body = f"def bundle(job, parts):\n    {body}\n"
+    rows[9].end_line = rows[9].start_line + 1 + body.count("\n")
+    query = _CALLBACK.replace("'round': 2", "'round': 0")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["self.prepare()", "prepare = self.prepare; prepare()", "other = self; other.prepare()"],
+)
+async def test_setup_can_replace_the_mapping_before_collection(setup: str) -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _loop_entry()
+    rows[0].body = rows[0].body.replace("pairs =", f"{setup}\n        pairs =")
+    rows[0].end_line += 1
+    rows.append(
+        _unit("api", "Job::prepare", "    def prepare(self): self.data = {'bundle': [1]}", 15)
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
 def _factory_loop(worker: str) -> CodeUnit:
     return _unit(
         "plans",

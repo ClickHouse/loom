@@ -520,7 +520,9 @@ def _concrete(fn: ast.FunctionDef) -> bool:
     )
 
 
-def _competing_exit(fn: ast.FunctionDef, nodes: list[ast.AST], entry: str) -> bool:
+def _competing_exit(
+    fn: ast.FunctionDef, nodes: list[ast.AST], entry: str, *, handler: bool
+) -> bool:
     """A guarded call in an entry or a delegate need not run at all."""
     params = fn.args.posonlyargs + fn.args.args
 
@@ -548,6 +550,11 @@ def _competing_exit(fn: ast.FunctionDef, nodes: list[ast.AST], entry: str) -> bo
                 return True
             case ast.Try() | ast.TryStar() | ast.Match() | ast.For() | ast.While():
                 return True
+            # A registered handler can map each nested input without filtering it.
+            case ast.comprehension(ifs=[], iter=ast.Name(id=name), is_async=0) if (
+                handler and len(params) > 1 and name == params[1].arg
+            ):
+                continue
             case ast.comprehension() | ast.Lambda() | ast.ClassDef() | ast.AsyncFunctionDef():
                 return True
             case ast.FunctionDef() if node is not fn:
@@ -689,6 +696,7 @@ def _callback_sources(
                 factory,
                 sources.initializers,
                 action if current == root else None,
+                multiple=len(outer_keys) > 1,
             ):
                 direct = [target for key, target in targets.items() if key in outer_keys]
                 if (
@@ -709,10 +717,11 @@ def _callback_sources(
                     complete = complete and recursive
                 else:
                     pending.update(direct)
-            elif (
-                current.owns_job
-                and not (current.scope == module and current.name in handlers)
-                and _competing_exit(method, body, root.name if current != root else "")
+            elif current.owns_job and _competing_exit(
+                method,
+                body,
+                root.name if current != root else "",
+                handler=current.scope == module and current.name in handlers,
             ):
                 return None, False
             complete = complete and same_job
