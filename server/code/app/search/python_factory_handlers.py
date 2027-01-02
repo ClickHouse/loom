@@ -6,7 +6,7 @@ import ast
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from server.code.api.models_search import SEARCH_MAX_RESULTS
 from server.code.app.search import public_import
@@ -414,6 +414,7 @@ class _DispatchSources:
     complete: bool
     remaining: int
     initializers: list[ast.FunctionDef | ast.AsyncFunctionDef | None]
+    overrides: set[ast.AST] = field(default_factory=set)
 
 
 def _neighbors(
@@ -425,7 +426,8 @@ def _neighbors(
 ) -> _DispatchSources | None:
     """Read factory helpers and methods on child objects only when a call reaches them."""
     # An inherited entry can run on a subclass with its own initializer and delegates.
-    owners = {entry.symbol.rpartition("::")[0], factory.job} - {""}
+    entry_owner = entry.symbol.rpartition("::")[0]
+    owners = {entry_owner, factory.job} - {""}
     scopes = {module, *owners, *(owner.partition("::")[0] for owner in owners)}
     groups: dict[tuple[str, str], list[CodeUnit]] = {}
     sources = _DispatchSources({}, {}, {}, {}, [], True, 4 * MAX_BODY_CHARS, [])
@@ -456,13 +458,20 @@ def _neighbors(
             return None
         # An entry can be inherited. Only the constructed class determines
         # which positional parameter receives the example input.
-        if name == "__init__" and prefix == factory.job:
+        if (
+            name == "__init__"
+            and prefix == factory.job
+            and not factory.constructor
+            and not (factory.class_field and factory.forwarded)
+        ):
             sources.initializers.append(fn)
         key = ("" if prefix in owners else prefix, name)
         sources.definitions.setdefault(key, []).append(fn)
         if not fn:
             sources.complete = False
             continue
+        if prefix == factory.job and prefix != entry_owner:
+            sources.overrides.add(fn)
         sources.origins[fn] = prefix.partition("::")[0]
         if fn.name == "__init__":
             bases = _base_initializers(units, part, imports.bindings(sources.origins[fn], []))
@@ -508,7 +517,9 @@ def _dispatch_methods(
         if not isinstance(method, ast.FunctionDef) or method.decorator_list:
             return None
         # Even an empty method on the returned class overrides the base.
-        if owner and method in owner.body and not _concrete(method):
+        if (method in sources.overrides or (owner and method in owner.body)) and not _concrete(
+            method
+        ):
             return None
         methods.append(method)
     # A receiver can have a protocol declaration alongside the implementation.

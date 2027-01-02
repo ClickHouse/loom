@@ -3563,6 +3563,50 @@ async def test_a_delegated_method_needs_one_implementation(
         assert not state.body_group
 
 
+@pytest.mark.parametrize("init", ["plan", "local", "super", "no_base_init"])
+@pytest.mark.parametrize("override", ["pass", "return fixed_round(self, data)", "inherited"])
+async def test_a_delegate_on_the_middle_class_can_override_the_entry_base(
+    init: str, override: str
+) -> None:
+    state, rows = _inherited_entry("orders", "unrelated")
+    rows[0].body = "    def apply_rules(self, data): return self.run(data)\n"
+    fields = "self.data = data; self.meter = meter"
+    if init == "plan":
+        rows[2].body = rows[2].body.replace("self.unrelated = replacement", "self.data = data")
+        dispatch = "self.handlers"
+    else:
+        rows[2] = _unit(
+            "orders", "Job::__init__", f"    def __init__(self, data, meter): {fields}", 15
+        )
+        rows[3] = _class_factory("super().__init__(data, meter)" if init == "super" else fields)
+        rows[6].start_line = rows[6].end_line = 15
+        dispatch = "self.RULES"
+        if init == "no_base_init":
+            rows[2] = _unit("fees", "record", "def record(): pass", 12)
+            rows[-1].body = "class Job(Base):\n    # … body elided …\n"
+    rows[4] = _unit("orders", "fixed_round", "def fixed_round(job, data): return 7", 30)
+    rows.extend(
+        [
+            _unit(
+                "api",
+                "Base::run",
+                f"    def run(self, data): return {dispatch}['round'](self, self.data['round'])",
+                12,
+            ),
+            _unit("plans", "", "from cart.orders import Job", 2, "other"),
+            _unit("orders", "", "from cart.api import Base", 2, "other"),
+        ]
+    )
+    if override != "inherited":
+        rows.append(_unit("orders", "Job::run", f"    def run(self, data): {override}", 22))
+    order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}"))
+    if override == "inherited":
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("where", ["ranked", "decorator", "module"])
 @pytest.mark.parametrize("member", ["apply_rules", "run", "__init__", "unrelated"])
 async def test_a_decorator_can_replace_the_entry_or_its_delegate(where: str, member: str) -> None:

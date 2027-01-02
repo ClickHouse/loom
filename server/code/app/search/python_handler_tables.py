@@ -233,6 +233,17 @@ def _constructors(units: list[CodeUnit], name: str, module: str = "") -> list[Co
     return [u for u in owners if u.symbol.count("::") == 2]
 
 
+def _base_binding(owner: ast.ClassDef, imports: _Bindings) -> tuple[str, str]:
+    match owner.bases:
+        case [ast.Name(id=name)]:
+            return imports.get(name, ("", name))
+        case [ast.Attribute(value=obj, attr=name)]:
+            binding = imports.get(_module_alias(obj))
+            if binding and not binding[1]:
+                return binding[0], name
+    return "", ""
+
+
 def _base_initializers(
     units: list[CodeUnit], owner: CodeUnit | ast.ClassDef, imports: _Bindings | None
 ) -> list[CodeUnit] | None:
@@ -244,20 +255,15 @@ def _base_initializers(
         if not parent[0]:
             return None
         name = bare_name(parent[0])
+        if imports is None:
+            return []
+        module, name = imports.get(name, ("", name))
     else:
-        match owner.bases:
-            case []:
-                return None
-            case [ast.Name(id=name)]:
-                pass
-            case [ast.Attribute(value=obj, attr=name)] if imports:
-                binding = imports.get(_module_alias(obj))
-                return _constructors(units, name, binding[0]) if binding and not binding[1] else []
-            case _:
-                return []
-    if imports is None:
-        return []
-    module, name = imports.get(name, ("", name))
+        if not owner.bases:
+            return None
+        if imports is None:
+            return []
+        module, name = _base_binding(owner, imports)
     return _constructors(units, name, module) if name else []
 
 
@@ -435,6 +441,20 @@ def _class_inputs(
     units: list[CodeUnit], owner: ast.ClassDef, imports: _Bindings
 ) -> tuple[ast.FunctionDef | None, set[str], str] | None:
     """The initializer and the ranked entry can come from different bases."""
+    # A base without an initializer can still override the ranked entry's delegates.
+    module, name = _base_binding(owner, imports)
+    job = ""
+    if name:
+        matches = {
+            prefix
+            for unit in units
+            if unit.kind == "function"
+            and (prefix := unit.symbol.rpartition("::")[0]).partition("::")[2] == name
+            and (not module or prefix.partition("::")[0] == module)
+        }
+        if len(matches) > 1:
+            return None
+        job = next(iter(matches), "")
     initializers = [
         n
         for n in owner.body
@@ -443,13 +463,11 @@ def _class_inputs(
     if initializers:
         if len(initializers) != 1 or not isinstance(initializers[0], ast.FunctionDef):
             return None
-        return initializers[0], set(), ""
+        return initializers[0], set(), job
     forwarded = _generated_fields(owner)
     if forwarded is None:
         return None
-    if not forwarded and (inherited := _base_initializers(units, owner, imports)):
-        return None, forwarded, inherited[0].symbol.rpartition("::")[0]
-    return None, forwarded, ""
+    return None, forwarded, job
 
 
 def _factory_nodes(
