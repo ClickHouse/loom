@@ -1518,6 +1518,8 @@ async def test_the_reports_write_no_usage_audit_or_receipt_row(
     ch = (
         RecordingCH(strict=False)
         .on("countIf(kind = 'missing') AS missing", [no_report])
+        # The change request aggregate returns one empty array for an empty namespace.
+        .on(" AS cuts", [{"cuts": []}])
         .install(
             monkeypatch,
             "server.auth.scim",
