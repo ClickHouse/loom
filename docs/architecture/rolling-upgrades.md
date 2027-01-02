@@ -40715,7 +40715,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_code_links.py` and `tests/unit/test_ontology_refs_pass.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1491. **A source exclusion row keys only the list's entries, holds none of a mirrored
+1495. **A source exclusion row keys only the list's entries, holds none of a mirrored
       source's list, and serves `retired` only to a reader whose labels hide none of the
       copies it counts** (no migration, no setting, no wire field; a stored form: the
       `knowledge.source.exclude` audit subject, whose `add` and `address_hmacs` count and
