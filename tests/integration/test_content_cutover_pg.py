@@ -31,8 +31,8 @@ names no hold, refuses its namespace before it is placed, a ClickHouse-only cell
 rows, and a shard lost before its backup verified, found by a connected process or one that
 connects first, is rebuilt from main's tables with what was written since replayed, while a
 restore from its backup taken before the copy ended is refused. A hold that names a source
-has the key sealing its copied document wrapped under the hold's key in the copy's key
-transaction, and the key reads through that wrap once the source's keys are deleted."""
+has the key sealing its copied document wrapped under the hold's key, and the key reads
+through that wrap once the source's keys are deleted."""
 
 from __future__ import annotations
 
@@ -2163,13 +2163,13 @@ async def test_a_wait_that_names_no_hold_refuses_the_copy(shards: Shards, scope_
     assert str(wait["erasure_id"]) == str(erasure)
 
 
-async def test_a_source_holds_key_is_wrapped_in_the_copys_key_transaction(
+async def test_a_source_hold_wraps_the_key_sealing_its_copied_document(
     shards: Shards,
 ) -> None:
     """Hold 1 names the wiki source and hold 2 a direct document: the copy makes both holds'
-    keys and, in the same transaction, wraps the wiki key that seals the held document's
-    copied version under hold 1's key, and no other key. Once the wiki source's keys are
-    deleted, that key reads through hold 1's wrap and the copied head opens under it."""
+    keys and wraps the wiki key that seals the held document's copied version under hold 1's
+    key, and no other key. Once the wiki source's keys are deleted, that key reads through
+    hold 1's wrap and the copied head opens under it."""
     org = unique_org("cutover-source-hold")
     await _source(org, NS, "wiki", WIKI)
     v = time.time_ns()

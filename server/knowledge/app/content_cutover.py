@@ -152,8 +152,7 @@ _WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
 
 class CutoverMismatch(RuntimeError):
     """The copy cannot carry a namespace onto its shard as main holds it; the message says
-    why. `cutover_org` and `content_cutover_run._copy_all` raise one more once every
-    namespace, or every org, is tried, counting those that did not verify."""
+    why."""
 
 
 @dataclass

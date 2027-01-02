@@ -897,8 +897,8 @@ async def test_namespace_concurrency_one_is_fully_serial(monkeypatch: pytest.Mon
 async def test_a_pass_replays_no_row_of_an_org_refused_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Org `p` is refused work after the claim read its row: the pass takes each row by its
-    own org, so `o`'s row in the same namespace replays and `p`'s does not."""
+    """The claim answers a row of org `p`, which `work_refused` lists: the pass takes each
+    row by its own org, so `o`'s row in the same namespace replays and `p`'s does not."""
     ch = StubCH()
     ch.query_all_returns = [[_stored_row(queue_id="q-o"), _stored_row(queue_id="q-p", org="p")]]
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

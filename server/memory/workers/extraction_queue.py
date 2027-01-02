@@ -145,9 +145,14 @@ def _payload_text(row: dict[str, Any], key: str) -> str:
         return ""
 
 
+def _org(row: dict[str, Any]) -> str:
+    """`row`'s org."""
+    return str(row.get("org") or "")
+
+
 def _scope(row: dict[str, Any]) -> tuple[str, str]:
     """`row`'s org and namespace."""
-    return str(row.get("org") or ""), str(row.get("namespace") or "")
+    return _org(row), str(row.get("namespace") or "")
 
 
 def order_within_namespace(
@@ -421,7 +426,7 @@ _HELD: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOL
 
 async def _replay(row: dict[str, Any]) -> int:
     try:
-        await org_quota.refuse(_scope(row)[0], org_quota.MEMORIES, 1)
+        await org_quota.refuse(_org(row), org_quota.MEMORIES, 1)
     except QuotaExceededError as e:
         raise _NoRoom(**e.extra) from e
     return await q.replay_row(row)
@@ -637,7 +642,7 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
     async def _replay_group(group: list[dict[str, Any]], refused: list[str]) -> None:
         # Serial inside the namespace: the linking dependency runs this way. A refused row
         # stays running under its claim's lease: due again once the org is active.
-        for row in org_registry.taken(group, refused, lambda r: _scope(r)[0]):
+        for row in org_registry.taken(group, refused, _org):
             # Waits for the probe of the row's embedder, if one runs, without the slot.
             async with probe.slot(row, sem) as held:
                 replay = partial(_replay_one, held=held)
