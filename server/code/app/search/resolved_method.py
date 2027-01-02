@@ -82,12 +82,13 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
     if outline.path.endswith(".py"):
         members.update(re.findall(r"(?m)(?:^|=)[ \t]*(\w+)[ \t]*(?=:|=(?!=))", fields))
-        # Defaults can include nested calls. Keep every other signature
-        # up to the next declaration, including the constructor's.
-        parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
-        for method, args in zip(parts[1::2], parts[2::2], strict=True):
-            if method not in targets:
-                members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
+        # A constructor can supply a requested default. A parameter on
+        # another method, such as put(value), is not a field of the type.
+        if re.search(r"\b(?:defaults?|arguments?|parameters?|initial(?:ly)?)\b", subject, re.I):
+            parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
+            for method, args in zip(parts[1::2], parts[2::2], strict=True):
+                if method in {"__init__", "__new__"} and method not in targets:
+                    members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
     elif outline.path.endswith(".rs"):
         # The field scan sees both public visibility forms as pub.
         members.update(
@@ -230,6 +231,7 @@ def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) 
     owner = bare_name(outline.symbol)
     if not owner.isidentifier():
         return set()
+    owner_request = request
     # A namesake in another type can also rank on the page. Require the
     # type itself or a single explicit binding before the first use.
     if receiver != owner:
@@ -251,6 +253,10 @@ def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) 
             for u in page
         ):
             return set()
+        owner_request = _requests(query[: binding.start()] + " (" + query[binding.end() :])
+    # A question can also ask about the owner independently of the calls.
+    if re.search(rf"\b{owner}\b(?!\s*(?:\.|::)\w+\s*\()", owner_request):
+        return set()
     names = {p[1] for p in paths}
     # A request can precede the calls or sit in parentheses. Only ignore
     # keyword argument labels, which can coincide with method names.

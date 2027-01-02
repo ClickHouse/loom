@@ -259,6 +259,19 @@ async def test_one_call_keeps_a_requested_member(
     assert await _reply(st, page, cap, f"{query} {question}") == before
 
 
+@pytest.mark.parametrize("method", ["put", "__init__"])
+async def test_an_unrelated_parameter_can_be_a_word_in_the_question(method: str) -> None:
+    st, page, cap = _example(True)
+    page[0].body = page[0].body.replace(
+        "# An unrelated entry in the outline.", f"def {method}(self, value: int):", 1
+    )
+    query = "I call Queue.take_one. What value does it return?"
+    before, _ = budget_units(page, cap)
+    assert "value: int" in before[0].body and before[1].elided
+    after = await _reply(st, page, cap, query)
+    assert after[0].elided and after[1] == page[1]
+
+
 async def test_a_multiline_signature_keeps_the_field_after_it() -> None:
     parsed = parse_python(
         "stream.py",
@@ -535,6 +548,8 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
     "query",
     [
         _PAIR + " What is the default capacity?",
+        _PAIR + " What arguments does Queue accept?",
+        _PAIR + " What are the defaults for Queue()?",
         _PAIR + " What is the default value of capacity?",
         _PAIR + " What capacity does it use by default?",
         _PAIR.replace("What does", "Tell me the default capacity. What does"),
