@@ -40,23 +40,66 @@ _DETAILED = [
     "Summarize the deploy",
     "What do we know about the deploy?",
 ]
+# A context clause ends at a comma; the wh-word after it is the question.
+_CONTEXT_FACT = [
+    "In the narrative of the almanac, which editor signed it?",
+    "According to the notes, what substance does the body need?",
+    "In the deploy runbook, who is on call?",
+    "In the notes, after the deploy, where is the press?",
+]
+_YES_NO = [
+    "Is family history a risk factor for heart disease?",
+    "Does the build use a cache?",
+    "Are epidemics seasonal?",
+    "Do the notes name an owner?",
+    "Did the almanac name an editor?",
+    "Can the worker retry a failed batch?",
+    "Was the almanac published in 1890?",
+    "Were the presses in Kent?",
+    "Has the deploy finished?",
+    "Have we shipped the fix?",
+]
+_CONTEXT_LIST = [
+    "In the narrative of the almanac, which characters die?",
+    "According to the notes, what books has Dana read?",
+    "In the deploy runbook, list the owners",
+    "According to the notes, what are all the open issues?",
+]
+_YES_NO_LONG = [
+    "Does the report compare the two builds?",
+    "Does the runbook explain the failure?",
+    "Is the cache cold, and why?",
+    "Did the run list every failure?",
+    "Are all the regions open?",
+    "Can you explain how the cache works?",
+    "In the notes, why did the deploy fail?",
+    "According to the notes, how does the cache work?",
+]
+_SHORT = [*_SINGLE, *_CONTEXT_FACT, *_YES_NO]
+_LONG = [*_LIST, *_CONTEXT_LIST, *_DETAILED, *_YES_NO_LONG]
 
 
-@pytest.mark.parametrize("question", _SINGLE)
+@pytest.mark.parametrize("question", _SHORT)
 def test_a_singular_fact_question_is_not_a_list(question: str) -> None:
     assert is_single_fact_question(question)
     assert not is_list_question(question)
 
 
-@pytest.mark.parametrize("question", _LIST)
+@pytest.mark.parametrize("question", [*_LIST, *_CONTEXT_LIST])
 def test_a_plural_or_explicit_list_is_a_list(question: str) -> None:
     assert is_list_question(question)
     assert not is_single_fact_question(question)
 
 
-@pytest.mark.parametrize("question", _DETAILED)
+@pytest.mark.parametrize("question", [*_DETAILED, *_YES_NO_LONG])
 def test_how_why_and_summary_are_not_a_single_fact(question: str) -> None:
     assert not is_single_fact_question(question)
+
+
+def test_a_later_comma_does_not_move_the_head() -> None:
+    question = "Which editor, which characters mention him, signed the almanac?"
+    assert is_single_fact_question(question)
+    assert not is_list_question(question)
 
 
 class _RecordingLLM:
@@ -91,7 +134,7 @@ async def _system(question: str) -> str:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("question", _SINGLE)
+@pytest.mark.parametrize("question", _SHORT)
 async def test_a_single_fact_question_asks_for_one_sentence(question: str) -> None:
     system = await _system(question)
     assert _SHORT_FACT_INSTRUCTION in system
@@ -100,7 +143,7 @@ async def test_a_single_fact_question_asks_for_one_sentence(question: str) -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("question", [*_LIST, *_DETAILED])
+@pytest.mark.parametrize("question", _LONG)
 async def test_a_list_or_an_explanation_keeps_the_long_instruction(question: str) -> None:
     assert _SHORT_FACT_INSTRUCTION not in await _system(question)
 
