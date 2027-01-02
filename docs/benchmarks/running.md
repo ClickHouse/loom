@@ -2920,7 +2920,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
   hours that run kept its services, at their prices, or, when it was killed before it logged
-  its spend, the hours since it started, at the `--hourly-usd` it recorded.
+  its spend, the hours since it started, at the `--hourly-usd` it recorded, or at the
+  resumed run's when it recorded none.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its

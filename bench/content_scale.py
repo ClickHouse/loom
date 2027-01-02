@@ -939,8 +939,10 @@ def drop(args: argparse.Namespace) -> int:
     out = Path(args.results)
     services = args.service or ()
     with ended_run_results(out) as results:
-        why = RUN_LIVE if results is None else content_scale_hosted.drop_refusal(results, services)
-        if results is None or why is not None:
+        if results is None:
+            print(f"refused: {RUN_LIVE}", file=sys.stderr)
+            return 2
+        if why := content_scale_hosted.drop_refusal(results, services):
             print(f"refused: {why}", file=sys.stderr)
             return 2
         left = asyncio.run(content_scale_hosted.drop_kept(results, services))
@@ -964,9 +966,7 @@ def guard(args: argparse.Namespace) -> int:
     out = Path(args.results)
     spend = args.spend_file or ()
     with ended_run_results(out) as results:
-        why = RUN_LIVE if results is None else hosted.drop_refusal(results)
-        if results is not None and why is None and "usd" not in (results.get("spend_cap") or {}):
-            why = "the run recorded no spend cap: drop its services with `drop`"
+        why = _guard_refusal(results)
     if why is not None:
         print(f"refused: {why}", file=sys.stderr)
         return 2
@@ -977,6 +977,20 @@ def guard(args: argparse.Namespace) -> int:
         if ended is not None:
             return ended
         time.sleep(hosted.METER_S)
+
+
+def _guard_refusal(results: dict[str, Any] | None) -> str | None:
+    """Why `guard` may not meter a run's results: a run holds them (None), `drop` may not
+    take its services, or it recorded no spend cap."""
+    from bench import content_scale_hosted as hosted
+
+    if results is None:
+        return RUN_LIVE
+    if why := hosted.drop_refusal(results):
+        return why
+    if "usd" not in (results.get("spend_cap") or {}):
+        return "the run recorded no spend cap: drop its services with `drop`"
+    return None
 
 
 def _guard_reading(out: Path, results: dict[str, Any], spend: Sequence[str]) -> int | None:

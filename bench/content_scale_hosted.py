@@ -809,15 +809,15 @@ async def rung(
     (`earlier`, `points`), with the hours its services ran that no spend entry counts added
     to its spend: those that run kept them, at their prices, or, when it was killed before
     it logged its spend, those since it started (`started_at`), at the `--hourly-usd` it
-    recorded. Before it spends, the results are saved with its start and what it runs on
-    (`running`: the organization, the services at their prices and `--hourly-usd`). If it is
-    killed before its spend replaces them, `drop` and `guard` take its services (`adopt`).
-    Its spend, the earlier entries and its hours at `--hourly-usd`, is read against
-    `--spend-cap-usd` every minute (`capped`). On the way out, whether it ended or failed,
-    its spend is logged, the results are saved, and its services are dropped or kept for the
-    rung's suites. They are recorded as kept before the drop, which removes them once it
-    took them. A run stopped at its cap drops them even with `--keep-services`, and raises
-    CapReached."""
+    recorded, or at this run's when it recorded none. Before it spends, the results are
+    saved with its start and what it runs on (`running`: the organization, the services at
+    their prices and `--hourly-usd`). If it is killed before its spend replaces them, `drop`
+    and `guard` take its services (`adopt`). Its spend, the earlier entries and its hours at
+    `--hourly-usd`, is read against `--spend-cap-usd` every minute (`capped`). On the way
+    out, whether it ended or failed, its spend is logged, the results are saved, and its
+    services are dropped or kept for the rung's suites. They are recorded as kept before the
+    drop, which removes them once it took them. A run stopped at its cap drops them even
+    with `--keep-services`, and raises CapReached."""
     started, now = time.monotonic(), time.time()
     results: dict[str, Any] = {**(earlier or {}), "rung": args.rung}
     unlogged = []
@@ -826,10 +826,13 @@ async def rung(
         what = "services kept until the run resumed"
         unlogged.append(_spend(what, hours, sum(kept["services"].values())))
     if (since := results.pop("started_at", None)) is not None:
-        # At the rate the killed run recorded, as `drop` and `guard` price its hours.
+        # At the rate the killed run recorded, as `drop` and `guard` price its hours, or at
+        # this run's when it recorded none.
+        running = results.pop("running", None)
+        hourly = running["hourly_usd"] if running else args.hourly_usd
         hours = (now - since) / 3600
         what = "services of a run killed before its spend, until the run resumed"
-        unlogged.append(_spend(what, hours, results.pop("running")["hourly_usd"]))
+        unlogged.append(_spend(what, hours, hourly))
     if unlogged:
         results["spend"] = [*results.get("spend", []), *unlogged]
     prices: dict[str, float] = args.service

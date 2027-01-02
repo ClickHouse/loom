@@ -2279,8 +2279,15 @@ async def test_a_resumed_run_keeps_what_the_run_it_resumes_measured_and_its_kept
     assert "started_at" not in results
 
 
+# At the rate the killed run recorded, as `drop` and `guard` price its hours, or at this
+# run's 9 dollars an hour when its results name no `running`.
+@pytest.mark.parametrize(
+    ("running", "dollars"),
+    [({"running": {**RUNNING, "hourly_usd": 7.0}}, 21.0), ({}, 27.0)],
+    ids=["recorded", "unrecorded"],
+)
 async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
-    stubbed_stack, monkeypatch
+    stubbed_stack, monkeypatch, running, dollars
 ) -> None:
     seen: dict[str, Any] = {}
 
@@ -2288,14 +2295,13 @@ async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
         seen.update(json.loads(json.dumps(results)))
 
     monkeypatch.setattr(hosted, "_on_stack", resumed)
-    # What the results of a run killed three hours ago hold: its start and what it ran on,
-    # at another --hourly-usd than this run's, and neither its spend nor kept services,
-    # which it logs on its way out.
+    # What the results of a run killed three hours ago hold: its start, with or without
+    # what it ran on, and neither its spend nor kept services, which it logs on its way out.
     earlier = {
         "rung": "H1",
         "loaded": {"documents": 10},
         "started_at": time.time() - 3 * 3600,
-        "running": {**RUNNING, "hourly_usd": 7.0},
+        **running,
     }
 
     results = await hosted.rung(
@@ -2307,9 +2313,8 @@ async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
 
     [gone] = seen["spend"]
     assert gone["what"] == "services of a run killed before its spend, until the run resumed"
-    # At the rate the killed run recorded, as `drop` and `guard` price its hours.
     assert gone["hours"] == pytest.approx(3.0, abs=0.01)
-    assert gone["dollars"] == pytest.approx(21.0, abs=0.1)
+    assert gone["dollars"] == pytest.approx(dollars, abs=0.1)
     # The resumed run records what it runs on in place of the killed run's record.
     assert seen["started_at"] > earlier["started_at"]
     assert seen["running"] == RUNNING

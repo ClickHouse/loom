@@ -837,8 +837,8 @@ def test_guard_stops_once_a_drop_took_every_kept_service(
 
 def _killed_results(out: Path, *, running: bool = True) -> None:
     """What a run killed an hour in, before it logged its spend, leaves: its start, what it
-    ran on and its cap, beside the spend of the run it resumed. Without `running`, a run
-    that recorded no ids, as one before `running` was recorded."""
+    ran on and its cap, beside the spend of the run it resumed. Without `running`: a run
+    whose results name no service ids."""
     spend = [{"what": "rung H1", "hours": 3.0, "dollars": 30.0}]
     killed: dict[str, Any] = {"started_at": 0.0, "spend_cap": {"usd": 100.0}}
     if running:
@@ -865,7 +865,7 @@ def test_drop_takes_the_services_of_a_run_killed_before_its_spend_with_their_hou
 
     monkeypatch.setattr(hosted, "drop_services", drop_services)
     monkeypatch.setattr(hosted, "time", SimpleNamespace(time=lambda: 3600.0))
-    # A run that recorded no ids is refused as before: they were in its argv alone.
+    # A run whose results name no service ids is refused: a drop takes only recorded ids.
     _killed_results(out, running=False)
     assert cli.main(["drop", "--results", str(out)]) == 2
     assert "the run kept no services" in capsys.readouterr().err
