@@ -41149,7 +41149,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_proposal_decide_hidden.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1505. **A backport read keeps the newest release branches its caller reads, and the code
+1507. **A backport read keeps the newest release branches its caller reads, and the code
       ops name no branch or trunk hidden from the caller** (no migration, no setting, no
       stored column, no wire field; `backport.branches_in_reach`,
       `search_fanout.listed_skips`, `CodeBackportGapsRepo.namespace_stats`,
