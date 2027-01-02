@@ -42,7 +42,8 @@ works on:
 5. Each user erasure's `hold_waits` rows whose done row is older than `DONE_KEPT_DAYS`
    leave, every row of the wait written before then, by key
    (`content_holds.forget_done_waits`): a wait the release leg finished keeps its erased
-   user's id no longer than the cell's waits do.
+   user's id no longer than the cell's waits do. With reclaim off the masking pass runs this
+   step with its daily step.
 6. Once the shard's compaction bound (`compaction_bound`, from its orgs' metered stored
    bytes) is due since its last rewrite, every table with masked parts, but the sealed
    ones, whose masked rows merges remove, takes `APPLY DELETED MASK`; a table with patch
