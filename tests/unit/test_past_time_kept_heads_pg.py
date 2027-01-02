@@ -9,15 +9,17 @@ is the row key's head. A reader of the shared set, who does not read the kept se
 head a namespace that never held the kept version gives, by the same calls and statements:
 the history's newest version the reader does not leave out, checked against the authority
 head's version, or a newer revision of the row key the history lacks, owed or parked. The
-change read and its counts list what a read by key serves. The upstream rule's ladder puts
-the same stand-in in place of the kept head, and reads the kept heads before the ladder.
+change read and its counts list what a read by key serves, and a list lists the key as that
+namespace lists it. The upstream rule's ladder puts the same stand-in in place of the kept
+head, and reads the kept heads before the ladder.
 
 A defect these fail on: the authority's heads read under the whole label condition alone,
 so the row key has no head and the key is dropped where the reader reads the shared line;
-a change read that lists the key where a read by key drops it, or the reverse; a history
-head served over a revision the history lacks, a delete among them; or a ladder that leaves
-the identity's shared line under the shadow missing, cuts it, or misses a revision
-delivered between its reads.
+a change read that lists the key where a read by key drops it, or the reverse; statements
+or authority reads that depend on whether the shadow holds a kept head; a history head
+served over a revision the history lacks, a delete among them; or a ladder that leaves the
+identity's shared line under the shadow missing, cuts it, or misses a revision delivered
+between its reads.
 """
 
 from __future__ import annotations
@@ -57,6 +59,8 @@ from tests.unit.test_past_time_kept_versions import (
     HOLDER,
     IDENTITY,
     KEPT,
+    KEPT_HISTORIES,
+    KEPT_LIVE,
     KEY,
     KEY_ID,
     LABELLED,
@@ -65,6 +69,7 @@ from tests.unit.test_past_time_kept_versions import (
     ORG,
     OTHER,
     READER,
+    SERVED,
     SHADOW,
     START,
     V1,
@@ -78,6 +83,8 @@ from tests.unit.test_past_time_kept_versions import (
     _row,
     _store,
     _timed,
+    _with_kept,
+    _without_kept,
 )
 from tests.unit.test_past_time_kept_versions import served_by as served_by  # the fixture
 
@@ -471,6 +478,48 @@ async def test_a_change_read_and_a_read_by_key_agree_under_an_authority_kept_hea
         assert start.serves_value and start.row is not None and start.row.version == V1
         assert end.verdict == "no_recorded_assertion" and not end.serves_value
     assert (served, counts, answers) == await _change_read(_never(), window, served_by, monkeypatch)
+
+
+@KEPT_HISTORIES
+async def test_a_list_lists_the_key_as_if_the_authority_kept_head_were_absent(
+    kept: tuple[str, ...], served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the authority, a list at a time after the kept version, for a reader who does
+    not read the kept set, where that version or its delete is the shadow row key's
+    authority head over no version the reader reads there, names the key from its shared
+    version and lists it as a namespace that never held the kept version lists it, by the
+    same statements and the same authority reads; the holder's list serves the kept version
+    while it lives. Fails when the statements or the authority's reads depend on whether the
+    shadow holds a kept head: the bounds statement takes the history's heads, or the
+    shadow's head versions are read, only where a kept head is found."""
+    query = store.ScopeQuery(ORG, NS, "*", "*", "*", head=store.HeadFilters(served=SERVED))
+
+    async def page(ch: _Local, label: LabelScope) -> tuple[Any, ...]:
+        calls = _authority(ch, monkeypatch)
+        served_by(ch, label)
+        read = await past_time.read_scope(
+            query,
+            _at(V4),
+            after=None,
+            limit=10,
+            stated_dates_only=False,
+            served=SERVED,
+            lists=lambda answer: answer.found,
+        )
+        return read, [sql for sql, _ in ch.sent], calls
+
+    with_kept, sent, calls = await page(_with_kept(kept), READER)
+    absent, sent_absent, calls_absent = await page(_without_kept(), READER)
+    assert with_kept.listed == (KEY_ID,)
+    row = with_kept.answers[KEY_ID].row
+    assert row is not None and row.version == V1
+    assert with_kept == absent
+    assert sent == sent_absent
+    assert calls == calls_absent and "heads_with_undelivered" in calls
+    if kept is KEPT_LIVE:
+        held, _, _ = await page(_with_kept(kept), HOLDER)
+        row = held.answers[KEY_ID].row
+        assert held.listed == (KEY_ID,) and row is not None and row.version == V2
 
 
 # -- the upstream ladder ----------------------------------------------------------------
