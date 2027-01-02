@@ -239,6 +239,8 @@ def test_a_conflicting_action_keeps_the_original_page(change: str) -> None:
         (7, "FieldBuilder", "OtherBuilder"),
         (7, "String", "boolean"),
         (8, "new NumberField", "new OtherField"),
+        (8, "new NumberField<>(key())", "new NumberField<>(key()).asText()"),
+        (8, "new NumberField<>(key())", "new NumberField<>(key()).copy(key(), other())"),
         (8, "return f", "return another"),
         (8, "register(f)", "register(other)"),
         (8, "asNumber()", "asNumber(int n)"),
@@ -264,6 +266,13 @@ def test_an_unrelated_override_cannot_join_the_result(i: int, old: str, new: str
     ordered = place_java_context(st, rows, _QUERY, [])
     assert [u.unit_id for u in ordered[:3]] == ["1", "6", "7"]
     assert st.body_group == ("6", "7")
+
+
+def test_nested_calls_inside_a_constructor_preserve_the_allocated_type() -> None:
+    rows, st = _rows()
+    rows[8].body = rows[8].body.replace("key()", "alias(key(), name()), options()")
+    place_java_context(st, rows, _QUERY, [])
+    assert st.body_group == ("6", "7", "9", "10")
 
 
 def _forwarder() -> tuple[list[CodeUnit], _SearchState]:

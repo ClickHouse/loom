@@ -22,6 +22,7 @@ from server.code.app.search.java_overloads import _quote
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
 from server.code.domain.anchor import unnumbered
+from server.code.domain.extract.call_guards import _balanced_outer
 from server.code.domain.units import CodeUnit
 
 _CALL = re.compile(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\(([^()]*)\)")
@@ -109,11 +110,17 @@ def _concrete(factory: _Method) -> tuple[str, str] | None:
     """Require the same new instance to be registered and returned."""
     match = re.fullmatch(
         r" *([A-Z]\w*(?:<[\w, ]+>)?) ([a-z]\w*) *= *new ([A-Z]\w*)(?:<[\w, ]*>)? *"
-        r"\([^;{}]*\) *; *(?:this\.)?[a-z]\w*\.[a-z]\w* *\( *\2 *\) *; *return \2 *; *}",
+        r"(\([^;{}]*\)) *; *(?:this\.)?[a-z]\w*\.[a-z]\w* *\( *\2 *\) *; *return \2 *; *}",
         factory.body,
     )
-    if not match or not re.fullmatch(
-        rf"public (?:final )?{re.escape(match[1])} {factory.name} *\( *\) *", factory.declaration
+    # A chained call after the constructor can return a different implementation.
+    if (
+        not match
+        or not _balanced_outer(match[4])
+        or not re.fullmatch(
+            rf"public (?:final )?{re.escape(match[1])} {factory.name} *\( *\) *",
+            factory.declaration,
+        )
     ):
         return None
     return match[1].partition("<")[0], match[3]
