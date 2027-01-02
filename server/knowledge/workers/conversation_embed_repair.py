@@ -73,6 +73,10 @@ _STATEMENTS_S = 30.0
 # without a try.
 _HELD_WHO: Held[customer.Attribution] = Held()
 _REFUSED_KEYS: Held[str] = Held()
+# Per-replica watermark of the last pass whose repo catch-up cleanly scanned the window
+# with no unstamped repo embeddings remaining; narrows subsequent steady-state scans from
+# the full repair window to a small overlap around recent writes.
+_REPO_BACKFILL_CLEAN_AT: datetime | None = None
 
 
 def _try_s() -> float:
@@ -337,12 +341,24 @@ async def run_pass() -> dict[str, int]:
             and not org_registry.gate_shut()
             and pass_context.time_left() > _STATEMENTS_S
         ):
+            global _REPO_BACKFILL_CLEAN_AT
+            backfill_since = since
+            if _REPO_BACKFILL_CLEAN_AT is not None:
+                overlap = _REPO_BACKFILL_CLEAN_AT - timedelta(
+                    seconds=2 * conversations.STORE_GRACE_S
+                )
+                backfill_since = max(since, overlap)
+            status: dict[str, bool] = {}
             try:
                 counts["repos_backfilled"] = await conversation_repo.backfill_embedding_repos(
-                    since=since,
+                    since=backfill_since,
                     exclude_orgs=run.refused,
                     max_execution_time=max(1, int(min(30.0, pass_context.time_left() - 10.0))),
+                    status=status,
                 )
             except Exception as e:  # noqa: BLE001 — repo catch-up must not stall embed repair
                 pass_context.note_failure(e, "conversation embedding repo backfill")
+            else:
+                if status.get("complete"):
+                    _REPO_BACKFILL_CLEAN_AT = now
         return counts

@@ -617,3 +617,74 @@ async def test_backfill_mixed_workload_and_semantic_search_end_to_end(
         org, ns_held, "postgres failover quorum recovery", mode="semantic", repo="repo-alpha"
     )
     assert held_ns_hits == []
+
+
+@pytest.mark.asyncio
+async def test_backfill_embedding_repos_handles_500_long_multibyte_thread_ids(
+    _ch: Any, scope: tuple[str, str]
+) -> None:
+    org, ns = scope
+    now = naive_utc_now().replace(microsecond=0)
+    since = now - timedelta(hours=1)
+    stamp = now - timedelta(minutes=4)
+    embedder = get_embedder()
+    vec = await embedder.embed("multibyte thread id batch")
+
+    tids = [("測" * 250) + f"{i:04d}" for i in range(500)]
+    await _ch.insert(
+        "loom.conversations",
+        [
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "agent-a",
+                "thread_id": tid,
+                "msg_id": "m1",
+                "role": "user",
+                "content": "multibyte thread id batch",
+                "metadata": json.dumps({"repo": "repo-cjk"}),
+                "ts": stamp,
+                "writer": "agent:agent-a",
+                "user_id": "-",
+                "run_id": "-",
+            }
+            for tid in tids
+        ],
+    )
+    await _ch.insert(
+        "loom.conversation_embeddings",
+        [
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "agent-a",
+                "thread_id": tid,
+                "msg_id": "m1",
+                "role": "user",
+                "embedding_model": embedder.model_name,
+                "embedding_dim": len(vec),
+                "embedding": vec,
+                "content_excerpt": "multibyte thread id batch",
+                "user_id": "-",
+                "run_id": "-",
+                "embed_attempts": 1,
+                "embed_last_error": "",
+                "embed_failed_at": None,
+                "is_saved": False,
+                "saved_at": None,
+                "writer": "agent:agent-a",
+                "repo": "",
+                "ts": stamp,
+            }
+            for tid in tids
+        ],
+    )
+
+    written = await conversation_repo.backfill_embedding_repos(since=since, limit=500, ch=_ch)
+    assert written >= 500
+    cnt = await _ch.query_one(
+        "SELECT count() AS n FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND repo = 'repo-cjk'",
+        params={"org": org, "ns": ns},
+    )
+    assert cnt is not None and int(cnt["n"]) == 500

@@ -287,6 +287,7 @@ async def test_backfill_embedding_repos_scopes_label_set_and_excluded_orgs(
     )
     assert params == {"since": since, "eligible": [("ok-org", "ns-mix", "t-ok")]}
     assert kw.get("dedup") is False
+    assert not kw.get("form_params")
 
 
 async def test_backfill_embedding_repos_skips_write_when_no_candidates(
@@ -381,3 +382,103 @@ async def test_backfill_embedding_repos_pages_past_held_namespaces_beyond_limit(
     assert calls[2]["held_ns"] == [("o", "ns-held-1"), ("o", "ns-held-2")]
     assert calls[3]["after_tid"] == "t-sess-held"
     assert executed[0]["eligible"] == [("o", "ns-ok", "t-ok")]
+
+
+async def test_backfill_embedding_repos_chunks_long_multibyte_thread_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.ch_params import FIELD_BYTES, url_width
+    from server.knowledge.store import erasure_hold
+
+    # 500 distinct valid 254-char multibyte thread IDs (250 copies of '測' + 4-digit suffix).
+    cjk_rows = [
+        {"org": "o", "namespace": "n", "thread_id": ("測" * 250) + f"{i:04d}", "h": i}
+        for i in range(500)
+    ]
+    executed: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    class _ChunkCH:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+        ) -> list[dict[str, Any]]:
+            return cjk_rows
+
+        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+            p = dict(params or {})
+            executed.append((p, dict(kw)))
+            return len(p["eligible"])
+
+    async def allow_all(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(erasure_hold, "hold", allow_all)
+    status: dict[str, bool] = {}
+    written = await conversation_repo.backfill_embedding_repos(
+        since=datetime(2026, 6, 1, 0, 0),
+        status=status,
+        ch=_ChunkCH(),  # type: ignore[arg-type]
+    )
+    assert written == 500
+    assert status["complete"] is False
+    assert len(executed) > 1
+    seen: list[tuple[str, str, str]] = []
+    for params, kw in executed:
+        assert kw.get("dedup") is False
+        assert not kw.get("form_params")
+        part = params["eligible"]
+        assert 2 + sum(url_width(item) for item in part) <= FIELD_BYTES
+        seen.extend(part)
+    assert len(seen) == 500
+    assert len(set(seen)) == 500
+
+
+async def test_backfill_embedding_repos_keeps_approved_scopes_when_deadline_hits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as time_mod
+
+    from server.knowledge.store import erasure_hold
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(time_mod, "monotonic", lambda: clock["now"])
+    held_calls: list[tuple[str, ...]] = []
+    executed: list[list[tuple[str, str, str]]] = []
+
+    class _SlowHoldCH:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+        ) -> list[dict[str, Any]]:
+            return [
+                {"org": "o", "namespace": "n", "thread_id": "t1", "h": 1},
+                {"org": "o", "namespace": "n", "thread_id": "t2", "h": 2},
+            ]
+
+        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+            eligible = list((params or {})["eligible"])
+            executed.append(eligible)
+            return len(eligible)
+
+    async def slow_hold(
+        org: str,
+        namespace: str,
+        *,
+        what: str,
+        sessions: tuple[str, ...] = (),
+        ch: Any = None,
+    ) -> None:
+        held_calls.append(tuple(sessions))
+        # Deadline expires during the first hold check after approving t1.
+        clock["now"] = 105.0
+
+    monkeypatch.setattr(erasure_hold, "hold", slow_hold)
+    status: dict[str, bool] = {}
+    written = await conversation_repo.backfill_embedding_repos(
+        since=datetime(2026, 6, 1, 0, 0),
+        max_execution_time=1,
+        status=status,
+        ch=_SlowHoldCH(),  # type: ignore[arg-type]
+    )
+    assert held_calls == [("t1",)]
+    assert executed == [[("o", "n", "t1")]]
+    assert written == 1
+    assert status["complete"] is False

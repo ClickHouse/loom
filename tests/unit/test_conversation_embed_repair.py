@@ -890,3 +890,31 @@ async def test_backfill_failure_does_not_stall_embed_repair(walk, monkeypatch) -
     assert first is not None
     assert first[0] == "conversation embedding repo backfill"
     assert "max_execution_time" in first[2]
+
+
+async def test_backfill_narrows_since_only_after_clean_complete_pass(walk, monkeypatch) -> None:
+    seen_since: list[datetime] = []
+    outcomes = iter([False, True, True])
+
+    async def tracked_backfill(*, since: datetime, status: dict[str, bool] | None = None, **_kw):
+        seen_since.append(since)
+        if status is not None:
+            status["complete"] = next(outcomes)
+        return 0
+
+    monkeypatch.setattr(repair, "_REPO_BACKFILL_CLEAN_AT", None)
+    monkeypatch.setattr(repair.conversation_repo, "backfill_embedding_repos", tracked_backfill)
+    full_since = walk.now - timedelta(
+        seconds=repair.settings.conversation_embed_repair_window_seconds
+    )
+    # Pass 1: incomplete -> watermark does not advance; Pass 2 still scans full window.
+    await _pass()
+    assert seen_since[-1] == full_since
+    await _pass()
+    assert seen_since[-1] == full_since
+    # Pass 2 completed cleanly -> Pass 3 narrows to the overlap around the clean watermark.
+    first_clean = walk.now
+    walk.now = walk.now + timedelta(minutes=10)
+    await _pass()
+    expected = first_clean - timedelta(seconds=2 * repair.conversations.STORE_GRACE_S)
+    assert seen_since[-1] == expected
