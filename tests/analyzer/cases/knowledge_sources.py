@@ -16,7 +16,6 @@ from typing import Any
 from unittest.mock import patch
 
 from server.auth.context import collections_where
-from server.core import pg
 from server.core.label_scope import LabelScope
 from server.core.principals import COLLECTION_PREFIX
 from server.core.tag_sql import TagFilter
@@ -30,7 +29,6 @@ from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LinkPosition, OwnedKey
-from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
     catalog,
     decision_mining,
@@ -197,13 +195,8 @@ async def _discovery(ch: RecordingCH, c: dict[str, Any]) -> None:
                 pass
 
 
-async def _chunk_count(_ch: RecordingCH, c: dict[str, Any]) -> None:
-    # Both branches issue CH SQL; the served-version branch does not read a PG head.
-    served = c["served_version"]
-    with patch.object(pg, "enabled", return_value=served):
-        await source_documents.list_chunk_count(
-            ORG, _MIRROR, _URI, 1, Serving(False, 1, 1, 10) if served else None
-        )
+async def _chunk_count(_ch: RecordingCH, _c: dict[str, Any]) -> None:
+    await source_documents.list_chunk_count(ORG, _MIRROR, _URI, 1)
 
 
 async def _history(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -619,7 +612,7 @@ def cases() -> list[Case]:
             "mirror_document_chunk_count",
             source_documents.__name__,
             _chunk_count,
-            {"served_version": (False, True)},
+            {},
             rows=rows_by_substring(
                 {"SELECT uniqExact(embedding_model, chunk_idx)": [{"chunk_count": 0}]}
             ),

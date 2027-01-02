@@ -54,6 +54,7 @@ LEDGER_NAMES = "match(run, {session_form:String})"
 LEDGER_COST = "countIf(mine) AS own_n"
 SHARED = "HAVING uniqExact(session_id) > 1"
 CALL_FACTS = "max(trig) AS trigger_v"
+LEDGER_LABELS = "SELECT DISTINCT row_labels"
 RECEIPT_NAMES = "SELECT DISTINCT ns"
 SERVINGS = "groupUniqArray(4)(run)"
 SERVED_ANY = "SELECT 1 AS served"
@@ -138,6 +139,7 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     ch.on(LEDGER_COST, lambda *_: s.ledger)
     ch.on(SHARED, [])
     ch.on(CALL_FACTS, [])
+    ch.on(LEDGER_LABELS, [])
     ch.on(RECEIPT_NAMES, lambda *_: namespaces(s.served))
     ch.on(SERVINGS, lambda *_: s.served)
     ch.on(TURNS, lambda *_: s.turns)

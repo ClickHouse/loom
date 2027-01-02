@@ -63,6 +63,7 @@ from server.insights.store import analysis as store
 from server.insights.store import report as reports
 from server.knowledge.app import field_masking
 from server.observability.event_args import text_digest
+from server.observability.store import event_reads
 from server.observability.store.event_reads import MASKED_EVENT_COLUMNS
 from server.settings import settings
 
@@ -933,8 +934,13 @@ async def _label_scope(input: InsightsQueryInput, report: Report) -> LabelScope 
     hold a labelled row, whose shadow rows a granule at the namespace's edge holds. A report
     reads no derived shadow: the signed scope names the namespace alone. A table whose rows
     are judged by another table's heads is refused to a caller whose scope leaves rows of
-    the namespace out, decided by the scope alone. None for any other report."""
+    the namespace out, decided by the scope alone. None for any other report. A report
+    over an event view, which tests each row of its window for labels and leaves out every
+    row that carries them, holds the figures back too, decided by the table
+    (`event_reads.judging`)."""
     table = report.table
+    if table is not None and table.name in boundary.EVENT_VIEWS:
+        event_reads.judging()
     if table is None or not table.labels:
         return None
     scope = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))

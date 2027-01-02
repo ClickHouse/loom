@@ -16,12 +16,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from server.auth import namespace_labels
 from server.core import pg, pg_grants, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.event_source import SERVED_PARAM
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import WILDCARD_REFUSED, fits_rule, sent_name_refusal
 from server.identity.app import me_callers, me_service_accounts
 from server.identity.app.namespace_autoregister import NewNameRefused, refuse_new_name
 from server.memory.app import served_reads
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 from server.settings import settings
 
 me_router = APIRouter()
@@ -342,6 +343,17 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     # Every read below takes the namespaces bound.
     params: dict[str, Any] = {"org": org, "mine": sorted(set(my_ns_set))}
     grant_subq = "SELECT arrayJoin({mine:Array(String)})"
+    # A call filed in one of them through a row the caller may not read counts only for a
+    # caller that row is served to (`event_reads.served_labels`).
+    params.update(
+        await served_labels(
+            org,
+            "org = {org:String} AND namespace IN {mine:Array(String)}"
+            " AND ts > now() - INTERVAL 7 DAY",
+            params,
+            ch=ch,
+        )
+    )
 
     # 1. Per-agent activity (writes + recalls) within my namespaces, per
     #    namespace (the Flow page filters to the namespace it shows) and summed per agent.
@@ -419,7 +431,13 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
             GROUP BY namespace
             """
             ).replace("{masked_events}", MASKED_EVENTS),
-            params={"org": org, "ns": my_ns_set, "wops": write_ops, "rops": recall_ops},
+            params={
+                "org": org,
+                "ns": my_ns_set,
+                "wops": write_ops,
+                "rops": recall_ops,
+                SERVED_PARAM: params[SERVED_PARAM],
+            },
         )
         ns_activity = {r["namespace"]: r for r in ns_activity_rows}
     else:

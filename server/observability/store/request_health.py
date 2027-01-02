@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core.event_source import served_sql
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 
@@ -39,13 +40,15 @@ FLEET_SQL = f"""
 
 
 # Put the org predicate on the ledger read, before grouping. Only the org row
-# can have a null namespace. Keep it even when the namespace list fills up.
+# can have a null namespace. Keep it even when the namespace list fills up. A request filed
+# through a row the caller may not read counts only when the caller is served it
+# (`event_reads.served_labels`).
 def org_sql(scope_where: str) -> str:
     return f"""
     {_WINDOW}
     SELECT if(whole_org, NULL, namespace) AS alert_namespace, requests, faults, ok,
            over_budget, failing, slow
-    FROM ({_COUNTS} AND org = {{org:String}} {scope_where} {_GROUPS})
+    FROM ({_COUNTS} AND org = {{org:String}} {scope_where} AND {served_sql()} {_GROUPS})
     WHERE failing OR slow
     ORDER BY whole_org DESC, faults DESC, over_budget DESC, namespace
     LIMIT 21
@@ -56,6 +59,14 @@ async def org_alerts(
     org: str, scope_where: str, scope_params: dict[str, Any], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The caller checks authority to read the org whole before this read."""
-    return await (ch or _default_client()).query_all(
-        org_sql(scope_where), params={**scope_params, "org": org}, settings=LIMITS
+    from server.observability.store.event_reads import served_labels
+
+    ch = ch or _default_client()
+    params = {**scope_params, "org": org}
+    labels = await served_labels(
+        org,
+        f"org = {{org:String}} AND ts >= now() - INTERVAL 15 MINUTE {scope_where}",
+        params,
+        ch=ch,
     )
+    return await ch.query_all(org_sql(scope_where), params={**params, **labels}, settings=LIMITS)
