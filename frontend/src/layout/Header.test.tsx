@@ -34,6 +34,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 
 const identity = { org: "dev", namespace: "reporter-public", agent: "dashboard" };
+const ACCOUNT = "Account: w@example.com dev";
 const jwtOnly: MyNamespaceEntry[] = [
   {
     namespace: "reporter-public",
@@ -343,7 +344,7 @@ it("names the account menu after the signed-in subject and org", async () => {
   listMine.mockResolvedValue(jwtOnly);
   useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
   render(<Header />);
-  await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+  await userEvent.click(screen.getByRole("button", { name: ACCOUNT }));
   const menu = await screen.findByRole("menu", { name: "Signed in as w@example.com, org dev" });
   expect(screen.getByText("Signed in as").closest("[aria-hidden='true']")).not.toBeNull();
   expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Settings" }));
@@ -357,7 +358,7 @@ it("names a platform admin's opened org and goes back to the token's own", async
   try {
     useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
     const { unmount } = render(<Header />);
-    await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+    await userEvent.click(screen.getByRole("button", { name: ACCOUNT }));
     await screen.findByRole("menu", { name: "Signed in as w@example.com, org dev" });
     expect(screen.queryByRole("menuitem", { name: /Back to org/ })).toBeNull();
     unmount();
@@ -365,7 +366,7 @@ it("names a platform admin's opened org and goes back to the token's own", async
       whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["platform_admin"] },
     });
     render(<Header />);
-    await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+    await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com acme" }));
     await screen.findByRole("menu", { name: "Signed in as w@example.com, org acme, Platform admin" });
     await userEvent.click(screen.getByRole("menuitem", { name: "Back to org dev" }));
     expect(sessionStorage.getItem("loom_opened_org_v1")).toBeNull();
@@ -386,7 +387,7 @@ it.each([
     whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles, wielded_roles: wielded },
   });
   render(<Header />);
-  await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+  await userEvent.click(screen.getByRole("button", { name: ACCOUNT }));
   await screen.findByRole("menu", { name: `Signed in as w@example.com, org dev${said}` });
 });
 
@@ -399,7 +400,7 @@ it("says sign-in is off and offers no Sign out, with auth off", async () => {
     whoami: { authenticated: true, subject: "you", org: "acme", roles: ["PLATFORM_ADMIN"], namespaces: ["local"] },
   });
   const { unmount } = render(<Header />);
-  await userEvent.click(screen.getByRole("button", { name: "Account: you" }));
+  await userEvent.click(screen.getByRole("button", { name: "Account: you acme" }));
   const menu = await screen.findByRole("menu", { name: "Sign-in is off. Acting as you, org acme" });
   expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Settings" }));
   expect(screen.queryByRole("menuitem", { name: "Sign out" })).toBeNull();
@@ -408,7 +409,7 @@ it("says sign-in is off and offers no Sign out, with auth off", async () => {
   localStorage.setItem("loom_token_v1", "leftover.token.sig");
   try {
     render(<Header />);
-    await userEvent.click(screen.getByRole("button", { name: "Account: you" }));
+    await userEvent.click(screen.getByRole("button", { name: "Account: you acme" }));
     await screen.findByRole("menu");
     expect(screen.queryByRole("menuitem", { name: "Sign out" })).toBeNull();
   } finally {
@@ -420,7 +421,7 @@ it("offers Sign out to a signed-in person", async () => {
   listMine.mockResolvedValue(jwtOnly);
   useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
   render(<Header />);
-  await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+  await userEvent.click(screen.getByRole("button", { name: ACCOUNT }));
   await screen.findByRole("menu");
   expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
 });
@@ -432,7 +433,7 @@ it("keeps each header menu's trigger in the menu's open state while it is open",
   useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
   render(<Header />);
   await waitFor(() => expect(listMine).toHaveBeenCalled());
-  for (const name of ["Account: w@example.com", "New"]) {
+  for (const name of [ACCOUNT, "New"]) {
     const trigger = screen.getByRole("button", { name });
     await userEvent.click(trigger);
     await screen.findByRole("menu");
@@ -449,7 +450,7 @@ it("has no shortcuts button or key chip, and takes no Ctrl K, ⌘K or ?", async 
   listMine.mockResolvedValue(jwtOnly);
   useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
   const { container } = render(<Header />);
-  await screen.findByRole("button", { name: "Account: w@example.com" });
+  await screen.findByRole("button", { name: ACCOUNT });
   expect(screen.queryByRole("button", { name: /keyboard shortcuts/i })).toBeNull();
   expect(container.querySelector("kbd")).toBeNull();
   expect(container.querySelector("[aria-keyshortcuts]")).toBeNull();

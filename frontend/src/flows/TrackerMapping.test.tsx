@@ -104,8 +104,8 @@ describe("MappingEditor", () => {
 
   it("shows each role's table and fields, labelled and axe-clean", async () => {
     edit(ISSUES_MAP);
-    expect(screen.getByRole("button", { name: "Items: your table" })).toHaveTextContent("issues · 3 rows");
-    expect(screen.getByRole("button", { name: "Pull requests: your table" })).toHaveTextContent("None");
+    expect(screen.getByRole("button", { name: /^Items: your table / })).toHaveTextContent("issues · 3 rows");
+    expect(screen.getByRole("button", { name: /^Pull requests: your table / })).toHaveTextContent("None");
     expect(screen.getByRole("button", { name: /Reference: repository/ })).toHaveTextContent(/^repo$/);
     expect(screen.getByRole("button", { name: /Reference: number/ })).toHaveTextContent("issue_id · UInt32");
     expect(unlabeledControls(document.body)).toEqual([]);
@@ -128,7 +128,7 @@ describe("MappingEditor", () => {
 
   it("switching tables keeps the fields the new table has, and sets FINAL by its engine", () => {
     const onChange = edit(ISSUES_MAP);
-    choose("Items: your table", /^bugs/);
+    choose(/^Items: your table /, /^bugs/);
     const t = onChange.mock.lastCall?.[0].tables.github_issues;
     expect(t.source).toBe("acme.bugs");
     expect(t.final).toBe(true);
@@ -138,7 +138,7 @@ describe("MappingEditor", () => {
 
   it("an optional role is added and left out by its table picker", () => {
     const onChange = edit(ISSUES_MAP);
-    choose("Pull requests: your table", /^pull_requests/);
+    choose(/^Pull requests: your table /, /^pull_requests/);
     expect(onChange.mock.lastCall?.[0].tables.github_prs.source).toBe("acme.pull_requests");
     cleanup();
     const both: SourceMapping = {
@@ -146,7 +146,7 @@ describe("MappingEditor", () => {
       tables: { ...ISSUES_MAP.tables, github_prs: { source: "acme.pull_requests", final: false, columns: {} } },
     };
     const again = edit(both);
-    choose("Pull requests: your table", "None");
+    choose(/^Pull requests: your table /, "None");
     expect(again.mock.lastCall?.[0].tables.github_prs).toBeUndefined();
     expect(again.mock.lastCall?.[0].tables.github_issues).toBeDefined();
   });

@@ -196,7 +196,7 @@ export function ContractReportView({
             {drafts.length > 1 && <CopyButton text={all} label="Copy all fixes" />}
           </div>
           {drafts.map(([table, sql]) => (
-            <SqlBlock key={table} table={table} sql={sql} copyLabel={`Copy the view draft for ${table}`} />
+            <SqlBlock key={table} table={table} sql={sql} copyLabel={`Copy SQL of the view draft for ${table}`} />
           ))}
         </div>
       )}
@@ -985,7 +985,7 @@ function ViewsStep({ org, database }: { org: string; database: string }) {
                     )
                   }
                   label="Copy SQL"
-                  ariaLabel="Copy the SQL for the required views"
+                  ariaLabel="Copy SQL for the required views"
                 />
                 <Button
                   type="secondary"
@@ -1023,7 +1023,7 @@ function ViewsStep({ org, database }: { org: string; database: string }) {
             <SqlBlock
               table="read-only user"
               sql={readonlyUserSql(db.trim() || "loom_tracker")}
-              copyLabel="Copy the SQL for the read-only user"
+              copyLabel="Copy SQL for the read-only user"
             />
           </section>
           <details className="rounded-lg border border-border">
@@ -1178,7 +1178,7 @@ function ConnectStep({
           <SqlBlock
             table="read-only user"
             sql={readonlyUserSql(form.database.trim() || "<your_database>")}
-            copyLabel="Copy the SQL for the read-only user"
+            copyLabel="Copy SQL for the read-only user"
           />
         </div>
       </details>

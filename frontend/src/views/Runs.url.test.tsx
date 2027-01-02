@@ -505,7 +505,7 @@ describe("Runs starts from the agent its address names", () => {
     expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
     expect(screen.queryByText("No runs with reported memory use or writes")).toBeNull();
     // The controls say what the list holds.
-    expect(screen.getByRole("button", { name: "Agent" })).toHaveTextContent(PASS_AGENT);
+    expect(screen.getByRole("button", { name: /^Agent / })).toHaveTextContent(PASS_AGENT);
     expect(screen.getByRole("checkbox", { name: "Show runs with no reported memory use or writes" })).toBeChecked();
     expect(address()).toBe(`${HOME}&agent=loom-curator`);
   });
@@ -535,7 +535,7 @@ describe("Runs starts from the agent its address names", () => {
     });
     show(HOME);
     await screen.findByRole("button", { name: "file the report" });
-    await userEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Agent / }));
     // Click UI's Select items carry no option role; they are addressed by value.
     await userEvent.click(document.querySelector<HTMLElement>('[cui-select-item][data-value="reporter"]')!);
     await waitFor(() => expect(asked().at(-1)).toEqual(["reporter", "with"]));
@@ -564,7 +564,7 @@ describe("Runs starts from the agent its address names", () => {
     await waitFor(() => expect(vi.mocked(listRunsPage).mock.calls.at(-1)?.[0].namespace).toBe("joined"));
     expect(asked().at(-1)).toEqual([PASS_AGENT, ""]);
     await screen.findByRole("button", { name: "Curator pass (scheduled)" });
-    expect(screen.getByRole("button", { name: "Agent" })).toHaveTextContent(PASS_AGENT);
+    expect(screen.getByRole("button", { name: /^Agent / })).toHaveTextContent(PASS_AGENT);
     expect(address()).toBe(linked);
   });
 

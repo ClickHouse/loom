@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
   answerLabelWords,
@@ -21,6 +20,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ChoiceGroup } from "../../components/ui/ChoiceGroup";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
+import { Select } from "../../components/ui/Select";
 import { ReportProblemButton } from "../../flows/ReportProblemButton";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";

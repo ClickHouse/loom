@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
@@ -45,6 +44,7 @@ import { Alert, SectionHeading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { described, fieldError } from "../components/ui/fieldError";
 import { Modal, ModalFooter } from "../components/ui/Modal";
+import { Select } from "../components/ui/Select";
 import { refParts, refStateLine } from "../views/structure/CodeRefChip";
 import { CodeRefField, type RefRepo, refRepos } from "../views/structure/CodeRefField";
 import { LinePreview, type PreviewAsk, useLinePreview, whyWords } from "../views/structure/LinePreview";

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import { approveDataset, DATASET_TYPES, getDatasets, type Dataset, type DatasetType, type Identity } from "../api";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
@@ -9,6 +8,7 @@ import { useAbortableEffect } from "../lib/hooks";
 import { toast, toastError } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, Loading, SectionHeading, Unavailable } from "../components/ui";
+import { Select } from "../components/ui/Select";
 
 const SCHEMA_STATE: Record<string, string> = {
   inferred: "types inferred",

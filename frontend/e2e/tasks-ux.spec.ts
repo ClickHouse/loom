@@ -139,7 +139,7 @@ test.describe("a phone with a touch pointer", () => {
     const top = await page.getByRole("row", { name: TRIAGE }).evaluate((el) => el.getBoundingClientRect().top);
     expect(top).toBeLessThanOrEqual(360);
     for (const name of ["Inbox", "Filters"]) {
-      const box = await page.getByRole("button", { name, exact: true }).boundingBox();
+      const box = await page.getByRole("button", { name: new RegExp(`^${name}( |$)`) }).boundingBox();
       if (!box) throw new Error(`${name} has no box`);
       expect(box.height, `${name} is 44 px tall`).toBeGreaterThanOrEqual(MIN_TARGET_PX);
       expect(box.x, `${name} starts on the screen`).toBeGreaterThanOrEqual(0);

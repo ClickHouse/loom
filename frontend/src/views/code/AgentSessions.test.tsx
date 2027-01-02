@@ -82,7 +82,9 @@ afterEach(() => {
 describe("the session list", () => {
   it("reads the repository's sessions with the tab's filters and leads each row with its id", async () => {
     const { container } = show({ branch: "code-app-dev", days: 90, client: "codex" });
-    const row = await screen.findByRole("button", { name: /^Open the session of you, Claude Code, last active/ });
+    const row = await screen.findByRole("button", {
+      name: /^Open sess-mine-00 Claude Code /,
+    });
     expect(asked()).toEqual([
       { org: "dev", namespace: "code-app", branch: "code-app-dev", since_days: 90, client: "codex" },
     ]);
@@ -194,9 +196,9 @@ describe("the session list", () => {
     show();
     const line = async (who: RegExp) =>
       (await screen.findByRole("button", { name: who })).lastElementChild?.textContent;
-    expect(await line(/^Open the session of kim/)).toBe("1 memory served");
-    expect(await line(/^Open the session of you/)).toMatch(/ · 4 code tool calls · 9 memories served$/);
-    expect(await line(/^Open the session of dana/)).toMatch(/ code tool calls$/);
+    expect(await line(/^Open sess-recalle/)).toBe("1 memory served");
+    expect(await line(/^Open sess-mine/)).toMatch(/ · 4 code tool calls · 9 memories served$/);
+    expect(await line(/^Open sess-dana/)).toMatch(/ code tool calls$/);
     await user.click(checkbox(/^Select the session of you/));
     await user.click(checkbox(/^Select the session of kim/));
     const compare = screen.getByRole("button", { name: "Compare" });
@@ -214,9 +216,9 @@ describe("the session list", () => {
       ]),
     );
     show();
-    const none = await screen.findByRole("button", { name: /^Open the session of dana@acme\.dev, Client not named,/ });
+    const none = await screen.findByRole("button", { name: /^Open sess-none Client not named / });
     expect(none).toHaveTextContent("Client not named");
-    const named = screen.getByRole("button", { name: /^Open the session of dana@acme\.dev, production,/ });
+    const named = screen.getByRole("button", { name: /^Open sess-prod production / });
     expect(named).toHaveTextContent("production");
     expect(screen.queryByText(/Older plugin/)).toBeNull();
   });

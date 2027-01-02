@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   listBlacklist,
@@ -30,6 +29,7 @@ import { oneOf } from "../../lib/oneOf";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { Chip, ListTime, LoadingSkeleton, PageHeader, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { Select } from "../../components/ui/Select";
 
 /** A viewer who may list but not add. */
 export const PRIVACY_FILTERS_READ_ONLY =

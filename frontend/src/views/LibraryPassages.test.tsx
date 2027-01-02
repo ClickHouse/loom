@@ -668,10 +668,10 @@ describe("LibraryPassages", () => {
     expect(await axeViolations(document.body)).toEqual([]);
     expect(within(second).getByRole("button", { name: OPENS })).toHaveAccessibleName(
       // The matched key is the one the citation names: said once.
-      "Open repo://conf/limits.toml, revision 1, key retention.days",
+      "Open limits.toml repo://conf/limits.toml revision 1, key retention.days",
     );
     expect(within(first).getByRole("button", { name: OPENS })).toHaveAccessibleName(
-      "Open repo://handbook/retention.pdf, Retention > Events, revision 3, page 7",
+      "Open retention.pdf repo://handbook/retention.pdf Retention > Events revision 3, page 7",
     );
     expect(within(first).getByRole("button", { name: OPENS })).toHaveAccessibleDescription(
       /Raw events are kept for 30 days/,
@@ -852,7 +852,7 @@ describe("LibraryPassages", () => {
     // The address of a copy is a hash: the title stands for it.
     expect(row).not.toHaveTextContent("source-doc:");
     const open = within(row).getByRole("button", { name: OPENS });
-    expect(open).toHaveAccessibleName("Open Tide tables, synced from notes, checked 3h ago, revision 2");
+    expect(open).toHaveAccessibleName("Open Tide tables synced from notes, checked 3h ago revision 2");
     const current = within(row).getByRole("link", { name: "Source link: Tide tables (opens in a new tab)" });
     expect(current).toHaveAttribute("href", link);
     expect(current).toHaveAttribute("target", "_blank");
@@ -884,7 +884,7 @@ describe("LibraryPassages", () => {
     const [row] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
     expect(row).toHaveTextContent("from notes, checked 3h ago, source not syncing");
     expect(within(row).getByRole("button", { name: OPENS })).toHaveAccessibleName(
-      "Open Tide tables, synced from notes, checked 3h ago, source not syncing, revision 2",
+      "Open Tide tables synced from notes, checked 3h ago, source not syncing revision 2",
     );
     expect(await axeViolations(document.body)).toEqual([]);
   });
@@ -907,7 +907,7 @@ describe("LibraryPassages", () => {
     for (const row of rows.slice(0, 4)) {
       expect(row).toHaveTextContent("from notes, checked 3h ago");
       expect(within(row).getByRole("button", { name: OPENS })).toHaveAccessibleName(
-        "Open Tide tables, synced from notes, checked 3h ago, revision 2",
+        "Open Tide tables synced from notes, checked 3h ago revision 2",
       );
     }
     for (const row of rows) expect(row).not.toHaveTextContent("not syncing");
@@ -929,8 +929,8 @@ describe("LibraryPassages", () => {
     });
     const { user } = await openAndFind("events");
     const [old, current] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
-    expect(within(old).getByRole("button", { name: OPENS })).toHaveAccessibleName(
-      /, Archived on 2026-01-31\. Use docs\/new-wiki\.$/,
+    expect(within(old).getByRole("button", { name: OPENS })).toHaveAccessibleDescription(
+      / Archived on 2026-01-31\. Use docs\/new-wiki\.$/,
     );
     expect(current).not.toHaveTextContent("Archived");
     expect(await axeViolations(document.body)).toEqual([]);
@@ -984,7 +984,7 @@ describe("LibraryPassages", () => {
     expect(row).toHaveTextContent("repo://handbook/retention.pdf");
     const open = within(row).getByRole("button", { name: OPENS });
     expect(open).toHaveAccessibleName(
-      "Open Retention policy, repo://handbook/retention.pdf, Retention > Events, revision 3, page 7",
+      "Open Retention policy repo://handbook/retention.pdf Retention > Events revision 3, page 7",
     );
     const external = within(row).getByRole("link", { name: "Source link: Retention policy (opens in a new tab)" });
     expect(external).toHaveAttribute("href", link);
@@ -1048,7 +1048,7 @@ describe("LibraryPassages", () => {
     const [row] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
     const open = within(row).getByRole("button", { name: OPENS });
     expect(open).toHaveTextContent("Ben, Ana · 12:34–12:51 into the recording");
-    expect(open.getAttribute("aria-label")).toContain("Ben, Ana · 12:34–12:51 into the recording");
+    expect(open).toHaveAccessibleName(/Ben, Ana · 12:34–12:51 into the recording/);
     const [link] = within(row).getAllByRole("link");
     expect(link).toHaveAccessibleName("Open recording: Weekly sync (opens in a new tab)");
     expect(link).toHaveAttribute("href", recording);
@@ -1558,7 +1558,7 @@ describe("LibraryPassages", () => {
     const found = screen.getByRole("list", { name: "Passages found" });
     expect(within(found).getByText("in Database")).toBeInTheDocument();
     // The hit's name says where it is, as the row shows.
-    expect(openButtons()[1]?.getAttribute("aria-label")).toContain("in Database");
+    expect(openButtons()[1]).toHaveAccessibleName(/in Database/);
     // Filed in col-eng, where a hit's address alone names col-eng's document: the hit of a
     // collection inside is left out.
     await report(user, "the runbook");

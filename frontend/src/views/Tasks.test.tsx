@@ -190,7 +190,7 @@ const laneHead = (name: RegExp) => within(screen.getByRole("rowgroup", { name })
 
 // Click UI's Select items carry no option role; they are addressed by value.
 async function pick(user: ReturnType<typeof userEvent.setup>, select: string, value: string) {
-  await user.click(screen.getByRole("button", { name: select }));
+  await user.click(screen.getByRole("button", { name: new RegExp(`^${select} `) }));
   await user.click(must(document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`), value));
 }
 
@@ -1158,7 +1158,7 @@ describe("Tasks page", () => {
       render(<Tasks />);
       await screen.findByRole("row", { name: "Task urgent" });
       expect(screen.queryByRole("group", { name: "Needs you" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Posted by" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Posted by / })).toBeNull();
       await user.click(screen.getByRole("button", { name: "Filters" }));
       const menu = await screen.findByRole("menu", { name: "Filters" });
       expect(within(menu).getByRole("menuitemradio", { name: "Everything" })).toHaveAttribute("aria-checked", "true");

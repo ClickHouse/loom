@@ -11,6 +11,7 @@ import { useStore } from "../lib/state";
 import { PHONE_QUERY } from "../lib/useMedia";
 import { axeViolations } from "../test/axe";
 import { filterChoice, inForce } from "../test/libraryFilters";
+import { must } from "../test/must";
 import { Documents } from "./Documents";
 
 const api = vi.hoisted(() => ({
@@ -319,8 +320,10 @@ describe("The Library and hidden text", () => {
     render(<Documents />);
     await settle();
 
-    const guide = within(screen.getByRole("button", { name: "Preview Guide" }));
-    const fresher = within(screen.getByRole("button", { name: "Preview New" }));
+    const row = (name: string) =>
+      within(must(screen.getByRole("button", { name }).closest<HTMLElement>(".list-row"), name));
+    const guide = row("Preview Guide");
+    const fresher = row("Preview New");
     expect(guide.getByText(", holds text its original hid")).toBeTruthy();
     expect(fresher.getByText(", new hidden text since the last review")).toBeTruthy();
     expect(screen.queryByText(/agents do not read/)).toBeNull();

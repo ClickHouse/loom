@@ -8,6 +8,7 @@ import { LabelBadge } from "./LabelBadge";
 import { KindBadge } from "./KindBadge";
 import { ListRow, TagList } from "./ui";
 import { ListTime } from "./ui/ListTime";
+import { RowBody } from "./ui/RowBody";
 import { Tip } from "./ui/Tooltip";
 import { codeBadge } from "../lib/codeState";
 import { refBadge } from "../lib/instructionRefs";
@@ -64,8 +65,8 @@ export function valuePairs(v: unknown): string | null {
 }
 
 /** One badge per repository whose instruction file carries the memory, or whose review
- *  declined it. Inside the card's open button: no tab stop, the tooltip opens on hover and
- *  a screen reader hears its text in the button's description. */
+ *  declined it. In the card's row: no tab stop, the tooltip opens on hover and a screen
+ *  reader hears its text in the open button's description. */
 function InstructionRefBadges({ refs }: { refs: InstructionRef[] }) {
   return refs.map((ref) => {
     const badge = refBadge(ref);
@@ -201,135 +202,140 @@ export const MemoryCard = memo(function MemoryCard({
   const pairs = shown ? shown.pairs : false;
   const id = useId();
 
-  // The row's body is one button stretched over the whole row (its ::after); the tag chips
-  // sit beside it, above the stretch, so no control is nested in another.
+  // The key is a button stretched over the whole row (its ::after); the rest of the row and
+  // the tag chips sit beside it, so no control is nested in another.
   const body = (
     <>
       <div className="flex items-start gap-2">
-        <button
-          type="button"
-          data-memory-open=""
-          data-row-open=""
-          // Unavailable, not disabled: the card keeps its place in the list's arrow keys.
-          aria-disabled={readOnly ? "true" : undefined}
-          onClick={() => !readOnly && onSelect(entry)}
-          // A button clicks on Space's keyup, so both halves are taken.
-          onKeyDown={
-            onToggle &&
-            ((e) => {
-              if (e.key !== " ") return;
-              e.preventDefault();
-              onToggle(entry.memory_key);
-            })
-          }
-          onKeyUp={onToggle && ((e) => e.key === " " && e.preventDefault())}
-          // Named by its key; its state, writer, time and value are its description.
-          aria-label={entry.memory_key}
-          aria-describedby={`${id}-meta ${id}-value${readOnly ? ` ${id}-why` : ""}`}
-          className={`list-row-open block min-w-0 flex-1${readOnly ? " cursor-default" : ""}`}
-        >
+        <RowBody className="min-w-0 flex-1">
           {/* Line 1: what it is, its state, who wrote it and when. */}
-          <span id={`${id}-meta`} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            {/* The name already: left out of the description. */}
-            <span aria-hidden="true" className="min-w-0 truncate font-mono text-text">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <button
+              type="button"
+              data-memory-open=""
+              data-row-open=""
+              // Unavailable, not disabled: the card keeps its place in the list's arrow keys.
+              aria-disabled={readOnly ? "true" : undefined}
+              onClick={() => !readOnly && onSelect(entry)}
+              // A button clicks on Space's keyup, so both halves are taken.
+              onKeyDown={
+                onToggle &&
+                ((e) => {
+                  if (e.key !== " ") return;
+                  e.preventDefault();
+                  onToggle(entry.memory_key);
+                })
+              }
+              onKeyUp={onToggle && ((e) => e.key === " " && e.preventDefault())}
+              // Named by its key; its state, writer, time and value are its description.
+              aria-describedby={`${id}-meta ${id}-value${readOnly ? ` ${id}-why` : ""}`}
+              className={`list-row-open min-w-0 truncate font-mono text-text${readOnly ? " cursor-default" : ""}`}
+            >
               {entry.memory_key}
-            </span>
-            {entry.private && (
-              <span className="inline-flex shrink-0">
-                <Badge text="Private" state="info" size="sm" aria-hidden="true" />
-                <span className="sr-only">, private</span>
-              </span>
-            )}
-            {hasConflict && (
-              <span className="inline-flex shrink-0">
-                <Badge text="Conflicted" state="warning" size="sm" aria-hidden="true" />
-                <span className="sr-only">, conflicts with another memory in the namespace — open to review</span>
-              </span>
-            )}
-            {/* The server's stage, never a tag: a pin decides a row whatever its tags. The
+            </button>
+            <span id={`${id}-meta`} className="contents">
+              {entry.private && (
+                <span className="inline-flex shrink-0">
+                  <Badge text="Private" state="info" size="sm" aria-hidden="true" />
+                  <span className="sr-only">, private</span>
+                </span>
+              )}
+              {hasConflict && (
+                <span className="inline-flex shrink-0">
+                  <Badge text="Conflicted" state="warning" size="sm" aria-hidden="true" />
+                  <span className="sr-only">, conflicts with another memory in the namespace — open to review</span>
+                </span>
+              )}
+              {/* The server's stage, never a tag: a pin decides a row whatever its tags. The
                 focusable "undecided" chip below carries what it means. */}
-            {entry.stage === "undecided" && (
-              <span className="inline-flex shrink-0">
-                <Badge text="Undecided" state="neutral" size="sm" aria-hidden="true" />
-                <span className="sr-only">, undecided: put forward in a session, never decided</span>
-              </span>
-            )}
-            {/* Refuted or set aside: a person browsing never reads the row as current. */}
-            <KindBadge state={entry.kind_state} />
-            {code && (
-              <span className="inline-flex shrink-0">
-                <Badge text={code.text} state={code.state} size="sm" aria-hidden="true" />
-                <span className="sr-only">, {code.text}</span>
-              </span>
-            )}
-            {/* Where the row applies: an automatic recall serves it only there. */}
-            {scope && (
-              <Tip content={scopeAbout} disabled={!scopeAbout} describes={false}>
-                <span className={`inline-flex shrink-0${scopeAbout ? " list-row-control" : ""}`}>
-                  <Badge text={scope} state="neutral" size="sm" aria-hidden="true" />
+              {entry.stage === "undecided" && (
+                <span className="inline-flex shrink-0">
+                  <Badge text="Undecided" state="neutral" size="sm" aria-hidden="true" />
+                  <span className="sr-only">, undecided: put forward in a session, never decided</span>
+                </span>
+              )}
+              {/* Refuted or set aside: a person browsing never reads the row as current. */}
+              <KindBadge state={entry.kind_state} />
+              {code && (
+                <span className="inline-flex shrink-0">
+                  <Badge text={code.text} state={code.state} size="sm" aria-hidden="true" />
+                  <span className="sr-only">, {code.text}</span>
+                </span>
+              )}
+              {/* Where the row applies: an automatic recall serves it only there. */}
+              {scope && (
+                <Tip content={scopeAbout} disabled={!scopeAbout} describes={false}>
+                  <span className={`inline-flex shrink-0${scopeAbout ? " list-row-control" : ""}`}>
+                    <Badge text={scope} state="neutral" size="sm" aria-hidden="true" />
+                    <span className="sr-only">
+                      , {scope}
+                      {scopeAbout && ` (${scopeAbout})`}
+                    </span>
+                  </span>
+                </Tip>
+              )}
+              {entry.verification === "stale" && (
+                <span className="inline-flex shrink-0">
+                  <Badge text="Stale verification" state="warning" size="sm" aria-hidden="true" />
                   <span className="sr-only">
-                    , {scope}
-                    {scopeAbout && ` (${scopeAbout})`}
+                    , verified by {entry.verified_by || "—"}, then edited — verification is stale
                   </span>
                 </span>
-              </Tip>
-            )}
-            {entry.verification === "stale" && (
-              <span className="inline-flex shrink-0">
-                <Badge text="Stale verification" state="warning" size="sm" aria-hidden="true" />
-                <span className="sr-only">
-                  , verified by {entry.verified_by || "—"}, then edited — verification is stale
+              )}
+              {(entry.tombstoned_at || entry.expired) && (
+                <span className="inline-flex shrink-0">
+                  <Badge
+                    text={entry.tombstoned_at ? "Deleted" : "Expired"}
+                    state="danger"
+                    size="sm"
+                    aria-hidden="true"
+                  />
+                  <span className="sr-only">, {entry.tombstoned_at ? "deleted" : "expired"}</span>
                 </span>
-              </span>
-            )}
-            {(entry.tombstoned_at || entry.expired) && (
-              <span className="inline-flex shrink-0">
-                <Badge text={entry.tombstoned_at ? "Deleted" : "Expired"} state="danger" size="sm" aria-hidden="true" />
-                <span className="sr-only">, {entry.tombstoned_at ? "deleted" : "expired"}</span>
-              </span>
-            )}
-            {encoded && (
-              <span className="inline-flex shrink-0">
-                <Badge text="b64" state="neutral" size="sm" aria-hidden="true" />
-                <span className="sr-only">, agent-encoded (base64) value — the preview shows the decoded text</span>
-              </span>
-            )}
-            {entry.pinned && (
-              <>
-                <Icon name="star" size="xs" color="var(--global-color-text-muted)" aria-hidden="true" />
-                <span className="sr-only">, pinned</span>
-              </>
-            )}
-            {/* Beside the pin: a pinned row without it is one an agent may change. */}
-            {entry.protected && (
-              <Tip content={PROTECTED_TIP} describes={false}>
-                <span className="inline-flex shrink-0 list-row-control">
-                  <Badge text="Protected" state="neutral" size="sm" aria-hidden="true" />
-                  <span className="sr-only">, Protected ({PROTECTED_TIP})</span>
+              )}
+              {encoded && (
+                <span className="inline-flex shrink-0">
+                  <Badge text="b64" state="neutral" size="sm" aria-hidden="true" />
+                  <span className="sr-only">, agent-encoded (base64) value — the preview shows the decoded text</span>
                 </span>
-              </Tip>
-            )}
-            {(entry.verification === "human" || entry.verification === "process") && (
-              <>
-                <Icon
-                  name="secure"
-                  size="xs"
-                  color="var(--global-color-text-muted)"
-                  aria-hidden="true"
-                  className="shrink-0"
-                />
-                <span className="sr-only">, verified by {entry.verified_by || "—"}</span>
-              </>
-            )}
-            {entry.instruction_refs && <InstructionRefBadges refs={entry.instruction_refs} />}
-            <LabelBadge label={entry.label} inRow />
-            {/* The meta slot: the parent's meta, the writer, the time. Flush right; under 640 px its own line. */}
-            <span className="flex min-w-0 basis-full items-center gap-2 text-text-muted sm:ml-auto sm:basis-auto sm:shrink-0">
-              {meta}
-              {entry.agent && <AgentBadge agent={entry.agent} quiet />}
-              <ListTime time={entry.created_at} quiet />
+              )}
+              {entry.pinned && (
+                <>
+                  <Icon name="star" size="xs" color="var(--global-color-text-muted)" aria-hidden="true" />
+                  <span className="sr-only">, pinned</span>
+                </>
+              )}
+              {/* Beside the pin: a pinned row without it is one an agent may change. */}
+              {entry.protected && (
+                <Tip content={PROTECTED_TIP} describes={false}>
+                  <span className="inline-flex shrink-0 list-row-control">
+                    <Badge text="Protected" state="neutral" size="sm" aria-hidden="true" />
+                    <span className="sr-only">, Protected ({PROTECTED_TIP})</span>
+                  </span>
+                </Tip>
+              )}
+              {(entry.verification === "human" || entry.verification === "process") && (
+                <>
+                  <Icon
+                    name="secure"
+                    size="xs"
+                    color="var(--global-color-text-muted)"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  />
+                  <span className="sr-only">, verified by {entry.verified_by || "—"}</span>
+                </>
+              )}
+              {entry.instruction_refs && <InstructionRefBadges refs={entry.instruction_refs} />}
+              <LabelBadge label={entry.label} inRow />
+              {/* The meta slot: the parent's meta, the writer, the time. Flush right; under 640 px its own line. */}
+              <span className="flex min-w-0 basis-full items-center gap-2 text-text-muted sm:ml-auto sm:basis-auto sm:shrink-0">
+                {meta}
+                {entry.agent && <AgentBadge agent={entry.agent} quiet />}
+                <ListTime time={entry.created_at} quiet />
+              </span>
             </span>
-          </span>
+          </div>
           {/* Line 2: the value, two lines at most; a JSON object as one line of its pairs. */}
           {pairs && value !== null ? (
             <code id={`${id}-value`} className="mt-1 block truncate font-mono text-xs text-text-muted">
@@ -346,7 +352,7 @@ export const MemoryCard = memo(function MemoryCard({
               {readOnly}
             </span>
           )}
-        </button>
+        </RowBody>
         {aside && <div className="list-row-control -my-1 flex shrink-0 items-center">{aside}</div>}
       </div>
       <TagList

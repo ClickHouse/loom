@@ -156,7 +156,7 @@ export function ReceiptDialog({ org, onClose }: { org: OrgDeleted; onClose: () =
           that found nothing of the org left.
         </p>
         <code className="block break-all rounded-lg bg-surface-2 p-3 font-mono text-xs">{org.receipt}</code>
-        <CopyButton text={org.receipt} label="Copy receipt" ariaLabel="Copy the deletion receipt" />
+        <CopyButton text={org.receipt} label="Copy receipt" ariaLabel="Copy receipt of the deletion" />
         <p className="text-sm">
           Receipt page: <span className="font-mono text-xs break-all">{page}</span>
         </p>

@@ -1,7 +1,6 @@
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { GatedItem } from "../components/ui/GatedItem";
 import { ListRow } from "../components/ui/ListRow";
@@ -10,6 +9,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { RowMenu } from "../components/ui/RowMenu";
 import { SectionHeading } from "../components/ui/SectionHeading";
 import { fieldError } from "../components/ui/fieldError";
+import { Select } from "../components/ui/Select";
 import { isRecord } from "../lib/guards";
 import type { ProfileRule } from "../lib/sourceProfile";
 import type { ProfileRuleKind, ProfileRulePreset } from "./profileRuleKinds";

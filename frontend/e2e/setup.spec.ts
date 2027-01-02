@@ -180,7 +180,7 @@ test.describe("settings tabs", () => {
     // A suggested pattern fills the form, with the type it matches as, never the clipboard.
     await page.getByRole("button", { name: "API keys" }).click();
     await expect(page.getByLabel("Regular expression to block")).toHaveValue("sk-[A-Za-z0-9]{20,}");
-    await expect(page.getByLabel("Match as")).toContainText("Regular expression");
+    await expect(page.getByRole("button", { name: /^Match as / })).toContainText("Regular expression");
     await shot(page, "21-settings-memory");
     await page.getByRole("button", { name: "Import a document" }).click();
     await expect(page.getByRole("dialog", { name: "Import a document" })).toBeVisible();

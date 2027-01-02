@@ -208,8 +208,7 @@ describe("Recent change-driven refresh", () => {
       today: 0,
       namespace_version,
     });
-    const order = () =>
-      [...document.querySelectorAll("[data-card] .list-row-open")].map((el) => el.getAttribute("aria-label"));
+    const order = () => [...document.querySelectorAll("[data-card] .list-row-open")].map((el) => el.textContent);
     const ticked = (k: string) => screen.getByRole("checkbox", { name: `Select ${k}` }).getAttribute("aria-checked");
 
     it("keeps the ticks and the focus when a refresh brings a row at another version", async () => {

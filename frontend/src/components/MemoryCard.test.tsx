@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry } from "../api";
 import { axeViolations } from "../test/axe";
+import { must } from "../test/must";
 import { PROTECTED_TIP } from "../lib/format";
 import { MemoryCard, valuePairs } from "./MemoryCard";
 
@@ -61,6 +62,15 @@ describe("MemoryCard", () => {
     expect(open).not.toHaveAccessibleDescription(/prefs\/coffee/);
   });
 
+  it("opens from a part of the row lifted for its tooltip", async () => {
+    const onSelect = vi.fn();
+    const { container } = render(
+      <MemoryCard identity={identity} entry={entry} onSelect={onSelect} active={false} value="oat milk" />,
+    );
+    await userEvent.click(must(container.querySelector("time"), "the row's time"));
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(entry);
+  });
+
   // A card that opens nothing stays a focusable button, so the list's arrow keys reach it and
   // a screen reader hears why; its click and Enter select nothing.
   it("opens nothing when it is read-only, and says why", async () => {
@@ -100,7 +110,7 @@ describe("MemoryCard", () => {
       expect(time).toHaveTextContent("Sep 19");
       expect(time).toHaveAttribute("dateTime", "2026-09-19T00:00:00.000Z");
       // The pinned star is the row's one icon.
-      expect(screen.getByRole("button", { name: /prefs\/coffee/ }).querySelectorAll("svg")).toHaveLength(1);
+      expect(container.querySelectorAll("svg")).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
@@ -332,13 +342,12 @@ describe("MemoryCard kind label", () => {
 
   it("no badge for a plain fact or a decision not set aside", () => {
     const { container } = render(card(entry));
-    const meta = () => container.querySelector("[data-memory-open] > span") as HTMLElement;
-    const plain = meta().textContent;
+    const plain = container.textContent;
     cleanup();
     // The server serves no kind state for a decision that is not set aside, nor for a
     // hypothesis from a replica a release behind.
     const { container: decision } = render(card({ ...entry, memory_type: "decision" }));
-    expect(decision.querySelector("[data-memory-open] > span")?.textContent).toBe(plain);
+    expect(decision.textContent).toBe(plain);
     cleanup();
     render(card({ ...hypothesis, kind_state: { ...refuted, status: "supported" } }));
     expect(screen.queryByText(/refuted|set aside/)).toBeNull();

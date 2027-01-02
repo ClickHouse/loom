@@ -88,7 +88,7 @@ describe("Ask about this on a Recall lab result", () => {
     // A newer query typed while these rows show: the line names the one they answer.
     fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: "rollback" } });
     const second = within(table).getAllByRole("row")[2];
-    const ask = within(second).getByRole("button", { name: "Ask AI about this result" });
+    const ask = within(second).getByRole("button", { name: "Ask about this result with AI" });
     expect(ask).toHaveTextContent("Ask");
     await userEvent.setup().click(ask);
     // The field is in the panel's body, which the first Ask loads.
@@ -107,7 +107,7 @@ describe("Ask about this on a Recall lab result", () => {
     searchMemory.mockResolvedValue({ results: [hit('say "hi"', 0.9)] });
     render(<RecallLab />);
     const table = await score('why "hi"');
-    await userEvent.setup().click(within(table).getByRole("button", { name: "Ask AI about this result" }));
+    await userEvent.setup().click(within(table).getByRole("button", { name: "Ask about this result with AI" }));
     await waitFor(() =>
       expect(useDock.getState().item?.line).toBe('result 1, memory "say \\"hi\\"", for the query "why \\"hi\\""'),
     );
@@ -117,7 +117,7 @@ describe("Ask about this on a Recall lab result", () => {
     useStore.setState({ myNamespaces: [] });
     render(<RecallLab />);
     const table = await score();
-    for (const ask of within(table).getAllByRole("button", { name: "Ask AI about this result" })) {
+    for (const ask of within(table).getAllByRole("button", { name: "Ask about this result with AI" })) {
       expect(ask).toHaveAttribute("aria-disabled", "true");
       expect(ask).toHaveAccessibleDescription(/^Needs viewer on .+\. An admin of it can grant that\.$/);
     }
@@ -128,7 +128,7 @@ describe("Ask about this on a Recall lab result", () => {
     render(<RecallLab />);
     const table = await score();
     const ask = within(within(table).getAllByRole("row")[1]).getByRole("button", {
-      name: "Ask AI about this result",
+      name: "Ask about this result with AI",
     });
     expect(ask).toHaveAccessibleDescription("Ask AI can't answer now: configuration failed.");
     await userEvent.setup().click(ask);

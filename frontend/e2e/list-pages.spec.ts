@@ -84,7 +84,7 @@ for (const { width, height, top, touch } of BUDGET) {
       const row = page.locator("main [data-doc-row]").first();
       const more = row.getByRole("button", { name: /^Actions for / });
       await expect(more).toBeVisible();
-      expect((await row.getByRole("button", { name: /^Preview / }).boundingBox())?.width ?? 0).toBeGreaterThan(200);
+      expect((await row.locator(".row-body").boundingBox())?.width ?? 0).toBeGreaterThan(200);
       await more.click();
       await expect(page.getByRole("menuitem", { name: "Copy URI" })).toBeVisible();
       expect(await violations(page)).toEqual([]);
@@ -279,15 +279,16 @@ for (const width of [375, 700, 1400]) {
       expect(similarityShown).toBe(width >= 640);
       const overlaps = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
         a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-      const key = await box(open.locator("span[aria-hidden='true']").filter({ hasText: "alerts/2026-09-19/0000" }));
+      const key = await box(open);
       const why = await box(row.getByRole("button", { name: "Why this result" }));
       expect(overlaps(s, key), "the scores clear the key").toBe(false);
       expect(overlaps(s, why), "the scores clear the button").toBe(false);
-      const time = await box(open.locator("time"));
+      const time = await box(row.locator("time"));
       const card = await box(row);
       expect(time.x + time.width, "the time ends inside the row").toBeLessThanOrEqual(card.x + card.width);
 
-      await scores.click();
+      // The open button's stretch lies over the scores: a press on them is its press.
+      await page.mouse.click(s.x + s.width / 2, s.y + s.height / 2);
       await expect(page.getByRole("dialog")).toBeVisible();
     });
   });
@@ -492,7 +493,7 @@ test("a selection's Change… previews a label, passes axe and returns the focus
   await option("Lock").click();
   await expect(page.getByRole("dialog", { name: "Lock 2 memories" })).toBeVisible();
   await option("For").click();
-  await expect(page.getByLabel("Lock for")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Lock for / })).toBeVisible();
   expect(await violations(page), "the Lock form").toEqual([]);
   await option("Lower confidence").click();
   await expect(page.getByRole("dialog", { name: "Lower the confidence of 2 memories" })).toBeVisible();

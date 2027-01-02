@@ -98,9 +98,12 @@ export function Chip({
       )}
       <span className={`truncate ${mono ? "font-mono" : ""}`}>{label}</span>
       {count !== undefined && (
-        <span className="tabular-nums font-normal shrink-0" aria-hidden="true">
-          {shownCount}
-        </span>
+        <>
+          {/* A text space, so the chip reads "alpha 900", as its name does. */}{" "}
+          <span className="tabular-nums font-normal shrink-0" aria-hidden="true">
+            {shownCount}
+          </span>
+        </>
       )}
     </>
   );

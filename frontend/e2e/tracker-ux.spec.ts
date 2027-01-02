@@ -344,7 +344,7 @@ for (const [label, viewport] of [
       const g = c.getByRole("group", { name: "Tracker link" });
       await expect(g.getByRole("listitem")).toHaveCount(2);
       await expect(g).toContainText("Agents search all 2; a lookup by number");
-      await expect(g.getByRole("button", { name: "Make kj primary" })).toBeVisible();
+      await expect(g.getByRole("button", { name: "Make primary: kj" })).toBeVisible();
       if (label === "mobile") await noSidewaysScroll(page);
       await g.scrollIntoViewIfNeeded();
       await page.waitForTimeout(150);
@@ -382,7 +382,7 @@ for (const [label, viewport] of [
       await d.getByLabel(/Read-only user/).fill("loom_ro");
       await d.getByLabel(/^Password/).fill("secret");
       await d.getByRole("button", { name: /Next: map your tables/ }).click();
-      await expect(selectTrigger(d, "Items: your table")).toContainText("tickets");
+      await expect(selectTrigger(d, /^Items: your table /)).toContainText("tickets");
       await expect(selectTrigger(d, /Reference: number/)).toContainText("number in ticket_key");
       if (label === "mobile") await noSidewaysScroll(page);
       await shot(page, `${label}-8b-add-map`);

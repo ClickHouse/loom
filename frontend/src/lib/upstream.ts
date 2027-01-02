@@ -29,6 +29,9 @@ import { knownUpstreamEdges, shared } from "./sharedReads";
 /** A key as a button prints it; the whole key is the button's accessible name and tooltip. */
 export const buttonKey = (key: string) => truncate(key, 40);
 
+/** What ends a button's accessible name when it prints its key cut: the whole key. */
+const wholeKey = (key: string) => (buttonKey(key) === key ? "" : `, ${key}`);
+
 /** A blank key still names a memory. Keep the original key for reads and writes. */
 export const memoryLabel = (key: string, id: string) => (key.trim() ? key : id);
 
@@ -195,9 +198,9 @@ export const forThese = (label: string, k: number) => `${label}, for these ${k.t
 /** A tab row's accessible names, each with the row's key and the upstream. */
 export const rowNames = {
   stillHolds: (row: string, up: string) => `${STILL_HOLDS}: ${row}, upstream ${up}`,
-  restOnInstead: (row: string, successor: string) => `Rest on ${successor} instead: ${row}`,
-  keepResting: (row: string, up: string) => `Still holds; keep resting on ${up}: ${row}`,
-  noLongerRestsOn: (row: string, up: string) => `No longer rests on ${up}: ${row}`,
+  restOnInstead: (row: string, successor: string) => `${restOnInstead(successor)}: ${row}${wholeKey(successor)}`,
+  keepResting: (row: string, up: string) => `${keepResting(up)}: ${row}${wholeKey(up)}`,
+  noLongerRestsOn: (row: string, up: string) => `${noLongerRestsOn(up)}: ${row}${wholeKey(up)}`,
   setAsideToo: (row: string, up: string) => `${SET_ASIDE_TOO}: ${row}, upstream ${up}`,
   restore: (row: string, up: string) => `${RESTORE}: ${row}, upstream ${up}`,
   keepSetAside: (row: string, up: string) => `${KEEP_SET_ASIDE}: ${row}, upstream ${up}`,
@@ -210,10 +213,10 @@ export const rowNames = {
 export const lineNames = {
   openUpstream: (up: string) => `Open upstream ${up}`,
   compare: (up: string) => `Compare ${up}`,
-  restOnInstead: (successor: string, up: string) => `Rest on ${successor} instead of ${up}`,
-  keepResting: (up: string) => `Still holds; keep resting on ${up}`,
+  restOnInstead: (successor: string, up: string) => `${restOnInstead(successor)} of ${up}${wholeKey(successor)}`,
+  keepResting: (up: string) => `${keepResting(up)}${wholeKey(up)}`,
   stillHolds: (up: string) => `${STILL_HOLDS}, upstream ${up}`,
-  noLongerRestsOn: (up: string) => `No longer rests on ${up}`,
+  noLongerRestsOn: (up: string) => `${noLongerRestsOn(up)}${wholeKey(up)}`,
   setAsideToo: (up: string) => `${SET_ASIDE_TOO}, upstream ${up}`,
   restore: (up: string) => `${RESTORE}, upstream ${up}`,
   keepSetAside: (up: string) => `${KEEP_SET_ASIDE}, upstream ${up}`,
@@ -416,7 +419,7 @@ export const ALREADY = "Already rests on this";
 export const PICK_HINT = "Type at least 2 characters";
 export const noMatch = (q: string) => `No memory here matches '${q}'`;
 export const restOn = (key: string) => `Rest on ${buttonKey(key)}`;
-export const restOnName = (key: string) => `Rest on ${key}`;
+export const restOnName = (key: string) => `${restOn(key)}${wholeKey(key)}`;
 /** A picked key the row rests on whose upstream changed: a link to its line in the Upstream
  *  changes section. */
 export const SEE_CHANGE = "It changed: see Upstream changes";

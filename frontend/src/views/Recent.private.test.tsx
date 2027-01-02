@@ -110,8 +110,7 @@ function serve(team: MemoryListEntry[], notes: MemoryListEntry[], pageCap = 1000
 }
 
 const UNREAD = "Your private notes could not be read just now.";
-const keys = () =>
-  [...document.querySelectorAll("[data-card] .list-row-open")].map((el) => el.getAttribute("aria-label"));
+const keys = () => [...document.querySelectorAll("[data-card] .list-row-open")].map((el) => el.textContent);
 const card = (key: string) => screen.getByRole("button", { name: key }).closest("[data-card]") as HTMLElement;
 const toolbar = () => screen.getByLabelText("Search and filters");
 const nextPage = async () => {

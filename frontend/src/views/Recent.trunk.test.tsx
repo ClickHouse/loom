@@ -146,7 +146,7 @@ describe("Memories on a trunk", () => {
       expect(body.undecided_only).toBe(true);
       expect(body).not.toHaveProperty("memory_type");
     }
-    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Undecided");
+    expect(within(toolbar()).getByRole("button", { name: /^Status / })).toHaveTextContent("Undecided");
     expect(screen.getByLabelText("Search memories")).toHaveValue(`tag:${TAG}`);
   });
 
@@ -156,7 +156,7 @@ describe("Memories on a trunk", () => {
     seed("viewer");
     render(<Recent />);
     await waitFor(() => expect(lists().length).toBeGreaterThan(0), WAIT);
-    await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
+    await userEvent.click(within(toolbar()).getByRole("button", { name: /^Status / }));
     await waitFor(() => expect(item("live")).not.toBeNull());
     await userEvent.click(item("live") as HTMLElement);
     await waitFor(() => expect(new URLSearchParams(location.search).get("stage")).toBeNull());
@@ -173,7 +173,7 @@ describe("Memories on a trunk", () => {
     seed("viewer");
     render(<Recent />);
     await waitFor(() => expect(lists().length).toBeGreaterThan(0), WAIT);
-    const status = () => within(toolbar()).getByRole("button", { name: "Status" });
+    const status = () => within(toolbar()).getByRole("button", { name: /^Status / });
     act(() => useStore.getState().navigate("memories", { query: { stage: "proposed", tag: TAG } }));
     await waitFor(() => expect(status()).toHaveTextContent("Undecided"));
     expect(screen.getByLabelText("Search memories")).toHaveValue(`tag:${TAG}`);
@@ -206,7 +206,7 @@ describe("Memories on a trunk", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 300));
     });
-    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Undecided");
+    expect(within(toolbar()).getByRole("button", { name: /^Status / })).toHaveTextContent("Undecided");
     expect(new URLSearchParams(location.search).get("stage")).toBe("proposed");
   });
 
@@ -268,7 +268,7 @@ describe("Memories on a trunk: the repository's own role", () => {
   const openStatus = async () => {
     render(<Recent />);
     expect(await screen.findByRole("heading", { level: 1, name: "Memories in acme/shop" }, WAIT)).toBeInTheDocument();
-    await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
+    await userEvent.click(within(toolbar()).getByRole("button", { name: /^Status / }));
     await waitFor(() => expect(item("live")).not.toBeNull());
   };
 

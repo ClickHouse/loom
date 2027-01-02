@@ -56,7 +56,7 @@ async function helpOf(dialog: HTMLElement, label: string): Promise<string> {
 }
 // The toolbar's grade filter, picked by the value run.list takes.
 async function pickGrade(value: string): Promise<void> {
-  await userEvent.click(await screen.findByRole("button", { name: "Grade" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Grade / }));
   await userEvent.click(
     must(document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`), `${value} item`),
   );
@@ -204,7 +204,7 @@ describe("Runs page", () => {
     listRuns.mockResolvedValue([row(), full]);
     render(<Runs />);
     await screen.findByText("fix the thing");
-    await userEvent.click(await screen.findByRole("button", { name: "Agent" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Agent / }));
     // Click UI's Select items carry no option role; they are addressed by value.
     await userEvent.click(
       must(document.querySelector<HTMLElement>('[cui-select-item][data-value="reporter"]'), "reporter item"),
@@ -218,7 +218,7 @@ describe("Runs page", () => {
     listRuns.mockResolvedValue([row(), full]);
     render(<Runs />);
     await screen.findByText("fix the thing");
-    await userEvent.click(await screen.findByRole("button", { name: "Agent" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Agent / }));
     await userEvent.click(
       must(document.querySelector<HTMLElement>('[cui-select-item][data-value="reporter"]'), "reporter item"),
     );

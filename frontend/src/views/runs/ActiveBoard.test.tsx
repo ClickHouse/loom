@@ -104,7 +104,7 @@ const onShowHistory = vi.fn();
 const show = () => render(<ActiveBoard onOpenRun={onOpenRun} onShowHistory={onShowHistory} />);
 
 async function pick(label: string, value: string) {
-  await userEvent.click(screen.getByRole("button", { name: label }));
+  await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${label} `) }));
   // Click UI's Select items carry no option role; they are addressed by value.
   await userEvent.click(document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`)!);
 }

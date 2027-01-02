@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { Select } from "@clickhouse/click-ui/Select";
 import { getTaxonomy } from "../api";
 import {
   entityHistory,
@@ -20,6 +19,7 @@ import { DecisionHost, openDecision } from "../components/entityDecisions";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { ListState } from "../components/ui/ListState";
 import { Loading, Panel, SectionHeading, TipTarget, Unavailable } from "../components/ui";
+import { Select } from "../components/ui/Select";
 import * as E from "../lib/entityIdentity";
 import { useAbortableEffect } from "../lib/hooks";
 import { useIdentity } from "../lib/state";

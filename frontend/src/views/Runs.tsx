@@ -17,7 +17,6 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableColumnConfigProps, type TableRowType } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import {
@@ -83,6 +82,7 @@ import { DETAILS_LOADING, goalText, NO_RUN_HERE } from "../lib/runWords";
 import { RunDetailHead, RunDetailSections, Section } from "./runs/RunDetail";
 import { ActiveBoard, BOARD_LIST_ID } from "./runs/ActiveBoard";
 import { TabTrigger } from "../components/ui/TabTrigger";
+import { Select } from "../components/ui/Select";
 import { canWrite, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";

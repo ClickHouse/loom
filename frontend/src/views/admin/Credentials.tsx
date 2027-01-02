@@ -9,11 +9,11 @@
 import { useRef, useState } from "react";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { Select } from "@clickhouse/click-ui/Select";
 import { listCredentials, type CredentialKind, type CredentialsList } from "../../api/credentials";
 import { CredentialTable } from "../../components/CredentialRows";
 import { ListState } from "../../components/ui/ListState";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { Select } from "../../components/ui/Select";
 import { toastError } from "../../components/Toast";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";

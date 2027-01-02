@@ -597,11 +597,11 @@ describe("Spending table count and failure", () => {
       .mockReturnValueOnce(new Promise(() => {}));
     render(<Spending />);
     await screen.findByText("memory.set");
-    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Break down by / }));
     await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="agent"]')).not.toBeNull());
     fireEvent.click(document.querySelector('[cui-select-item][data-value="agent"]') as HTMLElement);
     await waitFor(() => expect(screen.queryByText("memory.set")).toBeNull());
-    expect(screen.getByRole("button", { name: "Break down by" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Break down by / })).toBeInTheDocument();
     expect(document.querySelector('[role="group"][aria-label="Usage breakdown"]')).not.toHaveTextContent(/\d+ rows?/);
   });
 
@@ -638,7 +638,7 @@ describe("Spending by model", () => {
       );
     render(<Spending />);
     await screen.findByText("memory.ask");
-    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Break down by / }));
     await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="model"]')).not.toBeNull());
     fireEvent.click(document.querySelector('[cui-select-item][data-value="model"]') as HTMLElement);
     expect(await screen.findByText("model-large")).toBeInTheDocument();
@@ -651,7 +651,7 @@ describe("Spending by model", () => {
 });
 
 async function pick(breakdown: string) {
-  fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Break down by / }));
   await waitFor(() => expect(document.querySelector(`[cui-select-item][data-value="${breakdown}"]`)).not.toBeNull());
   fireEvent.click(document.querySelector(`[cui-select-item][data-value="${breakdown}"]`) as HTMLElement);
 }
@@ -670,7 +670,7 @@ describe("Spending by namespace, org-wide", () => {
   });
   /** The breakdowns the Select offers, read once its list is open. */
   async function offered(): Promise<(string | null)[]> {
-    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Break down by / }));
     await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="operation"]')).not.toBeNull());
     return [...document.querySelectorAll("[cui-select-item]")].map((item) => item.getAttribute("data-value"));
   }
@@ -973,7 +973,7 @@ describe("Spending unpriced models", () => {
       });
     render(<Spending />);
     await screen.findByText("memory.ask");
-    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Break down by / }));
     await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="namespace"]')).not.toBeNull());
     fireEvent.click(document.querySelector('[cui-select-item][data-value="namespace"]') as HTMLElement);
     expect(await unpricedAlert()).toHaveTextContent("2 operations called a model with no price.");
@@ -1019,7 +1019,7 @@ describe("Spending by turn, run and session", () => {
   });
 
   const pick = async (value: string) => {
-    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Break down by / }));
     await waitFor(() => expect(document.querySelector(`[cui-select-item][data-value="${value}"]`)).not.toBeNull());
     fireEvent.click(document.querySelector(`[cui-select-item][data-value="${value}"]`) as HTMLElement);
   };
@@ -1049,7 +1049,7 @@ describe("Spending by turn, run and session", () => {
     vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.25)]));
     render(<Spending />);
     await screen.findByText("memory.ask");
-    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Break down by / }));
     await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="model"]')).not.toBeNull());
     for (const value of ["turn", "run", "session"])
       expect(document.querySelector(`[cui-select-item][data-value="${value}"]`)).toBeNull();
@@ -1062,7 +1062,7 @@ describe("Spending by turn, run and session", () => {
     });
     render(<Spending />);
     await screen.findByText("memory.ask");
-    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Break down by / }));
     await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="turn"]')).not.toBeNull());
     expect(document.querySelector('[cui-select-item][data-value="turn"]')).toHaveTextContent(
       "By turn (all namespaces you read)",

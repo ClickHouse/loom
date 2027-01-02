@@ -228,7 +228,7 @@ describe("the Answers view", () => {
     const view = draw({ waiting: 0 });
     await screen.findByRole("table", { name: "Answer labels" });
     await userEvent.click(screen.getByRole("button", { name: "Wrong" }));
-    await userEvent.click(screen.getAllByRole("button", { name: "Labeler" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: /^Labeler / })[0]);
     await userEvent.click((await screen.findAllByText("Automation")).at(-1)!);
     await waitFor(() => expect(lastAsk()).toMatchObject({ labels: ["wrong"], labeler_kind: "automation" }));
     await userEvent.click(screen.getByRole("radio", { name: "Waiting" }));

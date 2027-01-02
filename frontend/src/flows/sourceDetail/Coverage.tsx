@@ -126,7 +126,7 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
                   type="secondary"
                   htmlType="button"
                   className="shrink-0"
-                  aria-label={`Read ${channelName(c)} again`}
+                  aria-label={`Read again: ${channelName(c)}`}
                   disabled={busy !== null}
                   onClick={() => onReadAgain(c)}
                 >
@@ -138,7 +138,7 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
                   type="secondary"
                   htmlType="button"
                   className="shrink-0"
-                  aria-label={`Remove ${channelName(c)} from this source`}
+                  aria-label={`Remove from this source: ${channelName(c)}`}
                   busy={busy === c.id}
                   disabled={busy !== null && busy !== c.id}
                   onClick={() => onRemove(c)}

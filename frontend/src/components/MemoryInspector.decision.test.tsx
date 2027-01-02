@@ -86,14 +86,14 @@ describe("MemoryInspector on a decision", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     await open();
-    await userEvent.click(screen.getByRole("button", { name: "Copy decision key with its namespace" }));
+    await userEvent.click(screen.getByRole("button", { name: "Copy key of this decision with its namespace" }));
     expect(writeText).toHaveBeenCalledWith(`code-shop/${KEY}`);
   });
 
   it("offers no Copy key on a memory that is not a decision", async () => {
     backlinks();
     await open("rules/retries");
-    expect(screen.queryByRole("button", { name: "Copy decision key with its namespace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy key of this decision with its namespace" })).toBeNull();
     // Only a decision's links are read on open.
     expect(memoryBacklinks).not.toHaveBeenCalled();
   });

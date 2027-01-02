@@ -694,7 +694,7 @@ describe("the drawer footer: one row, two on a narrow drawer", () => {
       within(footer)
         .getAllByRole("button")
         .map((b) => b.getAttribute("aria-label") || b.textContent),
-    ).toEqual(["Edit", "Ask AI about this memory", "More actions", "Delete"]);
+    ).toEqual(["Edit", "Ask about this memory with AI", "More actions", "Delete"]);
     expect(footer).toHaveTextContent("Verified by alice");
     await userEvent.click(within(footer).getByRole("button", { name: "More actions" }));
     const menu = await screen.findByRole("menu", { name: "More actions" });

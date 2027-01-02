@@ -109,7 +109,7 @@ describe("a repository's tabs", () => {
     const user = userEvent.setup();
     window.history.replaceState(null, "", "/repositories?repo=code-app&tab=agent-use");
     render(<CodeView />);
-    await user.click(await screen.findByRole("button", { name: /^Open the session of you, Claude Code/ }));
+    await user.click(await screen.findByRole("button", { name: /^Open s1 Claude Code / }));
     expect(await screen.findByRole("heading", { name: "Session timeline" })).toBeInTheDocument();
     expect(window.location.search).toMatch(/^\?namespace=default&session=s1&hours=\d+$/);
     expect(screen.queryByRole("tablist")).toBeNull();

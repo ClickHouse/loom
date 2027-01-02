@@ -870,7 +870,7 @@ describe("Assistant: the worklist card", () => {
     expect(new Set(bindings.map((row) => row.dataset.row)).size).toBe(2);
     // Each opens the Upstream changes tab on its upstream.
     expect(
-      within(card).getAllByRole("button", { name: "Open the changes to assumption/pg in the Review queue" }),
+      within(card).getAllByRole("button", { name: /^Open the changes to assumption\/pg in the Review queue: / }),
     ).toHaveLength(2);
     const duplicates = errors.mock.calls.filter((call) => call.map(String).join(" ").includes("same key"));
     errors.mockRestore();
@@ -1877,7 +1877,9 @@ describe("Assistant: the worklist card", () => {
     });
     const [row] = rowsOf(card, "Entity suggestions");
     expect(row).toHaveTextContent("4 open · Waiting for a namespace admin · waiting since");
-    await userEvent.click(within(row).getByRole("button", { name: "Open the entity suggestions in the Review queue" }));
+    await userEvent.click(
+      within(row).getByRole("button", { name: /^Open the entity suggestions in the Review queue: / }),
+    );
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "entity_suggestions" } });
   });
 
@@ -2216,7 +2218,9 @@ describe("Assistant: the worklist card", () => {
     expect(first).toHaveTextContent("tickets: error_codes v2: undecided; label samples to decide it");
     expect(first).toHaveTextContent("Undecided · waiting since");
     await userEvent.click(
-      within(first).getByRole("button", { name: "Audit error_codes of tickets in the Review queue" }),
+      within(first).getByRole("button", {
+        name: /^Audit error_codes of tickets in the Review queue: tickets: error_codes v2/,
+      }),
     );
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
       query: { tab: "link_audits", audit_source: "tickets", audit_extractor: "error_codes" },

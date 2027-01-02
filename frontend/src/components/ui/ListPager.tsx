@@ -93,7 +93,8 @@ export function ListPager({
     el.querySelector('[data-testid="prev-btn"]')?.setAttribute("aria-label", "Previous page");
     el.querySelector('[data-testid="next-btn"]')?.setAttribute("aria-label", "Next page");
     el.querySelector('input[type="number"]')?.setAttribute("aria-label", "Page");
-    el.querySelector('[data-testid="select-trigger"]')?.setAttribute("aria-label", "Rows per page");
+    const size = el.querySelector('[data-testid="select-trigger"]');
+    size?.setAttribute("aria-label", `Rows per page: ${size.textContent}`);
   });
   // The pages the server can serve: one that starts past `maxOffset` would be refused.
   const reachable = maxOffset !== undefined ? Math.floor(maxOffset / pageSize) + 1 : undefined;

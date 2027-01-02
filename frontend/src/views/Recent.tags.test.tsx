@@ -208,7 +208,9 @@ describe("Memories: filtering by tags", () => {
           },
     );
     await openMemories();
-    await userEvent.click(within(screen.getByLabelText("Search and filters")).getByRole("button", { name: "Status" }));
+    await userEvent.click(
+      within(screen.getByLabelText("Search and filters")).getByRole("button", { name: /^Status / }),
+    );
     await waitFor(() => expect(item("pinned")).not.toBeNull());
     await userEvent.click(item("pinned") as HTMLElement);
     expect(await screen.findByText("old_pin")).toBeInTheDocument();

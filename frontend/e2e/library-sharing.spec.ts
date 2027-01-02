@@ -68,7 +68,7 @@ test("Share opens the members dialog in place, and closing it leaves the person 
   // Who else can see it, through the collection it sits in: read-only, from the header's read.
   const through = dialog.getByRole("region", { name: "Also can see it, through Engineering" });
   await expect(through.getByText("group:eng")).toBeVisible();
-  await expect(through.getByLabel(/^Role for /)).toHaveCount(0);
+  await expect(through.getByRole("button", { name: /^Role for / })).toHaveCount(0);
   expect(await violations(page)).toEqual([]);
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(dialog).toHaveCount(0);

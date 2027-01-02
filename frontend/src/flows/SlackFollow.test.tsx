@@ -365,7 +365,7 @@ describe("a slack source's channels waiting for their notice", () => {
     // The list answers the channels read, never those waiting for their notice.
     vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: [] }] });
     details();
-    fireEvent.click(await screen.findByRole("button", { name: `Remove ${gone.id} from this source` }));
+    fireEvent.click(await screen.findByRole("button", { name: `Remove from this source: ${gone.id}` }));
     await waitFor(() => expect(listKnowledgeSources).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByText(gone.id, { exact: false })).toBeNull());
     expect(sentUpdates()).toEqual([{ remove_items: [{ type: "channel", id: gone.id }] }]);

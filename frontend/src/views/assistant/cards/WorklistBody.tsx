@@ -1368,7 +1368,7 @@ function EntryRow({
             className="min-h-9 max-w-full pointer-coarse:min-h-11"
             onClick={() => openLink(link)}
             // The name holds the visible text, a title too.
-            aria-label={title ? `${link.name}: ${title}` : link.name}
+            aria-label={link.name.toLowerCase().includes(label.toLowerCase()) ? link.name : `${link.name}: ${label}`}
           >
             <span className={`${title ? "break-words" : "break-all"} text-left`}>{label}</span>
           </Link>

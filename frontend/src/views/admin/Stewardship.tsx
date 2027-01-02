@@ -480,7 +480,7 @@ export function StewardshipPanel() {
                   htmlType="button"
                   iconRight="chevron-down"
                   className="max-w-full"
-                  aria-label="Filter by review owner"
+                  aria-label={`Filter by review owner: ${ownerLabel(owner)}`}
                   aria-describedby={!refreshing && list.truncated ? `${ownerStatus} ${ownerStatus}-limit` : ownerStatus}
                 >
                   <span className="truncate">{ownerLabel(owner)}</span>

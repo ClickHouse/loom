@@ -34,7 +34,6 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -182,6 +181,7 @@ import {
   Unavailable,
 } from "../components/ui";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
+import { Select } from "../components/ui/Select";
 import { callReason, loadingLine, manageLine, needsMaintainer, unreadLine } from "../lib/callReason";
 import { isRecord } from "../lib/guards";
 import { oneOf } from "../lib/oneOf";
@@ -3231,13 +3231,7 @@ function StateValue({ value }: { value: string }) {
   return (
     <>
       {value.slice(0, STATE_VALUE_CLAMP)}…
-      <Button
-        type="empty"
-        htmlType="button"
-        onClick={() => setFull(true)}
-        className="ml-2"
-        aria-label={`Show all ${value.length} characters`}
-      >
+      <Button type="empty" htmlType="button" onClick={() => setFull(true)} className="ml-2">
         Show all ({fmtInt(value.length)} chars)
       </Button>
     </>

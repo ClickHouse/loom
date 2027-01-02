@@ -101,7 +101,7 @@ describe("PR packs pages", () => {
     await screen.findByText("PR 950");
     fireEvent.click(within(pager()).getByRole("button", { name: "Next page" }));
     await screen.findByText("PR 900");
-    await userEvent.click(within(pager()).getByRole("button", { name: "Rows per page" }));
+    await userEvent.click(within(pager()).getByRole("button", { name: /^Rows per page: \d+ rows$/ }));
     await userEvent.click(await screen.findByText(/^100/));
     await waitFor(() => expect(listCodeContextPacks.mock.calls.at(-1)?.[1]).toMatchObject({ limit: 100, offset: 0 }));
     expect(await screen.findByText("PR 1000")).toBeInTheDocument();

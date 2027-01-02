@@ -10,7 +10,6 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import {
   getLatestSkill,
@@ -51,6 +50,7 @@ import { DraftSearch } from "../components/ui/DraftSearch";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import { Select } from "../components/ui/Select";
 import { PageContainer } from "../layout/PageContainer";
 import { callReason } from "../lib/callReason";
 import { docsUrl } from "../lib/docsLinks";

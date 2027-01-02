@@ -364,7 +364,9 @@ export function Board({
                   );
                 const id = cellId(r.component, s);
                 const isSel = selected?.component === r.component && selected.severity === s;
-                const share = heat(c.open, board.maxOpen);
+                const heatShare = heat(c.open, board.maxOpen);
+                // The untested share the cell shows after its count; null where no linked tests are recorded.
+                const share = c.untested === null ? null : c.open ? Math.round((c.untested / c.open) * 100) : 0;
                 return (
                   <div
                     key={s}
@@ -372,16 +374,21 @@ export function Board({
                     data-cell={id}
                     tabIndex={focusId.current === id ? 0 : -1}
                     aria-selected={isSel}
-                    aria-label={`${r.label} ${s}: ${c.open} open${c.untested === null ? "" : `, ${c.untested} untested`}${c.flaky ? `, ${c.flaky} flaky` : ""}${c.bisected ? `, ${c.bisected} bisected` : ""}`}
-                    style={HEAT_STYLE(share)}
+                    aria-label={`${r.label} ${s}, open: ${c.open}${share === null ? "" : `, ${share}% untested (${c.untested})`}${c.flaky ? `, ${c.flaky} flaky` : ""}${c.bisected ? `, ${c.bisected} bisected` : ""}`}
+                    style={HEAT_STYLE(heatShare)}
                     className={`board-cell border-b border-border/60 px-2 py-1 text-center cursor-pointer select-none ${isSel ? "ring-2 ring-inset ring-text" : ""}`}
                   >
-                    <span className="tabular-nums font-medium">{c.open}</span>
-                    {c.untested !== null && (
-                      <span className="tabular-nums text-text-muted ml-1 text-xs" aria-hidden="true">
-                        {c.open ? Math.round((c.untested / c.open) * 100) : 0}%
-                      </span>
-                    )}
+                    <span className="inline-flex items-baseline gap-1">
+                      <span className="tabular-nums font-medium">{c.open}</span>
+                      {share !== null && (
+                        <>
+                          {" "}
+                          <span className="tabular-nums text-text-muted text-xs" aria-hidden="true">
+                            {share}%
+                          </span>
+                        </>
+                      )}
+                    </span>
                   </div>
                 );
               })}

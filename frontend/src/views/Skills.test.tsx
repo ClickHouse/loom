@@ -179,7 +179,7 @@ function grants(rows: MyNamespaceEntry[]) {
 // Click UI's Select items carry no option role; they are addressed by value.
 const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
 async function pick(select: string, value: string) {
-  await userEvent.click(screen.getByRole("button", { name: select }));
+  await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${select} `) }));
   await waitFor(() => expect(item(value)).not.toBeNull());
   await userEvent.click(item(value) as HTMLElement);
 }
@@ -1086,7 +1086,7 @@ describe("Skills", () => {
     await userEvent.click(browse);
     expect(await screen.findByRole("list", { name: "Skills" })).toBeVisible();
     expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ scope: "all_mine" });
-    expect(screen.getByRole("button", { name: "Namespace" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: /^Namespace / })).toHaveFocus();
     expect(browse).not.toBeInTheDocument();
     expect(screen.getByText(/Copy to namespace.*draft/)).toBeInTheDocument();
     expect(useStore.getState().identity?.namespace).toBe("ns");
@@ -2391,7 +2391,7 @@ describe("Skills", () => {
     await userEvent.click(again);
     const dialog = await screen.findByRole("dialog", { name: "Copy deploy-notes to another namespace" });
     expect(dialog).toHaveTextContent("as a draft in ns. The original stays in place. Later changes are separate.");
-    expect(within(dialog).queryByRole("button", { name: "Destination namespace" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /^Destination namespace / })).toBeNull();
     const send = within(dialog).getByRole("button", { name: "Copy" });
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
     // The dialog says what the press does: the revision named is the page's, which the

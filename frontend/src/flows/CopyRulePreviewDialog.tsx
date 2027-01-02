@@ -10,12 +10,12 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import { listCopyRules, runCopyRule, setCopyRule, type CopyRule, type CopyRuleRun } from "../api/copyRules";
 import { AgentBadge } from "../components/AgentBadge";
 import { Alert, Loading, Unavailable, fieldError } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
+import { Select } from "../components/ui/Select";
 import {
   DAILY_FORM,
   ONLY_PREVIEWS,

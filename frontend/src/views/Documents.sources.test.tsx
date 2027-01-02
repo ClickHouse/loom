@@ -141,7 +141,7 @@ describe("Library sources", () => {
     phoneLayout(phone);
     show("viewer");
     act(() => useStore.setState({ myNamespaces: Object.assign(mine("viewer"), { token_roles_read: true }) }));
-    await screen.findByRole("button", { name: "Show the documents of" });
+    await screen.findByRole("button", { name: /^Show the documents of / });
     if (phone) {
       await userEvent.click(screen.getByRole("button", { name: "About this place" }));
     }

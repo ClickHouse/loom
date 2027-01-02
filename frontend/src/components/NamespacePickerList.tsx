@@ -757,13 +757,13 @@ function NamespaceRow({
         <span className="flex-1 min-w-0">
           <span id={firstId} className="text-sm truncate block">
             {first}
-          </span>
+          </span>{" "}
           {second && (
             <span id={secondId} className="text-xs text-text-muted truncate block">
               {second}
             </span>
           )}
-        </span>
+        </span>{" "}
         {r.in_sessions === false && <Badge id={sessionsId} text="Not in your sessions" state="info" size="sm" />}
         <VisibilityBadge id={visibilityId} v={r.visibility} />
       </button>

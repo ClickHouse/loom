@@ -156,7 +156,7 @@ function PickButton({
   const cut = useClamped(nameEl, shown);
   return (
     <Unavailable reason={blocked} tip={cut ? name : undefined}>
-      {/* Click UI lays the label out as a flex row, so its text reads "ada12"; aria-label gives the spoken name. */}
+      {/* The label is a flex row: the space keeps its two parts apart as text. aria-label says what the number counts. */}
       <Button
         type="secondary"
         htmlType="button"
@@ -166,7 +166,7 @@ function PickButton({
       >
         <span ref={setNameEl} className="agent-badge truncate">
           {shown}
-        </span>
+        </span>{" "}
         <span className="ml-1.5 text-text-muted tabular">{fmtInt(rows)}</span>
       </Button>
     </Unavailable>

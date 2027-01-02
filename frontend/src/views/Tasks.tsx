@@ -5,7 +5,6 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { Select } from "@clickhouse/click-ui/Select";
 import {
   acceptTask,
   claimTask,
@@ -61,6 +60,7 @@ import { MenuTrigger } from "../components/ui/Menu";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import type { RowMenuItem } from "../components/ui/RowMenu";
+import { Select } from "../components/ui/Select";
 import { IconButton } from "../components/IconButton";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";

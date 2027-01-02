@@ -1343,7 +1343,12 @@ function CurrentFindings({
           </Line>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <code className="break-all text-sm">{command}</code>
-            <CopyButton text={command} label="Copy command" ariaLabel="Copy team review command" className="shrink-0" />
+            <CopyButton
+              text={command}
+              label="Copy command"
+              ariaLabel="Copy command for team review"
+              className="shrink-0"
+            />
           </div>
           <CuratorMaintenance
             key={JSON.stringify([org, namespace])}

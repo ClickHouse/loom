@@ -18,7 +18,7 @@ test("the Schedule switch opens the preview with the schedule on, axe clean with
   const every = dialog.getByRole("group", { name: "Every" });
   const field = every.getByRole("spinbutton", { name: "Every" });
   await expect(field).toHaveValue("1");
-  await expect(every.getByLabel("Hours or days")).toHaveText("days");
+  await expect(every.getByRole("button", { name: /^Hours or days / })).toHaveText("days");
   expect(await violations(page)).toEqual([]);
   // The range message's colour is measured here: the unit tests run axe without contrast.
   await field.fill("31");

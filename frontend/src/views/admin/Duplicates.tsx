@@ -617,11 +617,11 @@ function DocumentLink({ doc }: { doc: DocumentDuplicateCluster["docs"][number] }
       type="button"
       size="sm"
       className="max-w-full text-left underline"
-      aria-label={title ? `Open document ${title} (${doc.source_uri})` : `Open document ${doc.source_uri}`}
+      aria-label={title ? `Open document ${title}, ${doc.source_uri}` : `Open document ${doc.source_uri}`}
       onClick={() => openDocument(doc.source_uri)}
     >
       <span className="min-w-0 whitespace-normal">
-        {title && <span className="block break-words">{title}</span>}
+        {title && <span className="block break-words">{title}</span>}{" "}
         <span className="block break-all font-mono text-xs">{doc.source_uri}</span>
       </span>
     </Link>

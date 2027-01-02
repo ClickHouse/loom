@@ -192,7 +192,7 @@ describe("Outline of a typed walk", () => {
     const bob = node("bob", { via_relation: "owns", via_direction: "in", via_inverse: true, read_from: "owned_by" });
     mount([bob], { typed: true });
     const row = screen.getByRole("treeitem", { name: /^bob/ });
-    expect(row).toHaveAccessibleName("bob · hop 1 · owns (incoming, read from owned by)");
+    expect(row).toHaveAccessibleName("bob · hop 1 · owns (incoming, read from owned by) with loom");
     expect(row).toHaveTextContent("owns (read from owned by) with loom");
   });
 });

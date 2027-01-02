@@ -510,7 +510,7 @@ describe("Add a tracker", () => {
       repos: ["Acme/kj"],
     });
     expect(screen.getByText(/Your schema, not Loom's:/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Items: your table" })).toHaveTextContent("tickets · 42 rows");
+    expect(screen.getByRole("button", { name: /^Items: your table / })).toHaveTextContent("tickets · 42 rows");
     expect(screen.getByLabelText(/^Title/)).toHaveTextContent("summary · String");
     expect(screen.getByRole("button", { name: /Reference: number/ })).toHaveTextContent("number in ticket_key");
     expect(screen.getByLabelText(/Reference: fixed repository/)).toHaveValue("Acme/kj");
@@ -655,7 +655,7 @@ describe("Add a tracker", () => {
     expect(
       within(screen.getByRole("list", { name: "Views, table by table" })).getByText(/no such table or view/),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy the view draft for github_prs" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy SQL of the view draft for github_prs" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add and link Acme/kj" })).toBeDisabled();
     expect(await axeViolations(document.body)).toEqual([]);
   });
@@ -749,7 +749,9 @@ describe("the Trackers list", () => {
     // an operator's tracker, or one the caller does not administer: no verbs
     expect(within(rows[1]).queryByRole("button", { name: "Check now" })).toBeNull();
     fireEvent.click(within(rows[0]).getByRole("button", { name: "Check now" }));
-    expect(await within(rows[0]).findByRole("button", { name: "Copy the view draft for edges" })).toBeInTheDocument();
+    expect(
+      await within(rows[0]).findByRole("button", { name: "Copy SQL of the view draft for edges" }),
+    ).toBeInTheDocument();
     expect(checkTrackerSource).toHaveBeenCalledWith("dev", "kj");
     expect(await axeViolations(document.body)).toEqual([]);
   });
@@ -900,7 +902,7 @@ describe("the Trackers list", () => {
     const over = `Acme/${"a".repeat(101)}`;
     panel(src({ namespaces: [{ ...src().namespaces[0], repos: [over, "Acme/kj"] }] }));
     fireEvent.click(screen.getByRole("button", { name: "Edit mapping" }));
-    expect(await screen.findByRole("button", { name: "Items: your table" })).toHaveTextContent("tickets · 42 rows");
+    expect(await screen.findByRole("button", { name: /^Items: your table / })).toHaveTextContent("tickets · 42 rows");
     expect(vi.mocked(inspectTrackerSource).mock.calls.map(([sent]) => sent)).toEqual([
       { org: "dev", name: "kj", repos: ["Acme/kj"] },
     ]);

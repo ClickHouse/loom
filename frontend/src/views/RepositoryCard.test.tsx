@@ -1505,9 +1505,9 @@ describe("RepositoryCard — the tracker links", () => {
     expect(line()).toHaveTextContent(
       "Linked to qa · public — 22,583 issues · 65,334 PRs. Agents in this repository's checkout see them.",
     );
-    expect(within(line()).queryByRole("button", { name: /Make .* primary/ })).toBeNull();
+    expect(within(line()).queryByRole("button", { name: /Make primary/ })).toBeNull();
     await userEvent.click(within(line()).getByRole("button", { name: "Link another tracker" }));
-    const select = screen.getByRole("button", { name: "Tracker" });
+    const select = screen.getByRole("button", { name: /^Tracker / });
     expect(select).toHaveTextContent("qa · private");
     expect(screen.getByText(/stays primary/)).toBeInTheDocument();
     await userEvent.click(select);
@@ -1533,7 +1533,7 @@ describe("RepositoryCard — the tracker links", () => {
     expect(line()).not.toHaveTextContent("deployment's map");
     await userEvent.click(within(line()).getByRole("button", { name: "Link another tracker" }));
     expect(screen.getByText("A new link needs an admin of the tracker.")).toBeInTheDocument();
-    const select = screen.getByRole("button", { name: "Tracker" });
+    const select = screen.getByRole("button", { name: /^Tracker / });
     expect(select).toHaveTextContent("qa · public — no admin grant");
     const hint = "You hold no admin grant on qa · public; Loom links it only if your token administers it.";
     expect(screen.getByText(hint)).toBeInTheDocument();
@@ -1564,7 +1564,7 @@ describe("RepositoryCard — the tracker links", () => {
     expect(within(items[0]).getByText("Primary", { exact: true })).toBeInTheDocument();
     expect(within(items[1]).queryByText("Primary", { exact: true })).toBeNull();
     expect(line()).toHaveTextContent("Agents search all 2; a lookup by number (#123, a PR's facts) reads qa · public");
-    await userEvent.click(screen.getByRole("button", { name: "Make helpdesk primary" }));
+    await userEvent.click(screen.getByRole("button", { name: "Make primary: helpdesk" }));
     expect(a.code.onSetSource).toHaveBeenLastCalledWith(expect.anything(), ["tracker-helpdesk", "tracker-clickhouse"]);
     await userEvent.click(screen.getByRole("button", { name: "Unlink qa · public" }));
     expect(a.code.onSetSource).toHaveBeenLastCalledWith(expect.anything(), ["tracker-helpdesk"]);

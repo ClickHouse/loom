@@ -461,7 +461,8 @@ test("an unnamed writer stays selected from Memories through reload and assignme
   await page.goto("/memories");
   const drawer = page.getByRole("dialog", { name: key, exact: true });
   await expect(page.getByText("The dashboard policy", { exact: true })).toBeVisible();
-  await page.getByText("The unnamed policy", { exact: true }).click();
+  const unnamed = page.locator("[data-card]").filter({ hasText: "The unnamed policy" });
+  await unnamed.getByRole("button", { name: key, exact: true }).click();
   await expect(drawer).toContainText("The unnamed policy");
   await expect(drawer).not.toContainText("The dashboard policy");
   await expect(page.locator("[data-card][data-active]")).toHaveCount(1);

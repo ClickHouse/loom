@@ -196,6 +196,7 @@ export function Outline({
           const relation = edgeText(n, typed);
           // A closure node names the chain of facts behind it in place of the edge.
           const via = model.closure && n.chain ? `via: ${viaText(n, model.closure)}` : null;
+          const community = hasCommunities && n.community_id !== null ? communityLabel(n.community_id) : null;
           return (
             <div
               key={n.entity}
@@ -209,7 +210,18 @@ export function Outline({
               aria-selected={isSelected}
               data-edge-selected={edgeSelected || undefined}
               aria-expanded={hasKids ? !isCollapsed : undefined}
-              aria-label={`${n.entity} · hop ${n.hop}${n.parent ? ` · ${via ?? relation}` : ""}${pinned.has(n.entity) ? " · pinned" : ""}${hidden ? ` · ${hidden} hidden` : ""}`}
+              // What the row shows, in its order, then what its icon and its +N mean.
+              aria-label={[
+                `${isSeed ? "seed " : ""}${n.entity}${hidden ? ` +${hidden}` : ""}`,
+                `hop ${n.hop}`,
+                parent && (via ?? `${relation} with ${shorten(edgeSource(n) ?? parent, 20)}`),
+                community,
+                n.origin === "expand" && "expanded",
+                pinned.has(n.entity) && "pinned",
+                hidden > 0 && `${hidden} hidden`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
               tabIndex={active === n.entity ? 0 : -1}
               onFocus={() => setActive(n.entity)}
               onKeyDown={(e) => onKey(e, n, i)}
@@ -233,13 +245,13 @@ export function Outline({
               <div className="min-w-0 flex-1">
                 {/* Line 1, the primary: the entity at 14 px. */}
                 <div className="flex items-center gap-1 min-w-0">
-                  {isSeed ? <span className="text-xs text-text-muted shrink-0">seed</span> : null}
-                  <span className={`truncate text-sm text-text ${isSelected ? "font-semibold" : ""}`}>{n.entity}</span>
+                  {isSeed ? <span className="text-xs text-text-muted shrink-0">seed</span> : null}{" "}
+                  <span className={`truncate text-sm text-text ${isSelected ? "font-semibold" : ""}`}>{n.entity}</span>{" "}
                   {pinned.has(n.entity) && <Icon name="pin" size="xs" aria-hidden="true" className="shrink-0" />}
                   {hidden > 0 && (
                     <Badge text={`+${hidden}`} state="neutral" size="sm" className="inline-flex shrink-0" />
                   )}
-                </div>
+                </div>{" "}
                 {/* Line 2, muted 12 px: "hop 1 · co-mentioned 20× with logical". */}
                 <div className="text-xs text-text-muted flex items-center gap-1.5 min-w-0">
                   {parent && via ? (
@@ -262,10 +274,8 @@ export function Outline({
                     </span>
                   ) : (
                     <span className="tabular-nums shrink-0">hop {n.hop}</span>
-                  )}
-                  {hasCommunities && n.community_id !== null && (
-                    <span className="truncate">· {communityLabel(n.community_id)}</span>
-                  )}
+                  )}{" "}
+                  {community && <span className="truncate">· {community}</span>}{" "}
                   {n.origin === "expand" && <span className="text-text-muted">· expanded</span>}
                 </div>
               </div>

@@ -17,7 +17,7 @@
  * facets and counts their values (LibraryFacets.tsx); a change to either searches again
  * from the first page.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
@@ -46,7 +46,6 @@ import {
   DiscussionCitation,
   DiscussionCitationLink,
   DiscussionExcerpt,
-  discussionLabel,
   LowConfidenceLine,
 } from "../components/DiscussionCitation";
 import { ExternalLink } from "../components/ui/ExternalLink";
@@ -668,59 +667,55 @@ export function LibraryPassages({
                     type="button"
                     data-row-open=""
                     data-hit-key={hitKey(h)}
-                    // Named by what the row shows but the excerpt, which is its description.
-                    aria-label={[
-                      `Open ${h.title || h.source_uri}`,
-                      h.title && address,
-                      from,
-                      h.section,
-                      said ? discussionLabel(said) : "",
-                      placeOf && h.namespace ? `in ${placeOf(h.namespace)}` : "",
-                      cited,
-                      matched.length ? `matched ${matched.join(", ")}` : "",
-                      h.since === "changed" ? SINCE.changed.text : "",
-                      h.restored_since ? MAYBE_DELETED : "",
-                      archived,
-                    ]
-                      .filter(Boolean)
-                      .join(", ")}
-                    aria-describedby={excerptId}
+                    // Named by what the row shows; the excerpt and why it is archived describe it.
+                    aria-describedby={archived ? `${excerptId} ${excerptId}-archived` : excerptId}
                     onClick={() => onOpen(h.source_uri, h.namespace || undefined)}
                     className="list-row-open block w-full"
                   >
+                    {/* The button's name: "Open", then what the row shows. The spaces part it; the
+                        flex gap draws them. */}
+                    <span className="sr-only">Open</span>{" "}
                     <span className="flex flex-wrap items-center gap-2 text-sm">
-                      <span className="font-medium break-all">{name}</span>
-                      {address && <span className="min-w-0 truncate font-mono text-xs text-text-muted">{address}</span>}
-                      {from && <span className="text-text-muted">{from}</span>}
-                      {h.section && <span className="text-text-muted">{h.section}</span>}
-                      {said && <DiscussionCitation discussion={said} />}
-                      {placeOf && h.namespace && <span className="text-text-muted">in {placeOf(h.namespace)}</span>}
-                      {cited && <Badge size="sm" state="neutral" text={cited} />}
+                      <span className="font-medium break-all">{name}</span>{" "}
+                      {address && <span className="min-w-0 truncate font-mono text-xs text-text-muted">{address}</span>}{" "}
+                      {from && <span className="text-text-muted">{from}</span>}{" "}
+                      {h.section && <span className="text-text-muted">{h.section}</span>}{" "}
+                      {said && <DiscussionCitation discussion={said} />}{" "}
+                      {placeOf && h.namespace && <span className="text-text-muted">in {placeOf(h.namespace)}</span>}{" "}
+                      {cited && <Badge size="sm" state="neutral" text={cited} />}{" "}
                       {h.since === "changed" && (
                         <Badge size="sm" state={SINCE.changed.state} text={SINCE.changed.text} />
-                      )}
-                      {h.restored_since && <Badge size="sm" state="warning" text={MAYBE_DELETED} />}
+                      )}{" "}
+                      {h.restored_since && <Badge size="sm" state="warning" text={MAYBE_DELETED} />}{" "}
                       {/* Inside the open button: no tab stop; the tooltip opens on hover and
-                          the button's name carries its text. */}
+                          the button's description carries its text. */}
                       {archived && (
                         <Tip content={archived} describes={false}>
                           <span className="inline-flex shrink-0 list-row-control">
-                            <Badge size="sm" state="warning" text={ARCHIVED} aria-hidden="true" />
+                            <Badge size="sm" state="warning" text={ARCHIVED} />
                           </span>
                         </Tip>
-                      )}
+                      )}{" "}
                       {matched.map((k) => (
-                        <Badge key={k} size="sm" state="neutral" text={k} />
+                        <Fragment key={k}>
+                          <Badge size="sm" state="neutral" text={k} />{" "}
+                        </Fragment>
                       ))}
-                    </span>
-                    <span id={excerptId} className="mt-1 line-clamp-2 text-sm text-text-muted">
-                      {said?.low_confidence_spans.length ? (
-                        <DiscussionExcerpt content={h.content} discussion={said} max={EXCERPT_CHARS} />
-                      ) : (
-                        excerpt(h.content)
-                      )}
+                      {matched.length > 0 && <span className="sr-only">matched</span>}
                     </span>
                   </button>
+                  {archived && (
+                    <span id={`${excerptId}-archived`} hidden>
+                      {archived}
+                    </span>
+                  )}
+                  <span id={excerptId} className="mt-1 line-clamp-2 text-sm text-text-muted">
+                    {said?.low_confidence_spans.length ? (
+                      <DiscussionExcerpt content={h.content} discussion={said} max={EXCERPT_CHARS} />
+                    ) : (
+                      excerpt(h.content)
+                    )}
+                  </span>
                   {/* Beside the open button, never inside it: the row opens the document in
                       Loom, the link opens it at its source. */}
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">

@@ -69,6 +69,8 @@ const api = vi.hoisted(() => ({
   ),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
+/** The place picker's button: its label, then the place it shows, if any. */
+const PICKER = new RegExp(`^${PLACE_PICKER_LABEL}\\b`);
 const confirm = vi.hoisted(() => ({ next: false }));
 vi.mock("../components/ConfirmDialog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/ConfirmDialog")>()),
@@ -158,7 +160,7 @@ describe("LibraryCollections", () => {
     const { container } = render(
       <Picker org="acme" namespace="team" collections={read(ROWS)} current={null} onPick={() => undefined} />,
     );
-    expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("Namespace team");
+    expect(screen.getByRole("button", { name: PICKER })).toHaveTextContent("Namespace team");
     expect(screen.queryByRole("button", { name: /Actions for/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New collection" })).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
@@ -166,7 +168,7 @@ describe("LibraryCollections", () => {
 
   it("shows the collection shown with its role, and its menu for an admin", () => {
     render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[1]} onPick={() => undefined} />);
-    expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("col-q3 · Quarter plans");
+    expect(screen.getByRole("button", { name: PICKER })).toHaveTextContent("col-q3 · Quarter plans");
     expect(screen.getByText("Admin")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Actions for col-q3" })).toBeInTheDocument();
   });
@@ -473,7 +475,7 @@ describe("LibraryCollections", () => {
 
   it("gives the user's own collection no menu", () => {
     render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[2]} onPick={() => undefined} />);
-    expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("My files");
+    expect(screen.getByRole("button", { name: PICKER })).toHaveTextContent("My files");
     expect(screen.queryByRole("button", { name: /Actions for/ })).not.toBeInTheDocument();
   });
 
@@ -826,7 +828,7 @@ describe("the Library on a collection", () => {
     history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     await settle();
-    expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("col-q3");
+    expect(screen.getByRole("button", { name: PICKER })).toHaveTextContent("col-q3");
     expect(screen.queryByRole("region", { name: /Collections/ })).toBeNull();
   });
 
@@ -852,7 +854,7 @@ describe("the Library on a collection", () => {
     await act(async () => answer({ collections: ROWS, next_cursor: null }));
     await settle();
     expect(api.listKnowledge.mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "col-q3" });
-    expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("col-q3");
+    expect(screen.getByRole("button", { name: PICKER })).toHaveTextContent("col-q3");
   });
 
   it("shows the namespace for a linked collection the caller cannot read, or when the list fails", async () => {
@@ -1310,7 +1312,7 @@ describe("the Library on a collection", () => {
     history.replaceState(null, "", "/documents?collection=col-plans");
     render(<Documents />);
     await settle();
-    expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("col-plans");
+    expect(screen.getByRole("button", { name: PICKER })).toHaveTextContent("col-plans");
     const needs = /^Needs writer on .+\. An admin of it can grant that\.$/;
     expect(screen.getByRole("button", { name: "Add document" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", { name: "Add document" })).toHaveAccessibleDescription(needs);
@@ -1440,9 +1442,7 @@ describe("the Library on a collection", () => {
     };
 
     it("hands focus on the picker to the tree's row for the place shown", async () => {
-      const tree = await widen("/documents?collection=col-q3", () =>
-        screen.getByRole("button", { name: PLACE_PICKER_LABEL }),
-      );
+      const tree = await widen("/documents?collection=col-q3", () => screen.getByRole("button", { name: PICKER }));
       await waitFor(() => expect(within(tree).getByRole("link", { name: "col-q3" })).toHaveFocus());
     });
 
@@ -1466,7 +1466,7 @@ describe("the Library on a collection", () => {
         identity: { org: "acme", namespace: "code-repo", agent: "loom-ui" },
         myNamespaces: [{ namespace: "code-repo", kind: "code" } as never],
       });
-      const tree = await widen("/documents", () => screen.getByRole("button", { name: PLACE_PICKER_LABEL }));
+      const tree = await widen("/documents", () => screen.getByRole("button", { name: PICKER }));
       await waitFor(() => expect(within(tree).getAllByRole("link")[0]).toHaveFocus());
     });
 
@@ -1486,7 +1486,7 @@ describe("the Library on a collection", () => {
       // A dialog outside <main> took the focus, then closed with nowhere to give it back.
       const outside = document.body.appendChild(document.createElement("button"));
       const tree = await widen("/documents?collection=col-q3", () => {
-        act(() => screen.getByRole("button", { name: PLACE_PICKER_LABEL }).focus());
+        act(() => screen.getByRole("button", { name: PICKER }).focus());
         return outside;
       });
       act(() => outside.remove());
@@ -1505,7 +1505,7 @@ describe("the Library on a collection", () => {
       const popper = document.body.appendChild(document.createElement("div"));
       popper.setAttribute("data-radix-popper-content-wrapper", "");
       const search = popper.appendChild(document.createElement("input"));
-      act(() => screen.getByRole("button", { name: PLACE_PICKER_LABEL }).focus());
+      act(() => screen.getByRole("button", { name: PICKER }).focus());
       act(() => search.focus());
       act(() => {
         popper.remove();
@@ -1587,7 +1587,7 @@ describe("the Library on a collection", () => {
       const docs = api.listKnowledge.mock.calls.length;
       await act(async () => answer({ namespace: "col-q3", parent: "", created: false, title: "Q3" }));
       expect(document.querySelector("[data-doc-row]")).not.toBeNull();
-      expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("Q3");
+      expect(screen.getByRole("button", { name: PICKER })).toHaveTextContent("Q3");
       await settle();
       expect(location.search).toBe(at);
       expect(document.querySelector("[data-doc-row]")).not.toBeNull();
@@ -1874,8 +1874,8 @@ describe("the Library on a collection", () => {
       expect(api.listCollections.mock.calls.length).toBeGreaterThan(reads);
       expect(toast).toHaveBeenCalledWith("Created Q4", "ok");
       // The select lists it.
-      fireEvent.pointerDown(screen.getByRole("button", { name: PLACE_PICKER_LABEL }), { button: 0, ctrlKey: false });
-      fireEvent.click(screen.getByRole("button", { name: PLACE_PICKER_LABEL }));
+      fireEvent.pointerDown(screen.getByRole("button", { name: PICKER }), { button: 0, ctrlKey: false });
+      fireEvent.click(screen.getByRole("button", { name: PICKER }));
       expect(within(screen.getByRole("dialog")).getByText("Q4")).toBeInTheDocument();
     });
 
@@ -2064,7 +2064,7 @@ describe("the Library on a collection", () => {
       render(<Documents />);
       await settle();
       expect(screen.queryAllByRole("navigation", { name: "Document places" })).toHaveLength(tree ? 1 : 0);
-      expect(screen.queryAllByRole("button", { name: "Show the documents of" })).toHaveLength(tree ? 0 : 1);
+      expect(screen.queryAllByRole("button", { name: PICKER })).toHaveLength(tree ? 0 : 1);
     });
   });
 
@@ -2226,7 +2226,7 @@ describe("the Library on a collection", () => {
       }
       await settle();
       expect(new URLSearchParams(location.search).get("collection")).toBe("col-q4");
-      expect(screen.getByRole("button", { name: PLACE_PICKER_LABEL })).toHaveTextContent("Q4");
+      expect(screen.getByRole("button", { name: PICKER })).toHaveTextContent("Q4");
       expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/not among the collections/), "info");
       cleanup();
       // Beside the tree, which still draws the last answer, it is a refresh that failed.
@@ -2413,8 +2413,11 @@ describe("the Library on a collection", () => {
     expect(screen.getByText("Pick a collection", { selector: "h2, h3, p, div" })).toBeInTheDocument();
     // Where a code namespace's data lives instead.
     expect(screen.getByRole("button", { name: "Open repositories" })).toBeInTheDocument();
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Show the documents of" }), { button: 0, ctrlKey: false });
-    fireEvent.click(screen.getByRole("button", { name: "Show the documents of" }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: PICKER }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(screen.getByRole("button", { name: PICKER }));
     const menu = within(screen.getByRole("dialog"));
     expect(menu.queryByText(/^Namespace /)).not.toBeInTheDocument();
     fireEvent.click(menu.getByText(/col-q3/));
@@ -2636,8 +2639,11 @@ describe("the Library on a collection", () => {
   it("keeps the whole description in an item for the search, past the cut", () => {
     const long = entry("col-long", { description: `${"x ".repeat(50)}checklist` });
     render(<Picker org="acme" namespace="team" collections={read([long])} current={null} onPick={() => undefined} />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Show the documents of" }), { button: 0, ctrlKey: false });
-    fireEvent.click(screen.getByRole("button", { name: "Show the documents of" }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: PICKER }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(screen.getByRole("button", { name: PICKER }));
     const item = within(screen.getByRole("dialog")).getByText(/^col-long/);
     expect(item.textContent).toContain("checklist");
   });
@@ -2648,8 +2654,11 @@ describe("the Library on a collection", () => {
     render(<Documents />);
     await settle();
     const before = history.length;
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Show the documents of" }), { button: 0, ctrlKey: false });
-    fireEvent.click(screen.getByRole("button", { name: "Show the documents of" }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: PICKER }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(screen.getByRole("button", { name: PICKER }));
     fireEvent.click(within(screen.getByRole("dialog")).getByText(/^col-q3/));
     await settle();
     expect(history.length).toBe(before + 1);
@@ -2662,8 +2671,11 @@ describe("the Library on a collection", () => {
     render(<Documents />);
     await settle();
     const before = history.length;
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Show the documents of" }), { button: 0, ctrlKey: false });
-    fireEvent.click(screen.getByRole("button", { name: "Show the documents of" }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: PICKER }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(screen.getByRole("button", { name: PICKER }));
     fireEvent.click(within(screen.getByRole("dialog")).getByText(/^col-q3/));
     await settle();
     expect(history.length).toBe(before);
@@ -2672,8 +2684,11 @@ describe("the Library on a collection", () => {
 
   it("finds a collection by typing in the select", async () => {
     render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={null} onPick={() => undefined} />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Show the documents of" }), { button: 0, ctrlKey: false });
-    fireEvent.click(screen.getByRole("button", { name: "Show the documents of" }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: PICKER }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(screen.getByRole("button", { name: PICKER }));
     expect(within(screen.getByRole("dialog")).getByRole("textbox")).toBeInTheDocument();
   });
 });

@@ -212,7 +212,7 @@ describe("Runs paging, sorting and search on the server", () => {
     });
     render(<Runs />);
     await screen.findByRole("button", { name: "goal 1" });
-    await userEvent.click(await screen.findByRole("button", { name: "Agent" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Agent / }));
     // Click UI's Select items carry no option role; they are addressed by value.
     await userEvent.click(document.querySelector<HTMLElement>('[cui-select-item][data-value="claude-code"]')!);
     await waitFor(() => expect(lastOpts()).toMatchObject({ agent: "claude-code", offset: 0 }));
@@ -546,11 +546,11 @@ describe("Runs paging, sorting and search on the server", () => {
     await screen.findByRole("button", { name: "goal 51" });
     fireEvent.click(within(pager()).getByRole("button", { name: "Next page" }));
     await screen.findByRole("button", { name: "goal 101" });
-    await userEvent.click(within(pager()).getByRole("button", { name: "Rows per page" }));
+    await userEvent.click(within(pager()).getByRole("button", { name: /^Rows per page: \d+ rows$/ }));
     await userEvent.click(await screen.findByText(/^100/));
     await waitFor(() => expect(lastOpts()).toMatchObject({ limit: 100, offset: 0 }));
     // The size choice just used stays, with focus.
-    expect(within(pager()).getByRole("button", { name: "Rows per page" })).toHaveFocus();
+    expect(within(pager()).getByRole("button", { name: /^Rows per page: \d+ rows$/ })).toHaveFocus();
     expect(await screen.findByRole("button", { name: "goal 1" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "goal 101" })).toBeNull();
     expect(within(pager()).getByRole("status")).toHaveTextContent("100 rows per page, page 1");

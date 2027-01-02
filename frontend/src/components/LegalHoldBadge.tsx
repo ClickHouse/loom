@@ -25,7 +25,7 @@ export function holdBadgeName(ids: readonly string[]): string {
   const ordered = orderedHolds(ids);
   return ordered.length === 1
     ? `On legal hold ${ordered[0]}, open the hold`
-    : `On legal holds ${holdList(ordered)}, open ${ordered[0]}`;
+    : `On legal hold under ${holdList(ordered)}, open ${ordered[0]}`;
 }
 
 /** The badge's tooltip, text only: "On legal hold H-7 since Dec 3, placed by ana@acme.com ·

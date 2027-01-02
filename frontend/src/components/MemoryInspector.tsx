@@ -2249,14 +2249,19 @@ export function MemoryInspector({
               {detail?.found && <LabelBadge label={detail.label} />}
               {/* The whole id: a rule Loom could not add names the memory by it. */}
               {detail?.found && detail.memory_id && (
-                <CopyButton text={detail.memory_id} label="Copy id" ariaLabel="Copy memory id" className="shrink-0" />
+                <CopyButton
+                  text={detail.memory_id}
+                  label="Copy id"
+                  ariaLabel="Copy id of this memory"
+                  className="shrink-0"
+                />
               )}
               {/* What a document's decisions: list names: the key with its namespace. */}
               {detail?.found && isDecisionKey(memoryKey) && (
                 <CopyButton
                   text={`${identity.namespace}/${memoryKey}`}
                   label="Copy key"
-                  ariaLabel="Copy decision key with its namespace"
+                  ariaLabel="Copy key of this decision with its namespace"
                   className="shrink-0"
                 />
               )}

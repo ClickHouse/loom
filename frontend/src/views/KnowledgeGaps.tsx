@@ -145,7 +145,7 @@ function GapDraftAction({
           busy={busy}
           type="secondary"
           htmlType="button"
-          aria-label={`Draft definition for ${gap.head}`}
+          aria-label={`${queued ? "Draft queued" : "Draft definition"} for ${gap.head}`}
           onClick={() => void draft()}
           disabled={queued}
         >

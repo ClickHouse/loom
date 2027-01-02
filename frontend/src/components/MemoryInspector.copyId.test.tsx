@@ -103,7 +103,7 @@ describe("MemoryInspector id and instruction-file warning", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     await open();
-    await userEvent.click(screen.getByRole("button", { name: "Copy memory id" }));
+    await userEvent.click(screen.getByRole("button", { name: "Copy id of this memory" }));
     expect(writeText).toHaveBeenCalledWith(MEMORY_ID);
   });
 

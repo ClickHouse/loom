@@ -79,7 +79,7 @@ const deleted = (row: Org): OrgDeleted => ({
 
 // Click UI's Select items carry no option role; they are addressed by value.
 const pick = async (select: string, value: string) => {
-  await userEvent.click(screen.getByRole("button", { name: select }));
+  await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${select} `) }));
   await userEvent.click(document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`)!);
 };
 
@@ -501,7 +501,7 @@ describe("Orgs", () => {
     expect(within(shown).getByText(CLAIM)).toBeInTheDocument();
     expect(within(shown).getByText(/become its first org admin/)).toBeInTheDocument();
     expect(within(shown).getByText("https://loom.example.com/org/claim")).toBeInTheDocument();
-    expect(within(shown).getByRole("button", { name: "Copy the owner claim" })).toBeInTheDocument();
+    expect(within(shown).getByRole("button", { name: "Copy claim for the owner" })).toBeInTheDocument();
     const stored = [localStorage, sessionStorage].flatMap((s) => Object.keys(s).map((k) => s.getItem(k) ?? ""));
     expect(stored.join("\n")).not.toContain(CLAIM);
     await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
@@ -755,7 +755,7 @@ describe("Orgs limits", () => {
     await menuOf("acme");
     await userEvent.click(screen.getByRole("menuitem", { name: "Set limit…" }));
     await screen.findByRole("dialog", { name: "Limit of acme" });
-    await userEvent.click(screen.getByRole("button", { name: "Unit" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Unit / }));
     const offered = [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((i) => i.dataset.value);
     expect(offered).toEqual(["code_repos"]);
   });

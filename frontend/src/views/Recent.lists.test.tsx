@@ -90,7 +90,7 @@ const toolbar = () => screen.getByLabelText("Search and filters");
 const shown = () => ROWS.map((r) => r.memory_key).filter((k) => screen.queryByText(k));
 
 async function pick(select: string, value: string) {
-  await userEvent.click(within(toolbar()).getByRole("button", { name: select }));
+  await userEvent.click(within(toolbar()).getByRole("button", { name: new RegExp(`^${select} `) }));
   await waitFor(() => expect(item(value)).not.toBeNull());
   await userEvent.click(item(value) as HTMLElement);
 }
@@ -186,7 +186,7 @@ describe("Memories list chrome", () => {
     await screen.findByText("k0");
     const pager = () => screen.getByRole("navigation", { name: "Memories pages" });
     holdReads();
-    await userEvent.click(within(pager()).getByRole("button", { name: "Rows per page" }));
+    await userEvent.click(within(pager()).getByRole("button", { name: /^Rows per page: \d+ rows$/ }));
     await userEvent.click(await screen.findByText(/^100/));
     await waitFor(() => expect(pager()).toHaveTextContent("Loading… · 1,234 rows in all"));
   });
@@ -431,7 +431,7 @@ describe("Memories list chrome", () => {
     vi.mocked(listMemories).mockImplementation(() => new Promise(() => {}));
     render(<Recent />);
     expect(screen.getByLabelText("Search memories")).toBeInTheDocument();
-    expect(within(toolbar()).getByRole("button", { name: "Status" })).toBeInTheDocument();
+    expect(within(toolbar()).getByRole("button", { name: /^Status / })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Loading memories" })).toBeInTheDocument();
   });
 
@@ -475,7 +475,7 @@ describe("Memories list chrome", () => {
   it("filters by agent, and keeps every agent it has seen in the select", async () => {
     render(<Recent />);
     await screen.findByText("d/plain");
-    expect(within(toolbar()).getByRole("button", { name: "Agent" })).toHaveTextContent("Every agent");
+    expect(within(toolbar()).getByRole("button", { name: /^Agent / })).toHaveTextContent("Every agent");
     vi.mocked(listMemories).mockResolvedValue({
       entries: ROWS.filter((r) => r.agent === "support-bot"),
       total: 2,
@@ -485,7 +485,7 @@ describe("Memories list chrome", () => {
     await pick("Agent", "support-bot");
     await waitFor(() => expect(shown()).toEqual(["b/verified", "c/conflicted"]));
     expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({ agent: "support-bot" });
-    await userEvent.click(within(toolbar()).getByRole("button", { name: "Agent" }));
+    await userEvent.click(within(toolbar()).getByRole("button", { name: /^Agent / }));
     await waitFor(() => expect(item("claude-desktop")).not.toBeNull());
   });
 
@@ -965,12 +965,12 @@ describe("Memories status filters over the whole namespace", () => {
     await userEvent.click(chip);
     await waitFor(() => expect(shown()).toEqual([]));
     expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({ undecidedOnly: true });
-    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Undecided");
+    expect(within(toolbar()).getByRole("button", { name: /^Status / })).toHaveTextContent("Undecided");
     const pressed = screen.getByRole("button", { name: "Filter by Undecided" });
     expect(pressed).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(pressed);
     await waitFor(() => expect(shown()).toEqual(ROWS.map((r) => r.memory_key)));
-    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Live");
+    expect(within(toolbar()).getByRole("button", { name: /^Status / })).toHaveTextContent("Live");
   });
 });
 
@@ -1088,7 +1088,7 @@ describe("Memories list under Verified by another person", () => {
     expect(screen.queryByRole("navigation", { name: "Memories pages" })).toBeNull();
     expect(toolbar()).not.toHaveTextContent(/match|of 1,234/);
     expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Verified by another person");
+    expect(within(toolbar()).getByRole("button", { name: /^Status / })).toHaveTextContent("Verified by another person");
     // Clear filters goes back to the live list.
     await userEvent.click(within(toolbar()).getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(shown()).toEqual(ROWS.map((r) => r.memory_key)));

@@ -2225,8 +2225,11 @@ describe("ReviewQueue", () => {
     expect(tasks.getByText("Corrections").parentElement).toHaveTextContent("Needs writer access");
     expect(tasks.getByText("Skills").parentElement).toHaveTextContent("Needs writer access");
     expect(listReports).not.toHaveBeenCalled();
-    const duplicates = tasks.getByRole("button", { name: "Compare copies of the same information" });
-    expect(duplicates).toHaveAccessibleDescription("Duplicates Needs writer access");
+    expect(
+      tasks.getByRole("button", {
+        name: "Compare copies of the same information Duplicates Needs writer access",
+      }),
+    ).toBeVisible();
     await userEvent.click(tasks.getByText("Duplicates"));
     await waitFor(() => selected(/Duplicates/), WAIT);
     expect(screen.queryByRole("navigation", { name: "Review tasks" })).toBeNull();

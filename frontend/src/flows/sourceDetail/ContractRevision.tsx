@@ -141,7 +141,7 @@ export function Revision({
               Revision <code className="font-mono">{short(rev.spec_digest)}</code>, requested{" "}
               {listTimeTitle(rev.requested_at)}
             </span>
-            <CopyButton text={rev.spec_digest} label="Copy digest" ariaLabel="Copy the revision's whole digest" />
+            <CopyButton text={rev.spec_digest} label="Copy digest" ariaLabel="Copy digest of the revision in full" />
           </div>
           <p className="m-0 text-text-muted">{KEEPS_SYNCING}</p>
           <WordsTable caption="The revision's capability words" words={rev.words} />

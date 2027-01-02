@@ -1,6 +1,5 @@
 import type { DiscussionHit } from "../api";
 import { citedLink, citedSpanText, excerptPieces, lowConfidenceLine, spanPieces, speakerText } from "../lib/discussion";
-import { listTimeTitle } from "../lib/format";
 import { MarkedPieces } from "./SpanMark";
 import { ExternalLink } from "./ui/ExternalLink";
 import { ListTime } from "./ui/ListTime";
@@ -14,13 +13,6 @@ import { ListTime } from "./ui/ListTime";
 /** The chat time of a passage: its first cited message's. */
 function chatTime(d: DiscussionHit): string | null {
   return d.kind === "chat" ? (d.turns[0]?.said_at ?? null) : null;
-}
-
-/** The line as words, for the row's accessible name: the chat time as the absolute UTC time. */
-export function discussionLabel(d: DiscussionHit): string {
-  const said = chatTime(d);
-  const when = said ? listTimeTitle(said) : citedSpanText(d);
-  return [speakerText(d.speakers), when].filter(Boolean).join(" · ");
 }
 
 /** The line itself, inside the row's open button after its section. */
