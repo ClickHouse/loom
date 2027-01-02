@@ -756,6 +756,7 @@ async def _restore_embedding_mirror(
             version=version,
             tags=list(existing.tags or []),
             entities=list(existing.entities or []),
+            readers=list(getattr(existing, "readers", None) or []),
             # Carried forward so restore doesn't zero them under FINAL.
             files=list(getattr(existing, "files", None) or []),
             content_sha256=served_content_sha256(existing.value),

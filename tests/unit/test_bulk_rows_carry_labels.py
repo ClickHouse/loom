@@ -113,6 +113,25 @@ async def test_the_embedding_row_carries_the_rows_label_tags(monkeypatch) -> Non
     assert emb["tags"] == row["tags"]
 
 
+async def test_the_embedding_row_carries_the_entry_readers(monkeypatch) -> None:
+    # Search filters loom.memory_embeddings.readers. A bulk write under the
+    # shared user must store the named readers there, or a reader search misses
+    # the row until a later grant rewrites the embedding.
+    state = await _build(
+        monkeypatch,
+        None,
+        {
+            "memory_key": "k",
+            "value": "Alice lives in Berlin",
+            "readers": ["dr_rao", "alice"],
+        },
+    )
+    (row,), (emb,) = state.memory_rows, state.embedding_rows
+    assert row["readers"] == ["dr_rao", "alice"]
+    assert emb["readers"] == ["dr_rao", "alice"]
+    assert row["user_id"] == "-"
+
+
 async def test_a_plain_repeat_of_a_high_row_keeps_it_high_and_unembedded(monkeypatch) -> None:
     # set_from_messages names no sensitivity: re-extracting a stored 'high' fact must not
     # write it again unlabelled, with a live vector.
