@@ -106,7 +106,10 @@ def _runs(
 
 
 SERVED = {"shard": agents.Served("shard", "s"), "today": agents.Served("today", "t")}
-ARGS: Any = SimpleNamespace(agent_concurrency=2)
+# The most one run's model calls cost (`--agent-run-usd`), which no priced run here reaches,
+# so an estimate cannot be mistaken for a run's own dollars.
+BOUND = 7.5
+ARGS: Any = SimpleNamespace(agent_concurrency=2, agent_run_usd=BOUND)
 
 
 async def test_a_task_broken_on_either_path_is_replaced_by_the_next_query(monkeypatch) -> None:
@@ -199,11 +202,33 @@ async def test_a_run_with_no_reply_and_no_usage_file_stops_the_tasks(
 
     monkeypatch.setattr(agents, "agent_run", agent_run)
     spent: list[float] = []
+    recorded: list[tuple[float, bool]] = []
 
     run = "task arguana/q0's run on the today path ended with no reply"
     with pytest.raises(agents.Unread, match=f"^{run}{why}: its spend cannot be counted$"):
-        await agents.paired_runs(_tasks(1), 1, SERVED, ARGS, spent.append, _unrecorded)
+        await agents.paired_runs(
+            _tasks(1), 1, SERVED, ARGS, spent.append, lambda *r: recorded.append(r)
+        )
     assert len(spent) == 1  # the shard run's reply
+    # The run that stops the tasks is saved at the bound before the stop.
+    assert recorded == [(BOUND, True)]
+
+
+async def test_a_reply_whose_usage_has_no_price_stops_the_tasks_saved_at_the_bound(
+    monkeypatch,
+) -> None:
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
+        reply = {"relied_on": [], "models": ["no-such-model"], "usage": USED}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    recorded: list[tuple[float, bool]] = []
+
+    with pytest.raises(agents.Unpriced, match=r"no price for the agent's models \['no-such-"):
+        await agents.paired_runs(
+            _tasks(1), 1, SERVED, ARGS, _unspent, lambda *r: recorded.append(r)
+        )
+    assert recorded == [(BOUND, True)]
 
 
 async def test_the_runs_a_stop_cancels_hand_the_dollars_of_their_usage_files_to_record(
@@ -233,20 +258,79 @@ async def test_the_runs_a_stop_cancels_hand_the_dollars_of_their_usage_files_to_
         raise Stop
 
     monkeypatch.setattr(agents, "agent_run", agent_run)
-    recorded: list[float] = []
-    four_at_once: Any = SimpleNamespace(agent_concurrency=4)
+    recorded: list[tuple[float, bool]] = []
+    four_at_once: Any = SimpleNamespace(agent_concurrency=4, agent_run_usd=BOUND)
 
     with pytest.raises(Stop):
-        await agents.paired_runs(_tasks(4), 4, SERVED, four_at_once, spent, recorded.append)
+        await agents.paired_runs(
+            _tasks(4), 4, SERVED, four_at_once, spent, lambda *r: recorded.append(r)
+        )
 
     two = cost_accumulator.turn_cost_usd(MODEL, input_tokens=20, output_tokens=2)
-    assert recorded == pytest.approx([two, two])
+    # q3, cancelled before it wrote its usage file, cannot be told from a run that lost it:
+    # it is saved at the bound.
+    priced = (pytest.approx(two), False)
+    assert sorted(recorded) == [priced, priced, (BOUND, True)]
     err = capsys.readouterr().err
-    assert "task arguana/q3's run on the shard path ended with no reply and no usage file" in err
+    assert (
+        "model dollars estimated at --agent-run-usd $7.50: task arguana/q3's run on the shard "
+        "path ended with no reply and no usage file"
+    ) in err
 
 
-def _unrecorded(usd: float) -> None:
-    raise AssertionError("no run was cancelled")
+@pytest.mark.parametrize(
+    "kept",
+    ["{", "directory", json.dumps({"models": ["no-such-model"], "usage": USED})],
+    ids=["not-json", "unreadable", "unpriced"],
+)
+async def test_a_cancelled_run_whose_usage_file_prices_nothing_is_saved_at_the_bound(
+    kept, monkeypatch, capsys
+) -> None:
+    both_in_flight = asyncio.Event()
+    started: list[str] = []
+
+    def leave(usage_file: str) -> None:
+        if kept == "directory":
+            Path(usage_file).mkdir()
+        else:
+            _keep(usage_file, kept)
+
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
+        if task.query_id == "q0":
+            await both_in_flight.wait()
+            raise RuntimeError("the stop")
+        if task.query_id == "q1":
+            _used(usage_file)
+        else:
+            leave(usage_file)
+        started.append(task.query_id)
+        if len(started) == 2:
+            both_in_flight.set()
+        await asyncio.sleep(600)
+        raise AssertionError("not cancelled")
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    recorded: list[tuple[float, bool]] = []
+    three_at_once: Any = SimpleNamespace(agent_concurrency=3, agent_run_usd=BOUND)
+
+    with pytest.raises(RuntimeError, match="^the stop$"):
+        await agents.paired_runs(
+            _tasks(3), 3, SERVED, three_at_once, _unspent, lambda *r: recorded.append(r)
+        )
+
+    # q1's file prices its call; q2's prices nothing, so it is saved at the bound.
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=1)
+    assert sorted(recorded) == [(pytest.approx(one), False), (BOUND, True)]
+    err = capsys.readouterr().err
+    assert err.startswith("model dollars estimated at --agent-run-usd $7.50: ")
+
+
+def _unrecorded(usd: float, estimated: bool) -> None:
+    raise AssertionError("no run was cancelled or went unpriced")
+
+
+def _unspent(usd: float) -> None:
+    raise AssertionError("no run ended")
 
 
 async def test_an_agent_broken_past_the_share_starts_no_other_task(monkeypatch) -> None:
