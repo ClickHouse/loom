@@ -30,7 +30,7 @@ from server.code.app.search.receiver_methods import (
 from server.code.app.search.related_methods import _eligible, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
-from server.code.domain.units import CodeUnit, _without_repeated_context
+from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 
 
@@ -204,7 +204,6 @@ async def _verified_owner(
     rows: list[CodeUnit],
     outline: CodeUnit,
     example: _Example,
-    selected: tuple[int, ...],
 ) -> bool:
     package, _, name = example.owner.rpartition(".")
     if not package:
@@ -218,7 +217,14 @@ async def _verified_owner(
     # the method bodies. A conflicting visible import remains decisive.
     if any(u.path == entry for u in rows) or entry.removeprefix("src/") != f"{package}/__init__.py":
         return False
-    units = [_without_repeated_context(rows[i]) for i in selected]
+    names = {outline.symbol + "::" + op for op in {"__init__", *example.calls}}
+    units = [
+        u.model_copy(update={"body": "".join(source_lines(u))})
+        for u in rows
+        if u.path == outline.path and u.symbol in names
+    ]
+    if len(units) != len(names):
+        return False
     method = bare_name(units[0].symbol)
     plan = public_import._plan((package, f"{name}.{method}"), [units[0]])
     if not plan or plan.packages != {entry}:
@@ -226,8 +232,11 @@ async def _verified_owner(
 
     def match(texts: dict[str, str]) -> str | None:
         source = texts[outline.path]
-        if public_import._matches_lines(units, source, source.count("\n") + 1) and _exported(
-            outline, rows, package, name, related, initializer=texts[entry]
+        # Matching lines alone can survive a later assignment to the class or a method.
+        if (
+            public_import._matches_lines(units, source, source.count("\n") + 1)
+            and public_import.callback_methods(source, units, direct=True)
+            and _exported(outline, rows, package, name, related, initializer=texts[entry])
         ):
             return outline.symbol
         return None
@@ -412,9 +421,9 @@ async def place_bound_operations(
         example.subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)
     ):
         return ranked
-    if not await _verified_owner(
-        repo, org, ns, st, ranked + hidden, ranked[idx], example, selected
-    ) or (budget is not None and not budget.left_ms()):
+    if not await _verified_owner(repo, org, ns, st, ranked + hidden, ranked[idx], example) or (
+        budget is not None and not budget.left_ms()
+    ):
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
     # Preserve the positions of namesakes too, but an input string alone

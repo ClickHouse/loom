@@ -248,17 +248,20 @@ async def test_a_nested_package_can_redirect_the_constructor(qualifier: str) -> 
 
 
 @pytest.mark.parametrize(
-    ("source", "same", "verified"),
+    ("source", "tail", "verified"),
     [
-        (None, True, False),
-        ("", True, False),
-        ("from .current import Bus\n", True, False),
-        ("from .legacy import Bus\n", False, False),
-        ("from .legacy import Bus as Bus\n", True, True),
+        (None, "", False),
+        ("", "", False),
+        ("from .current import Bus\n", "", False),
+        ("from .legacy import Bus\n", None, False),
+        ("from .legacy import Bus\n", "from .fast import Bus\n", False),
+        ("from .legacy import Bus\n", "Bus.accepts = lambda self, name: False\n", False),
+        ("from .legacy import Bus\n", "Bus.__init__ = lambda self, values: None\n", False),
+        ("from .legacy import Bus as Bus\n", "", True),
     ],
 )
 async def test_a_missing_initializer_requires_the_package_export_and_matching_methods(
-    monkeypatch: pytest.MonkeyPatch, source: str | None, same: bool, verified: bool
+    monkeypatch: pytest.MonkeyPatch, source: str | None, tail: str | None, verified: bool
 ) -> None:
     rows, st = _bus(), _state()
     path = "src/queue/legacy.py"
@@ -286,7 +289,8 @@ async def test_a_missing_initializer_requires_the_package_export_and_matching_me
         checked.append(True)
         if source is None:
             return None
-        return plan.match({entry: source, path: "".join(lines) if same else "class Bus: pass\n"})
+        module = "".join(lines) + tail if tail is not None else "class Bus: pass\n"
+        return plan.match({entry: source, path: module})
 
     monkeypatch.setattr(public_import, "_ranked_export", resolve)
     result = await _place(st, rows, _PAIR, [])
