@@ -56,15 +56,41 @@ def _method(unit: CodeUnit) -> ast.FunctionDef | None:
     return fn
 
 
+def _members(expr: ast.expr, receiver: str) -> bool:
+    # Extra arguments can restrict membership, for example to coroutines.
+    match expr:
+        case ast.Call(
+            func=ast.Name(id="methods" | "get_methods"),
+            args=[ast.Name(id=owner)],
+            keywords=[],
+        ):
+            return owner == receiver
+        case ast.Call(
+            func=ast.Attribute(value=ast.Name(id="inspect"), attr="getmembers"),
+            args=[ast.Name(id=owner), *rest],
+            keywords=keywords,
+        ) if owner == receiver:
+            if not rest and not keywords:
+                return True
+            if not rest and len(keywords) == 1 and keywords[0].arg == "predicate":
+                rest = [keywords[0].value]
+            elif keywords:
+                return False
+            match rest:
+                case [ast.Attribute(value=ast.Name(id="inspect"), attr="isfunction")]:
+                    return True
+    return False
+
+
 def _registered(loop: ast.For, receiver: str, prefix: str, tags: set[str], table: str) -> bool:
     """Match a prefix guard and the same name sliced to form a dispatch key."""
     match loop:
         case ast.For(
             target=ast.Tuple(elts=[ast.Name(id=name), ast.Name(id=method)]),
-            iter=ast.Call(args=[ast.Name(id=owner), *_]),
+            iter=members,
             body=[ast.If(test=test, body=[ast.Continue()], orelse=[]), *rest],
             orelse=[],
-        ) if owner == receiver:
+        ) if _members(members, receiver):
             pass
         case _:
             return False
@@ -232,6 +258,43 @@ def _select(
     return selected
 
 
+def _entry_calls(pool: list[CodeUnit], package: str, entries: set[str]) -> set[str] | None:
+    """The expression and its input must both reach the package entry point's result."""
+    functions = [
+        u
+        for u in pool
+        if u.kind == "function"
+        and u.symbol.count("::") == 1
+        and _package(u) == package
+        and bare_name(unnumbered(u.symbol)) in entries
+    ]
+    if len(functions) != 1 or not (lines := source_lines(functions[0])):
+        return None
+    fn = python_function("".join(lines))
+    if (
+        not isinstance(fn, ast.FunctionDef)
+        or fn.col_offset
+        or fn.decorator_list
+        or fn.name not in entries
+        or len(fn.args.args) < 2
+    ):
+        return None
+    # A formatter can consume the literal without ever evaluating it.
+    match fn.body:
+        case [ast.Return(value=ast.Call() as result)]:
+            pass
+        case _:
+            return None
+    inputs = {n.id for n in ast.walk(result) if isinstance(n, ast.Name)}
+    if not all(arg.arg in inputs for arg in fn.args.args[:2]):
+        return None
+    return {
+        node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+        for node in ast.walk(result)
+        if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute))
+    }
+
+
 def place_python_registry(
     st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
 ) -> list[CodeUnit]:
@@ -263,12 +326,13 @@ def place_python_registry(
     mentioned = set(re.findall(r"\b\w+\b", query))
     # A comparison can name a second public operation without calling
     # it. The raw identifier in the index still has the registry prefix.
-    method = ranked[selected[0]].symbol
+    method = bare_name(ranked[selected[0]].symbol)
     prefix = method.removesuffix(name)
+    pool = ranked[:_POOL_KEEP]
     competing = tuple(
         i
-        for i, u in enumerate(ranked[:_POOL_KEEP])
-        if (other := unnumbered(u.symbol)) != method
+        for i, u in enumerate(pool)
+        if (other := bare_name(unnumbered(u.symbol))) != method
         and other.startswith(prefix)
         and other.removeprefix(prefix) in mentioned
     )
@@ -277,8 +341,17 @@ def place_python_registry(
     if competing and competing[0] < max(_FIRST_PAGE, selected[0]):
         return ranked
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))
+    calls = _entry_calls(pool, package, entries)
+    if calls is None:
+        return ranked
+    # Do not displace an existing explanation of what the entry point does.
+    if any(
+        u.kind == "function" and bare_name(unnumbered(u.symbol)) in calls - entries
+        for u in pool[:_FIRST_PAGE]
+    ):
+        return ranked
     reserved = tuple(
-        i for i, u in enumerate(ranked[:_POOL_KEEP]) if bare_name(unnumbered(u.symbol)) in mentioned
+        i for i, u in enumerate(pool) if bare_name(unnumbered(u.symbol)) in mentioned | calls
     )
     roots = [
         i

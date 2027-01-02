@@ -132,7 +132,9 @@ async def test_the_call_in_setup_must_not_hide_the_requested_operation(
     other_call = rows[4].model_copy(
         update={
             "unit_id": "top",
-            "symbol": "filters.runtime::Filters::run_top",
+            "symbol": "filters.runtime::Other::run_top"
+            if slot == 4
+            else "filters.runtime::Filters::run_top",
             "body": "    def run_top(self, rows): return rows[0]\n",
             "start_line": 31,
             "end_line": 31,
@@ -205,6 +207,10 @@ def test_an_inline_setup_does_not_hide_a_separate_request(other: str) -> None:
         ("name[4:]", "alias[4:]"),
         ("= action\n", "= alternative\n"),
         ("methods(cls)", "methods(Other)"),
+        ("methods(cls)", "inspect.getmembers(cls, inspect.iscoroutinefunction)"),
+        ("methods(cls)", "inspect.getmembers(cls, predicate=inspect.isclass)"),
+        ("methods(cls)", "methods(cls, active=True)"),
+        ("methods(cls)", "only_external(cls)"),
         ("name.startswith", "key.startswith"),
         ("'run_'", "'get_'"),
         ("continue", "break"),
@@ -217,6 +223,33 @@ def test_a_similar_name_without_the_registration_is_insufficient(old: str, new: 
     rows[5].body = _BUILD.replace(old, new)
     assert rows[5].body != _BUILD
     assert place_python_registry(_state(), rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "inspect.getmembers(cls)",
+        "inspect.getmembers(cls, inspect.isfunction)",
+        "inspect.getmembers(cls, predicate=inspect.isfunction)",
+    ],
+)
+def test_public_synchronous_method_selector(selector: str) -> None:
+    rows = _rows()
+    rows[5].body = _BUILD.replace("methods(cls)", selector)
+    state = _state()
+    assert place_python_registry(state, rows, _QUERY, [])[1].unit_id == rows[7].unit_id
+    assert state.body_group
+
+
+@pytest.mark.parametrize("result", ["display(expr)", "display(expr, data)", "str(expr)", "expr"])
+def test_preserve_the_function_that_processes_the_string_argument(result: str) -> None:
+    rows = _rows()
+    rows[0].symbol = "filters.runtime::format_message"
+    rows[0].body = f"def format_message(expr, data): return {result}\n"
+    state = _state()
+    query = "What does filters.format_message('bottom(rows)', data) return?"
+    assert place_python_registry(state, rows, query, []) is rows
+    assert not state.body_group
 
 
 @pytest.mark.parametrize(
