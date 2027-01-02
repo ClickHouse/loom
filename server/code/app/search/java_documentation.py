@@ -33,6 +33,7 @@ _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
 _CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w*\s*\([^()]*\)){2,})")
 OBJECT_CALLS = re.compile(r"(?<![\w$.])([a-z]\w*)(?: *\. *[a-z]\w* *\([^()]*\))+")
+FURTHER_ACCESS = re.compile(r"\s*(?:\[|::|\.(?:[$<\w]|\s+(?:[$\w]+\s*\(|<)))")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
 _Methods = dict[str, tuple[str, str] | None]
 _TYPE_ARGS = r"(?: *<[A-Z]\w*(?: *, *[A-Z]\w*)*>)?"
@@ -563,7 +564,7 @@ def complete_chains(text: str) -> list[tuple[str, str]]:
     for match in _CHAIN.finditer(text):
         # A nested argument, type argument or line break can stop the simple
         # matcher before the actual last call. A sentence may follow a period.
-        if re.match(r"\s*(?:\[|::|\.(?:[$<\w]|\s+(?:[$\w]+\s*\(|<)))", text[match.end() :]):
+        if FURTHER_ACCESS.match(text, match.end()):
             return []
         calls.append((match[1], "".join(match[2].split())))
     return calls

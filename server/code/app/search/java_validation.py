@@ -11,7 +11,12 @@ from server.code.app.search.java_context import (
     _method,
     _production,
 )
-from server.code.app.search.java_documentation import OBJECT_CALLS, complete_chains, same_object
+from server.code.app.search.java_documentation import (
+    FURTHER_ACCESS,
+    OBJECT_CALLS,
+    complete_chains,
+    same_object,
+)
 from server.code.app.search.java_members import _LITERAL
 from server.code.app.search.java_overloads import _quote
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -240,6 +245,9 @@ def select_java_validation(
     request = " ".join(s for s in re.split(r"(?<=[.?!]) +", text) if s.endswith("?"))
     asked = _CALL.findall(request)
     if not asked or not _FAILURE.search(request) or len({a[:2] for a in asked}) != 1:
+        return ()
+    # A failure after the return can come from a different operation.
+    if any(FURTHER_ACCESS.match(request, m.end()) for m in _CALL.finditer(request)):
         return ()
     receiver, name, _ = asked[0]
     owner = root.path.rsplit("/", 1)[-1].removesuffix(".java")

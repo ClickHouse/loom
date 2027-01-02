@@ -101,6 +101,8 @@ async def test_the_check_and_the_selected_implementation_appear_with_the_public_
         "type",
         "input",
         "unverified",
+        "chained",
+        "indexed",
         "caller",
         "method",
         "returned",
@@ -126,6 +128,10 @@ def test_a_named_action_needs_a_unique_check_on_the_returned_object(change: str)
             query = query.replace('"0"', "7")
         case "unverified":
             st.java_methods.clear()
+        case "chained":
+            query = query.replace('reader.read("width")', 'reader.read("width").save()')
+        case "indexed":
+            query = query.replace('reader.read("width")', 'reader.read("width")[0]')
         case "caller":
             query = 'Which functions call reader.read("x") when an error occurs?'
         case "method":
