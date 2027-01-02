@@ -1,7 +1,7 @@
 """A content search's own steps that touch no store: the completion of the lexical
-candidates from `chunk_terms`, the fusion of the two legs, the page's walk of the fused
-order, the rolling answer times a hedge waits out, and each stage's cut-off
-(docs/architecture/content-shards.md#a-content-search).
+candidates from `chunk_terms`, the exact-key leg's page, the fusion of the legs, the page's
+walk of the fused order, the rolling answer times a hedge waits out, and each stage's
+cut-off (docs/architecture/content-shards.md#a-content-search).
 
 Pure: no I/O."""
 
@@ -115,9 +115,10 @@ def named_at_most(hits: Sequence[tuple[int, Hit]], most: int) -> list[tuple[int,
 @dataclass(frozen=True)
 class Fused:
     """A chunk version on the fused list: its shard, its reciprocal-rank score, its rank in
-    each leg that holds it (None for none), its `hidden` flag and passage, and whether only
-    the glossary leg's names found it (`glossary`): no vector rank, and a lexical row the
-    names alone found."""
+    each leg that holds it (None for none), its `hidden` flag and passage, whether only the
+    glossary leg's names found it (`glossary`): no vector or exact-key rank, and a lexical
+    row the names alone found; and the query's keys it holds, when the exact-key leg ranked
+    it."""
 
     shard: int
     key: ChunkKey
@@ -127,6 +128,8 @@ class Fused:
     hidden: bool
     hidden_passage: int
     glossary: bool = False
+    keys_rank: int | None = None
+    keys_matched: tuple[str, ...] = ()
 
 
 class Ranked(NamedTuple):
@@ -141,6 +144,41 @@ class Ranked(NamedTuple):
     named: bool = False
 
 
+@dataclass(frozen=True)
+class Keyed:
+    """A chunk version the exact-key leg ranked: its shard, the query's keys it holds, in
+    the query's order, its chunk's `hidden` flag and passage, and its exact distance from
+    the query (infinite until read)."""
+
+    shard: int
+    key: ChunkKey
+    matched: tuple[str, ...]
+    hidden: bool
+    hidden_passage: int
+    distance: float = math.inf
+
+
+def keys_ranked(rows: Iterable[Keyed], window: int) -> list[Keyed]:
+    """The shards' ranked rows as one ranking: each chunk version once, the most keys held
+    first, then by key, the first `window`. Each shard ranks its own rows in that order, so
+    the merge is the ranking of all of them."""
+    seen: dict[ChunkKey, Keyed] = {}
+    for r in rows:
+        seen.setdefault(r.key, r)
+    return sorted(seen.values(), key=lambda r: (-len(r.matched), r.key))[:window]
+
+
+def keys_page(head: Sequence[Keyed], tied: Sequence[Keyed], places: int) -> list[Keyed]:
+    """The exact-key leg's page, as the cell's leg cuts it (`lexical_leg.keys_page`): the
+    rows of `head`, and the `places` nearest of the tie group `tied` by distance, then key,
+    in the order (keys held DESC, distance ASC, key). A row whose distance was not read, its
+    vector gone since it was ranked, is left out."""
+    measured = [r for r in tied if math.isfinite(r.distance)]
+    nearest = sorted(measured, key=lambda r: (r.distance, r.key))[:places]
+    kept = [r for r in head if math.isfinite(r.distance)] + nearest
+    return sorted(kept, key=lambda r: (-len(r.matched), r.distance, r.key))
+
+
 def fuse(
     vector: Sequence[Ranked],
     lexical: Sequence[Ranked],
@@ -148,34 +186,46 @@ def fuse(
     depth: int,
     k: float,
     weights: Mapping[str, float],
+    keys: Sequence[Keyed] = (),
 ) -> list[Fused]:
     """Reciprocal-rank fusion over each leg's best `depth`, ranked by score with equal scores
-    by key: a leg's rank r adds its weight / (k + r), as the cell's knowledge search adds it,
-    `weights` keyed `semantic` and `lexical` (`search_legs.read_fusion`). The depth is
-    given for the whole search (the app's `content_search.fusion_depth`), so a rescoring
-    round that rescores more never lengthens the list. As in the cell's, a lexical row
-    scoring 0 holds no rank. Equal fused scores break by key."""
+    by key, and the exact-key leg's page `keys` in its own order: a leg's rank r adds its
+    weight / (k + r), as the cell's knowledge search adds it, `weights` keyed `semantic`,
+    `lexical` and `keys` (`search_legs.read_fusion`). The depth is given for the whole
+    search (the app's `content_search.fusion_depth`), so a rescoring round that rescores
+    more never lengthens the list. As in the cell's, a lexical row scoring 0 holds no rank.
+    Equal fused scores break by key."""
     first: dict[ChunkKey, Ranked] = {}
     ranks: dict[ChunkKey, dict[str, int]] = {}
     named = {r.key for r in lexical if r.named}
-    for leg, rows in (("semantic", vector), ("lexical", [r for r in lexical if r.score > 0])):
-        ordered = sorted(rows, key=lambda r: (-r.score, r.key))[:depth]
-        for rank, r in enumerate(ordered, start=1):
+    matched = {r.key: r.matched for r in keys}
+    held = [Ranked(r.shard, r.key, 0.0, r.hidden, r.hidden_passage) for r in keys]
+    for leg, rows in (
+        ("semantic", sorted(vector, key=lambda r: (-r.score, r.key))),
+        ("lexical", sorted([r for r in lexical if r.score > 0], key=lambda r: (-r.score, r.key))),
+        ("keys", held),
+    ):
+        for rank, r in enumerate(rows[:depth], start=1):
             first.setdefault(r.key, r)
             ranks.setdefault(r.key, {})[leg] = rank
-    out = [
-        Fused(
-            r.shard,
-            key,
-            sum(weights.get(leg, 1.0) / (k + rank) for leg, rank in ranks[key].items()),
-            ranks[key].get("semantic"),
-            ranks[key].get("lexical"),
-            r.hidden,
-            r.hidden_passage,
-            key in named and "semantic" not in ranks[key],
+    out = []
+    for key, r in first.items():
+        legs = ranks[key]
+        glossary_only = key in named and "semantic" not in legs and "keys" not in legs
+        out.append(
+            Fused(
+                shard=r.shard,
+                key=key,
+                score=sum(weights.get(leg, 1.0) / (k + rank) for leg, rank in legs.items()),
+                vector_rank=legs.get("semantic"),
+                lexical_rank=legs.get("lexical"),
+                hidden=r.hidden,
+                hidden_passage=r.hidden_passage,
+                glossary=glossary_only,
+                keys_rank=legs.get("keys"),
+                keys_matched=matched.get(key, ()),
+            )
         )
-        for key, r in first.items()
-    ]
     return sorted(out, key=lambda f: (-f.score, f.key))
 
 

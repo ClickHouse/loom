@@ -53,6 +53,8 @@ CANDIDATES: Final = "/* content:search_candidates */"
 COMPLETION: Final = "/* content:search_completion */"
 PAGE: Final = "/* content:search_page */"
 SEGMENTS: Final = "/* content:search_segments */"
+KEYS: Final = "/* content:search_keys */"
+KEY_GROUP: Final = "/* content:search_key_group */"
 
 # The rows of the candidate statement, by its `kind` column.
 _VECTOR, _LEXICAL, _PLACED, _COUNTED = 0, 1, 2, 3
@@ -1171,6 +1173,49 @@ def head_terms(
     return terms
 
 
+def _newest_heads(versions: str) -> list[str]:
+    """The `WITH` items that read the newest head row of each version `versions` names, the
+    right side of an `IN` over `(ns_id, doc_key, content_version)`, in the namespaces bound
+    as `ns`, by the head's key with the key columns in PREWHERE, once (`_read_once`), as
+    `h`, each row's key and head columns."""
+    newest = ", ".join(f"argMax({c}, head_version) AS {c}" for c in _HEAD_COLUMNS)
+    select = (
+        f"SELECT {', '.join(_KEYS)}, {newest} FROM heads PREWHERE org_id = {{org_id:UInt64}} "
+        f"AND ns_id IN {{ns:Array(UInt64)}} AND (ns_id, doc_key, content_version) IN {versions} "
+        f"GROUP BY {', '.join(_KEYS)}"
+    )
+    return _read_once("h", (*_KEYS, *_HEAD_COLUMNS), select)
+
+
+def _read_once(name: str, fields: Sequence[str], select: str) -> list[str]:
+    """The `WITH` items that read the rows of `select`, each with `fields`, once in a
+    scalar subquery, which a statement runs once where a `WITH` subquery runs at each
+    reference, then as `name`."""
+    named = ", ".join(f"tupleElement(t, {i}) AS {c}" for i, c in enumerate(fields, start=1))
+    return [
+        f"(SELECT groupArray(tuple({', '.join(fields)})) FROM ({select})) AS _{name}",
+        f"{name} AS (SELECT {named} FROM (SELECT arrayJoin(_{name}) AS t))",
+    ]
+
+
+def _passing(
+    params: dict[str, Any],
+    scope: AccessScope,
+    check: HeadCheck,
+    *,
+    org_id: int,
+    shown: Collection[UUID],
+    chunks: str,
+) -> list[str]:
+    """The page's check of a candidate over its newest head `h`: the head is `live`, passes
+    `head_terms`, and the chunk, a row of `chunks` with its `hidden` flag and passage, is
+    not hidden or its passage is one the head shows (any, with `include_hidden`)."""
+    terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id, shown=shown)]
+    if not check.include_hidden:
+        terms.append(f"({chunks}.hidden = 0 OR has(h.hidden_visible, {chunks}.hidden_passage))")
+    return terms
+
+
 def page_sql(
     org_id: int,
     keys: Sequence[PageKey],
@@ -1180,34 +1225,21 @@ def page_sql(
     shown: Collection[UUID] = (),
 ) -> tuple[str, dict[str, Any]]:
     """The page's head check of `keys`, candidates of one shard, and the segments of those
-    it passes that the page reads: each candidate's version's newest head row, read by the
-    head's key with the key columns in PREWHERE, passes when its state is `live`, its chunk
-    is not hidden or its passage is one the head shows (any, with `include_hidden`), main's
-    label scope reads it, its group passes the access term, no withholding term matches it,
-    and, for `shared_only`, it is shared. Its namespace is the token's: the scope names no
-    other. One row a passing candidate, with its head's columns and its segments (empty for
-    the margin's). Each table is read once: the heads in a scalar subquery, which a
-    statement runs once where a `WITH` subquery runs at each reference, and the segments by
+    it passes that the page reads: each candidate's version's newest head row
+    (`_newest_heads`) passes the check (`_passing`): its state is `live`, its chunk is not
+    hidden or its passage is one the head shows (any, with `include_hidden`), main's label
+    scope reads it, its group passes the access term, no withholding term matches it, and,
+    for `shared_only`, it is shared. Its namespace is the token's: the scope names no other.
+    One row a passing candidate, with its head's columns and its segments (empty for the
+    margin's). Each table is read once: the heads in a scalar subquery, and the segments by
     the page's keys, whose refused candidates the last join drops."""
     params: dict[str, Any] = {
         "org_id": org_id,
         "ns": sorted({k.key[0] for k in keys}),
         "pk": sorted({(k.key[0], k.key[1], k.key[2]) for k in keys}),
     }
-    columns = (*_KEYS, *_HEAD_COLUMNS)
-    newest = ", ".join(f"argMax({c}, head_version) AS {c}" for c in _HEAD_COLUMNS)
-    read = (
-        f"(SELECT groupArray(tuple({', '.join(columns)})) FROM (SELECT {', '.join(_KEYS)}, "
-        f"{newest} FROM heads PREWHERE org_id = {{org_id:UInt64}} "
-        "AND ns_id IN {ns:Array(UInt64)} AND (ns_id, doc_key, content_version) "
-        "IN {pk:Array(Tuple(UInt64, FixedString(16), UInt64))} "
-        f"GROUP BY {', '.join(_KEYS)})) AS _heads"
-    )
-    named = ", ".join(f"tupleElement(t, {i}) AS {c}" for i, c in enumerate(columns, start=1))
-    heads = f"h AS (SELECT {named} FROM (SELECT arrayJoin(_heads) AS t))"
-    terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id, shown=shown)]
-    if not check.include_hidden:
-        terms.append("(c.hidden = 0 OR has(h.hidden_visible, c.hidden_passage))")
+    heads = _newest_heads("{pk:Array(Tuple(UInt64, FixedString(16), UInt64))}")
+    terms = _passing(params, scope, check, org_id=org_id, shown=shown, chunks="c")
     head = ", ".join(f"h.{c} AS {c}" for c in _HEAD_COLUMNS)
     passed = (
         "passed AS (SELECT c.ns_id AS ns_id, c.doc_key AS doc_key, "
@@ -1215,7 +1247,7 @@ def page_sql(
         "INNER JOIN h ON h.ns_id = c.ns_id AND h.doc_key = c.doc_key "
         f"AND h.content_version = c.content_version WHERE {' AND '.join(terms)})"
     )
-    items = [read, _candidates(params, keys), heads, passed, *_segments(params, org_id, keys)]
+    items = [_candidates(params, keys), *heads, passed, *_segments(params, org_id, keys)]
     sql = (
         f"{PAGE} WITH {', '.join(items)} SELECT p.ns_id AS ns_id, hex(p.doc_key) AS doc_key_hex, "
         "p.content_version AS content_version, p.chunk AS chunk, "
@@ -1247,12 +1279,166 @@ async def page(
     return await client.query_all(sql, dict(params), settings=_keyed(query_id))
 
 
+# -- the exact-key leg --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class KeyRead:
+    """What the exact-key leg reads on one shard: each namespace it reads there with its
+    serving model, the HMACs of the query's keys (`content_seal.lookup_key_hmacs`), the
+    caller's access scope and the page's head check, the document keys the shard owns of a
+    namespace spread over shards (`content_directory.owned_keys`), and the sources whose
+    fetch-only groups count."""
+
+    models: Mapping[int, str]
+    hmacs: Sequence[str]
+    scope: AccessScope
+    check: HeadCheck
+    owned: Mapping[int, tuple[int, int]]
+    shown: Collection[UUID] = ()
+
+
+# Each `k` row of `_key_items` with its version's newest head `h` and its chunk's
+# `vectors` row `v`.
+_KEY_JOINS = (
+    " FROM k INNER JOIN h ON h.ns_id = k.ns_id AND h.doc_key = k.doc_key "
+    "AND h.content_version = k.content_version INNER JOIN v ON v.ns_id = k.ns_id "
+    "AND v.doc_key = k.doc_key AND v.content_version = k.content_version AND v.chunk = k.chunk"
+)
+_KEY_ORDER = "k.ns_id, k.doc_key, k.content_version, k.chunk"
+_KEY_FIELDS = ("ns_id", "doc_key", "content_version", "chunk", "matched")
+
+
+def _key_vectors(name: str, rows: str, columns: str) -> str:
+    """The `WITH` item `name`: the `vectors` row of each chunk version of `rows` under its
+    namespace's serving model, by key, content version first, as `vectors`' key leads, with
+    `columns`."""
+    return (
+        f"{name} AS (SELECT ns_id, doc_key, content_version, chunk, {columns} FROM vectors "
+        f"WHERE content_version IN (SELECT content_version FROM {rows}) "
+        "AND org_id = {org_id:UInt64} AND (ns_id, model) IN {km:Array(Tuple(UInt64, String))} "
+        "AND (content_version, ns_id, doc_key, chunk) IN "
+        f"(SELECT content_version, ns_id, doc_key, chunk FROM {rows}) "
+        "LIMIT 1 BY ns_id, doc_key, content_version, chunk)"
+    )
+
+
+def _key_items(
+    params: dict[str, Any], org_id: int, read: KeyRead, *, matched_n: int | None = None
+) -> list[str]:
+    """The `WITH` items of the leg's statements: `k`, the `chunk_terms` rows of `read`'s
+    namespaces whose `keys` hold one of its HMACs, found through the `keys` bloom index,
+    each with those it holds (with `matched_n`, the rows that hold exactly that many alone);
+    `h`, their versions' newest heads; and `v`, their chunks' `vectors` rows with their
+    `hidden` flag and passage. Values bound in `params`."""
+    ns = sorted(read.models)
+    params.update(org_id=org_id, ns=ns, kh=list(read.hmacs), km=[(n, read.models[n]) for n in ns])
+    held = "hasAny(keys, {kh:Array(String)})"
+    if matched_n is not None:
+        params["kn"] = matched_n
+        held += " AND length(arrayIntersect(keys, {kh:Array(String)})) = {kn:UInt32}"
+    own = vector_codes.owned_term(params, read.owned, DOC_KEY8.format("doc_key"))
+    keyed = (
+        "SELECT ns_id, doc_key, content_version, chunk, "
+        "arrayIntersect(keys, {kh:Array(String)}) AS matched FROM chunk_terms "
+        f"WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}} AND {held}{own} "
+        "LIMIT 1 BY ns_id, doc_key, content_version, chunk"
+    )
+    return [
+        *_read_once("k", _KEY_FIELDS, keyed),
+        *_newest_heads("(SELECT ns_id, doc_key, content_version FROM k)"),
+        _key_vectors("v", "k", "hidden, hidden_passage"),
+    ]
+
+
+def keys_ranked_sql(org_id: int, read: KeyRead, *, window: int) -> tuple[str, dict[str, Any]]:
+    """The exact-key leg's ranking on one shard, the twin of the cell's
+    `lexical.keys_ranked`: the first `window` chunk versions of `read` whose keys hold one
+    of its HMACs, by how many they hold, then by key, each with those it holds and its
+    chunk's `hidden` flag and passage. A version passes as the page's check passes it
+    (`_passing`) and when its chunk has a vector under its namespace's serving model, as
+    the cell's leg reads embedded chunks alone. It reads no vector and no text."""
+    params: dict[str, Any] = {"window": window}
+    items = _key_items(params, org_id, read)
+    terms = _passing(params, read.scope, read.check, org_id=org_id, shown=read.shown, chunks="v")
+    sql = (
+        f"{KEYS} WITH {', '.join(items)} SELECT k.ns_id AS ns_id, "
+        "hex(k.doc_key) AS doc_key_hex, k.content_version AS content_version, k.chunk AS chunk, "
+        "k.matched AS matched, v.hidden AS hidden, v.hidden_passage AS hidden_passage"
+        f"{_KEY_JOINS} WHERE {' AND '.join(terms)} "
+        f"ORDER BY length(k.matched) DESC, {_KEY_ORDER} LIMIT {{window:UInt32}}"
+    )
+    return sql, params
+
+
+def keys_group_sql(
+    org_id: int,
+    read: KeyRead,
+    queries: Mapping[str, LegQuery],
+    *,
+    matched_n: int,
+    places: int,
+    scored: int,
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """The exact-key leg's tie group on one shard, the twin of the cell's
+    `lexical.keys_tie_group`: the `places` nearest chunk versions of `read` that pass as in
+    `keys_ranked_sql` and hold exactly `matched_n` of its HMACs, by their vectors' score
+    (`vector_codes.vector_score`), then by key, each with its score. It scores the int8
+    vectors of the group's first `scored` passing rows by key alone, each read by key, so
+    its order is exact for a group no larger. Its text, its values and the settings it runs
+    with beside the keyed-read ones: it carries the query's vector, so the query log keeps
+    none of it."""
+    models = sorted(set(read.models.values()))
+    score, bound, run_with = vector_codes.vector_score(models, queries)
+    params: dict[str, Any] = {**bound, "places": places, "scored": scored}
+    items = _key_items(params, org_id, read, matched_n=matched_n)
+    terms = _passing(params, read.scope, read.check, org_id=org_id, shown=read.shown, chunks="v")
+    passed = (
+        "SELECT k.ns_id AS ns_id, k.doc_key AS doc_key, k.content_version AS content_version, "
+        "k.chunk AS chunk, k.matched AS matched, v.hidden AS hidden, "
+        f"v.hidden_passage AS hidden_passage{_KEY_JOINS} WHERE {' AND '.join(terms)} "
+        f"ORDER BY {_KEY_ORDER} LIMIT {{scored:UInt32}}"
+    )
+    items += [
+        *_read_once("g", (*_KEY_FIELDS, "hidden", "hidden_passage"), passed),
+        _key_vectors("s", "g", f"{score} AS score"),
+    ]
+    sql = (
+        f"{KEY_GROUP} WITH {', '.join(items)} SELECT g.ns_id AS ns_id, "
+        "hex(g.doc_key) AS doc_key_hex, g.content_version AS content_version, g.chunk AS chunk, "
+        "g.matched AS matched, g.hidden AS hidden, g.hidden_passage AS hidden_passage, "
+        "s.score AS score FROM g "
+        "INNER JOIN s ON s.ns_id = g.ns_id AND s.doc_key = g.doc_key "
+        "AND s.content_version = g.content_version AND s.chunk = g.chunk "
+        "ORDER BY score DESC, g.ns_id, g.doc_key, g.content_version, g.chunk "
+        "LIMIT {places:UInt32}"
+    )
+    return sql, params, {**run_with, **LOG_TEXT_CUT}
+
+
+async def key_rows(
+    client: ch.ContentShardClient,
+    sql: str,
+    params: Mapping[str, Any],
+    query_id: str = "",
+    run_with: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Run a statement `keys_ranked_sql` or `keys_group_sql` built, with the keyed-read
+    settings and `run_with`, under `query_id` when given."""
+    return await client.query_all(
+        sql, dict(params), settings={**_keyed(query_id), **(run_with or {})}
+    )
+
+
 __all__ = [
     "CANDIDATES",
     "COMPLETION",
+    "KEYS",
+    "KEY_GROUP",
     "PAGE",
     "SEGMENTS",
     "HeadCheck",
+    "KeyRead",
     "PageKey",
     "ShardAnswer",
     "Sizes",
@@ -1267,6 +1453,9 @@ __all__ = [
     "completion",
     "completion_sql",
     "head_terms",
+    "key_rows",
+    "keys_group_sql",
+    "keys_ranked_sql",
     "lexical_sql",
     "page",
     "page_sql",

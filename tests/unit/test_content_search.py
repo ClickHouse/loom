@@ -39,6 +39,7 @@ import base64
 import collections
 import contextlib
 import functools
+import math
 import os
 import threading
 import time
@@ -74,7 +75,7 @@ from server.insights.domain.analysis import LOG_TEXT_CUT
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import access_scope, content_bm25, recall_check, vector_leg
 from server.knowledge.app import content_search as app
-from server.knowledge.domain import content_glossary
+from server.knowledge.domain import content_glossary, content_seal
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain import content_search as domain
 from server.knowledge.domain.access_groups import (
@@ -95,7 +96,7 @@ from server.knowledge.domain.content_search import Fused, Ranked
 from server.knowledge.domain.content_vectors import code_scores, int8_of, sign_code
 from server.knowledge.domain.vector_lists import Candidate, Rescored, Slice, SliceStats
 from server.knowledge.store import content_search as store
-from server.knowledge.store import content_term_stats, vector_codes
+from server.knowledge.store import content_term_stats, source_keys, vector_codes
 from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswer
 from server.observability.budget_shape import budget_shape_var
 from server.observability.event_args import request_work_columns
@@ -1588,6 +1589,165 @@ async def test_the_page_reads_each_table_once(shard: SearchShard, tmp_path: Path
     assert (int(row["parts"]), int(row["scalars"])) == (3, 1)
 
 
+# -- the exact-key leg's statements ---------------------------------------------------------
+
+KA, KB, KC = "hmac-a", "hmac-b", "hmac-c"
+
+
+def _keyed_chunk(doc: int, keys: Sequence[str]) -> dict[str, Any]:
+    """A `chunk_terms` row of doc `doc`'s chunk 0 keeping `keys` (HMACs, as stored)."""
+    return {
+        "org_id": ORG,
+        "ns_id": NS,
+        "doc_key": _doc(doc),
+        "content_version": 100 + doc,
+        "chunk": 0,
+        "terms": [],
+        "tfs": [],
+        "chunk_length": 0,
+        "keys": list(keys),
+    }
+
+
+def _axis(i: int) -> np.ndarray:
+    out = np.zeros(DIM, dtype=np.float32)
+    out[i] = 1.0
+    return out
+
+
+def _vector_row(doc: int, axis: int, *, model: str = "m", passage: int = 0) -> dict[str, Any]:
+    """Doc `doc`'s chunk 0's vector under `model`, along axis `axis`, its chunk hidden
+    for `passage` when not 0."""
+    iv = int8_of(_axis(axis))
+    return {
+        "org_id": ORG,
+        "ns_id": NS,
+        "doc_key": _doc(doc),
+        "content_version": 100 + doc,
+        "chunk": 0,
+        "model": model,
+        "vector": [int(x) for x in iv.values],
+        "scale": iv.scale,
+        "hidden": int(passage > 0),
+        "hidden_passage": passage,
+    }
+
+
+def _keyed_shard(shard: SearchShard) -> None:
+    """Chunks holding the query's keys `KA` and `KB` of every kind the leg keeps or
+    refuses: docs 1 (both keys), 2 and 6 (one each) are live and readable by Ana, doc 6's
+    hidden passage shown by its head; doc 3's version is erased, doc 4 Bob's, doc 5's chunk
+    hidden, doc 7 superseded, doc 8 with no vector, doc 9's vector of another model; doc 10
+    holds another key alone. Doc 2's row is stored twice, as a retried insert leaves it."""
+    member = {"org_id": ORG, "ns_id": NS, "source_id": NIL_SOURCE, "org": "acme"}
+    shard.insert(
+        "access_members",
+        [
+            {**member, "namespace": "docs", "access_group": G_ANA, "principal": ANA},
+            {**member, "namespace": "docs", "access_group": G_BOB, "principal": BOB},
+        ],
+    )
+    shard.insert(
+        "heads",
+        [
+            *(_head(d) for d in (1, 2, 3, 5, 8, 9, 10)),
+            _head(3, version=2, state="erased"),
+            _head(4, group=G_BOB),
+            _head(6, hidden_visible=[5]),
+            _head(7, state="superseded"),
+        ],
+    )
+    both = (1, 4, 7)
+    shard.insert(
+        "chunk_terms",
+        [
+            *(_keyed_chunk(d, [KA, KB] if d in both else [KA]) for d in range(1, 10)),
+            _keyed_chunk(2, [KA]),
+            _keyed_chunk(10, [KC]),
+        ],
+    )
+    shard.insert(
+        "vectors",
+        [
+            *(_vector_row(d, d) for d in (1, 2, 3, 4, 7, 10)),
+            _vector_row(5, 5, passage=5),
+            _vector_row(6, 6, passage=5),
+            _vector_row(9, 9, model="other"),
+        ],
+    )
+
+
+def _key_read(
+    *principals: bytes, check: HeadCheck | None = None, owned: Mapping[int, Any] | None = None
+) -> store.KeyRead:
+    return store.KeyRead(
+        {NS: "m"}, [KA, KB], _scope(*principals), check or HeadCheck(), owned or {}
+    )
+
+
+def _ranked_docs(rows: Sequence[Mapping[str, Any]]) -> list[tuple[int, list[str]]]:
+    return [(int(r["doc_key_hex"], 16), sorted(r["matched"])) for r in rows]
+
+
+@needs_ch
+async def test_the_key_ranking_keeps_live_readable_embedded_chunks_most_keys_first(
+    shard: SearchShard,
+) -> None:
+    _keyed_shard(shard)
+    client: Any = shard
+
+    async def ranked(read: store.KeyRead, window: int = 10) -> list[tuple[int, list[str]]]:
+        sql, params = store.keys_ranked_sql(ORG, read, window=window)
+        return _ranked_docs(await store.key_rows(client, sql, params, "q1"))
+
+    assert await ranked(_key_read(ANA)) == [(1, [KA, KB]), (2, [KA]), (6, [KA])]
+    assert shard.sent[-1][0].startswith(store.KEYS)
+    assert shard.sent[-1][1] == {**ch.SHARD_KEYED_READ, "query_id": "q1"}
+    # The window cuts the ranking; a hidden chunk passes with `include_hidden`; Bob reads
+    # his own document alone.
+    assert await ranked(_key_read(ANA), window=2) == [(1, [KA, KB]), (2, [KA])]
+    hidden = _key_read(ANA, check=HeadCheck(include_hidden=True))
+    assert [d for d, _ in await ranked(hidden)] == [1, 2, 5, 6]
+    assert await ranked(_key_read(BOB)) == [(4, [KA, KB])]
+    # Main's label scope reads the heads' namespace, or nothing of another.
+    other = _key_read(ANA, check=HeadCheck(labels=LabelScope(targets=("other",))))
+    assert await ranked(other) == []
+    # Of a namespace spread over shards, the shard's own documents alone.
+    assert await ranked(_key_read(ANA, owned={NS: (1, 2**64 - 1)})) == []
+
+
+@needs_ch
+async def test_the_key_group_orders_its_rows_by_their_vectors_score_then_key(
+    shard: SearchShard,
+) -> None:
+    _keyed_shard(shard)
+    client: Any = shard
+    query = {"m": vector_codes.leg_query(_axis(6))}
+
+    async def group(places: int, matched_n: int = 1, scored: int = 10) -> list[tuple[int, float]]:
+        sql, params, run_with = store.keys_group_sql(
+            ORG, _key_read(ANA), query, matched_n=matched_n, places=places, scored=scored
+        )
+        rows = await store.key_rows(client, sql, params, "q2", run_with)
+        return [(int(r["doc_key_hex"], 16), round(float(r["score"]), 3)) for r in rows]
+
+    # Doc 6 lies along the query; doc 2 across it. Doc 1 holds two keys, not one.
+    assert await group(1) == [(6, 1.0)]
+    assert await group(5) == [(6, 1.0), (2, 0.0)]
+    assert await group(5, matched_n=2) == [(1, 0.0)]
+    assert shard.sent[-1][0].startswith(store.KEY_GROUP)
+    assert shard.sent[-1][1] == {**ch.SHARD_KEYED_READ, **LOG_TEXT_CUT, "query_id": "q2"}
+    # It scores the group's first `scored` passing rows by key alone: of docs 2 to 6, docs
+    # 3, 4 and 5 are refused, so two rows reach doc 6 and one scores doc 2 alone.
+    assert await group(5, scored=2) == [(6, 1.0), (2, 0.0)]
+    assert await group(5, scored=1) == [(2, 0.0)]
+    # Its `chunk_terms` read keeps the group's rows alone, so it reads no other's head or
+    # vector.
+    sql, _, _ = store.keys_group_sql(ORG, _key_read(ANA), query, matched_n=1, places=1, scored=1)
+    read = sql[sql.index("FROM chunk_terms") : sql.index("LIMIT 1 BY")]
+    assert "length(arrayIntersect(keys, {kh:Array(String)})) = {kn:UInt32}" in read
+
+
 # -- C, fusion and the page's walk ----------------------------------------------------------
 
 
@@ -1630,6 +1790,48 @@ def test_fusion_reads_a_fixed_depth_of_each_leg_and_breaks_ties_by_key() -> None
     # A lexical row scoring 0 holds no rank.
     zero = domain.fuse([], [_ranked(1, 0.0)], depth=100, k=60.0, weights=weights)
     assert zero == []
+
+
+def _keyed(n: int, *keys: str, shard: int = 1, distance: float = math.inf) -> domain.Keyed:
+    return domain.Keyed(shard, (NS, _doc(n), 100 + n, 0), keys, False, 0, distance)
+
+
+def test_the_shards_key_rankings_merge_most_keys_first_then_by_key_within_the_window() -> None:
+    merged = domain.keys_ranked(
+        [
+            _keyed(5, "a", shard=2),
+            _keyed(3, "a", "b"),
+            _keyed(1, "a", shard=2),
+            _keyed(3, "a", "b"),
+        ],
+        window=2,
+    )
+    assert [(r.shard, r.key[1]) for r in merged] == [(1, _doc(3)), (2, _doc(1))]
+
+
+def test_the_key_page_keeps_its_head_and_the_groups_nearest_as_the_cells_leg_cuts_it() -> None:
+    head = [_keyed(1, "a", "b", distance=0.6), _keyed(2, "a", "b", distance=0.2)]
+    tied = [_keyed(n, "a", distance=d) for n, d in ((3, 0.5), (4, 0.1), (5, 0.1), (6, 0.9))]
+    # Doc 7's vector was gone by the distance read: it leaves, and so does doc 8 of the head.
+    page = domain.keys_page([*head, _keyed(8, "a", "b")], [*tied, _keyed(7, "a")], 3)
+    assert [int.from_bytes(r.key[1], "big") for r in page] == [2, 1, 4, 5, 3]
+
+
+def test_fusion_ranks_the_key_page_in_its_own_order_by_its_weight() -> None:
+    weights = {"semantic": 1.0, "lexical": 1.0, "keys": 2.0}
+    keys = [_keyed(9, "orders_daily", distance=0.9), _keyed(0, "orders_daily", distance=0.1)]
+    named = [Ranked(1, (NS, _doc(9), 109, 0), 3.0, False, 0, named=True)]
+    fused = domain.fuse([_ranked(0, 0.9)], named, depth=100, k=60.0, weights=weights, keys=keys)
+    by_doc = {f.key[1]: f for f in fused}
+    # Doc 9 ranks first in the key page, whatever its distance; the names alone did not find
+    # it, so it is no glossary-only passage.
+    assert (by_doc[_doc(9)].keys_rank, by_doc[_doc(0)].keys_rank) == (1, 2)
+    assert by_doc[_doc(9)].score == pytest.approx(2.0 / 61 + 1.0 / 61)
+    assert by_doc[_doc(9)].keys_matched == ("orders_daily",) and not by_doc[_doc(9)].glossary
+    assert by_doc[_doc(0)].score == pytest.approx(1.0 / 61 + 2.0 / 62)
+    # With no key page, nothing of the leg.
+    plain = domain.fuse([_ranked(0, 0.9)], [], depth=100, k=60.0, weights=weights)
+    assert (plain[0].keys_rank, plain[0].keys_matched) == (None, ())
 
 
 def _fused(n: int) -> Fused:
@@ -3144,3 +3346,198 @@ async def test_an_include_hidden_search_by_an_agent_is_refused_before_any_read(
         await fakes.search(include_hidden=True)
     assert refused.value.extra["reason"] == "include_hidden_person_only"
     assert fakes.resolved == 0 and not fakes.sent
+
+
+# -- the exact-key leg of a search ------------------------------------------------------------
+
+SPEAKER = content_seal.SpeakerKey(b"s" * 32)
+
+
+def _hmac(key: str) -> str:
+    [found] = content_seal.lookup_key_hmacs(SPEAKER, [key])
+    return found
+
+
+def _key_row(doc: int, *keys: str, ns: int = NS, score: float | None = None) -> dict[str, Any]:
+    """A row of the leg's statements: doc `doc`'s chunk 0 holding `keys`, as their HMACs."""
+    row: dict[str, Any] = {
+        "ns_id": ns,
+        "doc_key_hex": _doc(doc).hex(),
+        "content_version": 100 + doc,
+        "chunk": 0,
+        "matched": [_hmac(k) for k in keys],
+        "hidden": 0,
+        "hidden_passage": 0,
+    }
+    if score is not None:
+        row["score"] = score
+    return row
+
+
+class _KeyLeg:
+    """The exact-key leg's stores as fakes beside a `_Search`: the org's speaker key, read
+    only once `speaker_ready` is set, with the candidate statements sent when its read
+    started, and each shard's statements of the leg, a ranking
+    answering `ranked[shard]` and a tie group `group[shard]`, each recorded with its values
+    and failing when `fakes.fail` names its (kind, shard); each row rescoring reads scored
+    `scores[doc]` when set; and the key page each search fuses."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, fakes: _Search) -> None:
+        self.speaker_reads = 0
+        self.sent_before_read = 0
+        self.speaker_ready = asyncio.Event()
+        self.speaker_ready.set()
+        self.ranked: dict[int, list[dict[str, Any]]] = {}
+        self.group: dict[int, list[dict[str, Any]]] = {}
+        self.scores: dict[int, float] = {}
+        self.sent: list[tuple[str, int, dict[str, Any]]] = []
+        self.pages: list[list[domain.Keyed]] = []
+
+        @contextlib.asynccontextmanager
+        async def connection() -> Any:
+            yield None
+
+        async def speaker_key(conn: Any, org: str) -> content_seal.SpeakerKey:
+            self.speaker_reads += 1
+            self.sent_before_read = len(fakes.sent)
+            await self.speaker_ready.wait()
+            return SPEAKER
+
+        async def key_rows(client: Any, sql: str, params: Any, *args: Any) -> list[dict[str, Any]]:
+            shard = _shard_of(client)
+            kind = app.KEY_GROUP if sql.startswith(store.KEY_GROUP) else app.KEYS
+            self.sent.append((kind, shard, dict(params)))
+            if (kind, shard) in fakes.fail:
+                raise BackendUnavailableError(f"the {kind} statement failed")
+            return (self.group if kind == app.KEY_GROUP else self.ranked).get(shard, [])
+
+        rescore = vector_codes.rescore
+
+        async def rescored(client: Any, org_id: int, part: Any, q: Any, **kw: Any) -> Any:
+            out = await rescore(client, org_id, part, q, **kw)
+            at = [self.scores.get(int.from_bytes(r.candidate.doc_key, "big")) for r in out]
+            return [r if a is None else replace(r, score=a) for r, a in zip(out, at, strict=True)]
+
+        fuse = domain.fuse
+
+        def fused(*args: Any, keys: Sequence[domain.Keyed] = (), **kw: Any) -> list[Fused]:
+            self.pages.append(list(keys))
+            return fuse(*args, keys=keys, **kw)
+
+        monkeypatch.setattr(pg, "connection", connection)
+        monkeypatch.setattr(source_keys, "speaker_key", speaker_key)
+        monkeypatch.setattr(store, "key_rows", key_rows)
+        monkeypatch.setattr(vector_codes, "rescore", rescored)
+        monkeypatch.setattr(domain, "fuse", fused)
+
+
+def _docs_of(page: Sequence[domain.Keyed]) -> list[int]:
+    return [int.from_bytes(r.key[1], "big") for r in page]
+
+
+async def test_a_search_naming_no_key_reads_no_speaker_key_and_sends_none_of_the_legs_statements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    leg = _KeyLeg(monkeypatch, fakes)
+    await fakes.search()
+    # A vector-only search runs the vector leg alone, keys or none.
+    await fakes.search(keys=["orders_daily"], vector_only=True)
+    assert (leg.speaker_reads, leg.sent, leg.pages) == (0, [], [[], []])
+
+
+async def test_a_search_naming_keys_ranks_each_shard_and_fills_a_group_past_the_window_nearest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The leg of a page of 5 fetches 20 rows from a window of 40 (`fused_rows`): shard 1's
+    40 ranked chunks hold one key, a full window, and shard 2's one chunk holds two. The
+    group of one key runs past the window, so shard 1 alone, which may hold more of it, is
+    asked for the group's 19 nearest of at most 200 rows it scores, and shard 2's chunk
+    leads the page at its rescored distance."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    leg = _KeyLeg(monkeypatch, fakes)
+    leg.ranked[1] = [_key_row(n, "orders_daily") for n in range(1, 41)]
+    leg.ranked[2] = [_key_row(100, "orders_daily", "orders_hourly", ns=NS + 1)]
+    leg.group[1] = [_key_row(n, "orders_daily", score=1 - n / 100) for n in range(60, 41, -1)]
+    keys = ["orders_daily", "orders_hourly", "orders_weekly"]
+    await fakes.search(keys=keys, limit=5)
+    assert leg.speaker_reads == 1
+    assert [(kind, shard) for kind, shard, _ in leg.sent] == [
+        (app.KEYS, 1),
+        (app.KEYS, 2),
+        (app.KEY_GROUP, 1),
+    ]
+    ranking, group = leg.sent[0][2], leg.sent[2][2]
+    # The query's keys are hashed as the writers hash a chunk's, under the speaker key's
+    # subkey for lookup keys, never as a speaker's.
+    assert (ranking["kh"], ranking["window"]) == ([_hmac(k) for k in keys], 40)
+    assert not set(ranking["kh"]) & set(content_seal.speaker_hmacs(SPEAKER, keys))
+    assert (group["kn"], group["places"], group["scored"]) == (1, 19, 200)
+    [page] = leg.pages
+    assert _docs_of(page) == [100, *range(42, 61)]
+    assert page[0].matched == ("orders_daily", "orders_hourly") and page[0].distance == 0.5
+    assert page[1].matched == ("orders_daily",) and page[1].distance == pytest.approx(0.42)
+
+
+async def test_a_group_that_ends_inside_the_window_takes_its_nearest_by_rescored_distance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shard 1's 30 chunks hold one key, fewer than the window of 40, and shard 2's one
+    chunk two: the page of 20 keeps shard 2's chunk, then the group's 19 nearest, each
+    rescored by key, with no tie-group statement."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    leg = _KeyLeg(monkeypatch, fakes)
+    leg.ranked[1] = [_key_row(n, "orders_daily") for n in range(1, 31)]
+    leg.ranked[2] = [_key_row(100, "orders_daily", "orders_hourly", ns=NS + 1)]
+    # The later the doc, the nearer: docs 12 to 30 are the group's nearest.
+    leg.scores = {n: n / 100 for n in range(1, 31)} | {100: 0.01}
+    await fakes.search(keys=["orders_daily", "orders_hourly"], limit=5)
+    assert [(kind, shard) for kind, shard, _ in leg.sent] == [(app.KEYS, 1), (app.KEYS, 2)]
+    [page] = leg.pages
+    assert _docs_of(page) == [100, *range(30, 11, -1)]
+    assert [r.distance for r in page[1:3]] == pytest.approx([0.7, 0.71])
+    assert page[-1].matched == ("orders_daily",)
+
+
+async def test_a_key_statement_that_fails_loses_its_shards_part_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    leg = _KeyLeg(monkeypatch, fakes)
+    leg.ranked[1] = [_key_row(1, "orders_daily")]
+    leg.ranked[2] = [_key_row(2, "orders_daily", ns=NS + 1)]
+    fakes.fail.add((app.KEYS, 1))
+    answer = await fakes.search(keys=["orders_daily"])
+    assert _docs_of(leg.pages[-1]) == [2]
+    assert _reasons(answer) == [("input_unavailable", "partial")]
+
+
+async def test_a_speaker_key_not_read_by_the_cut_off_loses_the_leg_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    leg = _KeyLeg(monkeypatch, fakes)
+    leg.ranked[1] = [_key_row(1, "orders_daily")]
+    leg.speaker_ready.clear()
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 300)
+    started = asyncio.get_running_loop().time()
+    answer = await fakes.search(keys=["orders_daily"])
+    assert asyncio.get_running_loop().time() - started < 2.0
+    assert (leg.speaker_reads, leg.sent, leg.pages) == (1, [], [[]])
+    assert _reasons(answer) == [("deadline", "partial")]
+
+
+async def test_the_speaker_key_is_read_beside_the_candidates_and_waited_for_only_with_a_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read starts with the search, so it is in flight before any candidate statement
+    is sent. A namespace with no serving model holds no vector, so the leg reads nothing of
+    it: the search answers without waiting for a read that never ends, and sends none of
+    the leg's statements."""
+    fakes = _Search(monkeypatch, [replace(_entry("docs", NS, 1), models=())])
+    leg = _KeyLeg(monkeypatch, fakes)
+    leg.ranked[1] = [_key_row(1, "orders_daily")]
+    leg.speaker_ready.clear()
+    answer = await fakes.search(keys=["orders_daily"])
+    assert (leg.speaker_reads, leg.sent_before_read, leg.sent, leg.pages) == (1, 0, [], [[]])
+    assert ("deadline", "partial") not in _reasons(answer)
