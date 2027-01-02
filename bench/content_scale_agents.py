@@ -341,21 +341,25 @@ def refusal(status: int, code: str, message: str, **more: Any) -> JSONResponse:
 
 
 def tool_app(search: Search, token: str, org: str, reads: Sequence[str]) -> Starlette:
-    """An agent's search tool in `org`: `POST /{run}/v1/knowledge.search` (`ROUTE`) with
-    `token` as its bearer, answered by `search` in knowledge.search's shape. The body is read
-    as today's HTTP transport reads a call's: the org a token of `org` fills in and the
-    namespace stripped (`gates.with_resolved_org`), then `KnowledgeSearchInput` from the
-    wire, so a `top_k` of "10" is 10 on both paths. A call reaches the namespaces the op
-    reads for it, `reads` standing for those the agent's token reads on today's server: the
-    addressed one under `namespace_scope: "this"`, `reads` besides under `all_mine`, and
-    under a `namespaces` list, whatever the scope, the addressed one and those it names,
-    refused with 403 when it names one outside `reads`. Another org and a `top_k` past
-    `search_top_k_max` are refused. The app's `state.searches` counts the searches it
+    """An agent's search tool in `org` at `ROUTE`, with `token` as its bearer, answered by
+    `search` in knowledge.search's shape. It reads the body as today's HTTP transport does
+    (`gates.with_resolved_org`, then `KnowledgeSearchInput` from the wire) and refuses what
+    today's refuses, in its order: another org or an addressed namespace outside `reads`,
+    the ones the agent's token reads on today's server, then a `top_k` past
+    `search_top_k_max`, then a `namespaces` name outside `reads`.
+
+    A call searches the namespaces the op reads for it: the addressed one under
+    `namespace_scope: "this"`, it and `reads` under `all_mine`, and with a `namespaces`
+    list, whatever the scope, it and those named. `state.searches` counts the searches
     answered."""
     op = OPERATIONS_BY_NAME["knowledge.search"]
     agent = AuthInfo(
         subject="agent", org=org, namespaces=(), roles=(Role.VIEWER,), is_service_account=True
     )
+
+    def not_read(namespace: str) -> JSONResponse:
+        message = f"the run's agent does not read namespace {namespace!r}"
+        return refusal(403, gates.ROLE_REFUSAL_CODE, message)
 
     async def knowledge_search(request: Request) -> JSONResponse:
         if request.headers.get("authorization") != f"Bearer {token}":
@@ -374,14 +378,14 @@ def tool_app(search: Search, token: str, org: str, reads: Sequence[str]) -> Star
         if asked.org != org:
             message = f"the run's agent reads no namespace of org {asked.org!r}"
             return refusal(403, gates.ROLE_REFUSAL_CODE, message)
+        if asked.namespace not in reads:
+            return not_read(asked.namespace)
         if asked.top_k > (most := settings.search_top_k_max):
             message = f"top_k: {asked.top_k} sent, at most {most} (setting search_top_k_max)."
             return refusal(422, "VALIDATION_FAILED", message)
+        if unread := [ns for ns in asked.namespaces if ns not in reads]:
+            return not_read(unread[0])
         if asked.namespaces:
-            unread = [ns for ns in asked.namespaces if ns not in reads]
-            if unread:
-                message = f"the run's agent does not read namespace {unread[0]!r}"
-                return refusal(403, gates.ROLE_REFUSAL_CODE, message)
             reached = [asked.namespace, *asked.namespaces]
         elif asked.namespace_scope == "all_mine":
             reached = [asked.namespace, *reads]
@@ -458,44 +462,57 @@ async def serving(app: Starlette) -> AsyncIterator[str]:
         sock.close()
 
 
+async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str]) -> list[str]:
+    """The namespaces the agent's token reads on today's server: those it claims
+    (`/v1/whoami`) and those its subject's grants add for a flat token
+    (`namespace.list_accessible`). SystemExit when they cannot be read, or when they take in
+    the whole org or a namespace outside `asked`, which an `all_mine` search would reach on
+    today's path alone."""
+    try:
+        got = await client.post("/v1/namespace.list_accessible", json={"org": org})
+        got.raise_for_status()
+        listed = NamespaceListAccessibleOutput.model_validate(got.json())
+        got = await client.get("/v1/whoami")
+        got.raise_for_status()
+        me = got.json()
+        claimed = sorted(me["namespaces"])
+        reads_org = me["reads_org"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        raise SystemExit(
+            f"the namespaces the agent's token reads on today's server at {client.base_url}: {e}"
+        ) from e
+    sets = ", ".join(asked)
+    past = "which an all_mine search would reach on today's path alone"
+    if reads_org or "*" in claimed:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} reads the whole org on today's server, past the "
+            f"sets' namespaces: mint it for {sets} alone"
+        )
+    if outside := [ns for ns in claimed if ns not in asked]:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} claims {outside[0]}, outside the sets' namespaces, "
+            f"{past}: mint it for {sets} alone"
+        )
+    # Past the claim, a listed namespace outside the sets is one a grant adds.
+    accessible = [r.namespace for r in listed.rows]
+    if outside := [ns for ns in accessible if ns not in asked]:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} reads {outside[0]} through a grant its subject "
+            f"holds, outside the sets' namespaces, {past}: mint it for a subject with no "
+            f"other grants, or scope it to {sets} alone with --namespace-role"
+        )
+    return list(dict.fromkeys([*accessible, *claimed]))
+
+
 async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> list[str]:
-    """The namespaces the agent's token reads on today's server, which must be the sets'
-    alone, and today's `knowledge.search` asked once in each namespace of `asked`, the
-    sets', for its query, as an agent's tool asks it: the namespaces of `asked` the token
-    reads, which an `all_mine` search reaches on either path. What it reads is what it
-    claims (`/v1/whoami`) and what the server lets it read (`namespace.list_accessible`),
-    since a flat token also reads where its subject holds a grant. SystemExit on an error,
-    an empty page, or a token that reads the org or a namespace outside `asked`, which an
-    `all_mine` search or a `namespaces` list reaches on today's path alone, so a path the
-    agents could not search alike is refused before anything is written."""
+    """Today's path checked before anything is written: the namespaces the agent's token
+    reads there (`token_reads`), then one `knowledge.search` in each set namespace of
+    `asked` for its query, as an agent's tool asks it. Returns the namespaces the token
+    reads, which an `all_mine` search reaches on either path. SystemExit on an error or an
+    empty page."""
     headers = {"Authorization": f"Bearer {today.token}"}
     async with httpx.AsyncClient(base_url=today.base_url, headers=headers, timeout=PROBE_S) as c:
-        try:
-            got = await c.post("/v1/namespace.list_accessible", json={"org": org})
-            got.raise_for_status()
-            listed = NamespaceListAccessibleOutput.model_validate(got.json())
-            got = await c.get("/v1/whoami")
-            got.raise_for_status()
-            me = got.json()
-            claimed = set(me["namespaces"])
-            whole_org = me["reads_org"] or "*" in claimed or listed.wildcard_role is not None
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
-            raise SystemExit(
-                f"the namespaces the agent's token reads on today's server at {today.base_url}: {e}"
-            ) from e
-        reads = list(dict.fromkeys([*(r.namespace for r in listed.rows), *sorted(claimed)]))
-        sets = ", ".join(asked)
-        if whole_org:
-            raise SystemExit(
-                f"the agent's token in {TOKEN} reads the whole org on today's server, past the "
-                f"sets' namespaces: mint it for {sets} alone"
-            )
-        if outside := [ns for ns in reads if ns not in asked]:
-            raise SystemExit(
-                f"the agent's token in {TOKEN} reads {outside[0]}, outside the sets' "
-                f"namespaces, which an all_mine search would reach on today's path alone: "
-                f"mint it for {sets} alone"
-            )
+        reads = await token_reads(c, org, list(asked))
         for namespace, query in asked.items():
             body = {
                 "org": org,
@@ -517,4 +534,4 @@ async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> list
                     f"today's knowledge.search at {today.base_url} found nothing in {namespace} "
                     f"for the agent's token in {TOKEN}"
                 )
-    return [ns for ns in reads if ns in asked]
+    return reads

@@ -299,8 +299,6 @@ async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one()
     asked: list[tuple[list[str], str, int]] = []
 
     async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
-        if list(namespaces) != ["beir-arguana"]:
-            raise KeyError(namespaces[0])
         asked.append((list(namespaces), query, top_k))
         return [{"source_uri": "beir:d1", "content": query}]
 
@@ -329,7 +327,10 @@ async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one()
         # The op searches a blank query: it checks only the query's length.
         blank = await post({**body, "query": "   "})
         wrong = await post(body, "wrong")
-        other = await post({**body, "namespace": "beir-fiqa"})
+        # Today's gate refuses a namespace the token does not read before the op checks the
+        # page, and the op checks the page before a named list.
+        other = await post({**body, "namespace": "beir-fiqa", "top_k": most + 1})
+        named = await post({**body, "namespaces": ["beir-fiqa"], "top_k": most + 1})
         elsewhere = await post({**body, "org": "another"})
         refused = [
             await post(b)
@@ -348,9 +349,13 @@ async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one()
     default = KnowledgeSearchInput.model_fields["top_k"].default
     assert [k for *_, k in asked] == [default, most, 10, 1, 2, default, default, default, default]
     assert asked[-1][1] == "   "
-    assert (wrong.status_code, other.status_code, unprefixed.status_code) == (401, 404, 404)
-    assert elsewhere.status_code == 403
-    assert elsewhere.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert (wrong.status_code, unprefixed.status_code) == (401, 404)
+    assert [(r.status_code, r.json()["detail"]["code"]) for r in (other, elsewhere, named)] == [
+        (403, "AUTH_INSUFFICIENT"),
+        (403, "AUTH_INSUFFICIENT"),
+        (422, "VALIDATION_FAILED"),
+    ]
+    assert "beir-fiqa" in other.json()["detail"]["message"]
     assert [r.status_code for r in refused] == [422] * 7
     assert {r.json()["detail"]["code"] for r in refused} == {"VALIDATION_FAILED"}
     assert refused[1].json()["detail"]["errors"][0]["loc"] == ["org"]
@@ -546,14 +551,12 @@ def _today_server(
     *,
     claimed: list[str] | None = None,
     reads_org: bool = False,
-    wildcard_role: str | None = None,
 ) -> Starlette:
     """Today's server for the token "agent-token" in org "bench", reached under run 0's
     prefix: its knowledge.search a tool over `search`, and its `/v1/whoami` and
     `namespace.list_accessible` answering that the token claims `claimed` (`reads` by
-    default), reads `reads`, the org when `reads_org`, and every standard namespace at
-    `wildcard_role`. Each answer it gives about the token is counted in
-    `state.introspected`."""
+    default), reads `reads`, and the org when `reads_org`. Each answer it gives about the
+    token is counted in `state.introspected`."""
     claimed = reads if claimed is None else claimed
     app = agents.tool_app(search, "agent-token", "bench", reads)
     app.state.introspected = 0
@@ -571,7 +574,7 @@ def _today_server(
             return JSONResponse({"detail": {"code": "unauthenticated"}}, status_code=401)
         assert await request.json() == {"org": "bench"}
         rows = [{"namespace": ns, "role": "viewer"} for ns in reads]
-        return JSONResponse({"rows": rows, "wildcard_role": wildcard_role})
+        return JSONResponse({"rows": rows, "wildcard_role": None})
 
     app.router.routes += [
         Route("/0/v1/whoami", whoami),
@@ -594,7 +597,7 @@ async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_p
         with pytest.raises(SystemExit, match="found nothing in beir-scidocs"):
             await agents.today_probe(today, "bench", sets)
         pages["beir-scidocs"] = [{"source_uri": "beir:d2"}]
-        # The sets' namespaces the token reads, which an all_mine search reads on either path.
+        # The sets' namespaces the token reads, which all_mine reaches on either path.
         assert await agents.today_probe(today, "bench", sets) == list(sets)
         another = agents.Served(f"{url}/0", "another")
         with pytest.raises(SystemExit, match="401"):
@@ -612,12 +615,21 @@ async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_p
 @pytest.mark.parametrize(
     "reads, more, why",
     [
-        # A grant of the token's subject, which its claim does not name.
-        (["beir-arguana", "notes"], {"claimed": ["beir-arguana"]}, "reads notes, outside "),
-        (["beir-arguana"], {"claimed": ["beir-arguana", "drafts"]}, "reads drafts, outside "),
+        # A grant of the token's subject, which its claim does not name: a flat token for
+        # beir-arguana alone reads it too.
+        (
+            ["beir-arguana", "notes"],
+            {"claimed": ["beir-arguana"]},
+            "reads notes through a grant its subject holds, .*: mint it for a subject with no "
+            "other grants, or scope it to beir-arguana alone with --namespace-role$",
+        ),
+        (
+            ["beir-arguana", "drafts"],
+            {},
+            "claims drafts, outside the sets' namespaces, .*: mint it for beir-arguana alone$",
+        ),
         (["beir-arguana"], {"reads_org": True}, "reads the whole org"),
         (["beir-arguana"], {"claimed": ["*"]}, "reads the whole org"),
-        (["beir-arguana"], {"wildcard_role": "viewer"}, "reads the whole org"),
     ],
 )
 async def test_a_token_that_reads_past_the_sets_is_refused_before_any_search(

@@ -686,18 +686,20 @@ def agent_tasks(sets: Sequence[BeirSet], seed: int) -> list[agents.Task]:
 
 
 def shard_tool(entry: content_directory.Entry, placed: Mapping[str, H1Set]) -> agents.Search:
-    """The shard path's search of set namespaces `beir-<set>`: the distractor namespace
-    read by the readers of the sets a call reaches together, at knowledge.search's lexical
-    weight, each hit of a set document by its set's namespace, its source_uri and its title
-    as today's serves them, and any other by the addressed namespace, its own address and
-    title. KeyError for a namespace of no set."""
-    readers = {
-        f"{beir.PREFIX}{name}": (p, p.reader) for name, p in placed.items() if p.reader is not None
-    }
+    """The shard path's search of set namespaces `beir-<set>`, the first the addressed one:
+    the distractor namespace at knowledge.search's lexical weight, read by the addressed
+    set's reader with the other sets' documents besides, so a call reads the distractors at
+    the share one reader was drawn to. A hit of a set document is named by its set's
+    namespace, its source_uri and its title as today's serves them, any other by the
+    addressed namespace, its own address and title. KeyError for a namespace of no set."""
+    sets = {f"{beir.PREFIX}{name}": p for name, p in placed.items()}
+    readers = {ns: p.reader for ns, p in sets.items() if p.reader is not None}
 
     async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
-        sets = {ns: readers[ns] for ns in namespaces}
-        principals = frozenset[bytes]().union(*(r.principals for _, r in sets.values()))
+        addressed, *others = namespaces
+        reached = {ns: sets[ns] for ns in namespaces}
+        documents = {set_principal(reached[ns].s.name) for ns in others}
+        principals = readers[addressed].principals | documents
         a = await content_search.search(
             load.ORG,
             [entry.namespace],
@@ -708,8 +710,8 @@ def shard_tool(entry: content_directory.Entry, placed: Mapping[str, H1Set]) -> a
         )
         hits = []
         for h in a.hits:
-            namespace, uri, title = namespaces[0], h.source_uri, h.title
-            for ns, (p, _) in sets.items():
+            namespace, uri, title = addressed, h.source_uri, h.title
+            for ns, p in reached.items():
                 if (held := set_uri(p.s.name, p.uris, h.source_uri)) is not None:
                     namespace, uri, title = ns, held, p.s.titles.get(held, h.title)
                     break
@@ -990,12 +992,11 @@ async def h1_agents(
     results: dict[str, Any],
     save: Callable[[dict[str, Any]], None],
 ) -> None:
-    """The agents' tasks, with the shard path's tool served on this process, an `all_mine`
-    call reaching `reads`, the sets' namespaces the agent's token reads on today's server
-    (`agents.today_probe`), and `today`'s knowledge.search relayed by it, their model
-    dollars an entry of the results' spend saved as each run ends, and as a run the tasks'
-    stop cancelled is killed. A run in which today's server left a call unanswered is broken
-    (`agents.relay_app`), as its task would count as a failure of today's path. No row is
+    """The agents' tasks on two tools this process serves: the shard path's, which reads
+    `reads`, the namespaces the agent's token reads on today's server, as today's does
+    (`agents.tool_app`), and a relay of `today`'s knowledge.search (`agents.relay_app`).
+
+    Each run's model dollars join the results' spend as it ends or is cancelled. No row is
     written when no agent searched the shard path's tool, or when the tasks stopped at the
     run's spend cap or at a drop of its services (`held`), read before they start, as each
     run ends and once they end."""
