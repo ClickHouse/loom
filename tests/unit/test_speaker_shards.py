@@ -390,11 +390,33 @@ async def test_the_census_counts_what_the_step_still_changes_but_what_a_wait_kee
     out = {}
     await speaker_saga._shard_residue(_run(), out)
     assert out == {speaker_saga.SHARD_RESIDUE: 2}
-    # A wait another step of the erasure wrote over it keeps it too, as on the cell.
+    # A wait another step of the erasure wrote over it keeps it too.
     shard.waited = {"kb://eng/held": held_scope.ADDED_ERASE}
     out = {}
     await speaker_saga._shard_residue(_run(), out)
     assert out == {speaker_saga.SHARD_RESIDUE: 2}
+
+
+async def test_a_document_whose_holds_ended_before_its_release_counts_whatever_its_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a wait of another step leaves a document whose holds ended to a release
+    that keeps its head: the rewrite, which would leak a removed turn, writes nothing, and
+    the census must still find the head."""
+    monkeypatch.setattr(speaker_documents, "planned_rewrite", lambda *a, **k: None)
+    shard = Shard(monkeypatch, {URI: _doc(["live"], ANAS)})
+
+    async def residue() -> dict[str, int]:
+        out: dict[str, int] = {}
+        await speaker_saga._shard_residue(_run(), out)
+        return out
+
+    for scope in sorted(held_scope.SPEAKER_SCOPES):
+        shard.waited, shard.held = {URI: scope}, {URI}
+        assert await residue() == {}
+        shard.held = set()
+        assert await speaker_saga._rewrite_shards(_run()) == 0
+        assert shard.rewritten == [] and await residue() == {speaker_saga.SHARD_RESIDUE: 1}
 
 
 async def test_clickhouse_alone_reads_and_writes_no_shard(
@@ -579,7 +601,7 @@ def test_a_pick_names_the_versions_no_erasure_ended() -> None:
     """A version's revision is its number here."""
     d = _doc(["deleted", "erased", "deleted", "live"])
     assert d.ends() == [(URI, 1), (URI, 3), (URI, 4)]
-    assert d.ends_below() == d.ends_below_live() == [(URI, 1), (URI, 3)]
+    assert d.ends_below() == [(URI, 1), (URI, 3)]
     assert d.ends_through(3) == [(URI, 1), (URI, 3)]
     # A scrub keeps the head, even when it names the head's revision.
     assert d.ends_at({2, 3, 4}) == [(URI, 3)]
@@ -587,9 +609,6 @@ def test_a_pick_names_the_versions_no_erasure_ended() -> None:
     assert d.newest() == 4
     gone = _doc(["deleted", "erased"])
     assert gone.ends_below() == gone.ends() == [(URI, 1)]
-    # A repository's document whose head is deleted goes whole.
-    deleted = _doc(["live", "deleted"])
-    assert deleted.ends_below_live() == [(URI, 1), (URI, 2)]
 
 
 def _every(d: ShardDocument) -> list[tuple[str, int]]:
@@ -623,6 +642,9 @@ async def test_a_derived_documents_ends_wait_for_a_hold_with_the_versions_they_n
     assert shard.waits == [(scope, [(OTHER, (7,), (1,))])]
     assert shard.ended == [([(URI, 1), (URI, 2)], set())]
     assert await speaker_saga.shard_documents_left(_run(), picks) == 1  # URI's stand-in
+    # Once its hold ends, the step ends the held document's versions itself.
+    shard.held = set()
+    assert await speaker_saga.shard_documents_left(_run(), picks) == 2
 
     shard.ended, shard.waits = [], []
     assert await speaker_saga.end_shard_documents(_run(), scope, {sw.NS: {done: _every}}) == {sw.NS}
@@ -654,15 +676,15 @@ def _entry(selected: frozenset[str] | None = None) -> Any:
     return sw.entry_of(scope, selected=None if selected is None else {"x": selected})
 
 
-def _erased_record(**value: Any) -> str:
+def _erased_record(**value: Any) -> dict[str, Any]:
     """The saga's `erased` record of an address."""
-    return json.dumps({"rev": 2, "deleted": False, **value})
+    return {"rev": 2, "deleted": False, **value}
 
 
 def test_the_release_plan_judges_a_head_as_the_cells_release_does() -> None:
     se = _entry()
     plan = speaker_saga.released_shard_plan(
-        se, _doc(["deleted", "live"], ANAS), mirror=False, erased=None, erasure_id=sw.ERASURE_ID
+        se, _doc(["deleted", "live"], ANAS), mirror=False, record=None, erasure_id=sw.ERASURE_ID
     )
     assert plan is not None
     planned, ends = plan
@@ -670,25 +692,25 @@ def test_the_release_plan_judges_a_head_as_the_cells_release_does() -> None:
     assert ends == [(URI, 1), (URI, 2)]
     # A live head that no longer holds her stays, and the versions below it end.
     assert speaker_saga.released_shard_plan(
-        se, _doc(["deleted", "live"], BENS), mirror=False, erased=None, erasure_id=""
+        se, _doc(["deleted", "live"], BENS), mirror=False, record=None, erasure_id=""
     ) == (None, [(URI, 1)])
     # A deleted head that holds her ends with every version, and so does the deleted
     # document the saga recorded erased, by its doc_id.
     deleted = _erased_record(deleted=True, doc_id=BENS.row.doc_id)
-    for doc, erased in ((ANAS, None), (BENS, deleted)):
+    for doc, record in ((ANAS, None), (BENS, deleted)):
         assert speaker_saga.released_shard_plan(
-            se, _doc(["live", "deleted"], doc), mirror=False, erased=erased, erasure_id=""
+            se, _doc(["live", "deleted"], doc), mirror=False, record=record, erasure_id=""
         ) == (None, [(URI, 1), (URI, 2)])
     # Any other deleted head stays, as on the cell: one no record names, one recorded erased
     # under a live head, and a document written at the address during the hold.
     since = _erased_record(deleted=True, doc_id="d-3-written-since")
-    for erased in (None, _erased_record(), since):
+    for record in (None, _erased_record(), since):
         assert speaker_saga.released_shard_plan(
-            se, _doc(["live", "deleted"], BENS), mirror=False, erased=erased, erasure_id=""
+            se, _doc(["live", "deleted"], BENS), mirror=False, record=record, erasure_id=""
         ) == (None, [(URI, 1)])
     # No head: every version left ends.
     assert speaker_saga.released_shard_plan(
-        se, _doc(["deleted", "erased"]), mirror=False, erased=None, erasure_id=""
+        se, _doc(["deleted", "erased"]), mirror=False, record=None, erasure_id=""
     ) == (None, [(URI, 1)])
 
 
@@ -697,7 +719,7 @@ def test_a_release_whose_rewrite_would_leak_writes_nothing(
 ) -> None:
     monkeypatch.setattr(speaker_documents, "planned_rewrite", lambda *a, **k: None)
     plan = speaker_saga.released_shard_plan(
-        _entry(), _doc(["live"], ANAS), mirror=False, erased=None, erasure_id=""
+        _entry(), _doc(["live"], ANAS), mirror=False, record=None, erasure_id=""
     )
     assert plan is None
 
@@ -748,9 +770,9 @@ class Release(Shard):
         self.dropped.append(set(namespaces))
 
     async def note(
-        self, entry: Any, erasure_id: str, key: bytes, freed: Any, keys: Collection[str]
+        self, entry: Any, erasure_id: str, d: ShardDocument, freed: Any, keys: Collection[str]
     ) -> None:
-        self.noted.append((key, sorted(keys)))
+        self.noted.append((doc_address(d.source_uri), sorted(keys)))
 
 
 def _freed(*uris: str, keys: Collection[str] = ()) -> dict[bytes, content_speaker.Freed]:
@@ -792,12 +814,12 @@ async def test_the_release_ends_the_deleted_document_the_saga_recorded_erased_al
     """By the doc_id its record names, as `_release_deleted` does on the cell: a document
     written at the address during the hold and deleted keeps its deleted head."""
     shard = Release(monkeypatch, {URI: _doc(["live", "deleted"], BENS)})
-    shard.erased = {URI: _erased_record(deleted=True, doc_id=BENS.row.doc_id)}
+    shard.erased = {URI: json.dumps(_erased_record(deleted=True, doc_id=BENS.row.doc_id))}
     assert await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, _freed(URI)) == set()  # type: ignore[arg-type]
     assert shard.ended == [([(URI, 1), (URI, 2)], set())]
 
     shard.ended = []
-    shard.erased = {URI: _erased_record(deleted=True, doc_id="d-3-written-since")}
+    shard.erased = {URI: json.dumps(_erased_record(deleted=True, doc_id="d-3-written-since"))}
     assert await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, _freed(URI)) == set()  # type: ignore[arg-type]
     assert shard.ended == [([(URI, 1)], {URI})]
 
@@ -835,6 +857,24 @@ async def test_a_release_whose_entry_is_gone_purges_only_the_recorded_decisions(
     docs = _freed(URI, keys=[speaker_saga.key_text(RECORDED)])
     assert await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, docs) == set()  # type: ignore[arg-type]
     assert shard.purged == [{RECORDED}] and shard.loads == 0 and shard.ended == []
+
+
+async def test_a_release_reaches_the_versions_of_a_headless_document_the_saga_recorded_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As `erase_released` does on the cell: a document with no head left that the saga
+    did not record `erased` purges only the keys its waits record."""
+    shard = Release(monkeypatch, {URI: _doc(["erased"])})
+    headless = AsyncMock(return_value={DECISION})
+    monkeypatch.setattr(speaker_saga, "_headless_reach", headless)
+    assert await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, _freed(URI)) == set()  # type: ignore[arg-type]
+    assert shard.purged == [] and shard.noted == []
+    headless.assert_not_awaited()
+
+    shard.erased = {URI: json.dumps(_erased_record())}
+    assert await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, _freed(URI)) == set()  # type: ignore[arg-type]
+    assert shard.purged == [{DECISION}]
+    assert shard.noted == [(doc_address(URI), [speaker_saga.key_text(DECISION)])]
 
 
 async def test_the_release_of_an_added_wait_reads_the_heads_as_they_are_then(
@@ -921,10 +961,11 @@ def test_the_added_picks_follow_each_outcome_and_the_one_a_hold_keeps_for_its_re
         held_scope.ADDED_BELOW: ["kb://eng/b", "kb://eng/c", "kb://eng/h"],
     }
     assert units == {"other": ["kb://other/f", "kb://other/g"]}
-    # A repository's document keeps its head on the shard while that head is live.
+    # A repository's document keeps its head on the shard, a deleted one too, as the cell's
+    # purge below a head keeps it.
     below = picks[held_scope.ADDED_BELOW][sw.NS]["kb://eng/c"]
     assert below(_doc(["deleted", "live"])) == [(URI, 1)]
-    assert below(_doc(["live", "deleted"])) == [(URI, 1), (URI, 2)]
+    assert below(_doc(["live", "deleted"])) == [(URI, 1)]
     whole = picks[held_scope.ADDED_ERASE][sw.NS]["kb://eng/a"]
     assert whole(_doc(["deleted", "live"])) == [(URI, 1), (URI, 2)]
 

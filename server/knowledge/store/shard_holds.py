@@ -2,12 +2,12 @@
 (docs/architecture/legal-holds.md#holds-on-content-shards; the SQL is
 `server.knowledge.domain.content_holds`'s): the source keys a hold keeps, the `held_keys`
 rows a document target lacks and their read-back, the holds that name a document, the hold
-rule's `erased` heads, the waiting `hold_waits` rows with their erasure's scope and the done
-rows the release leg writes. The writer writes the `held_keys` rows and the waits
-(`content_batch.Op.CARRY`), so they reach the batch log a restore replays. Each goes through
-the client its caller resolved, the writer's for every write and every read a step decides
-by, which sends it under the decision settings. ClickHouse-only and Loom Lite never call
-this module.
+rule's `erased` heads, the waiting `hold_waits` rows with their erasure's scope, the
+decision keys a wait written again keeps, and the done rows the release leg writes. The
+writer writes the `held_keys` rows and the waits (`content_batch.Op.CARRY`), so they reach
+the batch log a restore replays. Each goes through the client its caller resolved, the
+writer's for every write and every read a step decides by, which sends it under the
+decision settings. ClickHouse-only and Loom Lite never call this module.
 """
 
 from __future__ import annotations
@@ -49,6 +49,13 @@ _WAITED = (
     f"{WAITS} SELECT DISTINCT hex(doc_key) AS doc_key_hex FROM hold_waits FINAL "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND erasure = {erasure:UUID} "
     "AND doc_key IN {doc_keys:Array(FixedString(16))} AND done = 0"
+)
+# The decision keys of the erasure's rows of the documents, done or waiting, of any scope:
+# a wait written again keeps them.
+_DECISION_KEYS = (
+    f"{WAITS} SELECT hold, hex(doc_key) AS doc_key_hex, decision_keys FROM hold_waits FINAL "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND erasure = {erasure:UUID} "
+    "AND doc_key IN {doc_keys:Array(FixedString(16))} AND notEmpty(decision_keys)"
 )
 # Those of the erasures with a wait still waiting in one of the org's namespaces, of a scope
 # that keeps its erasure waiting.
@@ -271,6 +278,20 @@ async def waited(
         params = {**_ids(org_id, ns_id), "erasure": erasure, "doc_keys": part}
         rows = await c.query_all(_WAITED, params)
         found |= {bytes.fromhex(str(r["doc_key_hex"])) for r in rows}
+    return found
+
+
+async def decision_keys(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, erasure: UUID, doc_keys: Collection[bytes]
+) -> dict[tuple[int, bytes], tuple[str, ...]]:
+    """The decision keys each row of `erasure` of `doc_keys` holds on the shard behind `c`,
+    by (hold, doc_key); a row with none is absent."""
+    found: dict[tuple[int, bytes], tuple[str, ...]] = {}
+    for part in ch_params.chunks(sorted(set(doc_keys))):
+        params = {**_ids(org_id, ns_id), "erasure": erasure, "doc_keys": part}
+        for r in await c.query_all(_DECISION_KEYS, params):
+            key = (int(r["hold"]), bytes.fromhex(str(r["doc_key_hex"])))
+            found[key] = tuple(str(k) for k in r["decision_keys"])
     return found
 
 
