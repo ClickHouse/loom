@@ -114,15 +114,14 @@ def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
 
 
 def test_the_mirror_names_every_column_both_tables_hold():
-    """A column `loom.memory` and `loom.memory_embeddings` both hold comes from the memory
-    row, so a stub, a reindexed row and a restored one carry it: all but the two a caller
-    sets itself. The restore statements, which a server under the Postgres authority builds
-    as it starts, name a source for every column of an embedding row."""
-    from server.memory.store import restore_backlog
-    from server.memory.store.rows import EMBEDDING_PERSISTED_COLS, MEMORY_PERSISTED_COLS
+    """A column `loom.memory` and `loom.memory_embeddings` both hold has a source in the
+    mapping, all but the two a caller sets itself, so the reads that select the mapping's
+    columns select it. The restore statements take a source for every column of an
+    embedding row from the mapping as their module is imported, which a server under the
+    Postgres authority does as it starts (`test_restore_backlog.py`)."""
+    from server.memory.store.rows import MEMORY_PERSISTED_COLS
     from server.memory.store.sweeps import _EMBEDDING_MIRROR_COLUMNS, EMBEDDING_MIRROR
 
     shared = {c for c in EMBEDDING_PERSISTED_COLS if c in MEMORY_PERSISTED_COLS}
     assert shared - set(EMBEDDING_MIRROR) == {"tombstoned_at", "version"}
     assert re.search(r"\bm\.readers\b", _EMBEDDING_MIRROR_COLUMNS)
-    assert set(EMBEDDING_PERSISTED_COLS) <= set(restore_backlog.STUB_COLUMNS)

@@ -345,8 +345,7 @@ EMBEDDING_MIRROR: dict[str, str] = {
             # The row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
             "label_set_id",
             "reach_removed",
-            # The principals the row names as its readers: a default here would serve a
-            # row that names readers as one that names none.
+            # The principals the memory row names as its readers.
             "readers",
         )
     },
