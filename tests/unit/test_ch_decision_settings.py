@@ -2869,13 +2869,14 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     """What decides which decisions a source's switch moves or retires and what a move
     copies or removes: the keys a source's documents hold edges to, their heads and edges,
     whether a kept decision's documents have a copy in the mirror or the collection, a key
-    with no row at the source and no copy at the target, the keys whose copy landed,
-    the copies a stopped move left, by their rows and their edges, the key's memory
-    versions, every keyed copy's count, over a landed copy and where a redaction there
-    blanked code links' suggestions too, the count of the change requests a move carries
-    once its purge found the target lacks them, the read of the source's redactions before
-    a removal carries one back, what a redaction of a copy in the target removed there (its
-    versions, the source's records and the target's code links), the records a copy reads
+    with no row at the source and no copy at the target, the keys whose copy landed, the
+    copies a stopped move left, by their rows and their edges, the key's memory versions,
+    every keyed copy's count, over a landed copy and where a redaction there blanked code
+    links' suggestions too, the count of the change requests a move carries once its purge
+    found the target lacks them, the read of the source's redactions before a removal
+    carries one back, what a redaction of a copy in the target removed there (its versions,
+    the source's records, the target's records of those it could have taken, read where a
+    purge of records deletes first, and the target's code links), the records a copy reads
     at both ends, and what judges a row the purge finds under the source's derived
     shadow."""
     m = decision_moves
@@ -2968,6 +2969,9 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         assert found.scrubbed
         landed = await m._records_redacted("acme", {"k": "k"}, {"k": [mid]}, {"k"}, **stores)
         assert landed == set()
+        # The target's records of those the redaction could have taken, read where a purge
+        # of records deletes first.
+        assert await records.records_held("acme", "team", "k", [record_id]) == set()
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any

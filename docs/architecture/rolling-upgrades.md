@@ -39905,22 +39905,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       with none no redaction there takes, and it is copied; a record an erasure scrubbed,
       which states no text, is paired at the newest version up to that newest one holding
       the text of the version its own stamp falls on; and a record the target still holds
-      is never left out, since a redaction deletes each record it takes, so the source's
-      later state of it, such as an erasure's rewrite, is copied over it), none of
-      the proposals built on them, no search document but a fence and one holding the live
-      head's text once the copy lands, no chunk but one the target holds at the same index
-      and text and a live one of the source head's value where that value is the live
-      head's once the copy lands, and every code link, one the target holds too, with its
-      suggestion and judged hash blanked unless made from a value the target's links hold
-      a suggestion from, of at most `SUGGESTED_MAX` such values read. A redaction that
-      runs after that read is not seen, and the rows it deletes may be written again. Nor
-      does the pairing count a version written in the target while a copy ran, between its
-      versions and its records; a version written there after its redaction ran, which,
-      repeating a taken record's text after another text, pairs that record with a version
-      no redaction scrubbed, so it is written again; or a record's own copy stamp once a
-      later repeat copied versions the source wrote since that copy: the record is paired
-      at the newest of those, so one a redaction took with an earlier version of a text a
-      later version repeats may be written again. A copy that holds no record counts as
+      where a purge of records deletes first, in its records table and under Postgres as
+      the authority's head, is never left out, so the source's later state of it, such as
+      an erasure's rewrite, is copied over it, while one a purge that stopped partway left
+      only in the later stores, such as the version mirror, goes as the pairing names it),
+      none of the proposals built on them, no search document but a fence and one holding
+      the live head's text once the copy lands, no chunk but one the target holds at the
+      same index and text and a live one of the source head's value where that value is
+      the live head's once the copy lands, and every code link, one the target holds too,
+      with its suggestion and judged hash blanked unless made from a value the target's
+      links hold a suggestion from, of at most `SUGGESTED_MAX` such values read. A
+      redaction that runs after that read is not seen, and the rows it deletes may be
+      written again. Nor does the pairing count a version written in the target while a
+      copy ran, between its versions and its records; a version written there after its
+      redaction ran, which, repeating a taken record's text after another text, pairs that
+      record with a version no redaction scrubbed, so it is written again; or a record's
+      own copy stamp once a later repeat copied versions the source wrote since that copy:
+      the record is paired at the newest of those, so one a redaction took with an earlier
+      version of a text a later version repeats may be written again. Nor can the pairing
+      tell a record an erasure scrubbed that has no version of its own from a version's
+      record: a history record the earlier copy never wrote, as where that copy stopped
+      before its records or the source wrote it since with no version after it, is paired
+      as a version's record, so it may be left out, and the source's purge then deletes
+      its one copy, which states no text. A copy that holds no record counts as
       landed while the source holds a record the earlier copy could have written that the
       target's versions pair with, the source's versions read with the journal's under
       Postgres, and each of those belongs to a version the target holds scrubbed, or while
