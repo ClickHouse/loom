@@ -624,19 +624,22 @@ def _collection_result(query: str) -> str:
     ]
     if not any(re.search(r"\b\w+\s*\(.*\)", code) for code in snippets):
         return ""
-    # String contents and comments do not name program variables.
-    variables = " ".join([_QUOTED_INPUT.sub(" ", example), *snippets])
-    if not targets.issubset(re.findall(r"\w+", variables)) and not (
-        request[2].lower() == "under"
-        and len(targets) == 2
-        and re.search(r"\bfields\b", prefix, re.I)
-    ):
+    # An arbitrary noun in the setup need not name the affected value.
+    variables = set(re.findall(r"\b\w+\b(?!\s*\()", " ".join(snippets)))
+    prose = _QUOTED_INPUT.sub(" ", example)
+    variables.update(re.findall(r"\bwith (data|items|values|rows|entries)\b", prose))
+    if re.search(r"\bfields\b", prose, re.I):
+        variables.update(re.findall(r"\b(\w+)\s+(?=\[\]|\*?\w+\b)", prose))
+        if request[2].lower() == "under" and len(targets) == 2:
+            variables.update(targets)
+    if not targets <= variables:
         return ""
     if (
         query_names_file(query)
         or extract_code_facets(query)[0]
         or _example_names_path(prefix, example)
         or _EVIDENCE.search(prefix.replace("-", " "))
+        or re.search(r"\b(?:\w+[- ]sites?|listed|shown|located|visible)\b", prefix, re.I)
         or re.search(r"\bsub[- ]?(?:director(?:y|ies)|folders?)\b", prefix + subject, re.I)
         or any(
             re.fullmatch(r"[^(){}\n]*[/\\][^(){}\n]*", quote[0][1:-1])
