@@ -3398,21 +3398,23 @@ The other labelled tables follow the same placement:
   label condition in their aggregates alone. On ClickHouse, for a request that reads a set
   of the shadow, the head of a row key whose stored head is another person's kept version
   is taken from its history below that version, as the guards take it
-  (`past_time._heads_taken`). For a request that reads a shadow, the statement that judges
-  each name apart (`past_time_search._by_name`) joins them onto each name's row before the
-  rows are grouped by key, judges each name's readable head today against that name's
-  versions, and the key carries the head those tests pick over the versions the condition
-  admits. Its picks put first a name whose readable head today the head check serves and
-  whose head at the bound passes the set's tests, is of a life the window has not passed
-  and, under `stated_dates_only`, states its start, as a read by key serves a version it
-  finds before any other answer, and finds none of a name whose head today the check
-  removes, drops or finds the history behind, or, under the Postgres authority, whose head
-  today is another person's kept version: where the window removes the namespace's head, a
-  hit shows the shadow's version though the namespace's is newer. Under the Postgres
-  authority that holds for the pick alone: a read by key leaves that whole name out, while
-  the statement still counts the name's `high` and consolidated versions, its anonymizing
-  expiry and its deletes, so a shadow with any of those can leave the key out where a read
-  by key serves the other name's version. About a world time the picks read, in place of
+  (`past_time._heads_taken`); under the Postgres authority the set takes no head today for
+  such a row key, though the guards take its head from the history there too
+  (`past_time._authority_heads_taken`). For a request that reads a shadow, the statement
+  that judges each name apart (`past_time_search._by_name`) joins them onto each name's
+  row before the rows are grouped by key, judges each name's readable head today against
+  that name's versions, and the key carries the head those tests pick over the versions
+  the condition admits. Its picks put first a name whose readable head today the head
+  check serves and whose head at the bound passes the set's tests, is of a life the window
+  has not passed and, under `stated_dates_only`, states its start, as a read by key serves
+  a version it finds before any other answer, and finds none of a name whose head today
+  the check removes, drops or finds the history behind: where the window removes the
+  namespace's head, a hit shows the shadow's version though the namespace's is newer.
+  Under the Postgres authority the picks find no version of a name whose head today is
+  another person's kept version, as the set gives it no head today, while a read by key
+  judges that name by its version below the kept one: where the other name holds a version
+  the picks find, the key is ranked by that name's and is no hit where a read by key
+  serves the first name's version over it. About a world time the picks read, in place of
   the head at the bound, the name's version that decides then (the newest, of a life the
   window has not passed, that is no delete, starts by the world time or has no start it
   could hold from, and lies above the newest delete), which the condition must admit and

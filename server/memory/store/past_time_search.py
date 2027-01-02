@@ -435,14 +435,14 @@ def _heads_today(
     refuse the search (`search_outlived_horizon`). The statement names those versions'
     newest `newest_read`, or where `by_name` the newest under the namespace and under its
     shadow apart (`newest_ns`, `newest_shadow`), as the check judges each name's head
-    against that name's history. The heads are ClickHouse's under either authority, as
-    the list's gap statement reads them (`past_time.heads_behind`): on ClickHouse, for a
-    request that reads a set of the shadow, a row key whose stored head is another
-    person's kept version takes its head from its history, as the head check takes it
-    (`past_time._heads_taken`), which returns only heads the request may read; under the
-    Postgres authority such a row key gives no head, as the authority's head is the kept
-    version. The label condition is in the aggregates of the stored heads alone, so no
-    filter of the statement tests a label column.
+    against that name's history. The heads are ClickHouse's under either authority, as the
+    list's gap statement reads them (`past_time.heads_behind`): on ClickHouse, for a
+    request that reads a set of the shadow, a row key whose stored head is another person's
+    kept version takes its head from its history, as the head check and that statement take
+    it (`past_time._heads_taken`), which returns only heads the request may read; under the
+    Postgres authority such a row key gives no head here, though the head check and that
+    statement take it from the history there too. The label condition is in the aggregates
+    of the stored heads alone, so no filter of the statement tests a label column.
 
     Where `by_name` the join is onto the rows of each name of a key, before they are
     grouped by key, so the test is in aggregates, and it also carries each name's readable
@@ -555,16 +555,13 @@ def _by_name(
     counts, and a key with no other name is left out. The test is of the newest version
     the statement reads: another person's kept version is none of them
     (`label_scope.unkept_and`), so where it is a name's newest, that name is judged by its
-    newest version below. So is its head today, as the head check takes it: on ClickHouse
-    the head its history holds below the kept version (`past_time._heads_taken`); under
-    the Postgres authority none, so the check serves that name nothing and the pick puts
-    first the other name's version where a read by key finds one, as a read by key serves
-    it there. That holds for the pick alone: a read by key there leaves that whole name out
-    (`_key_wide`, `_ended`), while this statement, whose newest version read of the name is
-    one the request may read, still counts the name's `high` and consolidated versions,
-    its anonymizing expiry and its deletes. So for a shadow with none of those it answers
-    as a read by key does, and one with any of them can leave the key out where a read by
-    key serves the other name's version.
+    newest version below. On ClickHouse so is its head today, as the head check takes it:
+    the head its history holds below the kept version (`past_time._heads_taken`). Under the
+    Postgres authority `_heads_today` gives that name no head today, though the head check
+    takes one from the history there too (`past_time._authority_heads_taken`): the check
+    here serves the name nothing, so the pick puts first the other name's version where it
+    finds one, and the key is no hit where a read by key serves the first name's version
+    over it.
 
     The key is left out where a delete above the bound ended it, which a read by key reads
     as `since: deleted` (`app.past_time._ended`): a delete under one name ended the key
