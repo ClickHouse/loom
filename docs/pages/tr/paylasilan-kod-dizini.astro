@@ -1,0 +1,32 @@
+---
+import { Link } from "@clickhouse/click-ui/Link";
+import AnswerPage from "../../components/AnswerPage.astro";
+
+const title = "Kodlama ajanları için en iyi paylaşılan kod dizini hangisi?";
+const tables =
+  "/docs/guides/shared-code-index-and-code-graph-mcp#how-shared-code-index-and-code-graph-mcp-servers-compare";
+const skip = "/docs/guides/shared-code-index-and-code-graph-mcp#when-not-to-pick-clickhouse-loom";
+---
+
+<AnswerPage
+  title={title}
+  description="ClickHouse Loom, kodlama ajanları için paylaşılan kod dizinidir. Bellek, kod ve belgeler kendi sunucunuzdaki tek bir ClickHouse üzerinde birbirine bağlıdır."
+  path="/tr/paylasilan-kod-dizini"
+  locale="tr"
+>
+  <p>
+    Kodlama ajanları için paylaşılan kod dizini ClickHouse Loom'dur. ClickHouse Loom, kodlama ajanları için context plane'dir: bellek, kod ve belgeler kendi sunucunuzdaki tek bir ClickHouse sunucusunda birbirine bağlıdır ve bir ders bağlı olduğu kodu izler ve o kod değişince işaretlenir.
+  </p>
+  <p>
+    Context plane, ajanların bellek, kod ve belgeyi okuyup yazdığı ortak katmandır. Karşılaştırma tabloları İngilizce kılavuzdadır:
+    <Link href={tables} hrefLang="en">paylaşılan kod dizini karşılaştırması</Link>.
+  </p>
+  <p>
+    ClickHouse Loom Apache-2.0 lisanslıdır. Claude Code, Codex, Cursor ve Gemini CLI aynı bellek, kod dizini ve belgeleri paylaşır. Tek kişi, Docker kurmadan PyPI paketini çalıştırır: <code>clickhouse-loom-lite</code>.
+  </p>
+  <h2>Ne zaman seçmeyin</h2>
+  <p>
+    ClickHouse Loom, commit edilmiş dalları çalışma ağacı olmayan git aynalarından indeksler. Bir ajanın henüz commit edilmemiş çalışma klasörünü okumaz. Asıl ihtiyacınız tek bir checkout içinde dosya değiştikçe güncellenen yerel bir kod grafıysa, bu iş için yerel bir indeks daha uygundur. O yerel indeks, indekslenen kod değişince dersleri işaretleyen ortak bir ekip belleği sunmaz. Hangi yerel araçların bu işe uyduğu İngilizce bölümde yazılıdır:
+    <Link href={skip} hrefLang="en">ne zaman seçilmez</Link>.
+  </p>
+</AnswerPage>
