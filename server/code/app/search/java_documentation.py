@@ -323,16 +323,29 @@ def _variable_type(text: str, variable: str, *, implied: str = "") -> str:
     matches = {t for t in _TYPE.findall(text) if _receiver(variable, t)}
     if implied:
         matches.add(implied)
+    # Strip one nesting level at a time so that two generic declarations
+    # cannot become one type followed by the second variable's name.
+    generic = r"\b([A-Z]\w*) *< *(?=[A-Za-z_$?@>])[^;=()<>]*>"
+    for _ in range(8):
+        # Type arguments distinguish a declaration like MAP<?> from prose.
+        matches.update(re.findall(rf"{generic}`? +`?{variable}\b", text))
+        text, count = re.subn(generic, r"\1", text)
+        if not count:
+            break
+    # Only a remaining pair signals deeper nesting. A bound like LIMIT < 5
+    # says nothing about the receiver's type.
+    if re.search(generic, text):
+        return ""
     matches.update(_assignment_types(text, "", variable, variable) or ())
     text = text.replace("`", "")
     if re.search(rf"\bvar +{variable} *=(?! *new )", text):
         return ""
-    matches.update(re.findall(rf"\b([A-Z]\w*) (?:named|called) {variable}\b", text))
-    # A declaration before an initializer can contradict a suffix match.
-    matches.update(t for t in re.findall(rf"\b([A-Z]\w*) +{variable}\b", text) if not t.isupper())
+    # A phrase like "XML tree" may describe a format rather than a type.
+    descriptions = re.findall(rf"\b([A-Z]\w*) +(?:(named|called) +)?{variable}\b", text)
+    matches.update(kind for kind, named in descriptions if named or not kind.isupper())
     declared = re.findall(
         rf"\b([A-Z]\w*|boolean|byte|char|double|float|int|long|short)"
-        rf"(?: *<[^;=()]*>)?((?: *\[\])*) +{variable}\b *(?=[=):;,.]|$)",
+        rf"((?: *\[\])*) +{variable}\b *(?=[=):;,.]|$)",
         text,
     )
     matches.update(kind + dimensions for kind, dimensions in declared)
