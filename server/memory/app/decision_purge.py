@@ -127,11 +127,7 @@ from server.memory.domain.lineage import (
 )
 from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import pipeline_actor
-from server.memory.domain.redaction_lineage import (
-    SOURCE_REMOVAL_SCRUB_REASON,
-    is_content_hash,
-    statement_hashes,
-)
+from server.memory.domain.redaction_lineage import SOURCE_REMOVAL_SCRUB_REASON, statement_hashes
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
@@ -426,20 +422,6 @@ async def whole_texts(org: str, key: MemoryKey, row: MemoryRow) -> WholeTexts:
     return WholeTexts(goes, own_forms(row, stated.statements), stated.versions)
 
 
-async def key_texts(org: str, key: MemoryKey) -> set[str]:
-    """The content hashes of every memory version of the decision `key` under either name
-    of its namespace, whatever the caller reads (`records.writer_versions`' `every_name`),
-    a redacted one too, since a redaction keeps the hash: every text of the key. The
-    caller matches them in the shadow alone, all of whose versions a speaker erasure's
-    purge of the whole key asked for (`decision_residue`); under the namespace's name they
-    hold texts people wrote after that purge."""
-    namespace, agent, user_id, session_id, memory_key = key
-    writer = (agent, user_id, session_id, memory_key)
-    with decision_reads():
-        history = await records.writer_versions(org, namespace, [writer], every_name=True)
-    return {v.content_sha256 for v in history.get(writer, []) if is_content_hash(v.content_sha256)}
-
-
 async def stating_under_other_name(
     org: str,
     key: MemoryKey,
@@ -449,15 +431,17 @@ async def stating_under_other_name(
     scrubbed_at: MemoryKey | None = None,
     keeping: Collection[str] = (),
     written_by: Collection[str] = (),
+    every: bool = False,
 ) -> dict[int, str]:
     """The memory versions of the extractor's decision `key` under the key's other name
     (`proposal_review.other_name`: the derived shadow), not redacted, whose text is one of
     `texts` (content hashes), that of one of the memory versions `scrubbed` of
     `scrubbed_at` (`key` for None; a move's copy at its target, of the same writer) or
     that of a version one of the actors `written_by` wrote under either name of the key,
-    and none of `keeping`, each with its content hash (`store.versions_stating`): what a
-    privacy removal's version plan takes there, or what the extractor wrote of a row the
-    lineage worker keeps there (`decision_residue`), in one read."""
+    or with `every` whatever their text, and none of `keeping`, each with its content hash
+    (`store.versions_stating`): what a privacy removal's version plan takes there, or what
+    the lineage worker takes from the history there of a row it keeps (`decision_residue`),
+    in one read."""
     other = other_name((org, *key))[1:]
     at = key if scrubbed_at is None else scrubbed_at
     return await store.versions_stating(
@@ -469,6 +453,7 @@ async def stating_under_other_name(
         scrubbed_key=at[4],
         keeping=keeping,
         written_by=written_by,
+        every=every,
     )
 
 
@@ -482,20 +467,21 @@ async def redact_other_name(
     scrubbed_at: MemoryKey | None = None,
     keeping: Collection[str] = (),
     written_by: Collection[str] = (),
+    every: bool = False,
     keep_requests: bool = False,
 ) -> Redaction:
     """The memory versions `found` of the extractor's decision `key` under the key's other
     name, the caller's read of `stating_under_other_name` for `texts`, `scrubbed` (of
-    `scrubbed_at`), `keeping` and `written_by` and the versions it wrote there since,
-    redacted as `purge_versions` redacts a version under the namespace's name
+    `scrubbed_at`), `keeping`, `written_by` and `every`, and the versions it wrote there
+    since, redacted as `purge_versions` redacts a version under the namespace's name
     (`redact_decision_versions`), every other row and version there left: what a privacy
     removal takes there while that name holds a row it does not purge whole. The read runs
     again after the redaction, whose mutations finish before it returns, so a key whose
     redaction landed is clean in the same call. A version of `found` with no row in
     ClickHouse's history counts as left: under the Postgres authority a write returns once
-    its commit is in, and its rows reach ClickHouse with the commit's publication, which the
-    publication lanes may finish later (`insert_versions_over_heads`), so the caller's next
-    call redacts it. `keep_requests`: the key's change requests stay
+    its commit is in, and its rows reach ClickHouse with the commit's publication, which
+    the publication lanes may finish later (`insert_versions_over_heads`), so the caller's
+    next call redacts it. `keep_requests`: the key's change requests stay
     (`curation.redact_version`)."""
     if not found:
         return Redaction(left=False, refused=0)
@@ -508,6 +494,7 @@ async def redact_other_name(
         scrubbed_at=scrubbed_at,
         keeping=keeping,
         written_by=written_by,
+        every=every,
     )
     return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
 
@@ -530,13 +517,15 @@ async def redact_own_name(
     found: Mapping[int, str],
     keeping: Collection[str],
     written_by: Collection[str],
+    keep_requests: bool = False,
 ) -> Redaction:
     """The memory versions `found` of the extractor's decision `key` under the namespace's
     name, the caller's read of `stating_under_own_name`, redacted as `redact_other_name`
-    redacts them under the other name, then read again: whether a version is left."""
+    redacts them under the other name (`keep_requests` as it takes it), then read again:
+    whether a version is left."""
     if not found:
         return Redaction(left=False, refused=0)
-    out = await _redact_found(org, key, found)
+    out = await _redact_found(org, key, found, keep_requests=keep_requests)
     left = await stating_under_own_name(org, key, keeping=keeping, written_by=written_by)
     return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
 

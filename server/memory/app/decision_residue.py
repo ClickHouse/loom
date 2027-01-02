@@ -68,19 +68,21 @@ naming the memory id of the key's newest version there, while that version is at
 the audit's time, judge the key as any residue key of a privacy cause, a served row with a
 version a person wrote reading as restored: the restore's record went with the edges, and
 a wait row's newest write may follow its last purge. A key written since, or with no
-record, is left. No row living on under the namespace's name is taken whole (`_judge`).
+record, is left. No row living on under the namespace's name is taken whole (`_judge`),
+and one a person wrote a version of there reads as restored, since a namespace's restore
+of a snapshot taken before the purge brings the memory back with its id (`_brought_back`).
 Where the turn keeps such a row of a key the saga took whole, the key's history in the
 shadow loses every text, that row's own too, in place: its rows stay, so the key stays on
-the shadow's pages and is judged at each walk, and it goes with that row once nothing keeps
-the row, while the saga's record lasts. A process keeps, with its turns in a namespace, the
-start of its last whole walk through the shadow's pages and the memory ids the audit named
-(`AuditMark`), so after its first walk a key's read of the audit starts a day before that
-walk did; an audit row readable more than a day after its time is found only by a process
-that had not walked the shadow. A record has limits: a saga's lives as long as the
-erasure's ledger row, about 90 days after the request, a wait row 90 days after its
-release, and an audit write fails open and the audit's retention drops rows; past its
-record a key is left, a row kept under the namespace's name and its rows in the shadow,
-their texts redacted, included.
+the shadow's pages and is judged at each walk, and it goes with that row once nothing
+keeps the row, while the saga's record lasts. A process keeps, with its turns in a
+namespace, the start of its last whole walk through the shadow's pages and the memory ids
+the audit named (`AuditMark`), so after its first walk a key's read of the audit starts a
+day before that walk did; an audit row readable more than a day after its time is found
+only by a process that had not walked the shadow. A record has limits: a saga's lives as
+long as the erasure's ledger row, about 90 days after the request, a wait row 90 days
+after its release, and an audit write fails open and the audit's retention drops rows;
+past its record a key is left, a row kept under the namespace's name and its rows in the
+shadow, their texts redacted, included.
 
 Each row whose head the purge took is audited `deleted` (`decision.cascade`, reason
 `source_removed:<cause>`), carrying the label of the row as the pass read it, and counted
@@ -166,20 +168,21 @@ class AuditMark:
 
 
 class Residue(NamedTuple):
-    """The cause of the purge whose confirm left a key's rows in the shadow, and three
+    """The cause of the purge whose confirm left a key's rows in the shadow, and four
     flags. `restored`: a purge of the key kept its row there for a person's restore, which
     a `kept_by` edge says and the row itself cannot show, or, for a key an erasure's record
     judges as a privacy cause's (a wait row, the cascade's audit, a saga's item past the
     versions it took whole), a version a person wrote there shows. `erased`: an erasure is
-    among the causes its edges recorded, or an erasure's record found the key, so its
-    edges go once no row of the key is left under either name. `whole`: a completed
-    speaker erasure recorded the key for its purge, which takes every version and copy,
-    frozen ones included."""
+    among the causes its edges recorded, so its edges go once no row of the key is left
+    under either name. `whole`: a completed speaker erasure recorded the key for its purge,
+    which takes every version and copy, frozen ones included. `recorded`: an erasure's
+    record found the key, which holds no edge (`erased`)."""
 
     cause: str
     restored: bool
     erased: bool
     whole: bool = False
+    recorded: bool = False
 
 
 class Swept(NamedTuple):
@@ -394,7 +397,9 @@ async def erased(
     taken whole are judged as residue keys of a privacy cause, marked restored when a
     person wrote a version of them there (`store.written_by_people`): the record of a
     restore went with the edges, and a wait row's newest write, or an item an earlier
-    build wrote back from Postgres, may follow the purge."""
+    build wrote back from Postgres, may follow the purge. None is marked `erased`: the
+    purge left no edge of the key, so an edge it holds once the pass takes its rows is a
+    later mining's, which no erasure asked to delete."""
     if not bare:
         return {}
     found: dict[str, Residue] = {}
@@ -403,7 +408,9 @@ async def erased(
     recorded = await ledger_reads.decisions_erased(org, namespace, list(versions))
     for key, bound in recorded.items():
         if versions[key] <= bound.whole:
-            found[key] = Residue(ERASURE_CAUSE, restored=False, erased=True, whole=True)
+            found[key] = Residue(
+                ERASURE_CAUSE, restored=False, erased=False, whole=True, recorded=True
+            )
         elif versions[key] <= bound.judged:
             held.add(key)
     rest = [k for k in bare if k.memory_key not in found and k.memory_key not in held]
@@ -417,7 +424,9 @@ async def erased(
     hits = [k.memory_key for k in bare if k.memory_key in held]
     hits += [k.memory_key for k in ask if k.memory_id in audited]
     people = await store.written_by_people(org, namespace, hits) if hits else set()
-    return found | {k: Residue(ERASURE_CAUSE, restored=k in people, erased=True) for k in hits}
+    return found | {
+        k: Residue(ERASURE_CAUSE, restored=k in people, erased=False, recorded=True) for k in hits
+    }
 
 
 async def _audited(
@@ -468,8 +477,8 @@ def _groups(ready: list[str], page: _Page) -> list[list[str]]:
 async def _judge(
     org: str, namespace: str, residues: Mapping[str, Residue], versions: Mapping[str, int]
 ) -> _Page:
-    """The residue keys' heads in the shadow, read once, and the authors of the served
-    rows judged whose purge marked no restore and that no speaker erasure takes whole
+    """The residue keys' heads in the shadow, read once, and the authors of the served rows
+    judged whose purge marked no restore and that no speaker erasure takes whole
     (`_authors`), each key judged (`_judged`) over a head at the version the page read, or
     none. A head at another version (a write since the page's read, or one whose history
     has not reached `loom.memory_versions` yet) leaves its key for a later turn. A key
@@ -477,9 +486,11 @@ async def _judge(
     where the memory lives on there (`_living_on`), and otherwise as a tombstone a delete
     left. A speaker erasure takes no such row whole: its saga's purge took every version
     under that name, so the row there was written since, and it is judged as a privacy
-    cause's. The key's rows in the shadow, which that purge asked for, go with it, and
-    where the turn keeps it, lose every text, its own too (`_Page.whole`): a purge of them
-    alone would leave the pass no key to judge that row by once nothing keeps it."""
+    cause's. Such a row of a key an erasure's record found reads as restored where a person
+    wrote a version of it there (`_brought_back`). The key's rows in the shadow, which that
+    purge asked for, go with it, and where the turn keeps it, lose every text, its own too
+    (`_Page.whole`): a purge of them alone would leave the pass no key to judge that row by
+    once nothing keeps it."""
     idents = {k: _ident(org, namespace, k) for k in residues}
     read = await decision_purge.rows_under_other_name(list(idents.values()))
     there = {k: read[i] for k, i in idents.items() if i in read}
@@ -490,7 +501,11 @@ async def _judge(
     )
     heads = there | here
     whole_here = {k for k in here if residues[k].whole}
-    residues = {k: r._replace(whole=False) if k in here else r for k, r in residues.items()}
+    brought = await _brought_back(org, namespace, here, residues)
+    residues = {
+        k: r._replace(whole=False, restored=r.restored or k in brought) if k in here else r
+        for k, r in residues.items()
+    }
     served = {
         k: row
         for k, row in heads.items()
@@ -515,6 +530,21 @@ async def _judge(
         if act == "keep" and k in whole_here:
             page.whole.add(k)
     return page
+
+
+async def _brought_back(
+    org: str, namespace: str, here: Collection[str], residues: Mapping[str, Residue]
+) -> set[str]:
+    """The keys of `here` an erasure's record found (`Residue.recorded`) whose history
+    under the namespace's name holds a version a person wrote (`store.written_by_people`),
+    which read as restored: the purge took every version under that name, so the row
+    there was written since, and a namespace's restore of a snapshot taken before the
+    purge brings the memory back with its id, under the restoring person's name. A move's
+    version there names the last writer before the move, a pinner among them, so such a
+    row reads as restored too: the pass keeps more than it must rather than purge a row a
+    person brought back."""
+    asked = [k for k in here if residues[k].recorded and not residues[k].restored]
+    return await store.written_by_people(org, namespace, asked, own_name=True) if asked else set()
 
 
 async def _authors(

@@ -2841,14 +2841,13 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # what only its purge deletes: the decision's records, any status, and its memory
     # versions under the namespace's name.
     await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
-    # Every text of a decision under either name, which the residue pass redacts from the
-    # shadow's history of a key a speaker erasure took whole whose row living on it keeps.
-    await decision_purge.key_texts("acme", ("team", "agent-x", "u1", "s1", "k"))
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
     # tell whether it landed; and those stating a text the extractor wrote under either
     # name, which the lineage worker's residue pass redacts from the history of a row it
-    # keeps, in the shadow and, for a row living on, under the namespace's name.
+    # keeps, in the shadow and, for a row living on, under the namespace's name; and every
+    # version in the shadow, which the pass redacts from the history of a key a speaker
+    # erasure took whole whose row living on it keeps.
     await decision_purge_store.versions_stating(
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
@@ -2865,6 +2864,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         keeping=["sha-b"],
         written_by=["worker:knowledge-source-sync"],
         ch=c,
+    )
+    await decision_purge_store.versions_stating(
+        "acme", ("team~derived", "agent-x", "u1", "s1", "k"), [], every=True, ch=c
     )
     await decision_purge.stating_under_own_name(
         "acme",
@@ -2889,11 +2891,12 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # tombstone: whether the memory lives on there, and after a purge, whether it went.
     await decision_residue._heads_here("acme", "team", ["k1"])
     # The records of a purge under the erasure cause of a page's keys with no edge: the
-    # cascade's audit of it, and the versions there a person wrote, and a completed speaker
-    # erasure's ledger row, decision items and decisions step's start, and its wait rows'
-    # decision keys.
+    # cascade's audit of it, and the versions a person wrote there and, for a row living on,
+    # under the namespace's name, and a completed speaker erasure's ledger row, decision
+    # items and decisions step's start, and its wait rows' decision keys.
     await decision_sources.erasure_purges_audited("acme", "team", ["m1"], 0, ch=c)
     await decision_sources.written_by_people("acme", "team", ["k1"], ch=c)
+    await decision_sources.written_by_people("acme", "team", ["k1"], own_name=True, ch=c)
     await ledger.speaker_erasures("acme", ch=c)
     await ledger.decisions_started("acme", ["00000000-0000-0000-0000-0000000000e1"], ch=c)
     await hold_waits.speaker_decision_keys("acme", ["[]"], ch=c)
