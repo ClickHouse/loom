@@ -89,8 +89,9 @@ class FactsListInput(ReplyResume, PerItemInput, AudienceInput):
     min_co_occur: int = Field(default=1, ge=1)
     # Only triples whose interval holds this time: from `valid_from` up to, not
     # including, `valid_to`. A triple with a recorded end is served while a memory that
-    # stated it is not deleted, rejected or `high` and the version that stated it is
-    # not redacted; one with no recorded end, while a live memory states it now.
+    # stated it is not deleted, rejected or `high`, in a version that is neither redacted
+    # nor at or below its key's newest version an expiry anonymized; one with no
+    # recorded end, while a live memory states it now.
     as_of: datetime | None = None
     # Provenance tiers to keep: any of "extracted", "inferred",
     # "facet". None = every tier. Older rows carry ''

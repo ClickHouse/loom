@@ -426,6 +426,49 @@ async def test_a_job_whose_content_is_now_refused_is_dropped_unrun(
     assert result.failures == [f"{JOB_ID.hex}: failed"] and result.done_count == 0
 
 
+async def test_a_job_held_for_the_embedder_is_put_back_through_its_turn_with_no_replay(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a job replays, and spends its model call, while the embedder leaves the
+    pass's probe unanswered."""
+    from server.embedding._provider import TokenEncoderUnavailable
+    from server.embedding.outage import Outage
+
+    failure = TokenEncoderUnavailable("the cl100k encoding did not load")
+    job = _job(q._job_payload(_stored(), "u1"))
+    put_back: list[tuple[jobs.Job, str]] = []
+
+    class _Embedder:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            raise failure
+
+    async def _turn(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        return job
+
+    async def _not_refused(row: dict[str, Any]) -> bool:
+        return False
+
+    async def _never(row: dict[str, Any]) -> int:
+        raise AssertionError("a job held for the embedder is not replayed")
+
+    async def _unreachable(row: dict[str, Any], *, error: str, ch: Any = None) -> None:
+        put_back.append((row[q.HELD_KEY].job, error))
+
+    down = Outage()
+    down.probes_unanswered = 1  # a probe of an earlier pass went unanswered
+    monkeypatch.setattr(worker, "_embedder", down)
+    monkeypatch.setattr(worker, "get_embedder", _Embedder)
+    monkeypatch.setattr(pg_jobs, "take_turn", _turn)
+    monkeypatch.setattr(q, "drop_refused", _not_refused)
+    monkeypatch.setattr(worker, "_replay", _never)
+    monkeypatch.setattr(q, "mark_unreachable", _unreachable)
+
+    result = await _run(monkeypatch, q._row_of(job))
+
+    assert put_back == [(job, f"PROVIDER_UNAVAILABLE: {failure.message}")]
+    assert (result.unreachable, result.done_count, result.left) == (1, 0, 0)
+
+
 async def test_a_refused_drop_keeps_the_request(
     postgres: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
