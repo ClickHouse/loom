@@ -7,21 +7,21 @@ A receipt names a memory key, not a row the caller can be shown to read, so wher
 caller's label scope may hide a row of a namespace (`judged_in`), a receipt there is served,
 counted and listed only where the caller is served every row of its key, under the
 namespace's own name and its derived shadow (`receipt_reads._EVERY_ROW_SERVED`), once
-ClickHouse holds what Postgres committed there under its authority; a wait that fails
-withholds those namespaces' receipts. A caller whose scope hides no row of a namespace is
-served its receipts as they are. A scope that cannot be loaded raises, and nothing is
-served."""
+ClickHouse holds every memory row Postgres committed there under its authority, whoever
+reads it (`_every_row_published`); a wait that fails withholds those namespaces' receipts.
+A caller whose scope hides no row of a namespace is served its receipts as they are. A
+scope that cannot be loaded raises, and nothing is served."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Collection, Iterable, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from typing import NamedTuple
 
-from server.core import label_scope, naming, request_work
-from server.core.ch import op_named
+from server.core import label_scope, naming, pg, request_work
+from server.core.ch import op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.label_scope import LabelScope
 from server.core.naming import ANONYMOUS_IDS
@@ -44,50 +44,64 @@ class Servings(NamedTuple):
     withheld: Exception | None
 
 
+# The namespaces one read of `served_namespaces` lists; one past it says there are more.
+NAMESPACES_MAX = receipt_reads.NAMESPACES_MAX
+
+
 async def served_namespaces(
-    org: str, session_id: str, runs: Sequence[str], *, since: datetime, until: datetime
+    org: str,
+    session_id: str,
+    runs: Sequence[str],
+    *,
+    since: datetime,
+    until: datetime,
+    after: str = "",
+    among: Sequence[str] | None = None,
 ) -> list[str]:
-    """The namespaces the session was served memories from, unchecked and unjudged, at most
-    `receipt_reads.NAMESPACES_MAX` + 1: one past the bound says there may be more
-    (`served_past_cap`)."""
-    return await receipt_reads.receipt_namespaces(org, session_id, runs, since=since, until=until)
+    """The namespaces the session was served memories from whose names sort after `after`,
+    in `among` where it is given, unchecked and unjudged, in name order, at most
+    NAMESPACES_MAX + 1: one past the bound says the next page starts after the last."""
+    return await receipt_reads.receipt_namespaces(
+        org, session_id, runs, since=since, until=until, after=after, among=among
+    )
 
 
-async def served_past_cap(rows: SessionRows, found: Sequence[str]) -> bool:
-    """Whether the caller is served memories of the session from more than
-    `receipt_reads.NAMESPACES_MAX` namespaces, `found` being those `served_namespaces`
-    found: only where the caller reads every one of them (`rows.namespaces`) and each holds
-    a receipt it is served, as `servings` serves them (`receipt_reads.served_past_cap`).
-    So a namespace it does not read, or where it sees only receipts of memories hidden from
-    it, marks no cut, and a cut past the namespaces found is not judged. Where every one is
-    a namespace the caller administers and its scope hides no row there, the answer needs
-    no count statement. The read runs as private work: whether it runs follows the
-    receipts of memories hidden from the caller too. Under the Postgres authority it waits
-    for the judged namespaces first, and a wait that fails answers no and notes
-    `servings_unpublished`. A scope that cannot be loaded raises."""
-    names = set(found)
-    if len(names) <= receipt_reads.NAMESPACES_MAX or not names <= set(rows.namespaces):
-        return False
-    scope = label_scope.without_requested(await label_scope.scope(rows.org, rows.namespaces))
-    judged = await judged_in(rows.org, scope, names)
-    admin = tuple(ns for ns in rows.admin if ns in names)
-    if not judged and len(admin) == len(names):
-        return True
-    found_rows = replace(rows, namespaces=tuple(sorted(names)), admin=admin)
+async def serves_any(rows: SessionRows) -> bool:
+    """Whether the caller is served a memory of the session from one of `rows.namespaces`,
+    namespaces it reads: a receipt it sees there, every one where it administers the
+    namespace and its own elsewhere, kept as `servings` keeps it
+    (`receipt_reads.serves_any`). The check serves no receipt, so the scope is loaded as
+    one that serves no row (`label_scope.unnoted_scope`). The wait and the read run as
+    private work. A wait that fails raises its error (`pg_validation.UNPUBLISHED_ERRORS`,
+    a retryable 503), as a scope that cannot be loaded does: an unread namespace tells
+    neither way."""
+    scope = label_scope.without_requested(
+        await label_scope.unnoted_scope(rows.org, rows.namespaces)
+    )
+    judged = await judged_in(rows.org, scope, rows.namespaces)
     with private_work(logs_after=True), op_named():
-        try:
-            async with (
-                pg_validation.published_reads(rows.org, naming.every_key_name(judged), scope=scope)
-                if judged
-                else nullcontext()
-            ):
-                return await receipt_reads.served_past_cap(
-                    found_rows, Judged(scope, judged) if judged else None
-                )
-        except pg_validation.UNPUBLISHED_ERRORS as e:
-            why = e.code
-    degradations.partial("session", "servings_unpublished", why)
-    return False
+        async with _every_row_published(rows.org, judged):
+            return await receipt_reads.serves_any(rows, Judged(scope, judged) if judged else None)
+
+
+@asynccontextmanager
+async def _every_row_published(org: str, judged: Sequence[str]) -> AsyncIterator[None]:
+    """The block's reads, which judge a receipt by every row of its key in the namespaces
+    `judged`, start under the Postgres authority once ClickHouse holds every memory row
+    committed there and in their shadows, whoever reads it, and refuse while a delivery
+    owing one is parked (`pg_validation.admit_review_rows`): a row the caller does not read
+    hides its key only once ClickHouse holds it, so a wait for the revisions its label
+    scope admits would keep the key's receipts while such a row is in flight. The wait
+    runs as private work: whether it waits follows revisions the caller does not read.
+    None judged, or on ClickHouse, nothing waits. Raises what the wait raises
+    (`pg_validation.UNPUBLISHED_ERRORS`)."""
+    sequential = False
+    if judged and pg.enabled():
+        with private_work(logs_after=True), op_named():
+            names = naming.every_key_name(judged)
+            sequential = await pg_validation.admit_review_rows(org, names)
+    with sequential_reads() if sequential else nullcontext():
+        yield
 
 
 async def judged_in(org: str, scope: LabelScope, namespaces: Iterable[str]) -> list[str]:
@@ -119,9 +133,10 @@ async def servings(rows: SessionRows) -> Servings:
     """The memories the session was served that the caller is served now, in time order,
     and whether there are more than the 5,000 answered: in a namespace where its label
     scope may hide a row (`judged_in`), a memory whose key holds a row hidden from it, or
-    no row, is left out before the cut, once ClickHouse holds what Postgres committed
-    there that the scope admits; a wait that fails withholds every receipt of those
-    namespaces, notes `servings_unpublished` and answers its error (`Servings.withheld`).
+    no row, is left out before the cut, once ClickHouse holds every memory row Postgres
+    committed there (`_every_row_published`); a wait that fails withholds every receipt of
+    those namespaces, notes `servings_unpublished` and answers its error
+    (`Servings.withheld`).
     The scope is the one the request's receipt is cached under. Where it may hide a row,
     or the org may hold one, the request's store figures are held back
     (`request_work.withhold_store_parts_under`): the statement reads the receipts of
@@ -133,9 +148,7 @@ async def servings(rows: SessionRows) -> Servings:
         served, cut = await receipt_reads.session_servings(rows)
         return Servings(served, cut, None)
     try:
-        async with pg_validation.published_reads(
-            rows.org, naming.every_key_name(judged), scope=scope
-        ):
+        async with _every_row_published(rows.org, judged):
             served, cut = await receipt_reads.session_servings(rows, Judged(scope, judged))
             return Servings(served, cut, None)
     except pg_validation.UNPUBLISHED_ERRORS as e:
@@ -204,12 +217,13 @@ async def judged_counts(
     """The rows of `counted` (`served_counts`) of the namespaces in `readable`, those the
     caller reads, with each namespace where its label scope may hide a row (`judged_in`)
     counted again, a receipt there only where the caller is served every row of its key
-    (`receipt_reads.judged_served_counts`), once ClickHouse holds what Postgres committed
-    there that the scope admits; a wait that fails withholds those namespaces' counts and
-    notes `servings_unpublished`. The scope is taken on the request, over `readable`. The
-    wait and the second count run as private work, so they count in neither the request's
-    statements nor its `Server-Timing`: whether they run follows the receipts of the page,
-    those of memories hidden from the caller too. A scope that cannot be loaded raises."""
+    (`receipt_reads.judged_served_counts`), once ClickHouse holds every memory row Postgres
+    committed there (`_every_row_published`); a wait that fails withholds those
+    namespaces' counts and notes `servings_unpublished`. The scope is taken on the request,
+    over `readable`. The wait and the second count run as private work, so they count in
+    neither the request's statements nor its `Server-Timing`: whether they run follows the
+    receipts of the page, those of memories hidden from the caller too. A scope that cannot
+    be loaded raises."""
     reads_in = set(readable)
     names = {ns for _, ns, _, _ in counted if ns in reads_in}
     if not names:
@@ -222,9 +236,7 @@ async def judged_counts(
         return kept
     with private_work(logs_after=True), op_named():
         try:
-            async with pg_validation.published_reads(
-                org, naming.every_key_name(judged), scope=scope
-            ):
+            async with _every_row_published(org, judged):
                 return kept + await receipt_reads.judged_served_counts(
                     org, session_ids, Judged(scope, judged), own_subjects=own_subjects, since=since
                 )
