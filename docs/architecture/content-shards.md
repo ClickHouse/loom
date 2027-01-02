@@ -2753,11 +2753,21 @@ targets, or whose holds cannot be read, keeps every version that run, with its w
 It then stages in `pass_sets`, in one insert under its run number, each version of an
 `imported` document whose newest head is `superseded` past the retirement window, or
 `deleted` past 90 days, so `knowledge.restore` keeps its 89, found by that head inserted
-after the namespace's `retired_superseded` or `retired_deleted` watermark. One lightweight
-delete per table reads the run's versions back: `segments`, `vectors` and the per-document
-tables, then `heads` last, through which a run cut short finds the versions again; the
-deletes on `heads` and `vectors` write patch parts. Once every delete has returned, the
-run's partition is dropped and the watermarks advance. The deletes run under the
+after the namespace's `retired_superseded` or `retired_deleted` watermark. Before it deletes
+anything, the run stores on each staged document's newest version it leaves, one no
+erasure, withdrawal or take-back ended, what that version still needs of a staged one
+(`content_passes.carry_forward`): a person's decision on a held value (a released or
+purged row) that is still the value's newest row, at that version's revision and under its
+writer, with no placeholders, preview or sealed value, as main's purge carries a decision
+to its floor, so a sync after the version retired reads the decision and does not hold the
+value again and an erasure reaches the decision through that version's head; and the rows
+of a snapshot a catalog row of a version it leaves names, onto the newest such version, as
+main keeps a snapshot's rows while a later catalog row names them. A document the run
+leaves no version of keeps neither. One lightweight delete per table then reads the run's
+versions back: `segments`, `vectors` and the per-document tables, then `heads` last,
+through which a run cut short finds the versions again; the deletes on `heads` and
+`vectors` write patch parts. Once every delete has returned, the run's partition is dropped
+and the watermarks advance. The deletes run under the
 housekeeping path `content.retired_purge` of the governance journal, and the compaction pass
 rewrites their masks within the bound, or up to one interval past it [with a writer replica
 down](#with-a-writer-replica-down). Versions of other classes stay, as in the cell.
@@ -3580,6 +3590,11 @@ Each namespace, under its writer leases:
   with no placement guard, as the run's other inserts, and ends each version whose sealing
   key is gone and that no active hold keeps with an `erased` head one head version above
   that version's newest, below the next holder's epoch (`content_holds.rule_after_restore`).
+- Nor does one carry the delete of a held value's older row versions, which hold it sealed,
+  that its purge ran ([shard writes](content-writers.md#shard-writes)), so a backup taken
+  before the purge brings them back: the run deletes every version of a held row below the
+  value's newest `purged` one (`content_restores.drop_below_purged`). The other deletes of
+  held and dataset rows go as on main, where a restore keeps what the recovery point held.
 - Its masking, compaction, evidence and retired-version purge watermarks start at the
   epoch, so the first masking pass looks at every head the restore left: an erasure whose
   earlier rows the backup caught before their mask is found by its erased head, and a

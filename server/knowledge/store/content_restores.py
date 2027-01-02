@@ -489,6 +489,32 @@ def copy_sql(table: str, cols: Sequence[str], scratch: str, ordered: bool) -> st
     )
 
 
+# The versions of each held value's row below the value's newest purge, which hold it
+# sealed. The purge deleted them (`shard_carried.drop_superseded`), a delete no batch log
+# carries, so a backup taken before it brings them back.
+_BELOW_PURGED: Final = (
+    "/* content:restore_below_purged */ DELETE FROM knowledge_held_items "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND (doc_key, match_hmac, version) IN ("
+    "SELECT h.doc_key, h.match_hmac, h.version FROM knowledge_held_items AS h "
+    "INNER JOIN (SELECT doc_key, match_hmac, max(version) AS purged "
+    "FROM knowledge_held_items WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND state = 'purged' GROUP BY doc_key, match_hmac) AS p USING (doc_key, match_hmac) "
+    "WHERE h.org_id = {org_id:UInt64} AND h.ns_id = {ns_id:UInt64} AND h.version < p.purged)"
+)
+
+
+async def drop_below_purged(c: ch.ContentShardClient, org_id: int, ns_id: int) -> None:
+    """Delete again, in a restored namespace, the versions of each held value's row below
+    the value's newest purge (`_BELOW_PURGED`)."""
+    with governance_journal.not_journalled("content.restore"):
+        await c.execute(
+            _BELOW_PURGED,
+            {"org_id": org_id, "ns_id": ns_id},
+            settings={"allow_nondeterministic_mutations": 1},
+        )
+
+
 async def copy_back(
     c: ch.ContentShardClient,
     table: str,
@@ -513,6 +539,7 @@ __all__ = [
     "databases",
     "delete_pairs",
     "delete_sql",
+    "drop_below_purged",
     "drop_database",
     "drop_sql",
     "erasures_since",

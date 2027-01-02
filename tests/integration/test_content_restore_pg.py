@@ -29,8 +29,9 @@ set-back refuses a source that is not `active`, one that does not answer, naming
 restore, or one whose whole restore started while it replayed, and the target's restore run
 again ends the move and keeps the namespace; restores of one org, or whole ones, on two
 shards whose moves cross both end, whole ones whether or not the lost shards answer and
-without what only the sources' backups held; and a restore of the source from a backup taken
-before a set-back replays the namespace from the flip."""
+without what only the sources' backups held; a restore of the source from a backup taken
+before a set-back replays the namespace from the flip; and a held value purged after the
+backup stays purged, its older row versions deleted again."""
 
 from __future__ import annotations
 
@@ -78,6 +79,7 @@ from server.knowledge.store import (
     embed_queue,
     mirrors,
     permission_feeds,
+    shard_carried,
     shard_writes,
 )
 from server.knowledge.store import content_backups as backup_store
@@ -587,6 +589,58 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
 
     assert await cw.submit(back, [_write(back, THIRD, "third notes")]) == [None]
     assert (await _current(back, THIRD)).state == "live"
+
+
+def _held_value(uri: str, state: str, version: int) -> dict[str, Any]:
+    """The held row of one value of `uri` as a carry takes it: sealed while held, with no
+    sealed span once purged."""
+    sealed = state == "held"
+    return {
+        "source_uri": uri,
+        "match_hmac": "m1",
+        "item_id": "m1",
+        "placeholder_ref": "m1",
+        "kind": "email",
+        "revision": 1,
+        "state": state,
+        "preview_enc": "around the value" if sealed else "",
+        "sealed_span": "the value" if sealed else "",
+        "version": version,
+    }
+
+
+async def test_a_held_values_purge_after_the_backup_stays_purged_after_a_restore(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No batch log carries a purge's delete of the value's older row versions: the restore
+    deletes them again, so the backup brings back no sealed value. Fails where the restore
+    leaves them."""
+    monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.5)
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 5.0)
+    monkeypatch.setattr(org_lists, "_wait_s", lambda: 0.05)
+    monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
+    shard_id = shards.pooled[0]
+    e = await directory_cases.place(unique_org("cr-purged"), "docs", shard_id)
+    c = await content_directory.writer_client(shard_id)
+    assert await cw.submit(e, [_write(e, FIRST, "first notes")]) == [None]
+    v = (await _current(e, FIRST)).content_version
+
+    def carry(state: str, version: int) -> Entry:
+        rows = {"knowledge_held_items": (_held_value(FIRST, state, version),)}
+        return Entry(FIRST, Op.CARRY, content_version=v, rows=rows)
+
+    assert await cw.submit(e, [carry("held", 1)]) == [None]
+    await _backed_up(monkeypatch, shard_id)
+    assert await cw.submit(e, [carry("purged", 2)]) == [None]
+    await shard_carried.drop_superseded(c, e.org_id, e.ns_id, doc_address(FIRST), "m1", 2)
+    read = f"SELECT state, sealed_span FROM knowledge_held_items WHERE {_NS} ORDER BY version"
+    params = {"org_id": e.org_id, "ns_id": e.ns_id}
+    assert [tuple(r.values()) for r in await c.query_all(read, params)] == [("purged", "")]
+
+    report = await content_restore.restore_org(shard_id, e.org)
+
+    assert report.namespaces == 1
+    assert [tuple(r.values()) for r in await c.query_all(read, params)] == [("purged", "")]
 
 
 async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_recounted(

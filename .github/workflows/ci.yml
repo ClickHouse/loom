@@ -2630,6 +2630,7 @@ jobs:
           tests/integration/test_shard_twins_pg.py
           tests/integration/test_content_documents_pg.py
           tests/integration/test_content_shard_writers_pg.py
+          tests/integration/test_content_effects_pg.py
           tests/integration/test_recall_check_pg.py
           tests/integration/test_content_vectors_shard.py
           tests/integration/test_embed_drain_pg.py

@@ -26,6 +26,7 @@ import time
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final
@@ -383,6 +384,22 @@ def open_carried(
         else:
             out[c] = value
     return out
+
+
+def unseal_carried(
+    table: str, row: Mapping[str, Any], key: DocumentKey, org_id: int, ns_id: int
+) -> dict[str, Any]:
+    """`row` of `table` as its shard stores it, each sealed column opened under its own
+    name, the inverse of `seal_carried`: the values an entry carries, where `open_carried`
+    names them plain for a reader. An empty sealed column, one a row left at its default,
+    stays empty."""
+    if table not in PER_DOCUMENT:
+        return dict(row)
+    at = _places(table, row, org_id, ns_id)
+    return {
+        c: unseal(str(v), key, at(c)) if c.endswith(SEALED_SUFFIX) and v else v
+        for c, v in row.items()
+    }
 
 
 def head_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -825,10 +842,11 @@ def restore_marker(
 # -- the batch log's payload ----------------------------------------------------------------
 
 
-# The types JSON holds as they are, which `_plain` returns unchanged.
+# The types JSON holds as they are, which `_plain` returns unchanged, but for a float that
+# is not finite (`_finite`).
 _JSON: Final = frozenset({str, int, float, bool, type(None)})
 # The types `_plain` tags, each as a dict of one key.
-_TAGGED: Final = frozenset({bytes, UUID, datetime, date})
+_TAGGED: Final = frozenset({bytes, UUID, datetime, date, Decimal})
 # A row whose values are all of these is encoded as it stands (`_encoded`).
 _FLAT: Final = _JSON | _TAGGED
 # Not a setting: the rows of one encode (`_encoded`), which holds the GIL from its start to
@@ -836,7 +854,15 @@ _FLAT: Final = _JSON | _TAGGED
 _ENCODE_ROWS: Final = 1000
 
 
+def _finite(value: Any) -> bool:
+    """Whether `value` is anything but a float that is not finite, which JSON holds as no
+    number: a turn with no confidence holds NaN."""
+    return type(value) is not float or math.isfinite(value)
+
+
 def _plain(value: Any) -> Any:
+    if not _finite(value):
+        return {"f": repr(value)}
     if type(value) in _JSON:
         return value
     if isinstance(value, bytes):
@@ -847,8 +873,10 @@ def _plain(value: Any) -> Any:
         return {"t": value.isoformat()}
     if isinstance(value, date):
         return {"day": value.isoformat()}
+    if isinstance(value, Decimal):  # a dataset's number slot
+        return {"dec": str(value)}
     if isinstance(value, (list, tuple)):
-        if _JSON.issuperset(map(type, value)):
+        if _JSON.issuperset(map(type, value)) and all(map(_finite, value)):
             return list(value)
         return [_plain(v) for v in value]
     if isinstance(value, dict):
@@ -897,8 +925,21 @@ def _value(value: Any) -> Any:
             return datetime.fromisoformat(value["t"])
         if "day" in value:
             return date.fromisoformat(value["day"])
+        if "dec" in value:
+            return _number(value["dec"])
+        if "f" in value:
+            return float(value["f"])
         return {k: _value(v) for k, v in value["d"].items()}
     return value
+
+
+def _number(text: Any) -> Decimal:
+    """A dataset number slot's value; ValueError for one that is not a number, as the
+    other tags' values raise."""
+    try:
+        return Decimal(text)
+    except InvalidOperation as e:
+        raise ValueError("a number slot holds no number") from e
 
 
 def payload(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:

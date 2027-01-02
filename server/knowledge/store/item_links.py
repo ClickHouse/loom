@@ -1001,6 +1001,34 @@ _RETRACT_BLOCKS: Final = {
     "min_insert_block_size_rows": RETRACT_BLOCK_ROWS,
     "min_insert_block_size_bytes": RETRACT_BLOCK_BYTES,
 }
+# The link and alias tombstones of a page of items named with their records' versions,
+# for a retraction whose records its content shards hold (`content_effects`): the
+# statements above, the page's items given instead of read off the records.
+_OWNED_GIVEN: Final = (
+    "org = {org:String} AND namespace = {ns:String} AND owner_uri IN {owners:Array(String)}"
+)
+_RETRACT_OWNED_LINKS: Final = f"""INSERT INTO {LINK_TABLE}
+SELECT * EXCEPT (marked) REPLACE (
+    1 AS removed, now64(3, 'UTC') AS removed_at, {{actor:String}} AS actor,
+    greatest(version + 1, marked, {{now_ns:UInt64}}) AS version)
+FROM (
+    SELECT l.*,
+        transform(l.owner_uri, {{owners:Array(String)}}, {{marks:Array(UInt64)}}, toUInt64(0))
+            AS marked
+    FROM (
+        SELECT * FROM {LINK_TABLE} WHERE {_OWNED_GIVEN}
+        ORDER BY owner_uri, asserter, relation, to_key, from_key, version DESC
+        LIMIT 1 BY owner_uri, asserter, relation, to_key, from_key) AS l
+    WHERE (l.removed = 0 OR l.version >= marked) AND {_owns_term("l.asserter")})"""
+_RETRACT_OWNED_ALIASES: Final = f"""INSERT INTO {ALIAS_TABLE} ({_ALIAS_COLUMNS})
+SELECT org, namespace, owner_uri, alias_key, canonical_address, alias_address, reason,
+       source_name, asserted_revision, asserted_at, 1, now64(3, 'UTC'), agent, user_id,
+       session_id, {{actor:String}}, source_class, greatest(version + 1, {{now_ns:UInt64}})
+FROM (
+    SELECT * FROM {ALIAS_OWNERS_TABLE} WHERE {_OWNED_GIVEN}
+    ORDER BY owner_uri, alias_key, canonical_address, version DESC
+    LIMIT 1 BY owner_uri, alias_key, canonical_address)
+WHERE removed = 0"""
 
 
 async def pending_items(
@@ -1128,6 +1156,40 @@ async def retract_source_rows(
                 rows = await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
                 written, most = written + rows, max(most, rows)
             page, after = next_page(items, most, floor=floor), ranged["last"]
+
+
+async def retract_owned(
+    org: str,
+    namespace: str,
+    owners: Mapping[str, int],
+    prefixes: Sequence[str],
+    *,
+    actor: str,
+    now_ns: int,
+    ch: _CHClient | None = None,
+) -> int:
+    """The link tombstones of `prefixes` and the alias tombstones of the items `owners`
+    names, each with its record's version, as a page of `retract_source_rows` writes them,
+    for a retraction whose records and facets its content shards hold: both statements for
+    each list of owners and versions a parameter carries. Decision statements, sent with no
+    deduplication token, as that page's. The rows written, the views' copies included."""
+    client = ch or _default_client()
+    written = 0
+    pairs = sorted(owners.items())
+    for part in ch_params.chunks_multi(pairs, widths=ch_params.pair_widths):
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            "owners": [uri for uri, _ in part],
+            "marks": [mark for _, mark in part],
+            "prefixes": list(prefixes),
+            "actor": actor,
+            "now_ns": now_ns,
+        }
+        with decision_reads():
+            for sql in (_RETRACT_OWNED_LINKS, _RETRACT_OWNED_ALIASES):
+                written += await client.execute(sql, params, settings=_RETRACT_BLOCKS, dedup=False)
+    return written
 
 
 async def mark_source_pending(

@@ -13,10 +13,14 @@ of a shard, on its writer service, over its active namespaces:
    `imported` document whose newest head is `superseded` past the retirement window, or
    `deleted` past `DELETED_KEPT` (90 days), so `knowledge.restore` keeps
    main's 89, found by that head inserted since the namespace's watermark of its kind;
-3. sends one lightweight delete per table of `content_passes.RETIRED_TABLES`, each reading
+3. stores on each staged document's newest version the run leaves what it still needs of a
+   staged one (`content_passes.carry_forward`): a person's decision on a held value, at
+   that version's revision and under its writer, with no sealed value, and the rows of a
+   snapshot its catalog names;
+4. sends one lightweight delete per table of `content_passes.RETIRED_TABLES`, each reading
    the run's versions back, a patch part on `heads` and `vectors` (`content_passes.purge`),
    `heads` last: a run cut short before it finds the versions again by their heads;
-4. once every delete has returned, drops the run's partition and advances the watermarks.
+5. once every delete has returned, drops the run's partition and advances the watermarks.
 
 A run cut short advances nothing: the next stages the same versions again, and the
 abandoned run's rows leave with the table's 30-day TTL. Versions of other classes stay, as
@@ -81,7 +85,7 @@ async def run(only: list[int] | None = None) -> Result:
 
 
 async def purge_shard(shard_id: int, result: Result) -> None:
-    """One run of shard `shard_id` (steps 1 to 4)."""
+    """One run of shard `shard_id` (steps 1 to 5)."""
     ch.set_query_tag("content_retired_purge")
     c = await content_directory.writer_client(shard_id)
     entries = [e for e in (await placements(c, shard_id)).active if not await _held(e, result)]
@@ -109,6 +113,8 @@ async def purge_shard(shard_id: int, result: Result) -> None:
         staged = (await store.staged(c, run)).get(RETIRED, 0)
     result.staged += staged
     if staged:
+        with within():
+            await store.carry_forward(c, run)
         for table in store.RETIRED_TABLES:
             pass_context.check_stop()
             with within():
