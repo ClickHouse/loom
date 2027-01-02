@@ -125,7 +125,22 @@ def test_every_readable_repository_ranked_with_twins_told_apart(repo: _Repo) -> 
     assert scope.kind == "readable"
     assert list(scope.repos) == ["acme/web (web)", "acme/api", "acme/web (fork)"]
     assert scope.candidates == ("api", "api-rel", "fork", "tools", "web")
-    assert repo.asked == [None]  # org-wide, filtered to the readable ones
+    assert repo.asked == [list(scope.candidates)]  # the readable ones, never org-wide
+
+
+def test_the_activity_read_binds_the_readable_namespaces_a_statement_per_bound(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past MAX_SCOPE_NAMESPACES readable namespaces the activity is read a statement per
+    MAX_SCOPE_NAMESPACES of them: a namespace the caller cannot read is in no statement,
+    so its volume can neither take the read past the budget (SCOPE_TOO_LARGE) nor fill
+    the statement's LIMIT."""
+    monkeypatch.setattr(au, "MAX_SCOPE_NAMESPACES", 2)
+    resolve({"api", "api-rel", "web", "fork", "tools"})
+    assert repo.asked == [["api", "api-rel"], ["fork", "tools"], ["web"]]
+    repo.asked.clear()
+    resolve({"api", "api-rel", "api-old"}, namespace="api")
+    assert repo.asked == [["api", "api-old"], ["api-rel"]]
 
 
 def test_past_50_repositories_the_rest_are_left_out(

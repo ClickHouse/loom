@@ -17,6 +17,7 @@ import pytest
 from server.insights.api.models_cost import CostSummaryInput, CostSummaryOutput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
+from server.knowledge.app import source_names
 from server.observability.cost_accumulator import _Accumulator
 from server.observability.store.event_reads import hold_serving_none
 from tests.fixtures.ledger_rows import event_row, insert_sql, n1_event_row
@@ -65,7 +66,14 @@ def _client(*rows: dict[str, Any]) -> LocalCH:
 def _summary(
     monkeypatch: pytest.MonkeyPatch, ch: LocalCH, *, group_by: list[str], **kw: Any
 ) -> CostSummaryOutput:
+    """The summary of `team-a`, whose source registry holds no source: the registry is not
+    on `ch`, and the window holds no row of work on a source's items."""
+
+    async def no_source(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(h, "get_client", lambda: ch)
+    monkeypatch.setattr(source_names.store, "registered_in", no_source)
     inp = CostSummaryInput.model_validate(
         {
             "org": "acme",

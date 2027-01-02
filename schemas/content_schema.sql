@@ -132,7 +132,9 @@ CREATE TABLE chunk_terms
     `terms` Array(UInt32),
     `tfs` Array(UInt16),
     `chunk_length` UInt32,
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `keys` Array(String) DEFAULT [],
+    INDEX keys_bloom keys TYPE bloom_filter(0.01) GRANULARITY 8
 )
 ENGINE = MergeTree
 PARTITION BY ns_id % 64

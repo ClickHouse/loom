@@ -254,6 +254,42 @@ def test_an_extracted_hidden_block_keeps_its_mark_on_its_segment() -> None:
     assert hidden.hidden_passage == sg.passage_id(hidden_text.passage_sha256("Hidden words."))
 
 
+KEYED = "SELECT id FROM orders;\nplain words here\n"
+
+
+def test_a_segment_seals_its_chunks_keys_and_a_held_chunk_keeps_none() -> None:
+    """A chunk's exact lookup keys ride its segment's sealed payload, so a restore and a
+    recheck index them again: the text chunker's chunks and an extracted file's blocks carry
+    theirs, a recheck keeps them, and a chunk that holds a held value's placeholder keeps
+    none, as main's chunk row keeps none."""
+    chunks = [
+        Chunk(0, "SELECT id FROM orders;\n", char_start=0, keys=("sql:orders",)),
+        Chunk(1, "plain words here\n", char_start=23),
+    ]
+    found = sg.of_chunks(KEYED, chunks)
+    assert [s.keys for s in found] == [("sql:orders",), ()]
+    key = cs.new_document_key()
+    rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION)
+    assert [p.get("keys") for p in _payloads(rows, key)] == [["sql:orders"], None]
+    assert sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION) == found
+    assert sg.remarked(KEYED, found, [hidden_text.VISIBLE] * 2) == found
+
+    sha = hidden_text.passage_sha256("SELECT id FROM orders;")
+    held = hidden_text.ChunkMark(hidden_text.HELD, sha, 1)
+    span = hidden_text.HiddenSpan(sha, hidden_text.HELD, "", 0, 22)
+    marks = [held, hidden_text.VISIBLE]
+    assert [s.keys for s in sg.of_chunks(KEYED, chunks, marks, [span])] == [(), ()]
+    assert [s.keys for s in sg.remarked(KEYED, found, marks, [span])] == [(), ()]
+
+    page = b"<html><body><h1>Guide</h1><p>Visible one.</p><p>Visible two.</p></body></html>"
+    a = extract(page, "page.html")
+    artifact = parse_artifact(a.to_json(), fmt=a.format, max_bytes=1 << 24)
+    rendered = render_text(artifact)
+    blocks = structural.chunk_artifact(artifact, spec=window_spec(300, 0.83))
+    blocks[0] = dataclasses.replace(blocks[0], keys=("html:guide",))
+    assert sg.of_blocks(rendered.content, blocks)[0].keys == ("html:guide",)
+
+
 def _payloads(rows: list[dict[str, Any]], key: cs.DocumentKey) -> list[dict[str, Any]]:
     return [
         cs.unseal_bytes(

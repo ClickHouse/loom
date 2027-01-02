@@ -46,6 +46,7 @@ from server.llm import customer
 from server.llm.embedding_route import Stored
 from server.llm.identity import reads_writer
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.memory_readers import readers_of
 from server.memory.domain.trust import subject_of
 from server.memory.store import pg_memory
 from server.memory.store.lifecycle import insert_documented_versions, served_rows
@@ -295,6 +296,7 @@ def build_period_memory_rows(
         valid_at=valid_at,
         status="proposed",
         content_sha256=sha,
+        readers=readers_of(memory_row),
     )
     return memory_row, embedding_row
 

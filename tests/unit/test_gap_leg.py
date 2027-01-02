@@ -169,6 +169,29 @@ async def test_the_overlay_replaces_the_rows_of_its_keys(tmp_path: Path) -> None
     assert sorted((h.memory_key, h.version) for h in hits) == [("k1", 20), ("k2", 30)]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_an_overlaid_document_is_a_hit_for_the_readers_it_names(tmp_path: Path) -> None:
+    """The fact leg's reader condition holds over the overlay's documents as over stored
+    rows: a document that names readers is a hit for a caller it names, under whichever
+    user it is filed, and for no other caller; one that names none keeps its user's reach."""
+    documents = (
+        _document("open", _vector(5), 10),
+        _document("named", _vector(7), 10, user_id="v", readers=["u"]),
+        _document("others", _vector(11), 10, readers=["w"]),
+    )
+    replaced = {
+        ("a", "u", "-", "open"): 10,
+        ("a", "v", "-", "named"): 10,
+        ("a", "u", "-", "others"): 10,
+    }
+    empty = _Legs(FieldBoundCH(tmp_path / "empty", *EMBEDDINGS))
+    hits = await vector_search(
+        _query(gap_leg.overlay(documents, replaced), "semantic", False), ch=empty
+    )
+    assert sorted(h.memory_key for h in hits) == ["named", "open"]
+    assert empty.gap_reads == 1
+
+
 async def test_without_an_overlay_no_gap_statement_is_sent() -> None:
     """ClickHouse alone, or a namespace with nothing owed: the fact leg reads as before."""
     sent: list[str] = []

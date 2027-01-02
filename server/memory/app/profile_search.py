@@ -45,6 +45,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.llm import embedding_route, endpoint_posture
 from server.llm.embedding_route import Reads
 from server.memory.domain.excerpt import readable_json
+from server.memory.domain.memory_readers import readers_of
 from server.memory.domain.temporal_sql import served_status_sql
 from server.observability import degradations
 from server.settings import settings
@@ -75,8 +76,8 @@ def profile_fetch_sql(where: str = "") -> str:
     of a section just written, `reembed_after_write`)."""
     return f"""
 SELECT namespace, agent, user_id, session_id, memory_key, value, created_at,
-       -- the row's label set and removals, which a re-embed stub carries
-       label_set_id, reach_removed
+       -- the row's label set, removals and reader list, which a re-embed stub carries
+       label_set_id, reach_removed, readers
 FROM loom.memory FINAL
 PREWHERE org = {{org:String}}
   AND (namespace, agent, user_id, session_id, memory_key)
@@ -406,6 +407,7 @@ async def queue_profile_reembed(
                 created_at=r.get("created_at"),
                 content_sha256=str(r.get("content_sha256") or ""),
                 **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
+                readers=readers_of(r),
             )
             for r in rows
         ]

@@ -1757,6 +1757,30 @@ async def test_the_cap_counts_only_readable_siblings(world, monkeypatch) -> None
     assert out.overlaps_skipped == [{"namespace": THIRD, "reason": "not_readable"}]
 
 
+@pytest.mark.asyncio
+async def test_a_sibling_hidden_from_the_caller_is_neither_named_nor_counted(
+    world, monkeypatch
+) -> None:
+    """OTHER and THIRD are unreadable and `code.repos` lists only THIRD to the caller:
+    `overlaps_skipped` names THIRD alone, and OTHER does not count toward the limit."""
+    import server.code.app.repos as code_repos
+
+    fake, readable = world
+    _only_grow_changes(fake)
+    readable.difference_update({OTHER, THIRD})
+
+    async def listed(auth: Any, org: str, namespaces: Any) -> frozenset[str]:
+        return frozenset(n for n in namespaces if n == THIRD)
+
+    monkeypatch.setattr(code_repos, "listed", listed)
+    out = await branch_diff.handle_code_branch_diff(
+        call(overlaps=True, path_prefix="lib.py", limit=1)
+    )
+    assert out.overlaps_skipped == [{"namespace": THIRD, "reason": "not_readable"}]
+    assert not out.truncated
+    assert f'"{OTHER}"' not in out.model_dump_json()
+
+
 # ---- fail closed ----------------------------------------------------------------
 
 

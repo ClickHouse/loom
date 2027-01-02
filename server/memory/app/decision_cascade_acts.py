@@ -1067,13 +1067,15 @@ async def _redact_kept(
     *,
     behind: bool,
     written_by: Collection[str] = (),
+    every_through: int | None = None,
 ) -> bool:
     """The memory versions under the key's other name that state one of the texts `goes`,
     that of one of the memory versions `scrubbed` under the namespace's name, or one that
-    one of the actors `written_by` wrote there, and none of `keeping`, read
-    (`decision_purge.stating_under_other_name`) and redacted: `written_by` serves a caller
-    that reads no version, once a purge took the namespace's name (`settle_in_shadow`).
-    Answers whether the redaction waits (`_redact_there`)."""
+    one of the actors `written_by` wrote there, or with `every_through` each at or below
+    that version, and none of `keeping`, read (`decision_purge.stating_under_other_name`)
+    and redacted: `written_by` and `every_through` serve a caller that reads no version,
+    once a purge took the namespace's name (`settle_in_shadow`). Answers whether the
+    redaction waits (`_redact_there`)."""
     found = await decision_purge.stating_under_other_name(
         batch.org,
         batch.key(memory_key),
@@ -1081,9 +1083,18 @@ async def _redact_kept(
         scrubbed=scrubbed,
         keeping=keeping,
         written_by=written_by,
+        every_through=every_through,
     )
     return await _redact_there(
-        batch, memory_key, scrubbed, goes, keeping, found, behind=behind, written_by=written_by
+        batch,
+        memory_key,
+        scrubbed,
+        goes,
+        keeping,
+        found,
+        behind=behind,
+        written_by=written_by,
+        every_through=every_through,
     )
 
 
@@ -1113,15 +1124,16 @@ async def _redact_there(
     *,
     behind: bool,
     written_by: Collection[str] = (),
+    every_through: int | None = None,
 ) -> bool:
     """The redaction of the memory versions `found` under the key's other name
     (`decision_purge.redact_other_name`, over the texts `goes`, the memory versions
-    `scrubbed` and the texts the actors `written_by` wrote there, less `keeping`), unless
-    the mutation tables are behind. Answers whether it waits: behind with a version found,
-    or a version left there after it, one whose write had not reached ClickHouse's history
-    included. A version refused as the row's live head, which only a head written there
-    since the read can be, ends the wait, counted `other_name_refused`, logged and noted a
-    failure of the pass."""
+    `scrubbed` and the texts the actors `written_by` wrote there, or with `every_through`
+    each version there at or below that version, less `keeping`), unless the mutation tables
+    are behind. Answers whether it waits: behind with a version found, or a version left
+    there after it, one whose write had not reached ClickHouse's history included. A version
+    refused as the row's live head, which only a head written there since the read can be,
+    ends the wait, counted `other_name_refused`, logged and noted a failure of the pass."""
     if behind:
         return bool(found)
     if found:
@@ -1134,6 +1146,7 @@ async def _redact_there(
         scrubbed=scrubbed,
         keeping=keeping,
         written_by=written_by,
+        every_through=every_through,
     )
     if out.refused:
         batch.counts["other_name_refused"] += out.refused
@@ -2030,21 +2043,31 @@ async def settle_in_shadow(
     taken: Mapping[str, str],
     counts: Counter[str],
     here: Collection[str],
+    whole: Mapping[str, int],
 ) -> Settled:
     """What the cascade does before the lineage worker's residue pass purges keys of
     `namespace` whose edges all read `deleted` and whose rows a purge of the namespace's
-    name alone left under the key's other name (`decision_residue`); `rows`: each key's
-    row there as the pass read it. The history of the row of each key of `kept`, which
-    stays under a privacy cause, loses the memory versions there that state a text the
-    extractor wrote (`EXTRACTOR_ACTORS`), its own text kept as decided and as proposed
+    name alone left under the key's other name (`decision_residue`); `rows`: each key's row
+    there as the pass read it. The history of the row of each key of `kept`, which stays
+    under a privacy cause, loses the memory versions there that state a text the extractor
+    wrote (`EXTRACTOR_ACTORS`), its own text kept as decided and as proposed
     (`decision_purge.own_forms`, from the row's text: the records went with that purge), as
     a delete's redaction keeps it (`_redact_kept_whole`); for a key of `here`, whose row a
-    move stored back under the namespace's name, so do its versions there
-    (`_redact_here`). The rows derived from each key of
-    `taken` (key → its purge's cause) under a provider's terms go first
-    (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the keys of
-    `taken` whose purge may run, those not under a provider's terms and those whose
-    derived rows are all gone, and whether a key is left."""
+    move stored back under the namespace's name, so do its versions there (`_redact_here`).
+    For a key of `whole` (key → the version of its head there the pass read), one of `here`
+    a speaker erasure's purge took whole, the history under the other name loses every
+    version up to that one, the row's own text too (`every_through`): that purge asked for
+    every version there up to its bound, which that one is within, a person's too, and for
+    none written since. The redaction keeps each version's hash, which the author read of
+    the row and `_redact_here` match, and what it scrubs by the text is the shadow's, so the
+    row under the namespace's name keeps its text and its records. Each redaction deletes
+    the key's change requests under both names and the org's cached answers and precedents
+    that list the key, and sends the `memory.redacted` webhook (`curation.redact_version`),
+    as the live cascade's redactions of a kept row do: a request can quote a text it
+    removes. The rows derived from each key of `taken` (key → its purge's cause) under a
+    provider's terms go first (`purge_derived_of`), audited naming no document
+    (`_Unaddressed`). Answers the keys of `taken` whose purge may run, those not under a
+    provider's terms and those whose derived rows are all gone, and whether a key is left."""
     batch = _Unaddressed(
         org=org,
         namespace=namespace,
@@ -2062,10 +2085,11 @@ async def settle_in_shadow(
             batch,
             k,
             goes=(),
-            keeping=keeping,
+            keeping=() if k in whole else keeping,
             scrubbed=(),
             behind=False,
-            written_by=EXTRACTOR_ACTORS,
+            written_by=() if k in whole else EXTRACTOR_ACTORS,
+            every_through=whole.get(k),
         )
         if k in here:
             left |= await _redact_here(batch, k, keeping)

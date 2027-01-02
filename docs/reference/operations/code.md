@@ -136,7 +136,7 @@ Which release branches still carry the bug this fix removed, and the exact PR to
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `pr_number` | `int` | `0` | The merged trunk fix to check; 0 = take it from `issue_number`. |
 | `issue_number` | `int` | `0` | An issue the fix closes: the tracker graph's `fixes` edges name the PR. |
-| `branches` | `list[str]` | *(computed)* | Release branches to check, as namespaces or versions (`26.4`), at most 8; empty = every configured release branch of the repository the caller can read. |
+| `branches` | `list[str]` | *(computed)* | Release branches to check, as namespaces or versions (`26.4`), at most 8; empty = the eight newest release branches of the repository the caller reads. |
 | `max_symbols` | `int` | `8` | At most this many touched functions (1–8) are looked up on each branch. |
 | `exact` | `bool` | `False` | Hunk-level presence per branch, on request (one chunk read per branch and the fix's diff sections from the tracker record) |
 | `history` | `bool` | `False` | For the branches the lines leave undecided, the fix's removed lines on the branch's own history in the mirror (git grep at the tip, git log -S over the first-parent history; at most 3 lines, 2 s per branch) — the pre-image at the tip is… |
@@ -145,7 +145,7 @@ Which release branches still carry the bug this fix removed, and the exact PR to
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped (never silently): [{namespace, reason}]. |
+| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped, that `code.repos` lists to it and any `audience` reads: [{namespace, reason}]; a hidden one is not named. |
 | `verdict` | `str` | gap \| pending \| covered \| not_affected \| unknown — the worst branch's word |
 | `causes` | `list[str]` | tracker_unbound \| tracker_unavailable \| fix_not_found \| no_fix \| no_branches \| per-branch unknown reasons (deadline, no_index, no_branch_version, …) |
 | `fix` | `dict[str, Any]` | {pr_number, title, url, base_branch, minor_version, merged_at, merge_sha, changelog_category, src_components, files, hunk_contexts, ledger} plus, under `exact`, `patch: {files, hunks, added, removed, symbols}` |
@@ -180,7 +180,7 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `branch` | `str` | `''` | One release branch, as a namespace or a version (`26.6`); "" = every configured release branch the caller can read. |
+| `branch` | `str` | `''` | One release branch, as a namespace or a version (`26.6`); "" = the eight newest release branches the caller reads. |
 | `wanted_only` | `bool` | `True` | Keep only the fixes labelled for backport; false also returns unlabelled fixes. |
 | `days` | `int` | `90` | Only fixes merged in the last this many days (1–365). |
 | `limit` | `int` | `500` | At most this many rows (1–5000). |
@@ -189,9 +189,9 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped (never silently): [{namespace, reason}]. |
-| `branch` | `str` | the branch asked for ('' = every configured release branch) |
-| `branch_namespace` | `str` | The namespace of the branch asked for; "" when every branch was read. |
+| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped, that `code.repos` lists to it and any `audience` reads: [{namespace, reason}]; a hidden one is not named. |
+| `branch` | `str` | the branch asked for ('' = none named) |
+| `branch_namespace` | `str` | The namespace of the branch asked for; "" when none was named. |
 | `branches` | `list[str]` | the release-branch namespaces the rows cover, newest first |
 | `rows` | `list[dict[str, Any]]` | one row per (fix, branch), gaps first, wanted-on-this-branch first, newest fix first: {pr_number, title, merged_at, minor_version, branch, branch_namespace, verdict, epistemic, basis, reason, cherry_pick {pr_number, merge_sha}, backport_pr… |
 | `counts` | `dict[str, int]` | verdict → rows returned |
@@ -199,8 +199,8 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 | `fixes` | `int` | How many distinct fixes the returned rows cover. |
 | `wanted_only` | `bool` | Echo of the request's `wanted_only`. |
 | `since` | `str` | The merge-time lower bound applied (ISO-8601 UTC): now minus `days`. |
-| `computed` | `dict[str, Any]` | the table's state for this trunk: {fixes, rows, first_computed, last_computed} |
-| `stale` | `bool` | no pass has written this trunk yet, or the last pass is older than two intervals |
+| `computed` | `dict[str, Any]` | the table's state for this trunk on `branches`: {fixes, rows, first_computed, last_computed} |
+| `stale` | `bool` | a branch of `branches` has no row yet, or its newest row is older than two intervals |
 | `ms` | `int` | Wall time of the read, in milliseconds. |
 
 ## `code.bisect_candidates`
@@ -328,7 +328,7 @@ Which merged PRs last touched these lines, between release A and B?
 | `latest_pr` | `int` | the newest PR among those blame named (0 when none) |
 | `lines` | `dict[str, Any]` | {total, attributed, noise, outside_window, unmapped} |
 | `unmapped_commits` | `list[str]` | In-window commits whose lines no PR claims (direct pushes), in blame order; at most 20. |
-| `legs` | `dict[str, Any]` | {blame{status, warm, ms, window_commits, graph_truncated}, ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable}, introduced{status ok\|skipped, ms, git_calls, demoted, promoted, blameless}} |
+| `legs` | `dict[str, Any]` | {blame{status, warm, ms, window_commits, graph_truncated}, ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable, `code.repos` lists it to the caller and any `audience` reads it}, introduced{status… |
 | `first_release_basis` | `str` | How `first_release` was derived; "" when the mirror has no branch-cut tags. |
 | `tracker_namespace` | `str` | The tracker namespace bound to this code namespace; "" when none is bound. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed; the candidates stand without `has_test` / `caused_by` / `fixes`. |
@@ -378,7 +378,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `definitions_complete` | `bool` | False when more paths differ than the definition read covers; the definitions listed are those of the first paths in order. |
 | `truncated` | `bool` | True when any list above was cut at `limit`. |
 | `overlaps` | `list[BranchDiffOverlap]` | With `overlaps`: the other readable namespaces of the repository that change a definition `namespace` changes, against the same `against`. |
-| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable`, `not_indexed` or `over_cap`. |
+| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable` (only one `code.repos` lists to the caller and any `audience` reads), `not_indexed` or `over_cap`. |
 | `as_of` | `dict[str, Any]` | Provenance and freshness of `namespace`'s index (branch, commit, lag_commits, stale). |
 | `against_as_of` | `dict[str, Any]` | The same for `against`'s index. |
 
@@ -1212,9 +1212,9 @@ Which CI build first carried this commit?
 | `candidates_checked` | `int` | How many run bases were checked on the mirror for descent from the commit. |
 | `candidates_total` | `int` | How many candidate run bases the window held. |
 | `own_builds` | `list[dict[str, Any]]` | the PR's own head builds, oldest first (≤ 8) |
-| `containing_branches` | `list[str]` | mirror branches whose head contains the sha, and the namespaces on them |
-| `containing_namespaces` | `list[str]` | The repository's namespaces whose branch contains the commit. |
-| `nearest_namespace` | `str` | the lowest release-branch namespace containing it, else the own branch's |
+| `containing_branches` | `list[str]` | mirror branches whose head contains the sha; a branch that only namespaces you cannot read index is left out |
+| `containing_namespaces` | `list[str]` | The repository's namespaces the caller reads whose branch contains the commit. |
+| `nearest_namespace` | `str` | the lowest release-branch namespace among them, else the own branch's |
 | `note` | `str` | What the tracker's build view can show; "" when the tracker was not read. |
 | `tracker_namespace` | `str` | The tracker namespace bound to this code namespace; "" when none is bound. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed. |

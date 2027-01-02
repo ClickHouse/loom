@@ -80,6 +80,10 @@ knowledge_source_worker_commit = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=worker_commit_audit_subject,
+    # A commit of a per-item source's turn is marked once the turn is proven, after which
+    # it writes the turn's state: never run in an MCP batch, where a marked result is
+    # withheld and a resend would commit again.
+    sent_alone=True,
     criticality="background",
 )
 
@@ -93,6 +97,9 @@ knowledge_source_worker_stored = Operation(
     handler=handle_knowledge_source_worker_stored,
     idempotent=True,
     required_role=Role.WRITER,
+    # Marked for a per-item source's turn, whose result an MCP batch withholds: refused
+    # there before it reads, as the turn's other calls are.
+    sent_alone=True,
     criticality="background",
 )
 # The body is a document's text: no diagnostic keeps the arguments. Not audited by the
@@ -163,6 +170,10 @@ knowledge_source_worker_renew = Operation(
     required_role=Role.WRITER,
     # The answer is a live share of the upstream budget: no store keeps it.
     replays=False,
+    # Marked for a per-item source's turn once it is proven, before the budget learns the
+    # answers it carries: never run in an MCP batch, where a marked result is withheld and
+    # a resend would teach them twice.
+    sent_alone=True,
     criticality="background",
 )
 

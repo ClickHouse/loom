@@ -945,8 +945,11 @@ none of this.
   Postgres makes and wraps under the org's newest wrap in the transaction that makes the
   org's directory row (`content_keys.make_speaker_key`). A shard's
   `discussion_turns.speaker_keys` holds the HMAC-SHA-256 of each normalised speaker key
-  under it, and a speaker preview asks for the HMACs of the keys it looks for. The key has a
-  table of its own, so the directory's tables hold no key and keep one writer.
+  under it, and a speaker preview asks for the HMACs of the keys it looks for.
+  `chunk_terms.keys` holds the HMAC-SHA-256 of each of a chunk's exact lookup keys under a
+  subkey HKDF-SHA-256 derives from it under a label of its own, so no lookup key's HMAC
+  equals a speaker key's. The key has a table of its own, so the directory's tables hold no
+  key and keep one writer.
 - **Legal hold keys** (`loom.content_hold_keys`, one row a hold;
   `server/knowledge/store/hold_keys.py`): 32 random bytes Postgres makes and wraps under the
   org's newest wrap the first time an erasure step needs the hold's key. The transaction

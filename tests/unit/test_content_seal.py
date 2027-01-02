@@ -234,3 +234,18 @@ def test_the_speaker_hmacs_take_only_a_speaker_key() -> None:
     for wrong in (source, *cs.subkeys(source), DocumentKey(source.secret), source.secret):
         with pytest.raises(TypeError):
             cs.speaker_hmacs(wrong, ["name:alice"])  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            cs.lookup_key_hmacs(wrong, ["sql:orders"])  # type: ignore[arg-type]
+
+
+def test_a_lookup_key_spelled_as_a_speaker_key_never_takes_its_hmac() -> None:
+    """A chunk's lookup keys are hashed under a subkey of the speaker key, so a shard's
+    `chunk_terms.keys` never joins to its `discussion_turns.speaker_keys`; each matches
+    only under its own org's key."""
+    mine, theirs = SpeakerKey(os.urandom(32)), SpeakerKey(os.urandom(32))
+    spelled = ["email:ann@example.com", "name:alice"]
+    stored = cs.lookup_key_hmacs(mine, spelled)
+    assert all(len(h) == 64 for h in stored)
+    assert not set(stored) & set(cs.speaker_hmacs(mine, spelled))
+    assert cs.lookup_key_hmacs(mine, ["name:alice"]) == stored[1:]
+    assert not set(cs.lookup_key_hmacs(theirs, spelled)) & set(stored)

@@ -61,6 +61,7 @@ from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.lock import refuses_cross_key_retirement
+from server.memory.domain.memory_readers import readers_of
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.proposal_review import pending_review
 from server.memory.domain.protection import MemoryProtectedError, protected_sql
@@ -1249,6 +1250,7 @@ def _canonical_embedding_row(
         files=list(row["files"]),
         concepts=list(row["concepts"]),
         **label_scope.carried(row, label_scope.DEPENDENT_COLUMNS),
+        readers=readers_of(row),
     )
 
 
