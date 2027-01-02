@@ -26,6 +26,7 @@ from server.code.app.search.receiver_methods import (
     _Function,
     _outline_class,
     _outline_source,
+    _overload,
     _unchanged,
 )
 from server.code.app.search.related_methods import _eligible, _order, _place
@@ -389,7 +390,8 @@ def _members(
     required = {"__init__": example.create, **example.calls}
     if not required.keys() <= methods.keys():
         return None
-    selected = tuple(positions[methods[n]] for n in example.calls)
+    # A short page may fit only the higher-ranked operation.
+    selected = tuple(sorted(positions[methods[n]] for n in example.calls))
     if (
         max(selected) >= _POOL_KEEP
         or any(ranked[i].via != "both" for i in selected)
@@ -401,11 +403,17 @@ def _members(
     # The method chunk can start at def even when the outline retains a decorator.
     source = _outline_source(outline)
     cls = _outline_class(source, bare_name(outline.symbol))
-    if not cls or any(
-        isinstance(stmt, ast.FunctionDef) and stmt.name in required and stmt.decorator_list
-        for stmt in cls.body
-    ):
+    if not cls:
         return None
+    # Only a later implementation replaces an overload declaration.
+    pending = set(required)
+    for stmt in cls.body:
+        if not isinstance(stmt, ast.FunctionDef) or stmt.name not in required:
+            continue
+        if not stmt.decorator_list:
+            pending.discard(stmt.name)
+        elif not _overload(stmt, pending):
+            return None
     checked = [methods[n] for n in required]
     symbols = {local[i].symbol for i in checked}
     if any(

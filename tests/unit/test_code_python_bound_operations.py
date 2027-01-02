@@ -41,6 +41,25 @@ async def _place(
     return await place_bound_operations(Mock(spec_set=[]), "o", "ns", st, rows, query, hidden)
 
 
+async def _serve(
+    st: _SearchState, ranked: list[CodeUnit], query: str, *, top_k: int, cap: int
+) -> None:
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=top_k,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.tokens_returned <= cap
+
+
 def _named(name: str) -> _SearchState:
     st = _state()
     st.definition_rows = [
@@ -172,20 +191,7 @@ async def test_one_binding_supplies_the_missing_bodies_without_moving_named_resu
         assert sorted(u.vector_rank for u in ranked) == list(range(1, len(rows) + 1))
     assert rows == original
     _, cap = budget_units(ranked[:5], 0)
-    await _serve_page(
-        cast(Any, Mock(spec_set=[])),
-        "o",
-        "ns",
-        st,
-        ranked,
-        top_k=5,
-        bodies="auto",
-        token_budget=cap,
-        track_path="",
-        embedder=None,
-        question=query,
-    )
-    assert st.result.tokens_returned <= cap
+    await _serve(st, ranked, query, top_k=5, cap=cap)
     assert all(u.body and not u.elided for u in st.result.units)
     assert [u.unit_id for u in st.result.units] == expected
 
@@ -226,6 +232,45 @@ async def test_unrelated_or_ambiguous_requests_keep_the_ranked_order(query: str)
     rows, st = (_index(), _named("other1")) if "table" in query else (_bus(), _named("Bus"))
     assert await _place(st, rows, query, []) is rows
     assert not st.body_group and not st.direct_sources
+
+
+@pytest.mark.parametrize("implementation", ["plain", "decorated", "trailing stub"])
+async def test_overload_stubs_must_precede_an_undecorated_implementation(
+    implementation: str,
+) -> None:
+    source = """import typing
+from functools import singledispatchmethod
+from typing import overload
+
+class Bus:
+    @overload
+    def __init__(self, values: list[str]): ...
+    @overload
+    def __init__(self): ...
+    def __init__(self, values=()): self.values = values
+    def register(self, name, strict=False): return lambda fn: fn
+    @typing.overload
+    def accepts(self, name: str) -> bool: ...
+    @typing.overload
+    def accepts(self, name: bytes) -> bool: ...
+"""
+    if implementation == "decorated":
+        source += "    @singledispatchmethod\n"
+    source += "    def accepts(self, name): return name in self.values\n"
+    if implementation == "trailing stub":
+        source += "    @overload\n    def accepts(self, name: int) -> bool: ...\n"
+    chunks = _chunks("src/queue.py", source)
+    parts = {u.symbol.rpartition("::")[2]: u for u in chunks}
+    assert "@overload" in parts["Bus"].body and "@typing.overload" in parts["Bus"].body
+    assert sum(u.kind == "function" for u in chunks) == 3
+    assert parts["accepts"].body.startswith("    def accepts(self, name):")
+    rows = [parts["register"], parts["Bus"], *_other(), parts["accepts"], parts["__init__"]]
+    st = _state()
+    ranked = await _place(st, rows, _DECORATOR, [])
+    if implementation == "plain":
+        assert ranked[2] is parts["accepts"]
+    else:
+        assert ranked is rows and not st.body_group
 
 
 async def test_a_method_chunk_can_start_after_its_dispatch_decorator() -> None:
@@ -506,6 +551,53 @@ async def test_the_qualifier_can_match_a_competing_module(path: str) -> None:
     assert not st.body_group
 
 
+async def test_a_costlier_initializer_cannot_move_ahead_of_a_ranked_getter() -> None:
+    source = """class Table:
+    def __init__(self, values, *, source):
+        self.rows = tuple(values)
+        self.source = source
+    def __getitem__(self, key): return self.rows[key]
+"""
+    helpers = """def parse(data): return list(data)
+def build(data): return data
+def f(): pass
+def g(): pass
+"""
+    chunks = _chunks("src/util.py", helpers) + _chunks("src/table.py", source)
+    parts = {u.symbol.rpartition("::")[2]: u for u in chunks}
+    getter, init = parts["__getitem__"], parts["__init__"]
+    init.description = "Stores every row and retains the source list. " * 22
+    rows = [parts["parse"], parts["build"], parts["Table"], parts["f"], parts["g"], getter, init]
+    cap = 602
+    assert budget_units(rows[:6], cap)[0][-1].body == getter.body
+    assert len(budget_units([*rows[:3], init, getter], cap)[0]) == 4
+    st = _state()
+    ranked = await _place(st, rows, _INDEX, [])
+    await _serve(st, ranked, _INDEX, top_k=6, cap=cap)
+    assert any(u.unit_id == getter.unit_id and u.body == getter.body for u in st.result.units)
+    assert st.body_group == (getter.unit_id, init.unit_id)
+
+
+@pytest.mark.parametrize(("first", "second"), [("accepts", "complete"), ("complete", "accepts")])
+async def test_either_named_call_can_lead_on_a_short_page(
+    monkeypatch: pytest.MonkeyPatch, first: str, second: str
+) -> None:
+    bus = _bus()
+    _direct_export(monkeypatch, "src/queue.py", _module_text(bus, "src/queue.py"))
+    parts = {u.unit_id: u for u in bus}
+    head, tail = parts["Bus." + first], parts["Bus." + second]
+    tail.description = "A detailed description of the second operation. " * 20
+    rows = [head, parts["Bus"], *_other(3), tail, parts["Bus.__init__"], parts["Bus.check"]]
+    st = _state()
+    ranked = await _place(st, rows, _PAIR, [])
+    assert st.body_group == (head.unit_id, tail.unit_id)
+    assert ranked[0] is head and ranked[2] is tail
+    cap = max(budget_units(rows[:3], 0, bodies=mode)[1] for mode in ("none", "auto"))
+    assert budget_units(rows[:3], cap)[0][0].body == head.body
+    await _serve(st, ranked, _PAIR, top_k=3, cap=cap)
+    assert st.result.units[0].body == head.body
+
+
 @pytest.mark.parametrize("top_k", [3, 5, 6, SEARCH_MAX_RESULTS])
 async def test_a_constructed_receiver_keeps_its_ranked_initializer(top_k: int) -> None:
     query = (
@@ -533,20 +625,7 @@ async def test_a_constructed_receiver_keeps_its_ranked_initializer(top_k: int) -
         assert parts["accepts"] in ranked[:5]
     cap = max(budget_units(rows[:top_k], 0, bodies=mode)[1] for mode in ("none", "auto"))
     assert budget_units(rows[:top_k], cap)[0][-1].body == init.body
-    await _serve_page(
-        cast(Any, Mock(spec_set=[])),
-        "o",
-        "ns",
-        st,
-        ranked,
-        top_k=top_k,
-        bodies="auto",
-        token_budget=cap,
-        track_path="",
-        embedder=None,
-        question=query,
-    )
-    assert st.result.tokens_returned <= cap
+    await _serve(st, ranked, query, top_k=top_k, cap=cap)
     assert st.result.units[top_k - 1].body == init.body
 
 
@@ -580,20 +659,7 @@ async def test_a_tight_budget_keeps_a_ranked_operation_or_later_explicit_call(to
     before, _ = budget_units(rows[:top_k], cap)
     assert all(u.body and not u.elided for u in before)
     ranked = await _place(st, rows, _INDEX, [])
-    await _serve_page(
-        cast(Any, Mock(spec_set=[])),
-        "o",
-        "ns",
-        st,
-        ranked,
-        top_k=top_k,
-        bodies="auto",
-        token_budget=cap,
-        track_path="",
-        embedder=None,
-        question=_INDEX,
-    )
-    assert st.result.tokens_returned <= cap
+    await _serve(st, ranked, _INDEX, top_k=top_k, cap=cap)
     assert st.result.units == before
 
 
@@ -728,20 +794,7 @@ async def test_a_short_page_keeps_the_earlier_source() -> None:
     cap = sum(map(estimate_unit_tokens, [rows[0], *cards[1:]]))
     assert budget_units(rows[:5], cap)[0][0].body
     assert budget_units(ranked[:5], cap, body_group=(3, 4))[0][0].elided
-    await _serve_page(
-        cast(Any, Mock(spec_set=[])),
-        "o",
-        "ns",
-        st,
-        ranked,
-        top_k=5,
-        bodies="auto",
-        token_budget=cap,
-        track_path="",
-        embedder=None,
-        question=_INDEX,
-    )
-    assert st.result.tokens_returned <= cap
+    await _serve(st, ranked, _INDEX, top_k=5, cap=cap)
     assert all(u.body for u in st.result.units[:3])
     assert [u.unit_id for u in st.result.units[:3]] == [u.unit_id for u in rows[:3]]
 
