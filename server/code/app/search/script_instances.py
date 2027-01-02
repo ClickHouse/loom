@@ -475,29 +475,6 @@ def _trace(
     return selected
 
 
-def protects_setup(ranked: list[CodeUnit], order: list[int], setup: int) -> bool:
-    """Extra card cost can put a constructor beyond even the shortest page that reaches it."""
-    from server.code.domain.units import _card_of, budget_units, estimate_unit_tokens
-
-    if order[setup] != setup:
-        return False
-    prefix = set(range(setup))
-    promoted = set(order[:setup])
-    # A small method can be cheaper whole than its card. Count those
-    # savings when pricing the results that would leave the prefix.
-    available = 0
-    for i in prefix - promoted:
-        unit = ranked[i]
-        _, whole = budget_units([unit], 0)
-        available += min(whole, estimate_unit_tokens(_card_of(unit)))
-    needed = 0
-    for i, j in enumerate(order[:setup]):
-        if j not in prefix:
-            unit = ranked[j].model_copy(update={"score": ranked[i].score})
-            needed += estimate_unit_tokens(_card_of(unit))
-    return needed <= available
-
-
 async def installed_methods(
     st: _SearchState, ranked: list[CodeUnit], duplicates: list[CodeUnit], query: str
 ) -> tuple[tuple[int, ...], str, tuple[int, ...]] | None:

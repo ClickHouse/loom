@@ -444,7 +444,9 @@ def _named_slots(ranked: list[CodeUnit], query: str, selected: tuple[int, ...]) 
 async def _place_installed(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
-    from server.code.app.search.script_instances import installed_methods, protects_setup
+    from server.code.api.models_search import SEARCH_MAX_RESULTS
+    from server.code.app.search.python_bound_operations import _affordable
+    from server.code.app.search.script_instances import installed_methods
 
     if (
         not st.definition_rows
@@ -457,25 +459,22 @@ async def _place_installed(
     ):
         return ranked
     selected, subject, owners = match
-    reserved = _named_slots(ranked, query, selected)
-    # A constructor can also transform an input without throwing.
-    # Keep the order stable across budgets and cursor retries.
-    setup = next((i for i in owners if bare_name(ranked[i].symbol) == "constructor"), None)
-    if setup is not None:
-        preview = _order(ranked, selected, subject, 1, reserved=owners + reserved)
-        if not preview or not protects_setup(ranked, preview, setup):
-            return ranked
+    # A short page can already reach the worker or installer before the public wrapper.
+    early = tuple(i for i in selected if i < _FIRST_PAGE)
+    reserved = owners + early + _named_slots(ranked, query, selected)
+    direct = {
+        i for i in (*owners, *selected) if i < SEARCH_MAX_RESULTS and ranked[i].kind == "function"
+    }
+    preview = _order(ranked, selected, subject, 1, reserved=reserved)
+    if not preview or (direct and not _affordable(ranked, preview, direct)):
+        return ranked
     order = _place(
-        st, ranked, subject, duplicates, selected, priority=selected[:2], reserved=owners + reserved
+        st, ranked, subject, duplicates, selected, priority=selected[:2], reserved=reserved
     )
     if order is not ranked:
         st.group_question = subject
-        # A longer page may have room for a constructor guard before
-        # grouping. Keeping the card alone would hide the check.
-        st.direct_sources = (
-            ranked,
-            frozenset(ranked[i].unit_id for i in owners if ranked[i].kind == "function"),
-        )
+        # A longer page can afford the override even before its card moves up.
+        st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
     return order
 
 

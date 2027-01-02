@@ -89,7 +89,11 @@ export class Meter {
 
 
 def _pool(
-    source: str = _SOURCE, *, split_class: bool = False, short_cards: bool = False
+    source: str = _SOURCE,
+    *,
+    split_class: bool = False,
+    short_cards: bool = False,
+    early: tuple[str, ...] = (),
 ) -> tuple[_SearchState, list[CodeUnit]]:
     parsed = parse_typescript("src/meter.ts", source.encode())
     assert not parsed.tree.root_node.has_error
@@ -133,6 +137,9 @@ def _pool(
         *noise[3:],
         *(unit_from_chunk(row) for row in earlier),
     ]
+    for index, name in enumerate(early, 2):
+        other = next(i for i, u in enumerate(hits) if u.symbol.endswith("::" + name))
+        hits[index], hits[other] = hits[other], hits[index]
     for rank, unit in enumerate(hits, 1):
         unit.score = 1 / rank
         unit.vector_rank = rank
@@ -189,6 +196,40 @@ async def test_an_installed_method_and_its_private_dependency_share_the_page(
     assert st.result.units == expected
     assert st.result.tokens_returned == budget
     assert hits == original
+
+
+@pytest.mark.parametrize("early", [("#record", "#install"), ("#install", "#record")])
+async def test_short_pages_keep_the_worker_and_installer_in_reach(early: tuple[str, ...]) -> None:
+    st, hits = _pool(early=early)
+    ranked = await _order(st, hits, _QUERY, k=3)
+    assert ranked[:3] == [hits[0], hits[2], hits[3]]
+    assert {u.symbol.rpartition("::")[2] for u in ranked[:5]} >= {"record", "#record", "#install"}
+
+
+@pytest.mark.parametrize("top_k", [9, 10])
+async def test_a_longer_page_keeps_the_installed_override_with_the_prototype(top_k: int) -> None:
+    st, hits = _pool()
+    original = [hits[0], *hits[2:]]
+    before, _ = budget_units(original[:top_k], 904)
+    assert any("this.total =" in u.body for u in before)
+    ranked = await _order(st, hits, _QUERY, k=top_k)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=top_k,
+        bodies="auto",
+        token_budget=904,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert any("this.total =" in u.body for u in st.result.units)
+    assert any("this.#install()" in u.body for u in st.result.units)
+    assert any("return this.#values.get" in u.body for u in st.result.units)
+    assert st.result.tokens_returned <= 904
 
 
 @pytest.mark.parametrize(
