@@ -1922,8 +1922,8 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
     one answered before the heads, the commit point; the recount mark; the lease re-check;
     the sync entries. Every send goes under the lease, and one left unanswered blocks the
     bucket (`_sends_over`). A head insert that fails other than by the placement guard
-    raises OutcomeUnknown. A sync entries insert that fails is logged: the batch is
-    committed by then."""
+    raises OutcomeUnknown. A sync entries insert that fails is logged, the batch committed by
+    then, or raised when the batch sent nothing else (`_sync_alone`)."""
     rows = built.rows
     # The generations read just before the code rows go out: a batch that codes into one
     # generation alone was sent before the next one's centres were visible.
@@ -1965,13 +1965,25 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         try:
             for group in cb.same_columns(rows.get("sync_entries", [])):
                 await shard_writes.insert(shard, "sync_entries", group)
-        except Exception as e:  # noqa: BLE001 — the batch committed; the next sync resends
+        except Exception as e:
+            if _sync_alone(built):
+                # Nothing else of the batch was sent: its turn writes its cursor head only
+                # once the entries landed (`content_documents.put_sync`).
+                raise
+            # The batch committed: the next sync sends them again.
             log.warning(
                 "content writer %s: sync entries insert failed: %s: %s",
                 b.name,
                 type(e).__name__,
                 e,
             )
+
+
+def _sync_alone(built: _Built) -> bool:
+    """Whether `built` holds nothing but sync entries: a turn that changed only its maps."""
+    return not (built.restoring or built.counts) and not any(
+        found for table, found in built.rows.items() if table != "sync_entries"
+    )
 
 
 async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> None:

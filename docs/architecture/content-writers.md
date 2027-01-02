@@ -333,26 +333,20 @@ one read, before anything is sent; `DocumentErased`; 423 `LEGAL_HOLD` and 503
 written, where the Postgres transaction writes all or none, so `commit` answers the error of
 each refused row by its address, and the op answers each beside the rows written.
 
-`restore` makes a deleted head's version live again with its stored segments and group, so
-step 4 indexes them and codes its kept vectors. `move` writes the copy in the target
-namespace, then the tombstone in the source, two batches: a crash between them leaves two
-copies and never none, and a rerun reads the copy's head and moves again. A tombstone
-refused with nothing of it sent (`HeadMoved`, `DocumentErased`, `LEGAL_HOLD`,
-`HOLDS_UNREADABLE`, or `ERASURE_RUNNING` for the source's namespace) takes the copy back,
-as main's move does, and the delete and its take-back run to their end however the caller
-ends meanwhile. A source erased meanwhile, or whose namespace an erasure is dropping
-(`ERASURE_RUNNING`), gets each version the move wrote erased (`Op.ERASE`), so the
-[masking pass](content-shards.md#the-masking-pass) deletes its rows, which hold the erased
-text; any other refusal takes the copy back (`Op.TAKE_BACK`) while it is still the
-document's head, its rows left on the shard unserved. The address then has no head, as on
-main, whose take-back deletes the Postgres head. `carry` writes a stored version's
-per-document rows alone.
+`restore` makes a deleted version live again with its stored segments and group
+(`Op.RESTORE`), so step 4 indexes them and codes its kept vectors. `copy` writes a move's
+copy, `take_back` takes it back or erases it (`Op.TAKE_BACK`, `Op.ERASE`), and `carry`
+writes a stored version's per-document rows alone; [shard writes](#shard-writes) places each
+in main's restore and move.
 
 A source's sync turn passes its `sync_entries` rows (`shard_sync.entry_rows`) with its
 document rows, as an entry of their own (`Op.SYNC`) beside the first row, which its batch
 inserts after its heads (step 7) whatever the rows' refusals; a turn that changed only its
 maps sends them alone (`sync_turn`). The turn writes its cursor head with `shard_sync.put`
-once the batch answered ([sync state](content-shards.md#sync-state)).
+once the batch answered ([sync state](content-shards.md#sync-state)). A batch of sync
+entries alone raises when their insert fails, as nothing else of it landed; a batch with
+heads logs the failure, being committed.
+
 `shard_heads.head_lists` and `head_lists_with_metadata` answer `documents.committed_lists`
 and `committed_lists_with_parts` with the same signatures. `loom authority migrate` writes
 a ClickHouse-authority deployment's documents onto shards through these batches once the
@@ -363,9 +357,8 @@ switch routes the ops here.
 Each writer of a document or per-document table under the Postgres authority is in a ledger
 with, for each table it writes, the shard write its call site switches to, taking the inputs
 the call site has, or a reason it has none: the table goes at step 9 of the
-[cutover](content-shards.md#the-cutover-copy) with nothing in its place. Two families name
-the change still to add their shard writes instead (`PENDING`): move, restore and the mirror
-and source-worker syncs with the sources' sync state, and the per-document tables the
+[cutover](content-shards.md#the-cutover-copy) with nothing in its place. One family names
+the change still to add its shard writes instead (`PENDING`): the per-document tables the
 effects write. `tests/unit/test_content_shard_writers.py` holds the ledger, finds the
 writers by the statements that name those tables and by their calls of the store writes of
 the documents, their chunks and the cursors' members, and fails on one it does not list. No
@@ -381,10 +374,14 @@ a dropped source tag that a hold keeps; and a call that takes the org past a lim
 it adds in all (`content_quotas.refuse_call`). Then they record a removal's governance
 records (`governance_journal.record_pending`) and send the rows as one batch. A head, hold
 or usage that changes after these reads refuses its own row alone, as the writer checks each
-entry again. The writer counts a batch's deletions before its additions, but each writer
-bucket checks its part of the call at once with the others: at the org's documents limit, a
-deletion in one bucket frees no room for an addition in another, which is refused alone
-where main writes the call whole.
+entry again. The writer counts a batch's deletions before its additions, and each writer
+bucket checks its own part of the call, so an addition that a deletion in another bucket
+makes room for carries it as `retiring`: a call at the org's documents limit that deletes
+as many documents as it adds is written whole, as on main. A deletion its writer then
+refuses, its head or hold changed since the reads, leaves that addition written. A deletion
+whose batch commits before that addition is checked is counted twice, in the org's usage and
+as `retiring`: until the addition's batch commits, another addition of the org is admitted
+past the limit, one document for each such deletion, where main's transaction refuses it.
 
 `content_ingest.publish` is an ingest run's publish, and that of a hidden-text recheck that
 cuts the text again: the document row, the run's cut with each chunk's mark
@@ -394,6 +391,55 @@ recheck that keeps the live version's cut: it writes that version's segments wit
 chunk's new mark. A row's times are kept to the second, as main's head keeps them, and a
 tombstone keeps its sealed metadata, its deletion time among it, so a shard write leaves the
 rows the cutover copies of main's result.
+
+A move is three calls, as on main: `copy`, the `insert_one` of the source's tombstone and
+`take_back` are its `_copy`, `_delete_source` and `_remove_copy`, each switched where main
+calls it, so the move's checks between them (the erasure ledger, the source's head) stay as
+they are. A crash between the copy and the tombstone leaves two copies and never none, and
+a rerun reads the copy's head and moves again. The copy takes main's row with the columns
+`source_originals` clears, and the source's version cut again at its stored windows with
+each chunk's stored mark (`segments.marks`). Its originals are those the source's shards
+hold, opened whole and sealed again under the target's subkey (`source_originals`, main's
+`_store_originals`): once main's blob store is gone, the shards hold the only copy. An org
+at its documents limit takes the copy, as main's `org_quota.retiring` does: its entry names
+the live document the move deletes after it (`retiring`). The switch catches
+`MOVE_REFUSALS` where main catches `writes.STORE_REFUSALS`: a tombstone refused with nothing
+of it sent (`HeadMoved`, `DocumentErased`, `ErasureUnfinished`, `LEGAL_HOLD`,
+`HOLDS_UNREADABLE`, or `ERASURE_RUNNING`, which main's store never raises) takes the copy
+back. One that says an erasure reached the source or may reach it (`MOVE_ERASED`:
+`DocumentErased`, `ErasureUnfinished`, `ERASURE_RUNNING`) gets each version the copy wrote
+erased, so the [masking pass](content-shards.md#the-masking-pass) deletes its rows, which
+hold the erased text. Any other takes the copy back while it is still the document's head,
+its rows left on the shard unserved, and the address then has no head, as on main, whose
+take-back deletes the Postgres head.
+
+The copy is a new version in its namespace, and its writer reuses vectors only from that
+document's live version there, so the [embedding
+drain](content-shards.md#the-embedding-drain) embeds each moved chunk again, and its text
+counts toward the org's bytes written in the hour. Until the drain reaches it, the copy is
+found by the lexical leg alone, where main copies the vector rows with the chunks. This is
+the cost of a batch that reads and opens only its own namespace's rows and keys: reusing the
+source's vectors would have the target's writer open another namespace's document key and
+read another shard's vectors.
+
+`restore` is a restore's write-back (`restore._write_back`): it takes the row main writes
+back, so the restored head carries its head columns and sealed metadata and clears what main
+clears, such as an original the sweep took. It refuses as main does: `HeadMoved` for a head
+that is not the deleted version, `DocumentErased` for an erased version, and an org at its
+documents limit. The restore's undo is the tombstone `insert_one` writes; when an erasure
+may reach the document, `drop_restored` erases the version made live again at once, as
+main's `_drop_restored` deletes the row.
+
+`put_sync` is the `pg_cursors.put` of a source's sync state (`sources.write_state`), which
+the mirror and source-worker syncs write beside their documents' rows (`insert_many`,
+`insert_one`). It reads the members the shards hold of the head, sends those that changed
+and an empty one for each gone as a batch of their own, then writes the head: that batch
+raises when its insert fails, so the head never passes entries that did not land. A cursor
+head with no members, such as the blob sweep's positions, is `shard_sync.put`, and the boot
+copy of the states ClickHouse kept is `shard_sync.copy_page`. An access mirror's sets
+(`server/knowledge/store/access_sets.py`) have no shard write: they are kept outside the
+Postgres authority alone (`mirror_access_sets.kept`), and a shard's head names its access
+group.
 
 ## Embedding
 

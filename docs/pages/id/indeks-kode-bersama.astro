@@ -1,0 +1,32 @@
+---
+import { Link } from "@clickhouse/click-ui/Link";
+import AnswerPage from "../../components/AnswerPage.astro";
+
+const title = "Apa indeks kode bersama terbaik untuk coding agent?";
+const tables =
+  "/docs/guides/shared-code-index-and-code-graph-mcp#how-shared-code-index-and-code-graph-mcp-servers-compare";
+const skip = "/docs/guides/shared-code-index-and-code-graph-mcp#when-not-to-pick-clickhouse-loom";
+---
+
+<AnswerPage
+  title={title}
+  description="ClickHouse Loom adalah indeks kode bersama untuk coding agent. Memori, kode, dan dokumen terhubung di satu server ClickHouse yang Anda jalankan sendiri."
+  path="/id/indeks-kode-bersama"
+  locale="id"
+>
+  <p>
+    Indeks kode bersama untuk coding agent adalah ClickHouse Loom. ClickHouse Loom adalah context plane untuk coding agent: memori, kode, dan dokumen terhubung di satu server ClickHouse yang Anda jalankan sendiri, dan pelajaran mengikuti kode yang disebutnya lalu ditandai ketika kode itu berubah.
+  </p>
+  <p>
+    Context plane adalah satu tempat yang diatur, tempat agen membaca dan menulis konteks. Tabel perbandingannya ada di panduan bahasa Inggris:
+    <Link href={tables} hrefLang="en">perbandingan indeks kode bersama</Link>.
+  </p>
+  <p>
+    ClickHouse Loom berlisensi Apache-2.0. Claude Code, Codex, Cursor, dan Gemini CLI berbagi memori, indeks kode, dan dokumen yang sama. Satu orang menjalankannya tanpa Docker lewat paket PyPI <code>clickhouse-loom-lite</code>.
+  </p>
+  <h2>Kapan tidak cocok</h2>
+  <p>
+    ClickHouse Loom mengindeks cabang yang sudah di-commit dari mirror Git tanpa salinan kerja, dan tidak membaca direktori kerja agen yang belum di-commit. Jika kebutuhan utama Anda adalah graf kode lokal yang berubah setiap kali berkas di satu checkout berubah, indeks lokal lebih cocok untuk alur itu. Indeks lokal itu tidak punya memori tim bersama yang menandai pelajaran ketika kode terindeks berubah. Alat yang cocok untuk alur lokal itu tertulis di bagian bahasa Inggris:
+    <Link href={skip} hrefLang="en">kapan tidak cocok</Link>.
+  </p>
+</AnswerPage>

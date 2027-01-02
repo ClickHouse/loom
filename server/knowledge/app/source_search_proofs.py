@@ -9,6 +9,7 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
+from server.knowledge.domain.serving import serves_copy
 from server.knowledge.store import source_candidates as store
 
 
@@ -17,12 +18,8 @@ def _served(item: Admitted) -> bool:
     revision = int(item.candidate["revision"])
     if item.serving is None:
         return bool(revision == item.document["revision"])
-    state = item.serving
-    return (
-        not state.deleted
-        and state.revision == item.document["revision"] == revision == state.chunks_revision
-        and state.chunks_version is not None
-        and int(item.candidate["doc_version"]) == state.chunks_version
+    return item.serving.revision == item.document["revision"] and serves_copy(
+        item.serving, revision, int(item.candidate["doc_version"])
     )
 
 
