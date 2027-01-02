@@ -1984,31 +1984,37 @@ async def test_replays_at_once_send_one_probe_and_wait_for_its_answer(
     assert (replays.model_calls, replays.embedder.probes, res.unreachable) == (2, 1, 4)
 
 
-@pytest.mark.parametrize(
-    ("failure", "calls", "probes"),
-    list(zip(_EMBEDDER_DOWN, (0, 3), (1, 0), strict=True)),
-    ids=["cl100k", "no_connection"],
-)
-async def test_a_namespace_its_orgs_route_carries_replays_while_the_deployment_embedder_is_down(
-    monkeypatch: pytest.MonkeyPatch, failure: BaseException, calls: int, probes: int
-) -> None:
-    """The route embeds the namespace's texts, so an outage of the deployment's embedder
-    neither holds it nor makes it wait for a probe; a cl100k file that did not load holds
-    it, since a routed call counts its texts with it too. Fails when a routed replay waits
-    out a probe that cannot change its outcome."""
+def _route_every_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every org's embedding route carries each of its namespaces."""
     from server.llm import embedding_route
-
-    # A probe of an earlier pass went unanswered.
-    assert not await worker._embedder.probe(_ProbedEmbedder(failure))
-    replays = _replays(monkeypatch, probe=failure)
-    # A replay that waits for this probe runs the case out; the cl100k count fails before
-    # the probe sends anything.
-    replays.embedder.answer_after = 0 if probes else 60
 
     async def _routed(org: str, namespace: str, role: str = "") -> Any:
         return SimpleNamespace(org=org)
 
     monkeypatch.setattr(embedding_route, "lane_of", _routed)
+
+
+@pytest.mark.parametrize(
+    ("failure", "probe_s", "calls", "probes"),
+    [
+        # The real count fails on cl100k before the probe sends anything.
+        pytest.param(_EMBEDDER_DOWN[0], 0, 0, 1, id="cl100k"),
+        # 60 s: a routed replay that waits for this probe times the case out at 10 s.
+        pytest.param(_EMBEDDER_DOWN[1], 60, 3, 0, id="no_connection"),
+    ],
+)
+async def test_a_namespace_its_orgs_route_carries_replays_while_the_deployment_embedder_is_down(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException, probe_s: int, calls: int, probes: int
+) -> None:
+    """The route embeds the namespace's texts, so an outage of the deployment's embedder
+    neither holds it nor makes it wait for a probe; a cl100k file that did not load holds
+    it, since a routed call counts its texts with it too. Fails when a routed replay waits
+    out a probe that cannot change its outcome."""
+    # A probe of an earlier pass went unanswered.
+    assert not await worker._embedder.probe(_ProbedEmbedder(failure))
+    replays = _replays(monkeypatch, probe=failure)
+    replays.embedder.answer_after = probe_s
+    _route_every_namespace(monkeypatch)
 
     async with asyncio.timeout(10):
         res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=8))
@@ -2016,6 +2022,36 @@ async def test_a_namespace_its_orgs_route_carries_replays_while_the_deployment_e
     assert (replays.model_calls, replays.embedder.probes) == (calls, probes)
     assert (res.done_count, res.unreachable) == (calls, 3 - calls)
     assert worker._embedder.down
+
+
+@pytest.mark.parametrize(
+    ("failure", "probe_s", "calls", "probes"),
+    [
+        # 60 s: a routed replay that waits for this probe times the case out at 10 s.
+        pytest.param(_given_up(httpx.ConnectTimeout("no answer")), 60, 3, 0, id="model"),
+        # The probe meets the replay's cl100k failure and holds the namespace's later rows.
+        pytest.param(_EMBEDDER_DOWN[0], 0, 1, 1, id="cl100k"),
+    ],
+)
+async def test_a_routed_replay_that_finds_a_provider_unreachable_probes_only_on_cl100k(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException, probe_s: int, calls: int, probes: int
+) -> None:
+    """Fails when a routed replay whose model provider does not answer waits for a probe of
+    the deployment's embedder, held down by an earlier pass, before its namespace's next
+    row: that probe cannot change a routed row's outcome. Fails too when one that failed on
+    cl100k sends no probe, and each later row spends a model call."""
+    # A probe of an earlier pass went unanswered.
+    assert not await worker._embedder.probe(
+        _ProbedEmbedder(_given_up(httpx.ConnectError("no route"), "the embedder"))
+    )
+    replays = _replays(monkeypatch, probe=failure, extract=failure)
+    replays.embedder.answer_after = probe_s
+    _route_every_namespace(monkeypatch)
+
+    async with asyncio.timeout(10):
+        res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=8))
+
+    assert (replays.model_calls, replays.embedder.probes, res.unreachable) == (calls, probes, 3)
 
 
 async def test_a_wait_cancelled_on_the_probe_leaves_its_answer_to_the_others(

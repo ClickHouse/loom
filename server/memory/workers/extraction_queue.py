@@ -202,10 +202,18 @@ async def _probe_embedder() -> ProviderUnavailableError | None:
     return None
 
 
+async def _routed(row: dict[str, Any]) -> bool:
+    """Whether `row`'s namespace embeds through its org's embedding route, not with the
+    deployment's embedder."""
+    org, namespace = str(row.get("org") or ""), str(row.get("namespace") or "")
+    return await embedding_route.lane_of(org, namespace) is not None
+
+
 class _PassProbe:
     """One pass's probe of the embedder, sent at most once: before the pass's first replay
-    that embeds with it while this process holds it down, else once a replay finds a
-    provider unreachable. Replays that start while it runs wait for its answer."""
+    that embeds with it while this process holds it down, else once such a replay finds a
+    provider unreachable or any replay fails on cl100k. Replays that start while it runs
+    wait for its answer."""
 
     def __init__(self) -> None:
         self._sent: asyncio.Task[ProviderUnavailableError | None] | None = None
@@ -220,20 +228,25 @@ class _PassProbe:
 
     async def hold_for(self, row: dict[str, Any]) -> ProviderUnavailableError | None:
         """The failure that sends `row` back with no model call, else None: the probe's,
-        when it went unanswered and `row` embeds with the deployment's embedder. A namespace
-        its org's embedding route carries waits for no probe of that embedder, except while
-        the last one failed on a cl100k file that did not load: a routed call counts its
-        texts with it too, and the probe meets that failure before it sends anything."""
+        when it went unanswered on a failure `row`'s replay would meet."""
         # Nothing holds a row while no probe runs and the last one sent was answered.
         if not _embedder.down and (self._sent is None or self._sent.done()):
             return None
-        org, namespace = str(row.get("org") or ""), str(row.get("namespace") or "")
-        if await embedding_route.lane_of(org, namespace) is None:
+        if not await _routed(row):
             return await self.outcome()
-        if not (_embedder.down and isinstance(_embedder.error, TokenEncoderUnavailable)):
-            return None
-        error = await self.outcome()
-        return error if isinstance(error, TokenEncoderUnavailable) else None
+        # A routed call counts its texts with cl100k too.
+        if _embedder.down and isinstance(_embedder.error, TokenEncoderUnavailable):
+            error = await self.outcome()
+            return error if isinstance(error, TokenEncoderUnavailable) else None
+        return None
+
+    async def after_unreachable(self, row: dict[str, Any], error: BaseException) -> None:
+        """Once `row`'s replay found a provider unreachable, waits for the probe (sent now if
+        not yet) to learn whether it was the embedder, so the pass's later replays wait for
+        it. Not for a routed row, whose own failure says nothing of that embedder unless
+        cl100k did not load."""
+        if isinstance(error, TokenEncoderUnavailable) or not await _routed(row):
+            await self.outcome()
 
     def cancel(self) -> None:
         """At the pass's end: a probe still running had every wait on it cancelled."""
@@ -500,8 +513,7 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
                 )
                 await q.mark_unreachable(row, error=caller_text(e), ch=ch)
                 result.unreachable += 1
-                # Whether it was the embedder, so the pass's later replays wait for it.
-                await probe.outcome()
+                await probe.after_unreachable(row, e)
                 return
             log.exception(
                 "extraction_queue replay failed for %s/%s queue_id=%s",
