@@ -183,6 +183,9 @@ def test_conflicting_definitions_including_hidden_hits_block_placement(other: Co
         (8, "if ok: from cart import ops"),
         (8, "from cart import ops as old"),
         (6, _REGISTRATION.replace("ops.round_off", "lookup()")),
+        (6, _REGISTRATION.replace("handlers=", "defaults=")),
+        (6, _REGISTRATION.replace("handlers=", "metadata=")),
+        (6, _REGISTRATION.replace("handlers=", "version=2, metadata=")),
         (
             6,
             _REGISTRATION.replace(
@@ -320,3 +323,92 @@ async def test_a_costlier_handler_cannot_hide_a_later_direct_source(budget: int)
     assert after == before
     if budget == 296:
         assert "Job::apply_rules" in before
+
+
+@pytest.mark.parametrize(
+    ("target", "write"),
+    [
+        ("bundle", "job.meter = replacement"),
+        ("bundle", "job.meter.add_fee = other"),
+        ("bundle", "setattr(job, 'meter', replacement)"),
+        ("bundle", "job.__dict__['meter'] = replacement"),
+        ("bundle", "vars(job)['meter'] = replacement"),
+        ("Job::apply_rules", "self.meter = replacement"),
+        ("Job::apply_rules", "self.meter.__setattr__('add_fee', other)"),
+        ("Job::apply_rules", "del self.meter.add_fee"),
+    ],
+)
+def test_a_write_before_the_callback_keeps_only_the_registered_handlers(
+    target: str, write: str
+) -> None:
+    state, rows = _case(callback=True)
+    unit = next(row for row in rows if row.unit_id == target)
+    unit.body = unit.body.replace(": ", f": {write}; ")
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert "Meter::add_fee" not in state.body_group
+    assert order[4].unit_id != "Meter::add_fee"
+
+
+def test_the_callback_check_includes_handlers_listed_later() -> None:
+    state, rows = _case(callback=True)
+    rows[9].body = "def bundle(job, parts): job.meter = replacement; return job.process(parts)\n"
+    query = _CALLBACK.replace("'bundle': {'round': 2}", "'round': 2, 'bundle': 3")
+    order = place_factory_handlers(state, rows, query, [])
+    assert [u.unit_id for u in order[2:4]] == ["round_off", "bundle"]
+    assert "Meter::add_fee" not in state.body_group
+
+
+def test_a_handler_can_delegate_a_write_to_a_local_helper() -> None:
+    state, rows = _case(callback=True)
+    rows[9].body = "def bundle(job, parts): _reset(job); return job.process(parts)\n"
+    rows.append(_unit("ops", "_reset", "def _reset(job): job.meter = replacement", 12))
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "_reset"]
+
+
+@pytest.mark.parametrize("changes", [True, False])
+def test_the_wrapped_method_must_preserve_the_supplied_callback(changes: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[2] = rows[0]
+    rows[0] = _unit("summary", "finish_order", "def finish_order(items): return list(items)", 1)
+    rows[0].via = "both"
+    field = "meter" if changes else "unrelated"
+    rows[2].body = f"    def apply_rules(self, data): self.{field} = other; return self.run(data)\n"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}").replace(
+        "job.apply_rules([])", "cart.summary.finish_order(job.apply_rules([]))"
+    )
+    order = place_factory_handlers(state, rows, query, [])
+    assert order[3].unit_id == "round_off"
+    assert ("Meter::add_fee" in state.body_group) is not changes
+
+
+@pytest.mark.parametrize("query", [_QUERY, "I use from cart import Plan. " + _QUERY])
+@pytest.mark.parametrize(
+    "export",
+    ["from .legacy import Plan", "from cart.plans import Other as Plan", "plans.Plan = alternate"],
+)
+def test_a_package_cannot_export_an_unrelated_plan(query: str, export: str) -> None:
+    state, rows = _case()
+    conflict = _unit("__init__", "", export, 1, "other")
+    assert place_factory_handlers(state, rows, query, [conflict]) is rows
+    rows.append(conflict)
+    assert place_factory_handlers(state, rows, query, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "export", ["from .plans import Plan", "from cart.plans import Plan as Plan"]
+)
+@pytest.mark.parametrize("src", [True, False])
+def test_a_package_can_reexport_the_registered_plan(export: str, src: bool) -> None:
+    state, rows = _case()
+    rows.append(_unit("__init__", "", export, 1, "other"))
+    if src:
+        for row in rows:
+            row.path = "src/" + row.path
+            if row.symbol:
+                row.symbol = "src." + row.symbol
+    query = "I use from cart import Plan. " + _QUERY
+    order = place_factory_handlers(state, rows, query, [])
+    assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]

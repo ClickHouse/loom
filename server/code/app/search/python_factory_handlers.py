@@ -12,7 +12,11 @@ from server.code.app.search.priors import (
     asks_for_implementation,
     is_generated_file,
 )
-from server.code.app.search.python_bindings import binding_counts, writes_attribute
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    namespace_access,
+    writes_attribute,
+)
 from server.code.app.search.python_context_manager import _arguments, _owner_rebound
 from server.code.app.search.python_operations import _methods, _names_owner
 from server.code.app.search.ranked_python import plain_function, production_source, source_lines
@@ -25,7 +29,7 @@ from server.code.domain.extract.py_member_reads import _binding_nodes
 from server.code.domain.units import CodeUnit
 
 
-def _example(query: str, page: list[CodeUnit]) -> ast.Call | None:
+def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | None:
     parts = query.split("`")
     if len(parts) % 2 == 0 or any(not p.strip() or "#" in p for p in parts[1::2]):
         return None
@@ -70,7 +74,7 @@ def _example(query: str, page: list[CodeUnit]) -> ast.Call | None:
         case [ast.Call(func=ast.Attribute(value=ast.Name(id=obj), attr=method))] if (
             obj == var and method == root and page[0].symbol.count("::") == 2
         ):
-            return call
+            return call, page[0]
         case [
             ast.Call(func=outer, args=[ast.Call() as inner], keywords=[]),
             ast.Call(func=ast.Attribute(value=ast.Name(id=obj), attr=method)) as action,
@@ -78,15 +82,17 @@ def _example(query: str, page: list[CodeUnit]) -> ast.Call | None:
             obj == var
             and inner is action
             and ast.get_source_segment(text, outer) in {root, f"{module}.{root}"}
-            and any(
-                u.kind == "function"
+        ):
+            entries = [
+                u
+                for u in page
+                if u.kind == "function"
                 and u.symbol.count("::") == 2
                 and bare_name(u.symbol) == method
                 and production_source(u, methods=True)
-                for u in page
-            )
-        ):
-            return call
+            ]
+            if len(entries) == 1:
+                return call, entries[0]
     return None
 
 
@@ -131,10 +137,7 @@ def _handler_table(options: list[ast.keyword]) -> ast.Dict | None:
     if any(not k.arg for k in options) or len({k.arg for k in options}) != len(options):
         return None
     dynamic = [k for k in options if not isinstance(k.value, ast.Constant)]
-    if len(dynamic) == 1 and isinstance(dynamic[0].value, ast.Dict):
-        return dynamic[0].value
-    # A literal dictionary can be defaults for a different, computed map.
-    # With more than one option, require an explicit role and no competing mapping.
+    # Even a lone dictionary can be metadata or defaults for a computed map.
     roles = {"handlers", "callbacks", "validators", "processors", "rules", "routes", "dispatch"}
     tables = [k for k in dynamic if k.arg and k.arg.rsplit("_", 1)[-1] in roles]
     if len(tables) != 1 or not isinstance(tables[0].value, ast.Dict):
@@ -210,8 +213,9 @@ def _statements(
     return pieces
 
 
-def _sibling_imports(tree: ast.Module, package: str) -> list[ast.alias]:
-    sources = {".", package, package.removeprefix("src.")}
+def _package_imports(tree: ast.Module, package: str, child: str = "") -> list[ast.alias]:
+    suffix = "." + child if child else ""
+    sources = {"." + child, package + suffix, package.removeprefix("src.") + suffix}
     return [
         item
         for stmt in tree.body
@@ -221,35 +225,45 @@ def _sibling_imports(tree: ast.Module, package: str) -> list[ast.alias]:
 
 
 def _exports_module(
-    units: list[CodeUnit], path: str, package: str, alias: str, imported: str, names: set[str]
+    units: list[CodeUnit],
+    registration: CodeUnit,
+    registry: str,
+    alias: str,
+    imported: str,
+    names: set[str],
 ) -> bool:
-    """The package can export another object under its submodule's name."""
+    """The package can replace the factory result or the module that supplies its handlers."""
+    path = registration.path
+    package, _, owner = module_scope(path).rpartition(".")
     directory = path.rpartition("/")[0]
     init = f"{directory}/__init__.py"
-    competing = f"{directory}/{imported}/__init__.py"
-    shadows = {(path, alias), (init, imported)}
+    competing = {f"{directory}/{child}/__init__.py" for child in (imported, owner)}
+    shadows = {(path, alias), (init, imported), (init, registry)}
     for u in units:
-        if u.path == competing:
+        if u.path in competing:
             return False
         if u.path not in (path, init):
             continue
         symbol = unnumbered(u.symbol)
         if symbol.count("::") == 1 and (u.path, bare_name(symbol)) in shadows:
             return False
-    pieces = _statements(units, init, {imported, *names})
+    protected = names | {imported, registry}
+    pieces = _statements(units, init, protected, registration)
     if pieces is None:
         return False
     for _, tree in pieces:
-        # A direct re-export of this same sibling still identifies its source.
-        direct = sum(
-            1
-            for item in _sibling_imports(tree, package)
-            if item.name == imported and item.asname in (None, imported)
-        )
-        if binding_counts(_binding_nodes(tree))[imported] != direct or writes_attribute(
-            ast.walk(tree), names
-        ):
+        if writes_attribute(ast.walk(tree), protected):
             return False
+        counts = binding_counts(_binding_nodes(tree))
+        # Only a direct re-export from the defining module preserves the binding.
+        for name, child in ((imported, ""), (registry, owner)):
+            direct = sum(
+                1
+                for item in _package_imports(tree, package, child)
+                if item.name == name and item.asname in (None, name)
+            )
+            if counts[name] != direct:
+                return False
     return True
 
 
@@ -270,14 +284,12 @@ def _imported(
             continue
         if counts[alias] != 1 or imported or u.end_line >= registration.start_line:
             return ""
-        for item in _sibling_imports(tree, package):
+        for item in _package_imports(tree, package):
             if (item.asname or item.name) == alias:
                 imported = item.name
         if not imported:
             return ""
-    if not imported or not _exports_module(
-        units, registration.path, package, alias, imported, names
-    ):
+    if not imported or not _exports_module(units, registration, registry, alias, imported, names):
         return ""
     return f"{package}.{imported}"
 
@@ -288,8 +300,13 @@ def _callback(
     query: str,
     local: str,
     call: ast.Call,
+    option: str,
+    sources: list[ast.AST],
 ) -> int | None:
     if not isinstance(call.func, ast.Attribute):
+        return None
+    protected = {option, call.func.attr}
+    if writes_attribute(sources, protected) or any(map(namespace_access, sources)):
         return None
     owners = re.findall(rf"\b(\w+)`? (?:called|named) `?{re.escape(local)}\b", query)
     if len(owners) != 1:
@@ -359,7 +376,7 @@ def _functions(rows: list[CodeUnit], hidden: list[CodeUnit], module: str) -> dic
 
 
 def _select(
-    rows: list[CodeUnit], hidden: list[CodeUnit], query: str, setup: ast.Call
+    rows: list[CodeUnit], hidden: list[CodeUnit], query: str, setup: ast.Call, entry: CodeUnit
 ) -> tuple[int, ...]:
     units = rows + hidden
     if not isinstance(setup.func, ast.Name) or not (
@@ -372,20 +389,24 @@ def _select(
     names = {name for _, name in targets}
     if len(aliases) != 1 or len(names) >= _FIRST_PAGE:
         return ()
-    if _owner_rebound(query, module_scope(unit.path), setup.func.id) or not (
-        module := _imported(units, unit, setup.func.id, aliases.pop(), names)
+    owner = module_scope(unit.path)
+    if _owner_rebound(query, owner.removeprefix("src."), setup.func.id) and _owner_rebound(
+        query, owner, setup.func.id
     ):
+        return ()
+    if not (module := _imported(units, unit, setup.func.id, aliases.pop(), names)):
         return ()
     functions = _functions(rows, hidden, module)
     attempts = 0
-    handlers = []
-    helpers = []
+    handlers: dict[int, ast.FunctionDef] = {}
+    helpers: dict[int, ast.FunctionDef] = {}
+    callbacks: list[tuple[str, ast.Call, str]] = []
     options = {k.arg: k.value.id for k in setup.keywords if isinstance(k.value, ast.Name)}
     for _, name in targets:
         index = functions.get(name)
         if index is None or not (fn := plain_function(rows[index], hidden)):
             return ()
-        handlers.append(index)
+        handlers[index] = fn
         bound = binding_counts(ast.walk(fn))
         for node in _binding_nodes(ast.Module(body=fn.body, type_ignores=[])):
             if attempts >= _FIRST_PAGE:
@@ -399,22 +420,24 @@ def _select(
                     attempts += 1
                     callee = plain_function(rows[candidate], hidden)
                     if callee and _arguments(callee, node, bound=False) is not None:
-                        helpers.append(candidate)
-                case ast.Attribute(
-                    value=ast.Attribute(value=ast.Name(id=obj), attr=option), attr=method
-                ) if option in options:
+                        helpers[candidate] = callee
+                case ast.Attribute(value=ast.Attribute(value=ast.Name(id=obj), attr=option)) if (
+                    option in options
+                ):
                     attempts += 1
                     args = fn.args.posonlyargs + fn.args.args
-                    if (
-                        args
-                        and obj == args[0].arg
-                        and bound[obj] == 1
-                        and not writes_attribute(ast.walk(fn), {option, method})
-                    ):
-                        callback = _callback(rows, hidden, query, options[option], node)
-                        if callback is not None:
-                            helpers.append(callback)
-    return tuple(dict.fromkeys(handlers + helpers))
+                    if args and obj == args[0].arg and bound[obj] == 1:
+                        callbacks.append((options[option], node, option))
+    selected = [*handlers, *helpers]
+    # Another handler can replace the supplied object before the callback runs.
+    if callbacks and (first := plain_function(entry, hidden)):
+        chain = [first, *handlers.values(), *helpers.values()]
+        sources = [node for fn in chain for node in ast.walk(fn)]
+        for local, call, field in callbacks:
+            callback = _callback(rows, hidden, query, local, call, field, sources)
+            if callback is not None:
+                selected.append(callback)
+    return tuple(dict.fromkeys(selected))
 
 
 def place_factory_handlers(
@@ -444,8 +467,8 @@ def place_factory_handlers(
         or not _eligible(st, ranked, query, fixed=_FIRST_PAGE)
         or not asks_for_implementation(query)
         or not asks_for_behavior_source(query)
-        or not (setup := _example(query, page))
-        or not (selected := _select(ranked, hidden, query, setup))
+        or not (example := _example(query, page))
+        or not (selected := _select(ranked, hidden, query, *example))
         or (budget is not None and not budget.left_ms())
     ):
         return ranked
