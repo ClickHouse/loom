@@ -3460,9 +3460,35 @@ async def test_a_decorator_can_replace_the_entry_or_its_delegate(where: str, mem
 
 
 @pytest.mark.parametrize("configure", ["configure(self)", "target = self; configure(target)"])
-async def test_a_helper_can_replace_the_registered_class_table(configure: str) -> None:
+@pytest.mark.parametrize(
+    ("decorator", "hook"),
+    [
+        ("", "__init__"),
+        ("@dataclass", "__post_init__"),
+        ("@define", "__attrs_pre_init__"),
+        ("@define", "__attrs_post_init__"),
+    ],
+)
+async def test_a_helper_can_replace_the_registered_class_table(
+    configure: str, decorator: str, hook: str
+) -> None:
     state, rows = _case(callback=True)
     rows[3] = _class_factory(f"self.meter = meter; {configure}")
+    if decorator:
+        rows[3] = _unit(
+            "plans",
+            "build",
+            "def build(handlers):\n"
+            f"    {decorator}\n"
+            "    class Runner(Job):\n"
+            "        RULES = dict(handlers)\n"
+            "        data: dict\n"
+            "        meter: Meter\n"
+            f"        def {hook}(self): {configure}\n"
+            "    return Runner",
+            5,
+        )
+        rows[6].start_line = rows[6].end_line = 19
     rows[0].body = "    def apply_rules(self, data): return self.RULES['round'](self, 2)\n"
     rows[4] = _unit("plans", "fixed_round", "def fixed_round(job, value): return 7", 13)
     rows.append(
@@ -3470,6 +3496,25 @@ async def test_a_helper_can_replace_the_registered_class_table(configure: str) -
     )
     order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}"))
     assert order[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("ranked", [True, False])
+@pytest.mark.parametrize("change", ["configure(cls)", "target = cls; configure(target)"])
+async def test_a_helper_can_replace_the_entry_in_a_decorator(ranked: bool, change: str) -> None:
+    state, rows, publish = _decorated()
+    publish.body = publish.body.replace("catalogue[key] = cls", change)
+    rows[8].body = "from cart import ops; from cart.config import configure\n"
+    rows[4] = _unit("config", "configure", "def configure(cls): cls.apply_rules = fixed", 15)
+    if ranked:
+        rows.append(publish)
+
+    async def verify(plan: RankedSources) -> str | None:
+        source = "".join(u.body for u in (rows[8], publish, rows[3], rows[6]))
+        return plan.match({"cart/plans.py": source})
+
+    order = await place_factory_handlers(state, rows, _QUERY, [], verify=verify)
+    assert order is rows
     assert not state.body_group
 
 

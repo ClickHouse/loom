@@ -146,6 +146,24 @@ def _factory_source(
     return None
 
 
+def _publishes_class(fn: ast.FunctionDef, nodes: list[ast.AST]) -> bool:
+    """Allow registry entries and direct field access. A helper may change the class."""
+    receiver = (fn.args.posonlyargs + fn.args.args)[0].arg
+    allowed = {n.value for n in nodes if isinstance(n, ast.Attribute)}
+    for stmt in fn.body:
+        match stmt:
+            case (
+                ast.Return(value=ast.Name() as name)
+                | ast.Assign(targets=[ast.Subscript()], value=ast.Name() as name)
+            ):
+                allowed.add(name)
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(id=obj)))) if (
+                obj == receiver
+            ):
+                return False
+    return all(n in allowed for n in nodes if isinstance(n, ast.Name) and n.id == receiver)
+
+
 def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str, methods: set[str]) -> bool:
     """A decorator can return the same class after replacing a method on the dispatch path."""
     if fn.decorator_list or _arguments(fn, call, bound=False) is None:
@@ -158,6 +176,7 @@ def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str, methods
             nodes = list(ast.walk(inner))
             return (
                 _returns_class(inner, field)
+                and _publishes_class(inner, nodes)
                 and not writes_attribute(nodes, methods)
                 and not _mutated(nodes, field)
             )

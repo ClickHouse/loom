@@ -105,7 +105,7 @@ def _post_init_changes(hook: ast.FunctionDef, mapping: str) -> bool:
     return _mutated([n for n in nodes if n not in reads], mapping)
 
 
-def _generated_fields(cls: ast.ClassDef) -> set[str]:
+def _generated_fields(cls: ast.ClassDef) -> set[str] | None:
     """A generated initializer accepts ordinary annotated fields without a converter or alias."""
     if len(cls.decorator_list) != 1:
         return set()
@@ -151,13 +151,13 @@ def _generated_fields(cls: ast.ClassDef) -> set[str]:
             case _:
                 continue
         fields.append(stmt.target.id)
-    if fields and any(
+    if any(
         isinstance(hook, ast.FunctionDef)
-        and hook.name in {"__post_init__", "__attrs_post_init__"}
-        and _post_init_changes(hook, fields[0])
+        and hook.name in {"__post_init__", "__attrs_pre_init__", "__attrs_post_init__"}
+        and _post_init_changes(hook, fields[0] if fields else "")
         for hook in cls.body
     ):
-        return set()
+        return None
     return set(fields)
 
 
@@ -430,6 +430,27 @@ def _handoff(
     return {key for key in supplied if bindings.get(key) == key}, owner
 
 
+def _class_inputs(
+    units: list[CodeUnit], owner: ast.ClassDef, imports: _Bindings
+) -> tuple[ast.FunctionDef | None, set[str], str] | None:
+    """The initializer and the ranked entry can come from different bases."""
+    initializers = [
+        n
+        for n in owner.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "__init__"
+    ]
+    if initializers:
+        if len(initializers) != 1 or not isinstance(initializers[0], ast.FunctionDef):
+            return None
+        return initializers[0], set(), ""
+    forwarded = _generated_fields(owner)
+    if forwarded is None:
+        return None
+    if not forwarded and (inherited := _base_initializers(units, owner, imports)):
+        return None, forwarded, inherited[0].symbol.rpartition("::")[0]
+    return None, forwarded, ""
+
+
 def _factory_nodes(
     units: list[CodeUnit],
     factory: ast.FunctionDef,
@@ -490,16 +511,9 @@ def _factory_nodes(
                 case ast.Return(value=ast.Name(id=name)) if (
                     name == owner.name and _copy(call) and not _mutated(nodes, field)
                 ):
-                    initializers = [m for m in methods if m.name == "__init__" and m in owner.body]
-                    constructor = initializers[0] if len(initializers) == 1 else None
-                    forwarded = set() if initializers else _generated_fields(owner)
-                    # The initializer and the ranked entry can come from different bases.
-                    if (
-                        not initializers
-                        and not forwarded
-                        and (inherited := _base_initializers(units, owner, imports))
-                    ):
-                        job = inherited[0].symbol.rpartition("::")[0]
+                    if not (inputs := _class_inputs(units, owner, imports)):
+                        return None
+                    constructor, forwarded, job = inputs
                 case _:
                     return None
         else:
