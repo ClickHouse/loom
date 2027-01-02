@@ -30,6 +30,7 @@ import math
 import multiprocessing
 import os
 import platform
+import re
 import signal
 import sys
 import threading
@@ -157,8 +158,32 @@ def test_the_busiest_loader_holds_about_its_even_share_up_to_the_one_shard_bucke
         return loaders.busiest(sizes, n) / (documents / n)
 
     assert max(spread(n) for n in range(1, 35)) <= 1.04
-    # Past that, the first namespace's 16 buckets each hold more than a loader's share.
+    # Past that whole buckets are coarse against a loader's share, and from 54 loaders each
+    # of the first namespace's 16 buckets holds more than a share.
     assert max(spread(n) for n in range(35, 65)) <= 1.2
+
+
+def test_the_running_pages_h1_loader_count_is_the_fewest_at_the_busiest_loaders_floor() -> None:
+    # A loader takes whole buckets and a namespace at most 16, so no loader count puts fewer
+    # than the first namespace's documents over 16 on the busiest loader.
+    written = loaders.to_write("H1", gates.RUNGS["H1"].documents, 0.0)
+    floor = -(-written[FIXED] // content_directory.ONE_SHARD_BUCKETS)
+
+    def most(n: int) -> int:
+        counts = loaders.bucket_counts(written, n)
+        sizes = {
+            (ns, b): k
+            for ns, m in written.items()
+            for b, k in enumerate(loaders._even(m, counts[ns]))
+        }
+        return loaders.busiest(sizes, n)
+
+    fewest = next(n for n in range(1, 129) if most(n) == floor)
+    page = (ROOT / "docs" / "benchmarks" / "running.md").read_text()
+    h1 = page.split("#### Rung H1", 1)[1].split("#### Rung H2", 1)[0]
+    assert set(re.findall(r"--loaders (\d+)", h1)) == {str(fewest)}
+    assert f"Run {fewest} loaders" in h1
+    assert f"{floor / 10**6:g} million on the busiest loader" in h1
 
 
 def test_at_h2_the_buckets_deal_the_documents_each_namespace_writes_not_those_dealt() -> None:

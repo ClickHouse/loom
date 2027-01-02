@@ -2844,35 +2844,35 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   from 1 to 8: a write gives the loop up at each await, so the writes in flight each wait
   for about one block. Each loader wakes its loop every 50 ms and stops the run, naming the
   lag, once a wake comes half the timeout late: lower `--batch` or `--in-flight`.
-- On real text cut into windows by cl100k count, as the content endpoint cuts it (8.84
-  windows a document), with the fake embedder and the default 5-second timeout, a loader
-  spends 65.8 ms of CPU a document at `--batch 200` (`cpu_s_a_document`). Four loaders of
-  2,000 documents each, on local stores, kept 1 to 2 writes in flight, with lag p99 0.16 to
-  0.23 s and at most 0.73 s; while all four ran, each landed 10.8 documents a second, about
-  0.71 of a core, and peak RSS was 1.39 to 1.50 GB a loader. With `--in-flight 4` a loader
-  stopped on a 2.7 s lag. On the generator's documents (8.62 chunks each) a loader spends
-  47.5 ms a document; four kept 2 to 3 writes in flight, with lag p99 0.14 to 0.15 s, and
-  each landed 12.5 documents a second, with peak RSS 1.37 to 1.44 GB. At `--batch 50`, on
-  documents of about 10 windows of random words, a loader's peak RSS was about 600 MB. Rung
-  `H1`'s 10^8 documents take about 1,830 core-hours of real text and 1,320 of the
-  generator's.
-- Run 54 loaders on a host of at least 64 vCPUs and 128 GB, as the commands above do. A
-  loader takes whole writer buckets, and a namespace takes at most 16, so the first
-  namespace's 30 million documents put at least 1.875 million on the busiest loader, and
-  from 54 loaders up exactly that: more loaders add memory and no speed. At 54 the busiest
-  loader's real text takes about 48 hours at 10.8 documents a second, or about 34 at a full
-  core, and the generator's about 42 hours, with the loaders' peak RSS about 81 GB in all.
-  Below 54 the busiest holds more: 2 million documents at 50 to 53 loaders, about 51 hours
-  of real text, and 2.5 million at 40 to 46, about 64 hours.
+- On real text, with the fake embedder's windows counted in cl100k tokens, as the content
+  endpoint counts them, in place of its own four characters a token (8.84 windows a
+  document), and the default 5-second timeout, a loader spends 65.8 ms of CPU a document at
+  `--batch 200` (`cpu_s_a_document`). Four loaders of 2,000 documents each, on local stores,
+  kept 1 to 2 writes in flight, with lag p99 0.16 to 0.23 s and at most 0.73 s; while all
+  four ran, each landed 10.8 documents a second, about 0.71 of a core, and peak RSS was 1.39
+  to 1.50 GB a loader. With `--in-flight 4` a loader stopped on a 2.7 s lag. On the
+  generator's documents (8.62 windows each) a loader spends 47.5 ms a document; four kept 2
+  to 3 writes in flight, with lag p99 0.14 to 0.15 s, and each landed 12.5 documents a
+  second, with peak RSS 1.37 to 1.44 GB. Rung `H1`'s 10^8 documents take about 1,830
+  core-hours of real text and 1,320 of the generator's.
+- Run 54 loaders on a host of at least 64 vCPUs and 128 GB, as the commands above do: with
+  the two cores the `--loaders` default keeps for the run's own process and the rest of the
+  host, 54 loaders need 56, and 64 is the usual host size above that. A loader takes whole
+  writer buckets, and a namespace takes at most 16, so the first namespace's 30 million
+  documents put at least 1.875 million on the busiest loader, and from 54 loaders up about
+  that: more loaders add memory and no speed. At 54 the busiest loader's real text takes
+  about 48 hours at 10.8 documents a second, or about 34 at a full core, and the generator's
+  about 42 hours, with the loaders' peak RSS about 81 GB in all. Below 54 the busiest holds
+  more: 2 million documents at 50 to 53 loaders, about 51 hours of real text, and 2.5
+  million at 40 to 46, about 64 hours.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
   takes, and at rung `H2` each neighbour org's namespace takes the same count: at 10^8
-  documents over 30 loaders, 9 for the first namespace and 3 for each other. Up to 53
-  loaders the busiest holds at most 15% more than an even share; from 54 the first
-  namespace's 16 buckets each hold more than a loader's share, and at 64 loaders the busiest
-  holds 20% more. One pass over `--texts` then writes each document's index and the byte
-  offset of its line, 16 bytes a document, to a file of its namespace and bucket in
+  documents over 30 loaders, 9 for the first namespace and 3 for each other. From 54 loaders
+  the first namespace's 16 buckets each hold more than a loader's share, and at 64 the
+  busiest holds 20% more. One pass over `--texts` then writes each document's index and the
+  byte offset of its line, 16 bytes a document, to a file of its namespace and bucket in
   `--deal-dir`, beside `--out` by default, and hashes the bytes it read; the generator's
   documents are dealt by index. The buckets go to the loaders largest first, each to the
   loader with the fewest documents so far. Each loader reads each document's line at its
