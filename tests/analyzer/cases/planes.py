@@ -3099,6 +3099,42 @@ _CLEAN_UP_ROW = {
 }
 
 
+_PROFILE_SECTION = {
+    "namespace": NS,
+    "agent": AGENT,
+    "user_id": "u1",
+    "session_id": "-",
+    "memory_key": "drinks",
+    "value": '"tea"',
+    "created_at": _DT,
+    "label_set_id": 0,
+    "reach_removed": [],
+    "readers": [],
+}
+
+
+async def _profile_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The profile leg's reads: the keys located under the caller's read scope, the live
+    rows of those keys, their stored vectors, and the keyed reads that queue the re-embed
+    of a section just written."""
+    from server.embedding import get_embedder
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.app import profile_search
+
+    own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await profile_search.search_profile(
+        ORG,
+        [NS],
+        "what do I drink?",
+        top_k=3,
+        lexical=lambda *_: False,
+        scope=own if c["pinned"] else WHOLE_NAMESPACE,
+        ch=ch,
+        embedder=get_embedder(),
+    )
+    await profile_search.reembed_after_write(ORG, (NS, AGENT, "u1", "-", "drinks"), ch=ch)
+
+
 async def _profiles(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The profile schema reads and the structured profile's source reads: a
     user's facts (with and without the fold's key rule), their digest, the
@@ -6047,6 +6083,23 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("profiles", "server.memory.store.profile_sources", _profiles, {}))
+    out.append(
+        Case(
+            "profile_leg",
+            "server.memory.app.profile_search",
+            _profile_leg,
+            {"pinned": (False, True)},
+            rows=rows_by_substring(
+                {
+                    # A located key and its live row, so the fetch and the vector read run.
+                    "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key": [
+                        _PROFILE_SECTION
+                    ],
+                    "label_set_id, reach_removed, readers": [_PROFILE_SECTION],
+                }
+            ),
+        )
+    )
     out.append(Case("grants_repo", "server.identity.store.grants", _grants_repo, {}))
     out.append(
         Case(

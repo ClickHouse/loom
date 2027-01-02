@@ -20,7 +20,7 @@ from server.code.app.search.go_effect import place_go_effect
 from server.code.app.search.go_registrations import place_go_registrations
 from server.code.app.search.java_field_readers import place_java_readers
 from server.code.app.search.priors import asks_for_tests, query_names_file
-from server.code.app.search.public_import import place_imported
+from server.code.app.search.public_import import _ranked_export, place_imported
 from server.code.app.search.python_behavior import place_python_behavior
 from server.code.app.search.python_bound_operations import place_bound_operations
 from server.code.app.search.python_callback import place_python_callback
@@ -375,6 +375,17 @@ async def _focus_window(
                 and not st.result.path_prefix
                 and calls[0].path.endswith(".py")
             ):
+                from server.code.app.search.python_factory_handlers import place_factory_handlers
+
+                handlers = await place_factory_handlers(
+                    st,
+                    calls,
+                    query,
+                    duplicates,
+                    verify=lambda plan: _ranked_export(repo, org, ns, st, plan),
+                )
+                if handlers is not calls:
+                    return handlers
                 protocols = await place_python_protocols(
                     repo, org, ns, st, calls, query, duplicates
                 )
