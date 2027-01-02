@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -153,8 +154,8 @@ async def _whole(
         *_found(org, sid, run_ids, since, until)
     )
     calls = called[: store.NAMESPACES_MAX]
-    names = {*(c.namespace for c in calls), *served, *(run.namespace for run in runs)}
-    reach = await session_reach(org, names)
+    named = {*(c.namespace for c in calls), *(run.namespace for run in runs)}
+    reach = await session_reach(org, {*named, *served})
     if not reach.readable:
         if reach.unverified:
             note_answered_unverified()  # an outage of the grants is no missing session
@@ -198,6 +199,7 @@ async def _whole(
         rows,
         [run for run in runs if run.namespace in reach.readable],
         sorted(connections),
+        named=named,
         own_actors=own.actors,
         widened=since < asked,
         cut=runs_cut or served_cut or len(called) > store.NAMESPACES_MAX,
@@ -235,17 +237,29 @@ async def _receipt(
     runs: Sequence[SessionRun],
     connections: Sequence[str],
     *,
+    named: AbstractSet[str],
     own_actors: Sequence[str],
     widened: bool,
     cut: bool,
     unverified: bool,
 ) -> SessionReceiptOutput:
+    """The receipt of `rows`. A namespace the caller administers shows the session where
+    the session's calls, turns or runs lie in it (`named`, the namespaces its calls and
+    runs name, and those the cost half read), or it was served a memory there that the
+    caller is served (the judged servings): a receipt of a memory hidden from the caller
+    shows nothing, and a session seen only through such receipts answers as one that does
+    not exist."""
     halves = await _halves(rows, runs, connections, steps="reads" in input.include)
     cost, reads = halves.cost, halves.reads
     ledger, turns = (cost.ledger, cost.turns) if cost else ([], [])
     served = reads.served if reads else []
     requests = [s for s in ledger if s.part == "request"]
-    shown = {*rows.admin, *(s.namespace for s in requests), *(s.namespace for s in served)}
+    worked = {*named, *(s.namespace for s in ledger), *(t.namespace for t in turns)}
+    shown = {
+        *(ns for ns in rows.admin if ns in worked),
+        *(s.namespace for s in requests),
+        *(s.namespace for s in served),
+    }
     if not shown:
         # The half that failed may hold rows of the caller's own.
         if halves.failed is not None:

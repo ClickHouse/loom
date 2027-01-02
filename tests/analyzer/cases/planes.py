@@ -2040,7 +2040,8 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
     run alone; the memories served, to a caller every row is served and to one whose labels
-    may hide a row of a namespace."""
+    may hide a row of a namespace, with those namespaces withheld, and the judged cut of
+    the namespaces served."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -2061,6 +2062,9 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     hiding = LabelScope(targets=(NS, "n2"), unheld={NS: (LAPSED,)})
     await receipt_reads.session_servings(rows, every, ch=ch)
     await receipt_reads.session_servings(rows, hiding, [NS], ch=ch)
+    await receipt_reads.session_servings(rows, hiding, [NS], withheld=True, ch=ch)
+    org_wide = LabelScope(targets=None, unheld={NS: (LAPSED,)})
+    await receipt_reads.served_past_cap(ORG, "s1", ["r1"], org_wide, **window, ch=ch)
     await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])

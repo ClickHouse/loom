@@ -39507,26 +39507,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1463. **What a coding session was served, the per-namespace figures no caller is known for
       and an org's row of `fleet.cost` follow only rows the caller may read** (no
       migration, no setting, no wire field; `session_memory.judged_counts`,
-      `receipt_reads.session_servings`, `namespace_health._compute`,
+      `session_memory.servings`, `session_memory.served_namespaces`,
+      `session_receipt._receipt`, `namespace_health._compute`,
       `history_policy._count_rows`, `admin_fleet_cost`). Where the caller's label scope may
-      hide a row of a namespace, N counts a receipt toward `memories_served` (`session.list`,
+      hide a row of a namespace, or the shadow holds a row of a label set the scope was not
+      built with, N counts a receipt toward `memories_served` (`session.list`,
       `code.agent_sessions`) and lists it in `session.receipt` only where the caller is
-      served every row of its key under the namespace's own name and its derived shadow; N-1
-      counts and lists every receipt, those of hidden rows and of keys no row holds
-      included. N's count of a page of sessions sends a second statement, as private work,
-      for the namespaces it judges; a caller whose labels hide no row gets the same answer
-      and statements from both builds. N counts the health summary `context.pack` renders
-      and the live-row count of a `breadth_within` fraction over the rows every reader of
-      the namespace reads, where N-1 counts every row of the namespace's own name, a row
-      under a lapsed removal entry too, so N's summary can count fewer rows and N's
-      fraction can be larger. N stores the summary under `namespace_health/2` and N-1 under
-      `namespace_health/1`, so neither serves the other's, and each replica serves packs
-      from its own. N's `fleet.cost` grouped by org leaves out the restricted namespaces the
-      caller may not read and answers 503 where a restricted set cannot be read; N-1 counts
-      every namespace and asks for no restricted set. A call is answered by the build of the
-      replica it reaches, so each holds for every call once every replica runs N. N-1's
-      stored summaries expire by their TTL, and a rollback needs no step.
-      `tests/unit/test_session_served_labels_local_ch.py`,
+      served every row of its key under the namespace's own name and its derived shadow,
+      after a wait for Postgres under its authority that withholds the namespace when it
+      fails; N-1 counts and lists every receipt, those of hidden rows and of keys no row
+      holds included. N's count of a page of sessions sends a second statement, as private
+      work, for the namespaces it judges; a caller whose labels hide no row gets the same
+      answer and statements from both builds. N's `session.receipt` answers
+      `no_such_session` to an administrator the session reached only through receipts of
+      memories hidden from it, where N-1 answers an empty receipt, and in an org that may
+      hold a labelled row N judges whether the session's receipts lie in more than 512
+      namespaces. N counts the health summary `context.pack` renders and the live-row count
+      of a `breadth_within` fraction over the rows every reader of the namespace reads,
+      where N-1 counts every row of the namespace's own name, a row under a lapsed removal
+      entry too, so N's summary can count fewer rows and N's fraction can be larger. N
+      stores the summary under `namespace_health/2`, and not at all when a read of the
+      removals failed, and N-1 under `namespace_health/1`, so neither serves the other's,
+      and each replica serves packs from its own. N's `fleet.cost` grouped by org leaves out
+      the restricted namespaces the caller may not read and answers 503 where a restricted
+      set cannot be read; N-1 counts every namespace and asks for no restricted set. A call
+      is answered by the build of the replica it reaches, so each holds for every call once
+      every replica runs N. N-1's stored summaries expire by their TTL, and a rollback needs
+      no step. `tests/unit/test_session_served_labels_local_ch.py`,
+      `tests/unit/test_session_receipt.py`,
       `tests/unit/test_namespace_counts_every_reader_local_ch.py` and
       `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side; the
       mixed-version gate does not check this rule.
