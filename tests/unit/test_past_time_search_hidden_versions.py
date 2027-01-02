@@ -17,7 +17,10 @@ key whose readable head starts after that time is ranked where the reader may re
 live version of it, and the guards drop it when the version that decides is hidden, as
 in the namespace without that version. A hidden version that is `high`, one an expiry
 anonymized at or above the head, or one a consolidation wrote at or before the bound
-leaves the key out.
+leaves the key out. Under the Postgres authority, with its head reads played by the rows of
+`loom.memory`, a list names and lists a key whose version at the time asked is another
+person's kept version as without it, where that version is the shadow row key's authority
+head too.
 
 Each case runs the whole search on clickhouse-local over two namespaces and compares
 the answers and the statements the request counts, with their parameters. No case holds
@@ -61,6 +64,7 @@ from tests.unit._past_time_labels import (
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, ddl_less_vector_codec
 from tests.unit.clock_fake import ManualClock
+from tests.unit.test_past_time_kept_heads_pg import _authority
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -2131,6 +2135,60 @@ async def test_a_key_whose_version_at_the_time_asked_is_another_persons_kept_one
     assert [e["memory_key"] for e in page["entries"]] == ["a", "m", "z"]
     assert page == page_without
     assert sent == sent_without
+
+
+@pytest.mark.parametrize("head", ["own", "kept"])
+@pytest.mark.parametrize(
+    ("theirs", "world_time"),
+    [
+        pytest.param({}, False, id="version"),
+        pytest.param({}, True, id="version-about-a-world-time"),
+        pytest.param({"deleted": True}, False, id="delete"),
+        pytest.param({"deleted": True}, True, id="delete-about-a-world-time"),
+        pytest.param(
+            {"deleted": True, "valid_at": _LATER}, True, id="delete-starting-after-the-world-time"
+        ),
+    ],
+)
+async def test_under_postgres_a_key_whose_version_at_the_time_asked_is_another_persons_kept_one_is_listed(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    theirs: dict[str, Any],
+    world_time: bool,
+    head: str,
+) -> None:
+    """Under the Postgres authority, a key held in the shadow alone whose version at the
+    time asked is another person's kept version, a delete or not, above the reader's own
+    kept version, with the shadow row key's authority head the reader's own head today or
+    that kept version itself. A read by key takes a kept head's place from the history and
+    leaves the kept version out, so the reader's version decides and is served; the list
+    names the key and lists it as in the namespace without that version, with the same
+    statements and the same authority reads. Fails when the statement that names the keys
+    judges the version that decides over every version under the name, the other person's
+    kept version too: it names no key. Where that version is the authority's head, fails
+    too when the authority's heads are read under the whole label condition alone: its row
+    key has no head, so the key answers as missing and the page leaves it out."""
+    calls: list[list[str]] = []
+
+    def authority(setup: list[str], reader: LabelScope) -> Any:
+        ch = clickhouse(setup, reader)
+        calls.append(_authority(ch, monkeypatch))
+        return ch
+
+    today = (_MINE_TODAY,) if head == "own" else ()
+    versions = (_MINE, _Version(SHADOW, "m", THEIRS, _HIDDEN_TEXT, 0.05, at=_BETWEEN, **theirs))
+    key, page, sent = await _key_and_listed(
+        authority, (*versions, *today), world_time=world_time, reader=_KEEPER
+    )
+    key_without, page_without, sent_without = await _key_and_listed(
+        authority, (_MINE, *today), world_time=world_time, reader=_KEEPER
+    )
+    assert key[0] == "value"
+    assert key == key_without
+    assert [e["memory_key"] for e in page["entries"]] == ["a", "m", "z"]
+    assert page == page_without
+    assert [sql for sql, _ in sent] == [sql for sql, _ in sent_without]
+    assert calls[:2] == calls[2:] and "heads_with_undelivered" in calls[0]
 
 
 async def test_a_key_another_person_keeps_a_high_version_of_is_listed_under_a_people_tag(

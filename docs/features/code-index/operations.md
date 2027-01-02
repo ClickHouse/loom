@@ -858,8 +858,14 @@ first page can show the public call and the option check beside the private
 method. A result with `granularity: preview` marks each source line with
 its 1-based number and a tab. The result keeps the full span. A gap can
 omit comments or part of a slice branch.
-Follow `next` for the full method. Include only visible lines in
-`delivered_ranges`.
+Follow `next` for the full method.
+
+When the first result is part of a function, a bounded search can join
+consecutive pieces of that function already in the results. For a
+JavaScript or TypeScript call with an option, a numbered preview can show
+the first piece and a later check of the option. An unrelated benchmark
+can appear as a location to make room. The line numbers can skip
+intervening code. Include only visible lines in `delivered_ranges`.
 
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a

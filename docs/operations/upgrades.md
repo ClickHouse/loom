@@ -144,7 +144,14 @@ The journal, numbering, runner directives and the rules for writing a migration 
   other than a storage-parameter change holds back the table's writers too, which answer
   503 after `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`, and an `ALTER TABLE` its readers as well.
   A concurrent index build (`CREATE INDEX CONCURRENTLY`) does not fail: it waits for
-  any of these holders without a limit. Step 3 of the
+  any of these holders without a limit. An online index on a partitioned table
+  (`218_memory_journal_by_key.sql`, on the journal) builds each partition's index that
+  way, then ends in a plain `CREATE INDEX` on the table, which waits as an ordinary
+  file's does: while one of those vacuums or an `ANALYZE` of the journal or of one of its
+  partitions runs, it fails the boot after its five tries, and the next boot keeps the
+  partitions' indexes and tries that step again. A `pg_dump` does not hold that step back:
+  it stalls the partitions' builds instead
+  ([partitioned tables](../development/migrations.md#postgres-migrations)). Step 3 of the
   [upgrade procedure](#upgrade-procedure) checks for them before the deploy.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
@@ -2756,7 +2763,8 @@ Upgrading to the first release after 1.4 does not roll: it is
    SELECT p.pid,
           CASE WHEN a.backend_type = 'autovacuum worker' THEN 'anti-wraparound vacuum'
                ELSE 'manual ' || p.command END AS holder,
-          c.relname, p.phase, p.blks_done, p.blks_total, a.xact_start
+          coalesce(pg_partition_root(c.oid), c.oid)::regclass AS relation, p.phase,
+          p.blks_done, p.blks_total, a.xact_start
    FROM progress AS p
    JOIN pg_class AS c ON p.relid IN (c.oid, c.reltoastrelid)
    JOIN pg_namespace AS n ON n.oid = c.relnamespace AND n.nspname = 'loom'
@@ -2767,12 +2775,13 @@ Upgrading to the first release after 1.4 does not roll: it is
    SELECT pid, 'pg_dump', NULL, NULL, NULL, NULL, xact_start
    FROM pg_stat_activity
    WHERE datname = current_database() AND application_name = 'pg_dump'
-   ORDER BY holder, relname;
+   ORDER BY holder, relation;
    ```
 
    Deploy once it lists no holder of a noted table and no `pg_dump`. A vacuum of a
-   table's TOAST data is listed under the table's name, since a migration of the table
-   can wait for it too. A regular autovacuum or auto-analyze yields to a migration's
+   table's TOAST data is listed under the table's name, and one of a partition under its
+   partitioned table's (`loom.memory_journal` for an hour's partition), since a migration
+   of the table can wait for it too. A regular autovacuum or auto-analyze yields to a migration's
    lock request, so the query leaves it out. If a boot fails with
    `LockNotAvailableError` after its five tries, or stays unready in a concurrent index
    build while the query lists a holder of that index's table or a `pg_dump`, take the
