@@ -72,7 +72,9 @@ def test_the_workflow_runs_the_pinned_suite_at_each_revision_with_its_baseline()
     assert locked["packages"][f"node_modules/{SUITE_PACKAGE}"]["version"] == SUITE_VERSION
     workflow = yaml.safe_load(WORKFLOW.read_text())
     assert workflow["env"]["CONFORMANCE"] == f"{SUITE}/node_modules/.bin/conformance"
-    assert tuple(workflow["jobs"]["server"]["strategy"]["matrix"]["revision"]) == REVISIONS
+    server = workflow["jobs"]["server"]
+    assert server["env"]["LOOM_INSTANCE_LABEL"].strip()
+    assert tuple(server["strategy"]["matrix"]["revision"]) == REVISIONS
     for revision in REVISIONS:
         assert _baseline(revision).is_file()
 
