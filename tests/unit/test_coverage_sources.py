@@ -386,6 +386,21 @@ async def test_a_queued_count_goes_only_to_a_caller_whose_labels_hide_no_documen
     assert loads == [("team",)] * 4
 
 
+async def test_each_namespace_s_queued_count_follows_the_scope_of_that_namespace(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search of two namespaces lists the count of a namespace whose documents
+    the caller's labels may hide because it lists that of one whose documents they hide
+    none of, or withholds both, or reads the scope once for each namespace."""
+    loads = _scoped(monkeypatch, LabelScope(targets=(), unheld={"team": (ENTRY,)}))
+    fake.queued = {"id-wiki": 7, "id-x": 4}
+    await coverage_sources.coverage_sources(ORG, ["team", "ops"])
+    await _counted()
+    got = await coverage_sources.coverage_sources(ORG, ["team", "ops"])
+    assert _queued(got) == {"archive": None, "wiki": None, "x": 4}
+    assert loads == [("ops", "team")] * 2
+
+
 async def test_an_unread_scope_withholds_the_queued_count_and_is_noted(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,6 +426,7 @@ async def test_a_namespace_with_no_counted_source_reads_no_scope(
     await _counted()
     assert _queued(got) == {"vault": None}
     assert loads == []
+    assert fake.queued_reads == []
 
 
 async def test_a_reserved_namespace_holds_no_source(fake: _Store) -> None:

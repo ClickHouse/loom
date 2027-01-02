@@ -1014,12 +1014,16 @@ First steps:
   counts any, names each org and source, at most 20.
 - `knowledge.source.list` gives each source's queued documents in
   `sync.mining_queued`, and a read's coverage gives them in `mining_queued` of the
-  source's entry.
+  source's entry. Both withhold them for a source whose copies are in a mirror, from
+  every caller, and for a caller whose labels may hide a document of the namespace:
+  `sync.mining_queued` reads 0 and the coverage entry has no `mining_queued`. The log
+  line above still names such a source.
 - Health's **Decision mining spend** section (Is it working) shows what each source spent
-  today and over the last 7 days, in UTC.
+  today and over the last 7 days, in UTC. It shows a source whose copies are in a mirror
+  only to an org admin of the org on a token it uses itself.
 - `loom knowledge source inspect` and the **Decision mining** section of the source's
   details on the dashboard show the source's budget, what it spent today and the documents
-  queued.
+  queued, withheld as `knowledge.source.list` withholds them.
 
 Remedies: raise the source's daily budget, or narrow what it mines, with
 `loom knowledge source update` (or the budget in the **Decision mining** section, for a

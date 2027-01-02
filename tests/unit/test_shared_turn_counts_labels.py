@@ -789,7 +789,8 @@ def test_a_mirrored_source_s_mining_is_read_for_no_caller(
     entries = [_entry(shared), _entry(mirrored, KnowledgeSourceSync())]
     shown = {s.name for s in found}
 
-    uncounted = app._uncounted(found, counted)
+    # As a list and an inspect derive it (`handle_knowledge_source_list`).
+    uncounted = app._mining_uncounted(found, app._uncounted(found, counted))
 
     async def read() -> None:
         counts = await app._fill_mining(

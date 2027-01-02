@@ -378,8 +378,8 @@ def test_a_per_item_source_prints_no_mining_count_or_spend(
 ) -> None:
     """A source whose copies are in a mirror is answered the mining view's counts, spend
     and backfill as 0 and false by every caller, as its turn counts. Fails when they print
-    as a real spend of $0 or a queue, or the line that says they are not shown, and why,
-    is missing or reads as for withheld labels."""
+    as a real spend of $0 or a queue, an older server's real figures print, or the line
+    that says they are not shown, and why, is missing or reads as for withheld labels."""
     view = KnowledgeSourceMiningView(
         mine_decisions=True,
         origin="document",
@@ -396,6 +396,11 @@ def test_a_per_item_source_prints_no_mining_count_or_spend(
         "Quiet period: none (deployment default)",
     ]
     assert not any(line.startswith("Spent today") for line in lines)
+    # An older server answers the figures it counted: none of them prints either.
+    counted = view.model_copy(
+        update={"queued": 3, "pending": 5, "spent_today_usd": 1.5, "discovering": True}
+    )
+    assert _shown(monkeypatch, capsys, _plain(mining=counted, access=access)) == lines
 
 
 def test_an_admin_s_unread_record_prints_under_not_read(

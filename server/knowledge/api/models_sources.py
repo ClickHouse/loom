@@ -2763,13 +2763,16 @@ class KnowledgeSourceSync(BaseModel):
         "to its end, for one written by a build without the field, and for a source whose "
         "copies are in a mirror.",
     )
+    # The mining fields below read 0 and '' to every caller for a source whose copies are
+    # in a mirror, whose documents each item's list lets only some readers read.
     # Documents whose stored revision is not yet mined for decisions: waiting to be mined,
     # a thread's quiet period included, and not held for their chat channel's notice.
     pending_extract: int = 0
     # Of `pending_extract`, the documents queued for the source's daily mining budget:
     # mined from the next UTC day once it is spent, or while it is 0, after it is raised.
     mining_queued: int = 0
-    # When the source's documents were last mined for decisions, ISO UTC; '' = never.
+    # When the source's documents were last mined for decisions, ISO UTC; '' = never, and
+    # for a source whose copies are in a mirror.
     last_extracted_at: str = ""
     # Documents mined at their stored revision, each with or without a decision.
     extracted: int = 0
@@ -2794,7 +2797,8 @@ class KnowledgeSourceSync(BaseModel):
     # read it, or a rolling copy derived again since the worker recorded its revision) or
     # rederiving (a decision a candidate would be placed onto is being stated again after
     # a privacy removal); or why documents are queued: budget (the source's daily mining
-    # budget is spent) or paused (it is 0). '' when none.
+    # budget is spent) or paused (it is 0). '' when none, and for a source whose copies are
+    # in a mirror.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,

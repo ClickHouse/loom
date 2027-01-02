@@ -214,9 +214,11 @@ async def coverage_sources(
     (`{(mirror, source id): namespace}`): a mirrored source is listed only when it is
     there. Under a source filter (`selection`) only the selected sources are listed: no
     other could serve a hit, so its state does not judge the answer. Never raises: a
-    failed read answers `SourcesUnread` and is noted `coverage_sources_unread`. Each source
-    lists the documents queued for its mining budget as this process last counted them
-    (`_queued_in`)."""
+    failed read answers `SourcesUnread` and is noted `coverage_sources_unread`. A source
+    whose counts every reader may see lists the documents queued for its mining budget as
+    this process last counted them (`_queued_in`), to a caller whose label scope keeps
+    every row of its namespace (`_queued_shown`); a scope that cannot be read lists none
+    and is noted `label_scope_unread`. A source whose copies are in a mirror lists none."""
     asked = _asked(namespaces)
     try:
         found = await _judged(org, asked)
@@ -340,7 +342,8 @@ async def _queued_shown(org: str, asked: list[str], found: _Read) -> frozenset[s
     mining counts, since a count covers every document, one a lapsed removal entry or a
     label set hides from the caller included. Decided over every namespace asked whenever
     one holds a source whose queue is counted, whether or not a count is held, so whether
-    the scope is read follows the sources listed and never what is queued; none otherwise,
+    the scope is read follows the registered sources of the namespaces asked, before a
+    source filter (`selection`) narrows them, and never what is queued; none otherwise,
     reading no scope. A scope that cannot be read lists none, noted in `degraded`."""
     if not any(src.counted for namespace in asked for src in found[namespace]):
         return frozenset()

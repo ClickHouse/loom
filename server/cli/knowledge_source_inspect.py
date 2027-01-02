@@ -405,6 +405,8 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         )
 
     def show(out: dict[str, Any]) -> None:
+        from server.knowledge.domain.sources import MIRROR_ACCESS
+
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
         worded = _who_reads_worded(_stuck_worded(out))
@@ -419,7 +421,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             + mining_lines(
                 out.get("mining"),
                 withheld=out.get("counts_withheld") is True,
-                per_item=out.get("access") in PER_ITEM_ACCESS,
+                per_item=out.get("access") in MIRROR_ACCESS,
             )
             + _not_read(out)
         ):
@@ -635,9 +637,6 @@ MINING_PER_ITEM_WITHHELD = (
     "Mining counts and today's spend are not shown: each item's list decides who reads its "
     "documents."
 )
-# The access of a source whose copies are each read through their own list, whose mining
-# counts, like its turn counts, no caller is shown.
-PER_ITEM_ACCESS = frozenset({"mirrored", "observed"})
 
 
 def mining_lines(view: Any, *, withheld: bool = False, per_item: bool = False) -> list[str]:
