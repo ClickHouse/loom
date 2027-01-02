@@ -1967,13 +1967,26 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
             await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
 
 
+async def _audit_estimate(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A compliance pack's estimate of one namespace's audit section over a day: its rows
+    and bytes, without the rows of one document, which only some readers are served."""
+    from server.insights.domain.compliance import Window
+    from server.insights.store import compliance
+
+    scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
+    window = Window(_DT - _dt.timedelta(days=1), _DT)
+    await compliance.audit_estimate(ORG, **scope, window=window, row_bytes=200, ch=ch)
+
+
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
     `.removed` and `.deferred` rows name, the page of rows about one document, with and
-    without the rows that list their addresses, the page of one document's purges in a
-    namespace's mirrors, the ids of the sources whose copies live in a mirror, and the
-    team ids its Slack links resolve through (in Postgres mode the source rows and the
-    sync states' copies are read from Postgres, which this drive answers with none)."""
+    without the rows that list their addresses, that page without the rows of one document
+    either and a page of the namespace without them, as a reader whose label scope leaves a
+    row of the namespace out reads them, the page of one document's purges in a namespace's
+    mirrors, the ids of the sources whose copies live in a mirror, and the team ids its
+    Slack links resolve through (in Postgres mode the source rows and the sync states'
+    copies are read from Postgres, which this drive answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1992,6 +2005,18 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     # For a reader served the counts: no retirement row that names a removal entry it does
     # not hold.
     await A.list_page(ORG, **scope, document=document, listed_held=["a" * 16], limit=101, ch=ch)
+    # For a reader whose label scope leaves a row of the namespace itself out: neither those
+    # nor a row of one document.
+    await A.list_page(
+        ORG,
+        **scope,
+        document=document,
+        listed_deletes=False,
+        per_document=False,
+        limit=101,
+        ch=ch,
+    )
+    await A.list_page(ORG, **scope, per_document=False, limit=101, ch=ch)
     mirrors = {
         "scope_where": " AND namespace IN {mirrors:Array(String)}",
         "scope_params": {"mirrors": ["acl-" + "a" * 24]},
@@ -6663,6 +6688,7 @@ def cases() -> list[Case]:
             _document_check,
             {"storage_authority": ("clickhouse", "postgres")},
         ),
+        Case("audit_estimate", "server.insights.store.compliance", _audit_estimate, {}),
         Case(
             "allowlist_remove",
             "server.memory.store.conflicts",

@@ -447,7 +447,12 @@ the row without the fields its typed columns hold (`pg_memory.slim_row`), as a h
 Every reader of a revision reads the journal, and no statement names `memory_revisions`,
 which migration 138 drops ([older versions](#older-versions)). A delivery points at
 its journal row by `(org, namespace, seq, committed_at)` (`pg_memory._POINTED`): a lane's
-claim, a parked head and a republish join on it. A read by range (an admission's gap,
+claim, a parked head and a republish join on it. The revisions a kept head's row key still
+owes ClickHouse are read the other way, by key: the journal rows of at most 512 asked keys
+a statement by the index `memory_journal_by_key` on `(org, namespace, memory_key, agent,
+user_id, session_id)` (migration 218), then each one's delivery by its primary key
+(`pg_memory._kept_with_undelivered`), so the read never scans the namespace's delivery
+backlog, which grows while ClickHouse refuses inserts. A read by range (an admission's gap,
 `memory.history`, a redaction's reach) takes the newest copy of each seq, since a drop's
 carry-forward copies a row under its seq into the current hour. The history reads
 (`history_target`, `status_before`, `status_at_version`, `revisions_at`, the moved-source
@@ -566,19 +571,19 @@ journal, which may lack part of it: the commit raises `AdmissionMoved` and the w
 reaches its verdict again on peers read anew ([admission](#admission-under-concurrency)).
 
 A statement on the journal that does not name `committed_at` as a constant plans and locks
-A statement on the journal that does not name `committed_at` as a constant plans and locks
-every partition and its four indexes (`memory_journal_late` among them), five locks a
-partition; one that also reads a content key locks the 64 partitions of `loom.content_keys`
-and their indexes, two locks each. A transaction holds every lock it took until it ends: a
-redaction, which runs both kinds and also locks the heads and the vector stage, holds the
-most. With P journal partitions (the horizon's hours, the current hour and the 48 ahead:
-about 100 with the default settings), such a transaction holds up to 5 × P + 200 locks,
-about 700 by default. Postgres's lock table holds about `max_locks_per_transaction` times
-`max_connections` locks across all sessions, 6,400 by default, so about nine such
-transactions at once fill it and the next statement refuses with `out of shared memory`. A
-deployment sizes it for one such transaction on each connection Loom holds:
-`max_locks_per_transaction` above 5 × P + 200, 1,024 for the default settings, or a
-`max_connections` large enough that the product covers it
+every partition and its five indexes (`memory_journal_late` and `memory_journal_by_key`
+among them), six locks a partition; one that also reads a content key locks the 64
+partitions of `loom.content_keys` and their indexes, two locks each. A transaction holds
+every lock it took until it ends: a redaction, which runs both kinds and also locks the
+heads and the vector stage, holds the most. With P journal partitions (the horizon's hours,
+the current hour and the 48 ahead: about 100 with the default settings), such a transaction
+holds up to 6 × P + 200 locks, about 800 by default, and about 2,540 with weekly backups,
+whose horizon keeps about 390 partitions. Postgres's lock table holds about
+`max_locks_per_transaction` times `max_connections` locks across all sessions, 6,400 by
+default, so about eight such transactions at once fill it and the next statement refuses
+with `out of shared memory`. A deployment sizes it for one such transaction on each
+connection Loom holds: `max_locks_per_transaction` above 6 × P + 200, 1,024 for the default
+settings, or a `max_connections` large enough that the product covers it
 ([requirements](../operations/postgres.md#requirements)).
 
 The stage is UNLOGGED: no WAL and no standby copy, so it is empty after a crash or a
@@ -4190,7 +4195,7 @@ watch for that ([monitoring](../operations/monitoring.md#retention-sweeps)). A s
 the copies that does not prune their partitions (a key drop, an erasure, a purge) locks
 each one with its two indexes, three locks a partition, about 300 by default: under the
 journal's bound above. Only an absorb's copy takes both in one transaction, which also
-reads every other table it carries: about 1,200 locks by default
+reads every other table it carries: about 1,300 locks by default
 ([Postgres](../operations/postgres.md)).
 
 The copies are a peak, not a store: each holds what its delivery held for a horizon. At

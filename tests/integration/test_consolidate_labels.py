@@ -1,14 +1,19 @@
 """A consolidation of two per-item registrations of one upstream, asked by an org admin in
-this process over HTTP (`per_item_world`), answers no count and is not confirmed.
+this process over HTTP (`per_item_world`), answers no count and retires the duplicate
+without one.
 
 Bot w's two rows of `eng~derived` carry `P`, a copy in `eng`'s mirror whose list names x
 and l. The survivor `central` in `hub`, which x reads and l does not, holds a copy of the
 same item under the same list. Both registrations hold their own credential of one tracker
 workspace. Each item's list decides who reads a copy read per item, and neither list names
 the admin, so no label state vouches that it reads every copy the consolidation counts:
-its dry run answers each count null with `counts_withheld` and no hash, and its confirm is
-refused `read_per_item` before any count is read. The rows keep `P` and read for x and l
-as before. The cases read the stored rows from ClickHouse, so they skip under the Postgres
+its dry run answers each count null with `counts_withheld`, and a confirm with
+`keep_reason`, whose outcome the counts decide, is refused `read_per_item` before any
+count is read and leaves the rows as they were. With no option the duplicate retires
+whatever it holds, so the dry run answers the hash, and the confirm retires `eng`'s
+registration and stores the rows' label again with the survivor's copy in place of `P`:
+the rows read for x, who reads `hub` and is on its list, and no more for l, who does not
+read `hub`. The cases read the stored rows from ClickHouse, so they skip under the Postgres
 authority, as `served` does.
 """
 
@@ -22,6 +27,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import ItemRef
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
@@ -86,13 +92,15 @@ def _session(mint_test_token: Any, org: str, subject: str, *, admin: bool = Fals
     )
 
 
-async def test_an_admin_is_answered_no_count_over_copies_read_per_item_and_cannot_confirm(
+async def test_an_admin_retires_a_duplicate_read_per_item_without_counts_and_repoints_its_label(
     per_item: PerItemWorld,  # noqa: F811
     mint_test_token: Any,
 ) -> None:
     """Fails when the org admin, whom neither copy's list names, is answered a count over
-    the copies read per item or a hash, or when its confirm runs, re-points the rows'
-    label or is refused by anything but the registrations being read per item."""
+    the copies read per item, when its confirm with `keep_reason` runs or is refused by
+    anything but the registrations being read per item, or when its confirm with no option
+    leaves the rows carrying the retiring copy or reading for a reader of it who does not
+    read the survivor's namespace."""
     w = per_item
     central = await _mirrored_copy.install(
         w.org,
@@ -119,18 +127,25 @@ async def test_an_admin_is_answered_no_count_over_copies_read_per_item_and_canno
     }
     dry = await w.ok("oa", OP, body)
     [retiring] = dry["retiring"]
-    assert (dry["counts_withheld"], dry["preview_sha256"]) == (True, "")
+    assert dry["counts_withheld"] is True and len(dry["preview_sha256"]) == 64
     assert dry["read_per_item"] is True
     assert (retiring["items"], retiring["shared"], retiring["only_here"]) == (None, None, None)
     assert (retiring["labelled_rows"], retiring["outcome"]) == (None, "retire")
     assert {"l", "r"} <= set(dry["losing_reach"]), dry["losing_reach"]
 
-    sent = {**body, "dry_run": False, "preview_sha256": "a" * 64}
+    kept = {**body, "dry_run": False, "preview_sha256": "a" * 64, "keep_reason": "support"}
     headers = {"Authorization": f"Bearer {w.tokens['oa']}"}
-    refused = await w.http.post(f"/v1/{OP}", json={"org": w.org, **sent}, headers=headers)
+    refused = await w.http.post(f"/v1/{OP}", json={"org": w.org, **kept}, headers=headers)
     assert refused.status_code == 422, refused.text
     detail = refused.json()["detail"]
     assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "read_per_item")
     assert await _carried(w) == {w.item_p}
-    assert await _got(w, "x") == set(ROWS)
     assert await _got(w, "l") == set(ROWS)
+
+    sent = {**body, "dry_run": False, "preview_sha256": dry["preview_sha256"]}
+    confirmed = await w.ok("oa", OP, sent)
+    assert [r["done"] for r in confirmed["retiring"]] == [True]
+    assert confirmed["retiring"][0]["items"] is None
+    assert await _carried(w) == {ItemRef(central.mirror, central.uri)}
+    assert await _got(w, "x") == set(ROWS)
+    assert await _got(w, "l") == set()

@@ -29,10 +29,16 @@ const NAMED = 20;
 // What a dry run whose counts are withheld says, in place of the confirm.
 const WITHHELD =
   "Your labels may hide copies these registrations count, so Loom shows no counts and you can't consolidate them. An org admin whose labels hide no copy here can.";
-// What a dry run withheld because a registration is read per item says: no signed-in
-// admin consolidates it, so the dialog gives the steps that finish it by hand.
+// What a dry run withheld because a registration is read per item says when it answers a
+// hash: the confirm retires every registration picked without counting their copies.
+const RETIRE_UNCOUNTED =
+  "A registration of this upstream is read per item, where each item's list decides who reads a copy, so Loom shows no counts. Consolidate still retires each registration picked, with its copies, without counting them; grant the readers listed above who lose reach first. The labels and decisions that cite their copies of items the survivor holds move to the survivor's copies. Items only they hold go with them, and labelled rows carrying those are served to nobody and listed label_item_gone. The survivor's copies per item are not checked.";
+// What such a dry run says when it answers no hash: a server that retires them without
+// counts does so only with neither option set, and a registration read per item only into a
+// survivor read per item; one that does not never does. So the dialog gives the steps that
+// finish it by hand.
 const READ_PER_ITEM =
-  "A registration of this upstream is read per item, where each item's list decides who reads a copy, so Loom shows no counts and no signed-in admin can consolidate it here. To finish by hand, grant the readers listed above who lose reach first. Then, to a survivor that reads an item list, add the entries of the duplicate's item list it lacks (knowledge.source.update with add_items), and after the survivor's next complete listing remove the duplicate with its documents (knowledge.source.remove). Or record why it stays (knowledge.source.update with duplicate_reason). By hand, the survivor's readiness is not checked, and once the duplicate is removed, labelled rows carrying its copies are served to nobody and listed label_item_gone, where a consolidation moves them to the survivor's copies.";
+  "A registration of this upstream is read per item, where each item's list decides who reads a copy, so Loom shows no counts. A server that consolidates without counts does so only with neither option set, and retires a registration read per item only into a survivor read per item, since a label names only a per-item copy. To finish by hand, grant the readers listed above who lose reach first. Then, to a survivor that reads an item list, add the entries of the duplicate's item list it lacks (knowledge.source.update with add_items), and after the survivor's next complete listing remove the duplicate with its documents (knowledge.source.remove). Or record why it stays (knowledge.source.update with duplicate_reason). By hand, the survivor's readiness is not checked, and once the duplicate is removed, labelled rows carrying its copies are served to nobody and listed label_item_gone, where a consolidation moves them to the survivor's copies.";
 // What a dry run notes when it could not read the caller's labels, and what the dialog says.
 const LABELS_UNREAD_NOTE = "knowledge.source.consolidate: label_scope_unread";
 const LABELS_UNREAD =
@@ -80,11 +86,12 @@ function labelledLine(r: ConsolidateRetiring): string | null {
   return `${n} labelled or kept rows carry an item only it holds: after it retires they are served to nobody and listed for deletion.`;
 }
 
-/** Why a dry run answered no count: a registration is read per item, the caller's labels
- *  could not be read, the org holds more removal entries than the server reads, or the
- *  caller's labels may hide a copy. */
+/** Why a dry run answered no count: a registration is read per item, which a hash still
+ *  lets the admin retire without counts, the caller's labels could not be read, the org
+ *  holds more removal entries than the server reads, or the caller's labels may hide a
+ *  copy. */
 function withheldLine(a: ConsolidateAnswer): string {
-  if (a.read_per_item) return READ_PER_ITEM;
+  if (a.read_per_item) return a.preview_sha256 ? RETIRE_UNCOUNTED : READ_PER_ITEM;
   const degraded = a.degraded ?? [];
   if (degraded.some((note) => note.startsWith(LABELS_UNREAD_NOTE))) return LABELS_UNREAD;
   if (degraded.some((note) => note.startsWith(PAST_BOUND_NOTE))) return PAST_BOUND;
@@ -135,9 +142,10 @@ function grantMessage(o: ConsolidateOffer): string {
  * holds are extended into the survivor's, kept with a reason, or left to go with it. The
  * confirm sends the dry run's hash after a prompt; a dry run whose counts are withheld, as
  * they are where a registration is read per item or the admin's labels may hide a copy,
- * says so and offers no confirm, and one withheld because a registration is read per item
- * gives the steps that finish it by hand. Only the newest call's answer is shown.
- * `onClose` says whether it ran.
+ * says so. One withheld because a registration is read per item that answers a hash offers
+ * the confirm that retires them without counts, and one that answers none gives the steps
+ * that finish it by hand; any other offers no confirm. Only the newest call's answer is
+ * shown. `onClose` says whether it ran.
  */
 export function ConsolidateDialog({
   org,
@@ -232,9 +240,10 @@ export function ConsolidateDialog({
   const confirm = async () => {
     if (!answer) return;
     const losing = losingLine(answer);
+    const uncounted = answer.counts_withheld ? " Loom counted none of their copies." : "";
     const ok = await confirmAction({
       title: `Consolidate into ${path(survivor)}?`,
-      message: `${losing ? `${losing} ` : ""}Registrations retired go with their copies.`,
+      message: `${losing ? `${losing} ` : ""}Registrations retired go with their copies.${uncounted}`,
       confirmLabel: "Consolidate",
       danger: true,
     });
@@ -360,7 +369,7 @@ export function ConsolidateDialog({
         <Button
           type="danger"
           htmlType="button"
-          disabled={busy || done || !answer || answer.counts_withheld || !retiring.length}
+          disabled={busy || done || !answer?.preview_sha256 || !retiring.length}
           onClick={() => void confirm()}
         >
           Consolidate

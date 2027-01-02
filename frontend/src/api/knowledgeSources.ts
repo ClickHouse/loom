@@ -525,15 +525,19 @@ export interface ConsolidateAnswer {
   /** A dry run: how many people lose reach, named or not. */
   losing_reach_count: number;
   offers: ConsolidateOffer[];
-  /** '' when `counts_withheld`: such a caller's confirm is refused. */
+  /** '' when `counts_withheld`, whose confirm is refused, except under `read_per_item`
+   *  with neither `extend` nor `keep_reason` sent: that confirm retires every registration
+   *  named without counting, unless a registration read per item retires into a survivor
+   *  read collection-wide. */
   preview_sha256: string;
   /** A registration the consolidation counts is read per item (`read_per_item`), your
    *  labels may hide a copy in a namespace it counts, or Loom could not judge them: no
-   *  count is answered, no admin confirms one read per item or while Loom cannot judge
-   *  the labels, and otherwise only an admin whose labels hide no copy there confirms it. */
+   *  count is answered, no admin confirms while Loom cannot judge the labels, and where
+   *  the labels decide only an admin whose labels hide no copy there confirms it. */
   counts_withheld: boolean;
-  /** The counts are withheld because a registration is read per item: no signed-in admin
-   *  confirms it, and it is finished by hand. Absent from an older server. */
+  /** The counts are withheld because a registration is read per item: with a hash the
+   *  confirm retires the registrations without counts, and without one they are finished
+   *  by hand. Absent from an older server. */
   read_per_item?: boolean;
   /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
    *  check a namespace for the caller lists none of its sources under an offer and notes
