@@ -2282,12 +2282,12 @@ async def test_a_resumed_run_keeps_what_the_run_it_resumes_measured_and_its_kept
 # At the rate the killed run recorded, as `drop` and `guard` price its hours, or at this
 # run's 9 dollars an hour when its results name no `running`.
 @pytest.mark.parametrize(
-    ("running", "dollars"),
+    ("record", "dollars"),
     [({"running": {**RUNNING, "hourly_usd": 7.0}}, 21.0), ({}, 27.0)],
     ids=["recorded", "unrecorded"],
 )
 async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
-    stubbed_stack, monkeypatch, running, dollars
+    stubbed_stack, monkeypatch, record, dollars
 ) -> None:
     seen: dict[str, Any] = {}
 
@@ -2301,7 +2301,7 @@ async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
         "rung": "H1",
         "loaded": {"documents": 10},
         "started_at": time.time() - 3 * 3600,
-        **running,
+        **record,
     }
 
     results = await hosted.rung(
