@@ -191,19 +191,60 @@ async def test_a_key_whose_head_under_the_other_name_moved_is_not_purged_again(
     assert all(c == [_c, _d] for c in calls[1:])
 
 
+async def test_a_key_none_of_whose_versions_reaches_its_bound_is_judged_as_one_with_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person erasure's later judgement of decisions a person wrote since it completed
+    (`whole_after`, that completion) judges one version by version while a record version
+    of it holds a memory version at or below the completion. Fails when a key whose only
+    record version a person wrote since is judged by that version: it says nothing of
+    what the decision quoted then, so the key is judged as one with no record version,
+    over its texts. One whose earlier version reaches back stays judged by its versions,
+    and a key with no bound is judged as before."""
+    later = sw.version("r9", "Ship it later", current=True, memory_versions=(20,))
+    early = sw.version("r0", "Ana: ship it", memory_versions=(5,))
+    read = {_A: [later], _B: [early, later]}
+
+    async def versions(org: str, ns: str, names: Any, **kw: Any) -> Any:
+        assert kw == {"with_proposals": True, "every_name": True}
+        return read
+
+    async def holding_of(*_a: Any, **_kw: Any) -> set[str]:
+        return set()
+
+    async def quoted_of(got: Any) -> set[Any]:
+        assert got == {_A: [], _B: [early, later]}
+        return set()
+
+    monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", versions)
+    monkeypatch.setattr(speaker_decisions.purge_store, "holding_of", holding_of)
+    judged = await speaker_decisions.judge_keys(
+        "o",
+        [_A, _B],
+        quoted_of,
+        person_keys=(),
+        needles=frozenset(),
+        apart=True,
+        whole_after={_A: 10, _B: 10},
+    )
+    assert judged[_A].versioned is False and judged[_B].versioned is True
+
+
 async def test_a_decision_kept_whole_loses_her_quotes_and_its_versions_up_to_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A decision with no record version that a person wrote since the erasure completed
-    is kept whole: under the review leases of its memory key, the quotes of its edges that
-    hold her words go, with the speaker her keys name, and its memory versions under both
-    names up to the completion are redacted; one after it stays."""
+    """A decision a person wrote since the erasure completed, no record version of which
+    reaches back to it, is kept whole: under the review leases of its memory key, held
+    until both writes are done, the quotes of its edges that hold her words go, with the
+    speaker her keys name, and its memory versions under both names up to the completion
+    are redacted; one after it stays."""
     calls: list[Any] = []
 
     @asynccontextmanager
     async def rewrite_lease(org: str, key: Any) -> AsyncIterator[None]:
         calls.append(("lease", key))
         yield
+        calls.append(("released", key))
 
     async def stamp_quotes(org: str, key: Any, quoted: Any, **kw: Any) -> int:
         texts = ["Ana: ship it", "Ben: later"]
@@ -240,6 +281,7 @@ async def test_a_decision_kept_whole_loses_her_quotes_and_its_versions_up_to_the
             [3, 10],
             {"reason": ERASURE_SCRUB_REASON, "redacted_by": "speaker-erasure"},
         ),
+        ("released", _A),
     ]
 
 

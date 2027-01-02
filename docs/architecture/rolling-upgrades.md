@@ -39263,44 +39263,51 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       listing that finds none stops that process listing for an hour. Under each saga's
       claim it reads the edges serving the documents the preview record listed and the
       mirror copies it matched, judges each decision whose served row is stored in the
-      shadow by the runs of the person's words the preview recorded, keeps one a person
-      wrote since the completion (by the shadow's history, or by its head as the memory
-      authority holds it) with only its earlier quoting versions scrubbed, or, with no
-      record version, with the quotes of the person's words on its edges emptied and its
-      memory versions up to the completion redacted (`speaker_decisions.keep_whole`),
-      records each verdict with the head versions it read, purges over those versions or
-      scrubs one in the reach as the decisions step does, the namespace's group checking
-      the heads under both names before it deletes anything (`decision_purge.purge_keys`'
-      `there_first`), so a key written since keeps its rows and the next walk judges it
-      again, records each confirmed purge so that no later judgement purges the key again,
-      records one outside it in `loom.speaker_outside_rows`, and, once every purge is
-      confirmed, writes the `erasure.shadow_judged` audit row with its counts, served
-      where the saga's `erasure.started` row is, and the mark. The receipt is not
-      rewritten. N-1 runs no judgement, writes no mark and reads no `shadow_judged` item:
-      while both serve, an erasure N-1 completes is judged at a later listing of N's, and
-      an N-1 pass judges nothing. N-1's `loom instance absorb`, moving an org under
-      another name, refuses an erasure item of a kind it does not know, so once N marked
-      one of the org's erasures N-1's command line refuses the move with the message to
-      keep the original org name until those items expire with their ledger rows, about 90
-      days after the request; N's command line moves it. What N does not reach: an erasure
-      whose records expired with its ledger row; a document the saga found past the
-      preview; a mirror copy the preview did not match; an erasure of an org
-      `loom instance absorb` (of either build) moved before the judgement ran, whose
-      preview items it renamed `archived_*`, so the walk reads no record and the erasure
-      is marked with zero counts; a decision a label's removal moved back under the
-      namespace's name since the completion, since the walk judges only the decisions
-      stored in the shadow; a decision a labelled write stored in the shadow after N's
-      decisions step marked the erasure, when N-1 reran that step after a census reopen;
-      and, after a restore of Postgres to a point between an erasure's completion and its
-      judgement, the heads the judgement purged there, which
-      `loom reconcile --restored postgres` does not replay. A rollback needs no step: N-1
-      leaves the marks and the items, and N judges only the erasures not marked once it
-      serves again. The judgement can be removed once every erasure a build before rule
-      1440 completed is marked or expired: after a build carrying rule 1440 has served for
-      longer than the ledger keeps an erasure (89 days in ClickHouse,
-      `erasure_ledger_days` under the Postgres authority), with no rollback past rule 1440
-      since. `tests/unit/test_speaker_shadow_judge.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      shadow, or that a label's removal moved back under the namespace's name since the
+      completion (its move's tombstone in the shadow stands above it,
+      `speaker_decisions.moved_back`), by the runs of the person's words the preview
+      recorded, keeps one a person wrote since the completion (by the history of the
+      shadow, or also of the namespace for one moved back, or by its heads as the memory
+      authority holds them) with only its earlier quoting versions scrubbed, or, when none
+      of its record versions holds a memory version at or below the completion, judged
+      over its record and edges and kept with the quotes of the person's words on its
+      edges emptied and its memory versions up to the completion redacted
+      (`speaker_decisions.keep_whole`), records each verdict with the head versions it
+      read and no `decision` item, so no later run of the decisions step purges by key a
+      key a later verdict keeps, purges over those versions or scrubs one in the reach as
+      the decisions step does, the namespace's group checking the heads under both names
+      before it deletes anything (`decision_purge.purge_keys`' `there_first`) and, under
+      the Postgres authority, again under their locks in the transaction that deletes
+      (`pg_memory.delete_pg_memory_keys`' `judged`), its record step taking only the
+      records it read (`pg_records.purge_writer_heads`' `only_read`), so a key written
+      since keeps its rows and the next walk judges it again, records each confirmed purge
+      so that no later judgement purges the key again, records one outside it in
+      `loom.speaker_outside_rows`, and, once every purge is confirmed, writes the
+      `erasure.shadow_judged` audit row with its counts, served where the saga's
+      `erasure.started` row is, and the mark. The receipt is not rewritten. N-1 runs no
+      judgement, writes no mark and reads no `shadow_judged` item: while both serve, an
+      erasure N-1 completes is judged at a later listing of N's, and an N-1 pass judges
+      nothing. N-1's `loom instance absorb`, moving an org under another name, refuses an
+      erasure item of a kind it does not know, so once N marked one of the org's erasures
+      N-1's command line refuses the move with the message to keep the original org name
+      until those items expire with their ledger rows, about 90 days after the request;
+      N's command line moves it. What N does not reach: an erasure whose records expired
+      with its ledger row; a document the saga found past the preview; a mirror copy the
+      preview did not match; an erasure of an org `loom instance absorb` (of either build)
+      moved before the judgement ran, whose preview items it renamed `archived_*`, so the
+      walk reads no record and the erasure is marked with zero counts; a decision a
+      labelled write stored in the shadow after N's decisions step marked the erasure,
+      when N-1 reran that step after a census reopen; and, after a restore of Postgres to
+      a point before an erasure's judgement, the heads the judgement purged there:
+      `loom reconcile --restored postgres` replays only the recorded `decision` items, of
+      which the judgement writes none. A rollback needs no step: N-1 leaves the marks and
+      the items, and N judges only the erasures not marked once it serves again. The
+      judgement can be removed once every erasure a build before rule 1440 completed is
+      marked or expired: after a build carrying rule 1440 has served for longer than the
+      ledger keeps an erasure (89 days in ClickHouse, `erasure_ledger_days` under the
+      Postgres authority), with no rollback past rule 1440 since.
+      `tests/unit/test_speaker_shadow_judge.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

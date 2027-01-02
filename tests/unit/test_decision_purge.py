@@ -55,6 +55,13 @@ class _World:
         self.heads: dict[tuple, Any] = {}
         # The heads a read inside the fence finds, when a write landed before it.
         self.heads_in_fence: dict[tuple, Any] | None = None
+        # The heads Postgres holds once the delete's transaction locks them, where a write
+        # the fence does not hold back committed after the fenced check.
+        self.heads_in_tx: dict[tuple, Any] = {}
+        # Each Postgres delete's judged heads, and whether its record step took only the
+        # records read.
+        self.pg_judged: list[list[tuple]] = []
+        self.only_read: list[bool] = []
         self.incarnations: dict[str, set[str]] = {}
         self.entity_rows: set[str] = set()  # ids with entity rows
         self.versions_left: set[str] = set()  # keys whose history is still readable
@@ -326,8 +333,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         note("announce")
         return True
 
-    async def delete_pg(org: str, pairs: list, *, rows: list, saga: str = "") -> int:
+    async def delete_pg(
+        org: str,
+        pairs: list,
+        *,
+        rows: list,
+        saga: str = "",
+        judged: Any = (),
+        check: Any = None,
+    ) -> int:
         note("pg")
+        if judged:
+            w.pg_judged.append(list(judged))
+        if check is not None:
+            # The transaction locks the judged heads and hands their versions over first.
+            at = {**w.heads, **w.heads_in_tx}
+            check({k: int(at[k].version) for k in judged if k in at})
         ns = rows[0]["namespace"]
         w.pg_pairs.append(list(pairs))
         w.pg_sagas.append(saga)
@@ -355,6 +376,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         org: str, ns: str, keys: list[str], record_ids: set[str], **kw: Any
     ) -> dict[str, set[str]]:
         note("pg_records")
+        w.only_read.append(bool(kw.get("only_read")))
         gone = {k: w.record_heads.pop(k) for k in keys if k in w.record_heads}
         w.record_scrubs.append(set(record_ids).union(*gone.values()))
         w.pending_records = {k: v for k, v in w.pending_records.items() if k not in keys}
@@ -783,6 +805,39 @@ async def test_an_erasure_purge_deletes_nothing_of_a_key_written_in_the_shadow_s
         )
     assert "heads:other@fence" in world.log
     assert not [step for step in world.log if step.startswith(("pg@", "rows@", "heads_delete"))]
+
+
+async def test_a_postgres_write_after_the_fenced_check_stops_the_delete_in_its_transaction(
+    world: _World,
+) -> None:
+    """Under the Postgres authority the fence holds back no write, so a person's write
+    in the derived shadow can commit after the fenced check and before the transaction
+    that deletes. Fails when that transaction deletes the key's heads under the judged
+    versions it never compared: it locks the heads under both names with the pairs' and
+    compares them before any delete, and the record step after it takes only the
+    records the reads found."""
+    here = (ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a")
+    there = (ORG, shadow_of("team"), EXTRACTOR_AGENT, "-", "-", "decision:a")
+    world.heads = {
+        here: _head("m-a", version=5),
+        there: _head("m-a", namespace=shadow_of("team"), version=8),
+    }
+    world.record_heads = {"decision:a": {"r1"}}
+    keys = [_key("team", "decision:a")]
+    args: dict[str, Any] = {"cause": "erasure", "pass_id": "e1", "vectors": "now", "saga": "e1"}
+    held = {"held_at": {"decision:a": 5}, "held_there": {"decision:a": 8}}
+    world.heads_in_tx = {there: _head("m-a", namespace=shadow_of("team"), version=9)}
+    with pytest.raises(app.HeadsMoved) as moved:
+        await app.purge_decisions(ORG, keys, **args, **held)
+    assert moved.value.keys == ("decision:a",)
+    assert world.pg_judged == [[here, there]]
+    assert world.record_heads == {"decision:a": {"r1"}} and world.only_read == []
+    assert not [step for step in world.log if step.startswith(("rows@", "heads_delete"))]
+    # With no write since, the same purge deletes, its record step over the reads alone.
+    world.heads_in_tx = {}
+    world.pg_judged.clear()
+    await app.purge_decisions(ORG, keys, **args, **held)
+    assert world.pg_judged[0] == [here, there] and world.only_read[0] is True
 
 
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:
@@ -1802,9 +1857,9 @@ async def test_a_record_head_committed_after_the_reads_is_purged_in_clickhouse_t
     landed are deleted from ClickHouse with the rest."""
     real = app.pg_memory.delete_pg_memory_keys
 
-    async def delete_pg(org: str, pairs: list, *, rows: list, saga: str = "") -> int:
+    async def delete_pg(org: str, pairs: list, *, rows: list, **kw: Any) -> int:
         world.record_heads["decision:a"] = {"r9"}
-        return await real(org, pairs, rows=rows, saga=saga)
+        return await real(org, pairs, rows=rows, **kw)
 
     monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
     keys = [_key("team", "decision:a")]
@@ -2137,6 +2192,71 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     assert waited == [[2.5, 1.0]]
     # The mark, last, raises the saga's receipt.
     assert marks == [(ORG, ["e1"])]
+
+
+async def test_the_postgres_delete_compares_the_judged_heads_under_their_locks_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A purge over judged head versions hands `delete_pg_memory_keys` the heads under
+    both names. Fails when the transaction deletes before it compares them, or compares
+    heads it does not hold: one statement locks the pairs' heads and the judged ones in
+    the commit's order, after the refusal locks and before the generations, and the check
+    that raises leaves nothing deleted."""
+    from server.memory.store import refusals
+
+    sent: list[str] = []
+    one = "00000000-0000-0000-0000-000000000001"
+    here = (ORG, "team", "agent", "-", "-", "k")
+    there = (ORG, shadow_of("team"), "agent", "-", "-", "k")
+
+    class Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append(sql)
+            assert args[3:] == tuple([k[i] for k in (here, there)] for i in range(6))
+            cols = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+            return [
+                {**dict(zip(cols, here, strict=True)), "version": 5},
+                {**dict(zip(cols, there, strict=True)), "version": 9},
+            ]
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append(sql)
+
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> AsyncIterator[None]:
+            sent.append("BEGIN")
+            yield
+            sent.append("COMMIT")
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**kw: Any) -> AsyncIterator[Conn]:
+        yield Conn()
+
+    async def lock(conn: Any, rows: Any, **_: Any) -> None:
+        sent.append("lock_postgres")
+
+    monkeypatch.setattr(pg_memory.pg, "dedicated", dedicated)
+    monkeypatch.setattr(refusals, "lock_postgres", lock)
+    handed: list[dict[tuple, int]] = []
+
+    def check(at: Any) -> None:
+        handed.append(dict(at))
+        if at.get(there) != 8:
+            raise app.HeadsMoved(["k"])
+
+    with pytest.raises(app.HeadsMoved):
+        await pg_memory.delete_pg_memory_keys(
+            ORG,
+            [("team", one)],
+            rows=[{"org": ORG, "namespace": "team"}],
+            judged=[here, there],
+            check=check,
+        )
+    assert handed == [{here: 5, there: 9}]
+    assert sent[:2] == ["BEGIN", "lock_postgres"]
+    (locking,) = sent[2:]
+    assert locking == pg_memory._HELD_AND_PAIRS and "FOR UPDATE OF c" in locking
+    assert locking.index("ORDER BY c.org, c.namespace") < locking.index("FOR UPDATE")
 
 
 async def test_no_pairs_send_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2490,7 +2610,7 @@ async def test_a_promoted_rows_head_goes_by_its_own_id(
     world.shared_heads = {"note:a": "s-1", "note:b": "s-2"}
     rows = [(ORG, "team", *store.SHARED, "note:a"), (ORG, "team", *store.SHARED, "note:b")]
 
-    async def delete_pg(org: str, pairs: list, *, rows: list, saga: str = "") -> int:
+    async def delete_pg(org: str, pairs: list, *, rows: list, **_kw: Any) -> int:
         world.pg_pairs.append(list(pairs))
         world.shared_heads.pop("note:a")  # note:b was promoted again since the reads
         return 1

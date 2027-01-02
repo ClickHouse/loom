@@ -669,7 +669,7 @@ async def purge_keys(
                     tag=tag,
                     head_ids=head_ids,
                     held_at=held_at,
-                    held_there=held_there if there_first and both_names else None,
+                    held_there=held_there if there_first else None,
                     with_ids=with_ids,
                 )
                 if both_names and (there := [k for k in done if k not in kept_there]):
@@ -1168,10 +1168,31 @@ async def _purge_group(
         names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
             pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
-            await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows, saga=saga)
+            # The fence holds back no Postgres write: the judged heads are checked again
+            # in the transaction that deletes, under their locks.
+            judged_at = {
+                i: versions.get(store.key_of(i))
+                for idents, versions in judged
+                if versions is not None
+                for i in idents
+            }
+            await pg_memory.delete_pg_memory_keys(
+                org,
+                pairs,
+                rows=rows,
+                saga=saga,
+                judged=sorted(judged_at),
+                check=lambda at: _moved_from(at, judged_at),
+            )
             every = {r for held in records.values() for r in held}
             gone = await pg_records.purge_writer_heads(
-                org, namespace, group, every, writer=identity, schemas=schemas
+                org,
+                namespace,
+                group,
+                every,
+                writer=identity,
+                schemas=schemas,
+                only_read=held_at is not None,
             )
             # A head a write committed since the reads names a record they missed.
             for key, held in gone.items():
@@ -1456,17 +1477,26 @@ async def _held_ids(
 async def _unmoved(identities: Sequence[IdentityKey], held_at: Mapping[str, int]) -> None:
     """HeadsMoved naming the keys of `identities` whose head stands at another version
     than `held_at` names; a key with no head left passes, its rows going already. Read
-    before the names' prune, and again inside the fence, which holds the keys' writes
-    back, so no write lands between that read and the deletes."""
+    before the names' prune, and again inside the fence, which holds the keys' ClickHouse
+    writes back, so no such write lands between that read and the deletes; under
+    Postgres the transaction that deletes checks them again (`_moved_from`)."""
     with decision_reads():
         heads = await memory_rows_by_identity_keys(
             identities, sequential=True, include_tombstoned=True
         )
-    moved = [
-        store.key_of(ident)
-        for ident, row in heads.items()
-        if int(row.version) != held_at.get(store.key_of(ident))
-    ]
+    key = store.key_of
+    _moved_from(
+        {i: int(row.version) for i, row in heads.items()},
+        {i: held_at.get(key(i)) for i in identities},
+    )
+
+
+def _moved_from(
+    versions: Mapping[IdentityKey, int], held: Mapping[IdentityKey, int | None]
+) -> None:
+    """HeadsMoved naming the keys whose head (`versions`, a key with none absent) stands
+    at another version than `held` names for it, or where it names none."""
+    moved = {store.key_of(i) for i, v in versions.items() if i in held and v != held[i]}
     if moved:
         raise HeadsMoved(sorted(moved))
 

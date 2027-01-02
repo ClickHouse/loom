@@ -423,16 +423,22 @@ class World:
     # (`decision_purge.HeadsMoved`).
     decision_heads: dict[MemoryKey, tuple[int | None, int | None]] = field(default_factory=dict)
     # key -> (version, actor) of a write of the decision's row under its other name that
-    # lands between a judgement's walk and its purge, or after the purge's deletes under
-    # the namespace's name (which take its records), before those under the other name
+    # lands between a judgement's walk and its purge; and (version, actor, text) of one
+    # after the purge's deletes under the namespace's name (which take its records),
+    # before those under the other name, with a record version of `text` the person
+    # wrote at that version
     settle_writes: dict[MemoryKey, tuple[int, str]] = field(default_factory=dict)
-    late_writes: dict[MemoryKey, tuple[int, str]] = field(default_factory=dict)
+    late_writes: dict[MemoryKey, tuple[int, str, str]] = field(default_factory=dict)
+    # key -> the version of the move's tombstone under its other name a label's removal
+    # left when it moved the decision back under its namespace's name
+    moved_back: dict[MemoryKey, int] = field(default_factory=dict)
     # key -> who wrote a decision's head under its other name; the extractor ('') for
     # one not named
     head_actors: dict[MemoryKey, str] = field(default_factory=dict)
     # key -> the newest version a person wrote of a decision in ClickHouse's history of
-    # the derived shadow
+    # the derived shadow; and of the namespace's name
     people_written: dict[MemoryKey, int] = field(default_factory=dict)
+    people_written_here: dict[MemoryKey, int] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
     # else as its pages found it, else as a decision with no record version (a read that
     # does not reach a decision stored in the shadow judges it as its pages found it)
@@ -963,13 +969,23 @@ class World:
         ) -> dict[MemoryKey, Judged]:
             w.calls.append("judge_keys")
             read = {k: w.decision_versions.get(k, []) if reached(k, kw) else [] for k in keys}
+            # One none of whose versions reaches back to its bound is judged as one with none.
+            bound = kw.get("whole_after") or {}
+            whole = {
+                k
+                for k in keys
+                if k in bound and not any(m <= bound[k] for v in read[k] for m in v.memory_versions)
+            }
+            read = {k: [] if k in whole else vs for k, vs in read.items()}
             quoted = set(await quoted_of(read))
             found = [f for fs in w.quoting.values() for f in fs]
             found += [f for mined in w.mined.values() for f, _r, _t in mined]
             out: dict[MemoryKey, Judged] = {}
             for k in keys:
                 mine = [f for f in found if f.key == k]
-                if k in w.judged and reached(k, kw):
+                if k in whole:
+                    out[k] = Judged("", versioned=False)
+                elif k in w.judged and reached(k, kw):
                     out[k] = w.judged[k]
                 elif read[k]:
                     out[k] = judged_versions(
@@ -1131,12 +1147,15 @@ class World:
             for k in keys:
                 w.decision_heads.pop(k, None)
             for k in sorted(late):
-                write(k, *w.late_writes.pop(k))
-                # Judged whole from then on, by the texts its versions held.
+                there, actor, text = w.late_writes.pop(k)
+                write(k, there, actor)
+                # Its records went with the namespace's name; the person's is all it has,
+                # and its served edges keep their quotes.
                 said = [t for v in w.decision_versions.get(k, []) for t in version_texts(v)]
-                w.decision_texts.setdefault(k, said)
-                w.decision_versions[k] = []
-                w.judged[k] = Judged("", versioned=False)
+                w.decision_versions[k] = [
+                    version("late", text, current=True, memory_versions=(there,))
+                ]
+                w.decision_texts[k] = [text, *said]
             # A key leaves the walk once it is confirmed or both its heads are gone.
             gone = set(keys) - late
             for uri, found in w.quoting.items():
@@ -1195,9 +1214,14 @@ class World:
             return out
 
         async def written_since(
-            org: str, keys: Collection[MemoryKey], since: int
+            org: str, keys: Collection[MemoryKey], since: int, *, here: bool = False
         ) -> set[MemoryKey]:
-            return {k for k in keys if w.people_written.get(k, 0) > since}
+            written = w.people_written_here if here else w.people_written
+            return {k for k in keys if written.get(k, 0) > since}
+
+        async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
+            w.calls.append("moved_back")
+            return {k for k in keys if w.moved_back.get(k, 0) > since}
 
         def texts(keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
@@ -1460,6 +1484,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "stored_rows", decision_rows)
         monkeypatch.setattr(speaker_decisions, "head_rows", head_rows)
         monkeypatch.setattr(speaker_decisions, "written_since", written_since)
+        monkeypatch.setattr(speaker_decisions, "moved_back", moved_back)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)
         monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)

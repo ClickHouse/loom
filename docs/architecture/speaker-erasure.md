@@ -992,69 +992,85 @@ The judgement first records its attempt, so one that fails anywhere moves behind
 in the listing. Then, under the saga's claim, for each document the preview record listed
 in each scope namespace and each copy of the person's it matched in a mirror the request
 includes, it reads the edges that serve and keeps each decision whose served row is stored
-in the shadow. Each is judged as a decision of the preview record
+in the shadow, and each whose row under the namespace's name a label's removal moved back
+there since the erasure completed: its newest row under the shadow's name is a move's
+tombstone above the completion (`speaker_decisions.moved_back`), so an earlier build
+missed it in the shadow, while one moved back before the completion was served and judged
+by the saga. Each is judged as a decision of the preview record
 (`speaker_outside.judge_cited`): a version quotes the person when one of its texts holds a
 run of their words the preview recorded in the erased sources, or a whole quote of its
 edges said there under a label the request removes, so a decision that quotes another
 person stays, and only the extractor's decision is purged whole. One a person wrote or
 restored since the erasure completed is theirs: a version in the shadow's history above
-the completion that neither the extractor nor a worker wrote
-(`speaker_decisions.written_since`), or the same of its head there as read from the memory
-authority (`speaker_decisions.headed_by_a_person`), which under the Postgres authority
-holds a person's write whose delivery to ClickHouse has not landed. Such a decision is
-kept whatever it quotes, and of its earlier versions that quote the person only those
-whose memory versions all precede the completion are scrubbed. One with no record version
-to judge that way (one an earlier build wrote without records, or one whose records a
-purge took under the namespace's name before the write there landed) is kept whole
-(`speaker_decisions.keep_whole`): the quotes of its edges that hold the person's words are
-emptied, with the speaker of an edge left with no quote or naming them, and its memory
-versions under both names up to the completion are redacted. A tag, label, pin or confirm
-write keeps the writer of the row it rewrites, so on the extractor's row it moves the
-version with no person behind its words, and such a row is judged as any other. Each in
-the reach is recorded as found, judged as the step judges a found decision, and recorded
-as `shadow_judged` with its verdict and its head versions under both names as read before
-the judgement; one outside it that quotes or names the person is recorded for a later
-confirmation ([copies left outside](#copies-left-outside)).
+the completion, or for one moved back in the namespace's too, that neither the extractor
+nor a worker wrote (`speaker_decisions.written_since`), or the same of its head there, or
+for one moved back of either head, as read from the memory authority
+(`speaker_decisions.headed_by_a_person`), which under the Postgres authority holds a
+person's write whose delivery to ClickHouse has not landed. Such a decision is kept
+whatever it quotes, and of its earlier versions that quote the person only those whose
+memory versions all precede the completion are scrubbed. One none of whose record versions
+holds a memory version at or below the completion has no version to judge that way: an
+earlier build wrote it without records, or a purge took its records under the namespace's
+name before the person's write in the shadow landed, and a record version written since
+(`memory.record.write` writes one with no row) says nothing of what it held then. It is
+judged over its row's record and its edges, as one with no record version, and when they
+quote the person kept whole (`speaker_decisions.keep_whole`): the quotes of its edges that
+hold the person's words are emptied, with the speaker of an edge left with no quote or
+naming them, and its memory versions under both names up to the completion are redacted,
+quoting or not, as the purge the erasure would have run takes them. A tag, label, pin or
+confirm write keeps the writer of the row it rewrites, so on the extractor's row it moves
+the version with no person behind its words, and such a row is judged as any other. Each
+in the reach is recorded as found, judged as the step judges a found decision, and
+recorded as `shadow_judged` with its verdict and its head versions under both names as
+read before the judgement. No `decision` item is recorded for a key to purge, so the
+verdict alone purges it: a later run of the decisions step, such as a replay after a
+restore, purges each recorded `decision` item by key with no head version checked, and the
+census counts its rows, which would take a key a later verdict keeps. One outside the
+reach that quotes or names the person is recorded for a later confirmation
+([copies left outside](#copies-left-outside)).
 
 The judged keys are then settled. Each to purge is purged with every version and copy
 under both names over those head versions (`speaker_decisions.purge_held`). A key whose
 head under either name stands at another version, or stands where the judgement read none,
 was written since: the namespace's group checks the heads under both names before the
 prune and again inside its fence, so such a key keeps every row and record under both
-names, and it is recorded as moved. A write under the other name that lands after that
-group's deletes and before the purge there keeps its rows there; the purge leaves the key
-unconfirmed, and a read of the heads there of the keys left, before the purge waits to
-call again, records it as moved. The next walk judges a moved key again from its current
-row, a written one as the person's, and its new verdict replaces `moved`, which stands,
-counted as kept, only for a key that walk no longer finds. Each kept one's recorded
-changes are written, then each purge confirmed is recorded in its verdict, so no later
-judgement purges that key again, whatever is written at it since. Once every purge is
-confirmed the worker files a hash-only `erasure.shadow_judged` audit row under `-` with
-the erasure's id as its request id and the counts of the decisions purged, kept and
-recorded outside the reach, then writes the mark. The row is one of the saga's rows: it is
-served where the saga's `erasure.started` row is, and a caller who does not read counts is
-served it without them. A purge left unconfirmed leaves the erasure unmarked, and the next
-judgement purges that key again from its record, as its heads are gone; a key written
-since its judgement leaves the erasure unmarked for one more judgement. A failure leaves
-the erasure to a later pass, and the receipt stays as the saga wrote it. The recovery
-worker runs on the one process that holds the worker supervisor's lease; while two copies
-overlap during a handover, one that finds the saga's claim held by the other leaves the
-judgement to it, counting no failure, and one that finds the erasure marked after both
-listed it does nothing more.
+names, and it is recorded as moved. Under the Postgres authority the fence holds back no
+write, so the transaction that deletes a group's heads locks the heads it judged, under
+both names, with them in the commit's order and compares them again before it deletes
+anything (`pg_memory.delete_pg_memory_keys`' `judged`), and the group's record step takes
+only the records its reads found (`pg_records.purge_writer_heads`' `only_read`): a record
+a write committed since stays for the residue check, and the key with it. A write under
+the other name that lands after that group's deletes and before the purge there keeps its
+rows there; the purge leaves the key unconfirmed, and a read of the heads there of the
+keys left, before the purge waits to call again, records it as moved. The next walk judges
+a moved key again from its current row, a written one as the person's, and its new verdict
+replaces `moved`, which stands, counted as kept, only for a key that walk no longer finds.
+Each kept one's recorded changes are written, then each purge confirmed is recorded in its
+verdict, so no later judgement purges that key again, whatever is written at it since.
+Once every purge is confirmed the worker files a hash-only `erasure.shadow_judged` audit
+row under `-` with the erasure's id as its request id and the counts of the decisions
+purged, kept and recorded outside the reach, then writes the mark. The row is one of the
+saga's rows: it is served where the saga's `erasure.started` row is, and a caller who does
+not read counts is served it without them. A purge left unconfirmed leaves the erasure
+unmarked, and the next judgement purges that key again from its verdict, as its heads are
+gone; a key written since its judgement leaves the erasure unmarked for one more
+judgement. A failure leaves the erasure to a later pass, and the receipt stays as the saga
+wrote it. The recovery worker runs on the one process that holds the worker supervisor's
+lease; while two copies overlap during a handover, one that finds the saga's claim held by
+the other leaves the judgement to it, counting no failure, and one that finds the erasure
+marked after both listed it does nothing more.
 
 Some decisions stay out of reach: those of an erasure whose records expired with its
 ledger row (about 90 days after the request, or `erasure_ledger_days` under the Postgres
 authority), of a document the saga found past the preview, whose runs no record holds, and
-of a mirror copy the preview did not match. The walk judges only the decisions whose
-served row is stored in the shadow, so one a label's removal moved back under the
-namespace's name since the completion, after an earlier build missed it in the shadow,
-stays. An org `loom instance absorb` moved under another name before the judgement ran has
-its preview items renamed `archived_*`, so the walk reads no preview record and the
-erasure is marked with zero counts. A restore of Postgres to a point between an erasure's
-completion and its judgement brings back the heads the judgement purged there:
-`loom reconcile --restored postgres` replays only the erasures that completed after the
-point, and a decision purge is not journalled, while the mark ClickHouse holds keeps the
-erasure from being listed again.
+of a mirror copy the preview did not match. An org `loom instance absorb` moved under
+another name before the judgement ran has its preview items renamed `archived_*`, so the
+walk reads no preview record and the erasure is marked with zero counts. A restore of
+Postgres to a point before an erasure's judgement brings back the heads the judgement
+purged there: a decision purge is not journalled, `loom reconcile --restored postgres`
+replays only the erasures that completed after the point and, of their decisions, only the
+recorded `decision` items, of which the judgement writes none, and the mark ClickHouse
+holds keeps the erasure from being listed again.
 
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the

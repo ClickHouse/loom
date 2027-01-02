@@ -219,20 +219,21 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
 - A person erasure that completed on an earlier build did not find a decision a labelled
   write stored in the namespace's derived shadow, which kept quoting the person. The
   `erasure_recovery` worker judges each completed person erasure's decisions there once
-  more, by the words of the person its preview recorded, and purges or scrubs them as
-  the erasure would have. A decision a person wrote or restored since the erasure
-  completed stays, with only its earlier versions that quote the person scrubbed, also
-  while that write is still on its way from Postgres to ClickHouse; one that quotes
-  someone else stays. A decision written while the worker judges it keeps its rows, and
-  the next judgement judges it again as it then stands. The worker files an
-  `erasure.shadow_judged` audit row with the erasure's id and how many decisions it
-  purged, kept and recorded outside the erasure's reach. The judgement reads only the
-  documents and mirror copies the erasure's preview recorded, and only the decisions
-  stored in the derived shadow, so it reaches nothing of an erasure whose records have
-  expired (about 90 days after its request) or whose org `loom instance absorb` moved
-  under another name before the judgement, nor a decision a label's removal moved back
-  out of the shadow since. A decision whose Postgres head came back with a restore of
-  Postgres to a point between the erasure's completion and its judgement stays
+  more, by the words of the person its preview recorded, and purges or scrubs them as the
+  erasure would have, also a decision a label's removal moved back out of the shadow since
+  the erasure completed. A decision a person wrote or restored since the erasure completed
+  stays, also while that write is still on its way from Postgres to ClickHouse: of its
+  earlier versions only those that quote the person and were written before the completion
+  are scrubbed, or, when none of its decision records dates from before the completion,
+  its quotes of the person's words are emptied and every version of it up to the completion is
+  redacted. One that quotes someone else stays. A decision written while the worker judges
+  it keeps its rows, and the next judgement judges it again as it then stands. The worker
+  files an `erasure.shadow_judged` audit row with the erasure's id and how many decisions
+  it purged, kept and recorded outside the erasure's reach. The judgement reads only the
+  documents and mirror copies the erasure's preview recorded, so it reaches nothing of an
+  erasure whose records have expired (about 90 days after its request) or whose org
+  `loom instance absorb` moved under another name before the judgement. A decision whose
+  Postgres head came back with a restore of Postgres to a point before the judgement stays
   ([decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of

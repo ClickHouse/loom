@@ -7395,6 +7395,25 @@ def _pairs_where(alias: str) -> str:
     )
 
 
+# The heads of the (namespace, memory_id) pairs ($1..$3) and of the exact keys a purge
+# judged ($4..$9), each with its version, locked in the commit's order in one statement
+# (`delete_pg_memory_keys`' `judged`): the keys of both, each arm by an index, joined to
+# the heads by their primary key.
+_HELD_AND_PAIRS = f"""
+SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version
+FROM loom.memory_current c
+JOIN (
+  SELECT p.org, p.namespace, p.agent, p.user_id, p.session_id, p.memory_key
+  FROM loom.memory_current p WHERE {_pairs_where("p.")}
+  UNION
+  SELECT * FROM unnest($4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[])
+) AS k(org, namespace, agent, user_id, session_id, memory_key)
+  USING (org, namespace, agent, user_id, session_id, memory_key)
+{_KEY_ORDER}
+FOR UPDATE OF c
+"""
+
+
 async def identities_at_keys(
     org: str, namespace: str, keys: Sequence[str]
 ) -> list[tuple[str, str, str, str, datetime | None, str, bool]]:
@@ -7440,6 +7459,8 @@ async def delete_pg_memory_keys(
     *,
     rows: Sequence[Mapping[str, Any]],
     saga: str = "",
+    judged: Sequence[IdentityKey] = (),
+    check: Callable[[Mapping[IdentityKey, int]], None] | None = None,
 ) -> int:
     """Heads, the deliveries and unconfirmed markers of every revision, followers, usage
     counters and content keys of these (namespace, memory_id) pairs, a shared head of a
@@ -7450,22 +7471,36 @@ async def delete_pg_memory_keys(
     with a memory's last row. `rows` are the keys' identities, for the scope's refusal
     locks: `refusals.RefusalLocked` while an erasure holds the scope. The org is marked owed
     a retirement, and the receipt of erasure `saga` ('' for none) raised to it. Called
-    inside the decision purge's fence; takes none of its own. Answers the rows removed."""
+    inside the decision purge's fence; takes none of its own. `judged` (exact keys, under
+    any name) are locked with the pairs' heads, in the commit's order, and `check` is
+    handed the version of each that has a head before anything is deleted: a purge over
+    the head versions its caller judged raises there when a write committed since, the
+    fence holding back no Postgres write, and the transaction deletes nothing. Answers
+    the rows removed."""
     from server.memory.store import refusals
 
     wanted = [(ns, UUID(i)) for ns, i in sorted({(str(ns), str(i)) for ns, i in pairs})]
-    if not wanted:
+    judged = [k for k in judged if not pg.unstorable(k)]
+    if not wanted and not judged:
         return 0
     args: list[Any] = [org, [ns for ns, _ in wanted], [i for _, i in wanted]]
     where_c, where_r = _pairs_where(""), _pairs_where("r.")
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         await refusals.lock_postgres(conn, rows)
         # A commit's lock order: heads by key, then generations, then deliveries by seq.
-        await conn.execute(
-            f"SELECT 1 FROM loom.memory_current c WHERE {_pairs_where('c.')} {_KEY_ORDER} "
-            "FOR UPDATE",
-            *args,
-        )
+        if judged:
+            locked = await conn.fetch(_HELD_AND_PAIRS, *args, *_key_arrays(judged))
+            if check is not None:
+                asked = set(judged)
+                check({k: int(r["version"]) for r in locked if (k := identity_key(r)) in asked})
+            if not wanted:
+                return 0
+        else:
+            await conn.execute(
+                f"SELECT 1 FROM loom.memory_current c WHERE {_pairs_where('c.')} {_KEY_ORDER} "
+                "FOR UPDATE",
+                *args,
+            )
         # An admission that captured the old generation checks its gap again.
         await conn.execute(
             "INSERT INTO loom.scope_generations AS g (org, scope, generation) "

@@ -4,7 +4,9 @@ a resend collapses; the erasure step deletes a scope's heads a page at a time wi
 field rows under their keys' record locks and marks itself once; a user erasure of a
 shared job takes the user's record and its half of a conflict; a redaction and the
 decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
-a send in flight but not a job its writer ended; the record locks go in one order
+a send in flight but not a job its writer ended; a purge over the heads it judged deletes
+only the record heads it read, and reads its judged memory heads under their locks, after
+a write holding one commits, before it deletes; the record locks go in one order
 whatever the order given; the residue census counts heads and field rows; a finding's
 record read judges each head by its writer's memory row at the key and serves no head past
 its end, a kind's excepted, to a links read or a confirmation, while its record write's
@@ -17,7 +19,7 @@ import asyncio
 import json
 import math
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -27,11 +29,13 @@ import pytest
 
 from server.core import ch, jobs, label_scope, pg
 from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.erasure.store import steps_pg
 from server.knowledge.app import findings
 from server.knowledge.domain.findings import FindingRef, finding_address
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.store import pg_records
+from server.memory.store import pg_memory, pg_records
+from server.memory.store.rows import IdentityKey
 from server.memory.workers import pg_delivery
 from server.settings import settings
 from server.workers import pg_publish_jobs as loop
@@ -512,6 +516,89 @@ async def test_a_derived_purge_deletes_the_writers_heads_of_every_schema(stores:
     assert await pg_records.writer_head_keys(org, NS, keys, **mine) == set()
     left = await pg.fetch("SELECT record_id::text AS rid FROM loom.records WHERE org = $1", org)
     assert [r["rid"] for r in left] == [theirs]
+
+
+async def test_a_purge_of_the_heads_it_read_leaves_a_head_written_since(stores: str) -> None:
+    """Fails when a purge over the heads its caller judged (`only_read`) deletes a head
+    whose record id its reads did not find: the key's head written since stays, and a purge
+    of the writer's every head at the key takes it."""
+    org = unique_org("records")
+    extractor = {"schema_name": "decision", "agent": EXTRACTOR_AGENT, "user_id": "-"}
+    read = await _head(org, "decision:a", **extractor)
+    await pg.execute("DELETE FROM loom.records WHERE org = $1", org)
+    since = await _head(org, "decision:a", **extractor)
+    keys = ["decision:a"]
+    writer, schemas = (EXTRACTOR_AGENT, "-", "-"), ["decision"]
+    purge = pg_records.purge_writer_heads
+    kept = await purge(org, NS, keys, [read], writer=writer, schemas=schemas, only_read=True)
+    assert kept == {}
+    assert await pg_records.writer_head_keys(org, NS, keys, writer=writer, schemas=schemas) == {
+        "decision:a"
+    }
+    gone = await purge(org, NS, keys, [read], writer=writer, schemas=schemas)
+    assert gone == {"decision:a": {since}}
+
+
+async def _memory_head(key: IdentityKey, memory_id: UUID, version: int) -> None:
+    await pg.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, '', '{}')",
+        *key,
+        memory_id,
+        version,
+    )
+
+
+async def test_the_decision_purge_reads_its_judged_heads_under_their_locks_first(
+    stores: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the memory delete reads the heads its caller judged outside its
+    transaction or before their locks: a write holding the shadow's head commits while the
+    delete waits, the delete's check is handed the version that write left (a key with no
+    head absent), and a check that refuses leaves every head."""
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    org = unique_org("records")
+    memory_id = uuid4()
+    here: IdentityKey = (org, NS, EXTRACTOR_AGENT, "-", "-", "decision:a")
+    there: IdentityKey = (org, shadow_of(NS), EXTRACTOR_AGENT, "-", "-", "decision:a")
+    await _memory_head(here, memory_id, 5)
+    await _memory_head(there, memory_id, 7)
+    handed: list[dict[IdentityKey, int]] = []
+
+    class Moved(Exception):
+        pass
+
+    def check(versions: Mapping[IdentityKey, int]) -> None:
+        handed.append(dict(versions))
+        raise Moved
+
+    # A session outside the pool's places, which a CI run caps at one.
+    writer = await asyncpg.connect(stores)
+    try:
+        async with writer.transaction():
+            await writer.execute(
+                "UPDATE loom.memory_current SET version = 9 WHERE org = $1 AND namespace = $2",
+                org,
+                there[1],
+            )
+            deleting = asyncio.create_task(
+                pg_memory.delete_pg_memory_keys(
+                    org,
+                    [(there[1], str(memory_id))],
+                    rows=[{"org": org, "namespace": there[1], "user_id": "-"}],
+                    judged=[here, there, (org, NS, "a", "-", "-", "decision:b")],
+                    check=check,
+                )
+            )
+            await asyncio.sleep(1)
+            assert not deleting.done(), "the delete read a head a writer held"
+        with pytest.raises(Moved):
+            await asyncio.wait_for(deleting, 10)
+    finally:
+        await writer.close()
+    assert handed == [{here: 5, there: 9}]
+    assert await _count("loom.memory_current", org) == 2
 
 
 async def test_the_decision_probe_counts_only_the_namespace_s_decision_heads(

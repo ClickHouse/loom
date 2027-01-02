@@ -400,6 +400,7 @@ async def purge_writer_heads(
     *,
     writer: tuple[str, str, str],
     schemas: Sequence[str] | None,
+    only_read: bool = False,
 ) -> dict[str, set[str]]:
     """The decision purge's Postgres step for `writer`'s rows of `keys`, inside its fence:
     under each key's record lock, every head of the keys `writer` wrote under `schemas`
@@ -407,10 +408,14 @@ async def purge_writer_heads(
     scrubbed from every job that carries them, in one transaction; then the wait for those
     jobs' runs. With `schemas` None the transaction reads the schemas the writer's heads
     of the keys hold first; a head committed under another one since is the residue
-    check's. Answers the deleted heads' record ids by key."""
+    check's. `only_read`: a purge over the head versions its caller judged deletes only
+    the heads of `record_ids`, those its reads found, so a record a write committed since
+    stays for the residue check, and the key with it. Answers the deleted heads' record
+    ids by key."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, list(writer)):
         return {}
+    read_ids = sorted({UUID(str(r)) for r in record_ids})
     # Its own session, with no statement timeout: a group locks and scrubs up to
     # `GROUP_KEYS` keys' rows, where a redaction's `purge_records` has one key's.
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
@@ -428,18 +433,21 @@ async def purge_writer_heads(
         else:
             pairs = [(s, k) for s in _storable_only(schemas) for k in keys]
         await lock_keys(conn, org, namespace, pairs)
+        read = read_ids if only_read else None
         gone = await conn.fetch(
             "DELETE FROM loom.records WHERE org = $1 AND namespace = $2 "
             "AND (schema_name, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[])) "
             "AND identity_agent = $5 AND user_id = $6 AND session_id = $7 "
-            "RETURNING memory_key, record_id::text AS rid",
+            + ("AND record_id = ANY($8::uuid[]) " if read is not None else "")
+            + "RETURNING memory_key, record_id::text AS rid",
             org,
             namespace,
             [s for s, _ in pairs],
             [k for _, k in pairs],
             *writer,
+            *([read] if read is not None else []),
         )
-        ids = {UUID(r) for r in record_ids} | {UUID(g["rid"]) for g in gone}
+        ids = set(read_ids) | {UUID(g["rid"]) for g in gone}
         leases = await jobs.scrub_memories(conn, org, [(namespace, i) for i in sorted(ids)])
     await pg.wait_out(leases)
     out: dict[str, set[str]] = {}

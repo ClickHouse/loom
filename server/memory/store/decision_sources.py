@@ -1969,26 +1969,27 @@ async def written_by_people(
     keys: Collection[str],
     *,
     since: int = 0,
+    here: bool = False,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The keys of `keys` whose history under `namespace`'s derived shadow holds a version
-    of the extractor's row, numbered above `since`, that neither the extractor
-    (`EXTRACTOR_ACTORS`) nor a worker wrote: a person's, or a program's on a person's
-    token, such as a restore, whose record on the key's edges an erasure's purge deleted.
-    What it answers decides what the lineage worker and a person erasure's judgement
-    purge, so it is a decision read."""
+    """The keys of `keys` whose history under `namespace`'s derived shadow (with `here`,
+    under `namespace` itself) holds a version of the extractor's row, numbered above
+    `since`, that neither the extractor (`EXTRACTOR_ACTORS`) nor a worker wrote: a
+    person's, or a program's on a person's token, such as a restore, whose record on the
+    key's edges an erasure's purge deleted. What it answers decides what the lineage
+    worker and a person erasure's judgement purge, so it is a decision read."""
     if not keys:
         return set()
     with decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(),
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions
-            WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {EXTRACTOR_ROWS_SQL}
+            WHERE org = {{org:String}} AND namespace = {{stored:String}} AND {EXTRACTOR_ROWS_SQL}
               AND memory_key IN {{keys:Array(String)}} AND version > {{since:UInt64}}
               AND actor NOT IN {{extractor:Array(String)}} AND NOT startsWith(actor, 'worker:')""",
             {
                 "org": org,
-                "shadow": shadow_of(namespace),
+                "stored": namespace if here else shadow_of(namespace),
                 "extractor": sorted(EXTRACTOR_ACTORS),
                 "keys": sorted(set(keys)),
                 "since": since,

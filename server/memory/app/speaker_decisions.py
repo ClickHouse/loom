@@ -558,25 +558,47 @@ def held_at(heads: Heads) -> HeldAt:
     )
 
 
-def headed_by_a_person(heads: Heads, since: int) -> bool:
-    """Whether the key's head under its other name (the derived shadow) stands above
-    `since` and a person wrote it (`written_by_a_person`). Read from the memory authority,
-    it holds a person's write that ClickHouse's history may not hold yet."""
-    there = heads[1]
-    return there is not None and there.version > since and written_by_a_person(there.actor)
+def headed_by_a_person(heads: Heads, since: int, *, here: bool = False) -> bool:
+    """Whether the key's head under its other name (the derived shadow), or with `here`
+    its head under either name, stands above `since` and a person wrote it
+    (`written_by_a_person`). Read from the memory authority, it holds a person's write
+    that ClickHouse's history may not hold yet."""
+    return any(
+        h is not None and h.version > since and written_by_a_person(h.actor)
+        for h in (heads if here else heads[1:])
+    )
 
 
-async def written_since(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
-    """The extractor's decisions of `keys` whose history in the derived shadow holds a
-    version a person wrote above `since` (`store.written_by_people`): one an erasure's
-    later judgement keeps as theirs, with those `headed_by_a_person` says. One history
-    read a namespace, decision statements."""
+async def written_since(
+    org: str, keys: Collection[MemoryKey], since: int, *, here: bool = False
+) -> set[MemoryKey]:
+    """The extractor's decisions of `keys` whose history in the derived shadow (with
+    `here`, under the namespace's name) holds a version a person wrote above `since`
+    (`store.written_by_people`): one an erasure's later judgement keeps as theirs, with
+    those `headed_by_a_person` says. One history read a namespace, decision statements."""
     out: set[MemoryKey] = set()
     for namespace, page in sorted(by_namespace(set(keys)).items()):
         mine = [k for k in page if purgeable(k)]
-        found = await store.written_by_people(org, namespace, [k[4] for k in mine], since=since)
+        found = await store.written_by_people(
+            org, namespace, [k[4] for k in mine], since=since, here=here
+        )
         out |= {k for k in mine if k[4] in found}
     return out
+
+
+async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
+    """The decisions of `keys`, served under the namespace's name, whose newest row under
+    the other name is a move's tombstone above `since` (`left_by_a_move`): a label's
+    removal moved them back out of the derived shadow since then, so an erasure that
+    completed at `since` on a build whose finder read the namespace's name alone did not
+    find them while they were stored there. One row read, a decision statement."""
+    idents = [(org, *k) for k in keys]
+    there = await decision_purge.rows_under_other_name(idents)
+    return {
+        k
+        for k, i in zip(keys, idents, strict=True)
+        if (row := there.get(i)) is not None and left_by_a_move(row) and int(row.version) > since
+    }
 
 
 async def purge_held(
@@ -800,6 +822,7 @@ async def judge_keys(
     person_keys: Collection[str],
     needles: Needles,
     apart: bool = False,
+    whole_after: Mapping[MemoryKey, int] | None = None,
 ) -> dict[MemoryKey, Judged]:
     """Each decision of `keys`, of any namespace, judged over every version and
     proposal it holds and over its stored records (`held`); `quoted_of` answers which of
@@ -807,14 +830,19 @@ async def judge_keys(
     name the memory versions under both names of a namespace whatever its caller reads
     (`decision_versions_read.versions` with `every_name`), so its scrub redacts one a
     labelled write stored in the derived shadow; a preview's names those its caller is
-    served. JUDGE_PAGE keys of a namespace at a time, each page one version read and one
-    people read, of which only the judgements are kept."""
+    served. `whole_after`: a key none of whose versions holds a memory version at or
+    below its bound (one whose records were all written since then) is judged as one
+    with no record version, `versioned` False: its versions say nothing of what it held
+    at that bound. JUDGE_PAGE keys of a namespace at a time, each page one version read
+    and one people read, of which only the judgements are kept."""
     out: dict[MemoryKey, Judged] = {}
     for namespace, of in sorted(by_namespace(set(keys)).items()):
         ordered = sorted(of)
         for start in range(0, len(ordered), JUDGE_PAGE):
             page = ordered[start : start + JUDGE_PAGE]
-            out |= await _judged_page(org, namespace, page, quoted_of, person_keys, needles, apart)
+            out |= await _judged_page(
+                org, namespace, page, quoted_of, person_keys, needles, apart, whole_after or {}
+            )
     return out
 
 
@@ -826,6 +854,7 @@ async def _judged_page(
     person_keys: Collection[str],
     needles: Needles,
     apart: bool,
+    whole_after: Mapping[MemoryKey, int],
 ) -> dict[MemoryKey, Judged]:
     names = sorted({k[4] for k in page})
     with decision_reads():
@@ -834,7 +863,11 @@ async def _judged_page(
         )
         held = await purge_store.holding_of(org, namespace, sorted(person_keys), names)
     # Each writer's decision on its own versions: another writer's at the key are not its.
-    versions = {k: read.get(k, []) for k in page}
+    versions = {
+        k: vs if k not in whole_after or _reaches(vs, whole_after[k]) else []
+        for k in page
+        for vs in [read.get(k, [])]
+    }
     by_key: dict[MemoryKey, set[str]] = defaultdict(set)
     for k, version_id in await quoted_of(versions):
         by_key[k].add(version_id)
@@ -844,6 +877,11 @@ async def _judged_page(
         )
         for k in page
     }
+
+
+def _reaches(versions: Sequence[VersionRead], bound: int) -> bool:
+    """Whether one of `versions` holds a memory version at or below `bound`."""
+    return any(m <= bound for v in versions for m in v.memory_versions)
 
 
 @asynccontextmanager

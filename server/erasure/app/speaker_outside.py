@@ -315,15 +315,21 @@ async def judge_cited(
     run: saga.SpeakerRun,
     cited: Mapping[MemoryKey, tuple[Collection[saga.Source], Collection[str]]],
     runs: Callable[[], saga.Runs],
+    *,
+    whole_after: Mapping[MemoryKey, int] | None = None,
 ) -> tuple[list[speaker_items.Item], list[MemoryKey]]:
     """Each decision of `cited` (key -> its erased sources and the keyed hashes of the
     person's words there it is judged by) judged version by version, as `judge_decisions`
     judges a decision of the preview record (`_judged`): answers the items of those in the
     reach, for the caller to record, and the keys of those outside it that quote or name
     the person, each recorded for a later confirmation as `judge_decisions` records one it
-    leaves. Decision statements: the caller purges, keeps and records what they answer."""
+    leaves. `whole_after`: a key none of whose record versions holds a memory version at
+    or below its bound is judged as one with no record version (`judge_keys`).
+    Decision statements: the caller purges, keeps and records what they answer."""
     with decision_reads():
-        items, outside = await _judged(run, {k: hashes for k, (_of, hashes) in cited.items()})
+        items, outside = await _judged(
+            run, {k: hashes for k, (_of, hashes) in cited.items()}, whole_after
+        )
         left = {
             k: _LeftDecision(quoting=quoting, sources=set(cited[k][0]), hashes=set(cited[k][1]))
             for k, quoting in outside.items()
@@ -374,7 +380,9 @@ def _decision_of(row_key: str) -> MemoryKey:
 
 
 async def _judged(
-    run: saga.SpeakerRun, hashes: Mapping[MemoryKey, Collection[str]]
+    run: saga.SpeakerRun,
+    hashes: Mapping[MemoryKey, Collection[str]],
+    whole_after: Mapping[MemoryKey, int] | None = None,
 ) -> tuple[list[speaker_items.Item], dict[MemoryKey, bool]]:
     """Each decision of `hashes` (key -> the keyed hashes recorded of the person's words
     in its erased sources: runs, and whole quotes of their turns) judged version by
@@ -386,7 +394,7 @@ async def _judged(
     them, with `include_naming_decisions`). Also answers, for each outside the reach that
     quotes or names the person, whatever the request asks, whether it is judged on a quote
     rather than a name: one the erasure would keep still holds their words or keys, which
-    a later confirmation that reaches it removes."""
+    a later confirmation that reaches it removes. `whole_after`: `judge_cited`'s."""
 
     async def quoted_of(
         read: Mapping[MemoryKey, Sequence[VersionRead]],
@@ -405,6 +413,7 @@ async def _judged(
         person_keys=await run.person_keys(),
         needles=run.person.needles,
         apart=True,
+        whole_after=whole_after,
     )
     whole = [k for k, j in judged.items() if not j.versioned]
     texts = await speaker_decisions.texts_of(run.org, whole, apart=True) if whole else {}
