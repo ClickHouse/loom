@@ -9,31 +9,53 @@ counts 0 for a namespace that holds nothing and leaves out a chunk row with no t
 change mark moves with every landed head row; every statement keeps only the key range a
 shard owns of a spread namespace. An import scan finds no op, worker, boot step or CLI
 command reaching the twins. On fakes: the stack's marked read searches the namespace and its
-plan's mirrors by the vector leg alone and chooses its hits as `collect` does.
+plan's mirrors by the vector leg alone and chooses its hits as `collect` does, and no twin's
+statement names a cell table.
 tests/integration/test_shard_twins_pg.py compares each twin with main's read after a
 cutover."""
 
 from __future__ import annotations
 
 import ast
+import importlib
+import inspect
 import re
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import bm25
+from server.core import bm25, content_directory, label_scope, request_work
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.knowledge.app import content_hit_documents, field_masking
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import content_batch
 from server.knowledge.domain import content_postings as postings
+from server.knowledge.domain.access_groups import AccessScope, HeadTerms
 from server.knowledge.domain.content_seal import DocumentKey, doc_address
-from server.knowledge.store import shard_reads, shard_tables, shard_terms, shard_turns
+from server.knowledge.domain.sources import source_tag
+from server.knowledge.store import (
+    shard_anchors,
+    shard_facets,
+    shard_items,
+    shard_links,
+    shard_marks,
+    shard_parses,
+    shard_reads,
+    shard_tables,
+    shard_terms,
+    shard_turns,
+)
+from server.knowledge.store.content_search import HeadCheck
+from server.knowledge.store.item_links import CandidateFilter
+from server.knowledge.store.shard_reads import ListFilter, Pick
 from server.memory.app import stack_knowledge
 from tests.unit.test_content_search import SearchShard, _head
-from tests.unit.test_shard_reads import PLACED
+from tests.unit.test_shard_read_ledger import TWIN_MODULES
+from tests.unit.test_shard_reads import PLACED, _client_of, _entry, _Reads, _resolver
 from tests.unit.test_vector_leg import NS, ORG, needs_ch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -182,6 +204,73 @@ async def test_live_heads_keep_a_spread_namespaces_key_range(shard: TwinShard) -
     assert sorted(str(r["source_uri"]) for r in rows) == ["doc://3", "doc://4"]
 
 
+@needs_ch
+async def test_the_witness_candidates_page_by_key_and_judge_a_withhold_on_the_heads(
+    shard: TwinShard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Documents 1 to 6 live but 2, deleted by its second head row; 4 carries a withheld
+    source's tag. Each window reads the next head rows past its cursor, two then four, and
+    judges the newest head of each document they name, 2's row past the window among them:
+    a page of two holds two candidates until the heads end, the pages hold every other live
+    document once, in key order, and no statement names a cell table."""
+    monkeypatch.setattr(content_directory, "resolve", _resolver([_entry("docs", NS, 1)]))
+    monkeypatch.setattr(content_directory, "search_client", _client_of(shard))
+    monkeypatch.setattr(shard_items, "_WINDOW_FIRST", 2)
+    monkeypatch.setattr(shard_items, "_WINDOW_MAX", 4)
+    wiki = source_tag("wiki")
+    shard.insert(
+        "heads",
+        [
+            {**_version(n, 100 + n, 1), "tags": tags}
+            for n, tags in ((1, []), (2, []), (3, []), (4, [wiki]), (5, []), (6, []))
+        ],
+    )
+    # A part of its own, so no insert folds 2's rows into one.
+    shard.insert("heads", [_version(2, 102, 2, "deleted")])
+    held = HeadTerms(tags=frozenset({wiki}))
+    found, afters = [], []
+    after = None
+    while True:
+        page = await shard_items.witness_candidates(
+            "acme", CandidateFilter(("docs",)), after=after, n=2, withheld=lambda ns: held
+        )
+        found.append([str(r["source_uri"]) for r in page.rows])
+        afters.append(page.after)
+        if page.after is None:
+            break
+        after = page.after
+    assert found == [["doc://1", "doc://3"], ["doc://5", "doc://6"]]
+    assert afters == [(NS, _key(3)), None]
+    assert all("loom." not in sql for sql, _ in shard.sent)
+    page = await shard_items.witness_candidates("acme", CandidateFilter(("docs",)), after=None, n=9)
+    assert [str(r["source_uri"]) for r in page.rows] == [f"doc://{n}" for n in (1, 3, 4, 5, 6)]
+    assert page.after is None
+    page = await shard_items.witness_candidates("acme", CandidateFilter(("docs",)), after=None, n=3)
+    assert [str(r["source_uri"]) for r in page.rows] == ["doc://1", "doc://3", "doc://4"]
+    assert page.after == (NS, _key(4))
+
+
+@needs_ch
+async def test_a_narrow_witness_filter_reads_windows_until_its_page_is_full_or_the_heads_end(
+    shard: TwinShard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ten live documents, of which one passes the filter, past three windows: one call
+    answers main's page, that one candidate and no cursor, each window twice the last up to
+    the largest."""
+    monkeypatch.setattr(content_directory, "resolve", _resolver([_entry("docs", NS, 1)]))
+    monkeypatch.setattr(content_directory, "search_client", _client_of(shard))
+    monkeypatch.setattr(shard_items, "_WINDOW_FIRST", 2)
+    monkeypatch.setattr(shard_items, "_WINDOW_MAX", 4)
+    shard.insert("heads", [_version(n, 100 + n, 1) for n in range(1, 11)])
+    narrow = CandidateFilter(("docs",), uri_prefixes=("doc://10",))
+    before = len(shard.sent)
+    page = await shard_items.witness_candidates("acme", narrow, after=None, n=2)
+    assert [str(r["source_uri"]) for r in page.rows] == ["doc://10"]
+    assert page.after is None
+    # Windows of 2, 4 and 4 head rows, the last full, then one past the heads.
+    assert len(shard.sent) - before == 4
+
+
 def _posting(n: int, cv: int, count: int) -> dict[str, Any]:
     return postings.Posting(ORG, NS, ALPHA, 0, n, cv, 0, count, 12, 1, 0, 0)._asdict()
 
@@ -324,7 +413,17 @@ async def test_the_term_counts_sum_a_namespaces_slices(shard: TwinShard) -> None
     assert found == {postings.CORPUS_TERM: (3, 25), ALPHA: (1, 1)}
 
 
-_TWINS = ("shard_tables", "shard_terms", "shard_turns", "shard_parses", "shard_links")
+_TWINS = (
+    "shard_anchors",
+    "shard_tables",
+    "shard_terms",
+    "shard_turns",
+    "shard_parses",
+    "shard_links",
+    "shard_marks",
+    "shard_facets",
+    "shard_items",
+)
 _NAMES = ("content_collect", "content_source_states")
 
 
@@ -392,6 +491,25 @@ def test_no_op_worker_boot_step_or_cli_command_reaches_the_twins() -> None:
             "server/memory/app/stack_knowledge.py",
         },
     }
+
+
+def test_the_reverse_keys_order_an_edge_id_as_clickhouse_orders_a_uuid() -> None:
+    """By its second half, then its first, as a clickhouse-local `ORDER BY` of these
+    UUIDs answered: main's order of a target's keys within one declaring document."""
+    ids = [
+        "00000000-0000-0000-0000-000000000002",
+        "ff000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0100-000000000000",
+        "01000000-0000-0000-0000-000000000000",
+        "00000000-0000-0001-0000-000000000000",
+    ]
+    assert sorted(ids, key=shard_links._uuid_order) == [
+        "00000000-0000-0001-0000-000000000000",
+        "01000000-0000-0000-0000-000000000000",
+        "ff000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0100-000000000000",
+    ]
 
 
 def test_a_carried_row_opens_as_it_was_sealed() -> None:
@@ -520,3 +638,215 @@ async def test_the_marked_stack_read_searches_the_plans_mirrors_by_the_vector_le
     plan.marked = False
     await stack_knowledge.content_collect("acme", "docs", "agent-1", "x", 2, plan, frozenset())
     assert asked[-1]["namespaces"] == ["docs"] and asked[-1]["mirrors"] == {}
+
+
+SHADOW = shadow_of("docs")
+# A withhold of every kind on a head's address and tags.
+_HELD = HeadTerms(
+    copy_sources=frozenset({"s1"}),
+    copies=True,
+    tags=frozenset({"source:wiki"}),
+    any_source_tag=True,
+)
+
+
+def _twin_calls() -> dict[str, Callable[[], Awaitable[object]]]:
+    """A call of each twin, a derived shadow's documents and a withhold among their
+    arguments."""
+    docs = [("docs", "doc://a"), (SHADOW, "doc://b")]
+    keys = [("docs", "doc://a", 1), (SHADOW, "doc://b", 2)]
+    heads = {("docs", "doc://a"): ("r1", 1)}
+    labels = LabelScope(targets=("docs",), shadows={SHADOW: (5,)})
+    return {
+        "shard_anchors.for_documents": lambda: shard_anchors.for_documents(
+            "acme", "docs", ["doc://a"], code_namespaces=["docs"]
+        ),
+        "shard_anchors.tracking_of": lambda: shard_anchors.tracking_of("acme", ["docs"], docs),
+        "shard_facets.facets_record": lambda: shard_facets.facets_record(
+            "acme", "docs", "doc://a", count="all"
+        ),
+        "shard_facets.item_facets": lambda: shard_facets.item_facets(
+            "acme", "docs", "doc://a", limit=5
+        ),
+        "shard_facets.item_values": lambda: shard_facets.item_values(
+            "acme", docs, [("f", "v")], limit=5
+        ),
+        "shard_facets.items_facets": lambda: shard_facets.items_facets("acme", docs, limit=5),
+        "shard_items.derivation_totals": lambda: shard_items.derivation_totals(
+            "acme", "docs", "doc://", ["d1"]
+        ),
+        "shard_items.derivations_by_prefix": lambda: shard_items.derivations_by_prefix(
+            "acme", "docs", "doc://"
+        ),
+        "shard_items.witness_candidates": lambda: shard_items.witness_candidates(
+            "acme", CandidateFilter(("docs", SHADOW)), after=None, n=5, withheld=lambda ns: _HELD
+        ),
+        "shard_links.derived_sources": lambda: shard_links.derived_sources(
+            "acme", "docs", after=None, limit=5
+        ),
+        "shard_links.edges_at": lambda: shard_links.edges_at(
+            "acme", {("docs", "doc://a"): [("docs", "doc://c", "e1")]}, kind="derived_from"
+        ),
+        "shard_links.naming": lambda: shard_links.naming(
+            "acme", docs, kind="rests_on", limit=5, declared_under=[labels]
+        ),
+        "shard_links.of_documents": lambda: shard_links.of_documents("acme", docs),
+        "shard_links.replaced": lambda: shard_links.replaced("acme", labels),
+        "shard_links.resting_pages": lambda: shard_links.resting_pages(
+            "acme", "docs", ["k"], limit=5
+        ),
+        "shard_links.reverse_keys": lambda: shard_links.reverse_keys(
+            "acme", docs, kind="derived_from", per_target=5
+        ),
+        "shard_marks.open_of_documents": lambda: shard_marks.open_of_documents("acme", docs),
+        "shard_marks.open_reads": lambda: shard_marks.open_reads("acme", docs),
+        "shard_parses.cross_links": lambda: shard_parses.cross_links(
+            "acme", "docs", links_since=1, limit=5
+        ),
+        "shard_parses.identical_bodies": lambda: shard_parses.identical_bodies(
+            "acme", "docs", min_chars=10
+        ),
+        "shard_parses.link_targets": lambda: shard_parses.link_targets(
+            "acme", heads, links_since=1
+        ),
+        "shard_parses.over_budget": lambda: shard_parses.over_budget(
+            "acme",
+            "docs",
+            bytes_since=1,
+            document_bytes=10,
+            section_bytes=10,
+            after_uri="",
+            limit=5,
+        ),
+        "shard_parses.page_parses": lambda: shard_parses.page_parses("acme", heads, warnings=True),
+        "shard_parses.parse_coverage": lambda: shard_parses.parse_coverage(
+            "acme", "docs", links_since=1, bytes_since=1
+        ),
+        "shard_parses.records": lambda: shard_parses.records("acme", "docs", ["doc://a"]),
+        "shard_parses.records_of": lambda: shard_parses.records_of(
+            "acme", "docs", [bytes(16)], ["source_uri"]
+        ),
+        "shard_parses.repos_of_namespaces": lambda: shard_parses.repos_of_namespaces(
+            "acme", ["docs"]
+        ),
+        "shard_parses.section_index": lambda: shard_parses.section_index("acme", docs),
+        "shard_parses.sections_of_many": lambda: shard_parses.sections_of_many("acme", docs),
+        "shard_parses.unresolved_links": lambda: shard_parses.unresolved_links(
+            "acme", "docs", links_since=1, after=None, limit=5
+        ),
+        "shard_parses.warned": lambda: shard_parses.warned("acme", "docs", after_uri="", limit=5),
+        "shard_terms.corpus_stats": lambda: shard_terms.corpus_stats("acme", ["docs"]),
+        "shard_terms.dfs": lambda: shard_terms.dfs("acme", ["docs"], ["alpha"]),
+        "shard_terms.idfs_for": lambda: shard_terms.idfs_for("acme", ["docs"], ["alpha"], 10),
+        "shard_terms.lexical_stats": lambda: shard_terms.lexical_stats("acme", ["docs"], ["alpha"]),
+        "shard_terms.postings": lambda: shard_terms.postings("acme", "docs", model="m"),
+        "shard_terms.ranked": lambda: shard_terms.ranked(
+            "acme", ["docs"], ["alpha"], idfs=[1.0], avgdl=1.0, window=5
+        ),
+        "shard_turns.linked_keys": lambda: shard_turns.linked_keys("acme", "docs", "t", limit=5),
+        "shard_turns.pending_count": lambda: shard_turns.pending_count("acme", "docs", "t"),
+        "shard_turns.pending_documents": lambda: shard_turns.pending_documents(
+            "acme", "docs", "t", after="", limit=5
+        ),
+        "shard_turns.precision_counts": lambda: shard_turns.precision_counts("acme", "docs", "t"),
+        "shard_turns.precisions_of": lambda: shard_turns.precisions_of("acme", "docs", ["doc://a"]),
+        "shard_turns.source_document_count": lambda: shard_turns.source_document_count(
+            "acme", "docs", "t"
+        ),
+        "shard_turns.source_max_version": lambda: shard_turns.source_max_version(
+            "acme", "docs", "t"
+        ),
+        "shard_turns.topics": lambda: shard_turns.topics("acme", keys),
+        "shard_turns.turn_maps": lambda: shard_turns.turn_maps("acme", "docs", [("doc://a", 1)]),
+        "shard_turns.turn_maps_many": lambda: shard_turns.turn_maps_many("acme", keys),
+        "shard_turns.unlinked_keys": lambda: shard_turns.unlinked_keys(
+            "acme", "docs", "t", after="", limit=5
+        ),
+    }
+
+
+async def test_no_twin_statement_names_a_cell_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every twin, over a derived shadow and under a withhold of every kind, and every
+    statement a content list or get builds, a shadow's stale list among them, name no table
+    of the cell (`loom.`): a shard holds none, so such a statement fails there."""
+    entries = [_entry("docs", NS, 1), _entry(SHADOW, NS + 1, 1)]
+    page_parses = shard_parses.page_parses
+    reads = _Reads(monkeypatch, entries)
+    monkeypatch.setattr(shard_parses, "page_parses", page_parses)  # the fakes answer it
+    labels = LabelScope(targets=("docs",), shadows={SHADOW: (5,)})
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return labels
+
+    async def held_back(org: str, *scope: Any) -> None:
+        return None
+
+    async def org_entries(org: str, namespaces: Any = None) -> list[Any]:
+        return [e for e in entries if namespaces is None or e.namespace in namespaces]
+
+    monkeypatch.setattr(request_work, "decided_scope", scope)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(request_work, "withhold_store_parts_in", held_back)
+    monkeypatch.setattr(request_work, "withhold_store_parts_under", held_back)
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    twins = set()
+    for module in TWIN_MODULES:
+        found = importlib.import_module(f"server.knowledge.store.{module}")
+        twins |= {
+            f"{module}.{name}"
+            for name in found.__all__
+            if inspect.iscoroutinefunction(getattr(found, name))
+        }
+    calls = _twin_calls()
+    assert set(calls) == twins
+    for name, call in calls.items():
+        before = len(reads.sent)
+        await call()
+        sent = [sql for _, sql, _, _ in reads.sent[before:]]
+        assert sent, f"{name} sent no statement"
+        assert not [sql for sql in sent if "loom." in sql], name
+    scope_held = AccessScope(frozenset({b"a"}), {NS: _HELD}, frozenset({NS}))
+    built = [
+        shard_reads.get_sql(ORG, NS, bytes(16), scope_held, HeadCheck(), Pick()),
+        shard_reads.list_sql(
+            ORG, [NS], scope_held, HeadCheck(), ListFilter(), after=None, limit=5, window=5
+        ),
+        shard_reads.list_ordered_sql(
+            ORG,
+            [NS],
+            scope_held,
+            HeadCheck(),
+            ListFilter(),
+            order="recent",
+            after=None,
+            limit=5,
+            window=5,
+        ),
+        shard_reads.list_stale_sql(
+            ORG,
+            [NS + 1],
+            AccessScope(frozenset({b"a"}), {NS + 1: _HELD}, frozenset({NS + 1})),
+            HeadCheck(),
+            ListFilter(),
+            after=None,
+            limit=5,
+            places=shard_reads.StalePlaces.LISTED,
+            shadow=(SHADOW, labels),
+        ),
+        shard_reads.list_stale_sql(
+            ORG,
+            [NS],
+            scope_held,
+            HeadCheck(),
+            ListFilter(),
+            after=None,
+            limit=5,
+            places=shard_reads.StalePlaces.UNFOUND,
+        ),
+        shard_reads.grep_sizes_sql(ORG, [NS], scope_held, HeadCheck(), window=5),
+        shard_reads.grep_sql(ORG, [NS], scope_held, HeadCheck(), [(NS, bytes(16))]),
+        shard_reads.grep_terms_sql(
+            ORG, [NS], scope_held, [[1]], start=None, inclusive=True, limit=5
+        ),
+    ]
+    assert not [sql for sql, _ in built if "loom." in sql]

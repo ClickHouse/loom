@@ -128,14 +128,15 @@ marks, derivations, held items, item links, address aliases and audit labels of 
 document (`census.CONTENT_MOVED`). Each keeps the cell table's columns, adds `doc_key` and
 `content_version`, and seals a column that holds the document's text or a participant under
 the document key: the sealed column takes the cell column's name with `_enc`, and no key or
-skip index reads it. The five that carry removals on the cell (`document_facets`,
-`document_marks`, `item_derivations`, `item_links` and `item_link_ends`,
-`label_scope.CARRYING_DERIVED`) leave out `label_set_id` and `reach_removed`, and
-`document_marks` leaves out `withheld` too. A shard serves the rows of the other four only
-through their head, which carries the label. A mark episode carries the label of the
-document version it describes, which a later head at its address need not carry, so a shard
-serves no episode until its copy carries the label columns and `withheld`. A table
-whose key puts other columns ahead of `doc_key` indexes `doc_key` with a bloom filter, so a
+skip index reads it. Four of the five that carry removals on the cell (`document_facets`,
+`item_derivations`, `item_links` and `item_link_ends`, `label_scope.CARRYING_DERIVED`) leave
+out `label_set_id` and `reach_removed`: a shard serves their rows only through their head,
+which carries the label. A mark episode carries the label of the document version it
+describes, which a later head at its address need not carry, so `document_marks` keeps
+`label_set_id`, `reach_removed` and `withheld` (content migration `023_mark_labels.sql`),
+and a read of a derived shadow's open marks serves a row only where the reader's label
+condition admits its episode, as main's does (`shard_reads.served_open_term`). A table whose
+key puts other columns ahead of `doc_key` indexes `doc_key` with a bloom filter, so a
 document's rows are found without reading the namespace's range; no skip index reads the
 document's address.
 `discussion_turns.speaker_keys` holds a per-org keyed HMAC of each normalised speaker key,
@@ -1722,9 +1723,8 @@ every document instead, and a later statement past it ends the call at the last 
 The answer names where the next page resumes, by the namespace's id and the document key, so
 a grep resumes in place though a namespace it read is left out now.
 
-A list answers in key order, a hash of the address, or in `knowledge.list`'s `ingested` and
-`recent` orders ([filters and orders](#filters-and-orders)). It refuses the `stale_since`
-order, which sorts by a document's open marks, none of which a head holds, and keeps no
+A list answers in key order, a hash of the address, or in `knowledge.list`'s `ingested`,
+`recent` and `stale_since` orders ([filters and orders](#filters-and-orders)). It keeps no
 `delimiter`; a grep keeps no path order. The content tier's cutover names these as a wire
 break for content namespaces.
 
@@ -1761,6 +1761,17 @@ those documents' current records (`shard_parses.records_of`) and the process jud
 while the page is short and a shard's window was full, the list reads the next windows, at
 most `PROPERTY_WINDOWS` of them, and then answers short with a cursor.
 
+A labelled write that moved a document into the namespace's derived shadow left a deleted
+head under the namespace. Main's lists leave that tombstone out for every caller
+(`documents.judged_and`, `outranked_and`), and so does every list here, whatever its order,
+in an org that may hold a labelled row (`documents.judges_deleted_heads`): a round's deleted
+heads are judged by the shadow's newest heads at their addresses, one keyed read of the
+shadow, and a deleted head is left out where the shadow's is live, or deleted at its version
+or past it. A round thinned this way reads on as a property's does. The shadow's head of
+another person's kept label set, which main's judgement passes over, counts here too, so
+such a tombstone is left out where main lists it; a tombstone whose shadow head has not
+landed yet is listed until it lands.
+
 The `ingested` and `recent` orders list newest first by the write time or by `dated_at`,
 equal times by address descending, as main's list does, and read a bounded window as the key
 order does. One statement a shard reads the newest `knowledge_content_list_scan_heads` head
@@ -1783,6 +1794,42 @@ and 2.5 * 10^6 rows in 2.0 s with the default 5,000, of which the scan was 1.1 t
 10^6 rows and 0.35 to 0.65 s. The scan grows with the namespace: at 10^8 heads on a shard
 it is about 35 to 65 s a page on that server. A namespace of that size is listed in these
 orders from its shards only once a table the writer keeps in time order serves the window.
+
+The `stale_since` order lists the documents with an open mark, the oldest open mark first,
+as main's stale list does (`list_living.stale_since_page`): by main's keyset (whether every
+open mark sorts last, the oldest open alarm or opening, the address), with main's `cause`
+filter of the marks. It takes no `repo` filter: a `repo` list finds its namespaces in main's
+open marks (`document_marks.repo_namespaces_page`), which no shard read answers. One
+statement a shard groups the namespace's open rows of `document_open_marks` past the cursor
+by document, beside each document's newest landed head, and collects one place more than the
+page, which says whether a cursor follows, in a scalar subquery, so the marks and the heads
+are each grouped once. The places follow main's page (`document_marks.stale_page`) and the
+conditions of its documents term (`list_living.Selection.documents_term`):
+
+- a marked document whose head is live or deleted and passes the head check and the prefixes
+  takes its place, and serves a row only when the list lists it, so a deleted document keeps
+  its place with no row and the page is short while a cursor follows, as main's page drops
+  an address with no live row;
+- with a filter of the documents (tags, `tags_none`, dates, protection or `property_equals`)
+  or a withhold in the namespace, where main's documents term reads `loom.documents`, only a
+  listed document takes a place. The list takes none of main's other document filters
+  (hidden text, `exclude_replaced`, `mine`, `rests_on`, drafts);
+- otherwise, under the plain label condition, a marked address with no document under the
+  prefixes keeps its place with no row, as main keeps one with no document row: on a shard,
+  an address with no landed head or whose newest is taken back. The cutover copies only the
+  marks of documents it copies, so none starts that way. An erased document's marks take no
+  place;
+- a labelled move's tombstone takes none, as in every list;
+- at a derived shadow's address an open row counts only where the list's label scope admits
+  its episode (`shard_reads.served_open_term`), so a shadow's stale list takes the request's
+  label scope.
+
+Main switches its documents term for the whole list, under a withhold of any namespace it
+reads; the twin lists one namespace and switches on that namespace's withhold. A page can
+then come back short, or empty, with a cursor where main's holds the next live document:
+the page boundaries differ, never the rows.
+
+The cursor is main's keyset, which main's stale cursor encodes.
 
 `deleted_only` lists the deleted documents whose deleting head landed inside the restore
 window, newest deletion first (`deleted_at`, read through its skip index), no mirrored copy
@@ -1958,8 +2005,22 @@ the head's revision, a parse record current for its text) and a page's address i
 those on a sealed one, such as a map's recording link, a parse record's sections or a
 document's metadata, in the process, where main filters in ClickHouse: such a read opens
 every row past its page's address. `shard_turns` holds the twins of `discussion_turns`'
-reads, `shard_parses` those of `document_parses` and `shard_links` those of
-`document_links`. Three answer in another form than main's:
+reads, `shard_parses` those of `document_parses`, `shard_links` those of `document_links`,
+`shard_marks` those of the open marks, `shard_facets` those of an item's facet values, its
+derivation record and the masking pass's values (`field_classes.item_values`),
+`shard_items` the witness candidates and a writer's derivation records, and `shard_anchors`
+an outline's anchor rows and a list's or a search's tracking sections. A read by key that
+main runs whatever its document's state (a get's marks, edges, maps, facets and parse
+records, a list page's records) reads documents whose newest head is live or deleted, so an
+erased document's rows are in none of them. A writer's derivation records of a prefix
+(`shard_items.derivations_by_prefix`, `derivation_totals`) read the namespace's
+`item_derivations` rows under it, a scan of the namespace's range, and the heads of those
+rows' documents alone, by key. A list row carries the properties and warning counts of its
+live record as main's list reads them (`shard_parses.page_parses`, then
+`anchor_views.warning_counts`). `tests/unit/test_shard_read_ledger.py` lists every public
+read of the modules that read these tables, a function that runs a statement or builds one
+another module nests in its own, each with its twin or the reason it has none, and fails on
+a new one with neither. These answer in another form than main's:
 
 - A source's change mark (`shard_turns.source_max_version`) is a number of its documents'
   head rows, their count and their hashes summed, not their highest version: copied heads
@@ -1978,6 +2039,26 @@ reads, `shard_parses` those of `document_parses` and `shard_links` those of
   text as main's do, and the postings report counts an access list's namespace, whose
   postings a shard keeps, where main's counts none of its chunks. The org's report passes
   over a namespace it leaves out, which refuses only a report of that namespace alone.
+- `shard_items.witness_candidates` pages by the shard's key, not by address. A statement
+  reads a window of the next head rows on each shard past a `(ns_id, doc_key)` cursor in
+  key order, which stops at the window's last, then the newest head of each document they
+  name, so it reads that many head rows and those documents' other versions on a shard,
+  never the namespace's range. It keeps the passing documents up to the least last key of
+  the shards' full windows, and a call reads the next windows until it holds `n` or the
+  heads end, the first window 1,000 head rows and each next one twice the last, up to
+  64,000. So a page is short only at the end, as main's is, and a narrow filter costs a
+  call the head rows main's statement scans, in statements of bounded size. A withhold is
+  judged on each head's address and tags (`Withheld.head_terms` of the withhold ahead of
+  the legs), where main's native withhold reads `loom.documents` and holds an address that
+  any of its rows tags, an older version not yet merged away included: the twin's
+  candidates are main's and those whose newest head no withheld tag marks. A head carries
+  no mirror's access keys, so a read of mirrors does not narrow by the reader's keys: it
+  keeps more candidates, which the reader's check decides.
+- A text facet's value is a keyed HMAC on a shard, with the value sealed beside it, so a
+  facet read opens every value of the items it reads and orders them in the process.
+- A joined read returns rows, not aggregates (`shard_tables.joined`), so
+  `shard_items.derivation_totals` sums the records it reads and `shard_anchors.tracking_of`
+  groups a section's anchors in the process, where main aggregates in ClickHouse.
 
 `server/knowledge/store/shard_terms.py` answers `knowledge.app.bm25`'s corpus size, average
 length and document frequencies, `chunk_terms.ranked` with its keys, and

@@ -496,11 +496,11 @@ SEALED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
 }
 # The cell columns a shard's table leaves out: the label columns of the tables that carry
 # removals on the cell, whose rows a shard serves through their head, which carries the label
-# (docs/architecture/content-shards.md#the-tables).
+# (docs/architecture/content-shards.md#the-tables). A mark episode keeps its own: it carries
+# the label of the version it describes, which a later head at its address need not carry.
 _LABEL: Final = frozenset({"label_set_id", "reach_removed"})
 UNKEPT_COLUMNS: Final[Mapping[str, frozenset[str]]] = {
     "document_facets": _LABEL,
-    "document_marks": _LABEL | {"withheld"},
     "item_derivations": _LABEL,
 }
 # The facet types whose `value` a shard keeps as it is; any other value is text, which its

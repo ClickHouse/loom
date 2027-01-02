@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from server.core import ch, content_directory, pg
-from server.core.content_directory import Entry
+from server.core.content_directory import Entry, Resolution
 from server.knowledge.domain import content_batch, content_seal
 from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.store import shard_holds, shard_reads, source_keys, vector_codes
@@ -67,11 +67,14 @@ async def read(
     params: Mapping[str, Any],
     *,
     needed: Collection[str] | None = None,
+    resolution: Resolution | None = None,
 ) -> Read:
     """`sql` (built with `shard_reads.placed`'s `data` in mind, `{owned}` and `{owned8}`
     where `owned_sql` puts the key range term of a spread namespace) on each shard holding
     one of `namespaces`, over the namespaces it holds there; a namespace left out refuses
-    the read, or, with `needed`, only one of those, the others answering nothing."""
+    the read, or, with `needed`, only one of those, the others answering nothing.
+    `resolution` is the directory's answer for `namespaces` when the caller bound their ids
+    in `sql`."""
 
     async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
         bound = {**params, "org_id": held[0].org_id, "ns": [e.ns_id for e in held]}
@@ -82,7 +85,8 @@ async def read(
                 client, shard_reads.placed(data), bound, shard_reads.keyed()
             )
 
-    resolution = await content_directory.resolve(org, list(dict.fromkeys(namespaces)))
+    if resolution is None:
+        resolution = await content_directory.resolve(org, list(dict.fromkeys(namespaces)))
     found = await shard_reads.read_shards(org, resolution, statement)
     if needed is not None:
         found = replace(
@@ -99,6 +103,16 @@ def addressed(params: dict[str, Any], uris: Iterable[str]) -> str:
     (`content_seal.doc_address`), values bound in `params`."""
     params["d_keys"] = sorted({content_seal.doc_address(u) for u in uris})
     return " AND doc_key IN {d_keys:Array(FixedString(16))}"
+
+
+def at_keys(params: dict[str, Any], keys: Iterable[tuple[str, str]]) -> tuple[str, str]:
+    """The terms that keep the rows of the documents `keys` name, (namespace, source_uri)
+    each: the row term, by their shard key, and the head term (over `h`), by name; values
+    bound in `params`."""
+    wanted = sorted(set(keys))
+    params["d_pairs"] = wanted
+    rows = addressed(params, [uri for _, uri in wanted])
+    return rows, " AND (h.namespace, h.source_uri) IN {d_pairs:Array(Tuple(String, String))}"
 
 
 def by_id(found: Read) -> dict[int, Entry]:
@@ -384,6 +398,7 @@ __all__ = [
     "Joined",
     "LiveHead",
     "addressed",
+    "at_keys",
     "by_id",
     "joined",
     "joined_sql",

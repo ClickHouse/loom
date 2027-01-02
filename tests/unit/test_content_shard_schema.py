@@ -54,17 +54,13 @@ MOVED = set(census.CONTENT_MOVED)
 # The columns a moved table adds to the cell table's, besides a sealed column's `_enc`.
 MOVED_ADDS = {"org_id", "ns_id", "doc_key", "content_version", "ins_time"}
 # The cell's label columns that a moved table which carries removals on the cell
-# (`label_scope.CARRYING_DERIVED`) leaves out: a shard serves the rows of each but
-# `document_marks` only through their head, which carries the label, and no mark episode,
-# which carries the label of the document version it describes, until its copy carries
-# them and `withheld`.
-DROPPED = {
-    **dict.fromkeys(
-        ("document_facets", "item_derivations", "item_links", "item_link_ends"),
-        {"label_set_id", "reach_removed"},
-    ),
-    "document_marks": {"label_set_id", "reach_removed", "withheld"},
-}
+# (`label_scope.CARRYING_DERIVED`) leaves out: a shard serves the rows of each only through
+# their head, which carries the label. `document_marks` keeps them and `withheld`: a mark
+# episode carries the label of the document version it describes.
+DROPPED = dict.fromkeys(
+    ("document_facets", "item_derivations", "item_links", "item_link_ends"),
+    {"label_set_id", "reach_removed"},
+)
 # The tables the cell keeps (drafts, ingestions, uploads, decisions, removal records, kept
 # items, the catalogue index).
 KEPT = {
@@ -712,9 +708,10 @@ def test_discussion_turns_keep_speaker_keys_plain_and_seal_the_rest() -> None:
 
 
 def test_a_moved_table_keeps_the_cell_tables_columns() -> None:
-    assert set(DROPPED) == {t for t in MOVED if f"loom.{t}" in label_scope.CARRYING_DERIVED}
+    carrying = {t for t in MOVED if f"loom.{t}" in label_scope.CARRYING_DERIVED}
+    assert set(DROPPED) == carrying - {"document_marks"}
     dropped = {c for cols in DROPPED.values() for c in cols}
-    assert dropped == {*label_scope.DEPENDENT_COLUMNS, "withheld"}
+    assert dropped == set(label_scope.DEPENDENT_COLUMNS)
     for name in MOVED:
         cell, shard = cell_columns(name), TABLES[name].columns
         kept = {c for c in cell if c in shard}

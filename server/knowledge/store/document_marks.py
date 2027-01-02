@@ -1118,7 +1118,7 @@ def _repo_term(params: dict[str, Any], repo_id: str, *, prefix: str = "") -> str
     )
 
 
-def _cause_term(params: dict[str, Any], cause: str, *, prefix: str = "") -> str:
+def cause_term(params: dict[str, Any], cause: str, *, prefix: str = "") -> str:
     """' AND …' keeping the marks of one cause; '' for every cause."""
     if not cause:
         return ""
@@ -1201,7 +1201,7 @@ async def stale_page(
         "lim": int(limit),
     }
     prefixes = prefixes_sql(params, uri_prefixes, contains=uri_contains)
-    marked = _repo_term(params, repo_id) + _cause_term(params, cause) + prefixes
+    marked = _repo_term(params, repo_id) + cause_term(params, cause) + prefixes
     shadows = label_scope.reads_shadows(scope, scope.targets or ())
     marked += served_open_rows(scope, shadows, params, prefix="so")
     where = marked + excluded_sql(params, documents_term)
@@ -1267,7 +1267,7 @@ def open_documents_term(
     def term(params: dict[str, Any]) -> str:
         params["om_org"], params["om_ns"] = org, names
         narrowed = _repo_term(params, repo_id, prefix="om_")
-        narrowed += _cause_term(params, cause, prefix="om_")
+        narrowed += cause_term(params, cause, prefix="om_")
         narrowed += served_open_rows(scope, shadows, params, prefix="om_so", org="om_org")
         return (
             f"(namespace, source_uri) IN (SELECT namespace, source_uri FROM {OPEN} FINAL"

@@ -29,7 +29,7 @@ from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.content_batch import Entry, Op, Read
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import passage_sha256
-from server.knowledge.store import shard_heads
+from server.knowledge.store import shard_heads, shard_tables
 from server.knowledge.store import shard_reads as store
 from server.memory.app import assistant_learnings
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
@@ -143,7 +143,8 @@ async def test_a_list_pages_the_readable_heads_in_key_order(
             break
     by_key = sorted((doc_address(_uri(i)), _uri(i)) for i in range(6) if i != 3)
     assert seen == [uri for _, uri in by_key]
-    assert set(sent) == {store.LIST}
+    # A page's statements: the list's own, and the read of its live rows' parse records.
+    assert {s for s in sent if shard_tables.TABLES not in s} == {store.LIST}
     # Widened back, the document is listed again.
     await _group(entry, _uri(3), namespace_group(entry.ns_id, DIRECT))
     page = await shard_reads.list_page(entry.org, entry.namespace, caller, limit=10)

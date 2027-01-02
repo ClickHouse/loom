@@ -234,7 +234,7 @@ async def test_the_read_bound_drops_tombstones_before_live_rows(
 ) -> None:
     """A document whose sections churn gains tombstoned keys: past the bound, the read
     still holds every live row, here one whose key sorts after every tombstone's."""
-    monkeypatch.setattr(document_anchors, "_ROWS_PER_DOCUMENT", 2)
+    monkeypatch.setattr(document_anchors, "ROWS_PER_DOCUMENT", 2)
     tombstones = [_anchor(f"t{i}", path="src/a.py", tombstoned_at=AT) for i in range(3)]
     await document_anchors.insert([*tombstones, _anchor("live", path="src/z.py")], ch=ch)  # type: ignore[arg-type]
     # one part, read in key order: unordered, the bound would keep two tombstones

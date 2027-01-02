@@ -21,10 +21,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 import pytest
 
-from server.core import ch, content_directory, past_time
+from server.core import ch, content_directory, naming, past_time
 from server.core.content_directory import Entry, Resolution, ShardRange
 from server.core.content_placement import Placed
 from server.core.errors import (
@@ -33,6 +34,7 @@ from server.core.errors import (
     ErasureRunningError,
     NamespaceRestoring,
 )
+from server.core.label_scope import LabelScope
 from server.core.tag_sql import list_tag_filter
 from server.knowledge.app import access_scope, document_rules
 from server.knowledge.app import content_search as search_app
@@ -59,9 +61,11 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.hidden_text import HiddenSpan
 from server.knowledge.domain.segments import Segment, passage_id
 from server.knowledge.domain.shard_reads import Window
-from server.knowledge.store import shard_heads, shard_parses
+from server.knowledge.store import documents, shard_heads, shard_parses
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
+from server.knowledge.store.document_parses import PageParses
+from server.knowledge.store.pg_documents import Head
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
 from server.observability import metrics
 from server.settings import settings
@@ -1016,7 +1020,15 @@ class _Reads:
         self.rows: dict[int, list[dict[str, Any]]] = {}
         self.answer: Answer | None = None
         self.keys = 0
+        # What a list page's parse records add, and the heads each page asked them for.
+        self.parsed = PageParses()
+        self.parsed_for: list[dict[tuple[str, str], tuple[str, int]]] = []
         search_app.reset()
+
+        async def page_parses(org: str, heads: Any, *, warnings: bool) -> PageParses:
+            assert warnings
+            self.parsed_for.append(dict(heads))
+            return self.parsed
 
         async def shard_scope(org: str, asked: Any, principals: Any, **kw: Any) -> AccessScope:
             return AccessScope(
@@ -1055,6 +1067,7 @@ class _Reads:
         monkeypatch.setattr(app, "_source_keys", source_keys)
         monkeypatch.setattr(app, "_document_key", lambda head, source, held: source)
         monkeypatch.setattr(app, "_opened", opened)
+        monkeypatch.setattr(shard_parses, "page_parses", page_parses)
 
     def placement(self, shard: int, ns: int) -> tuple[int, str]:
         """A namespace's generation and state on `shard`: `on`'s for that shard, else
@@ -1289,6 +1302,32 @@ async def test_a_list_sends_one_statement_a_shard_and_ends_at_a_full_windows_las
     assert page.after == _doc(2)
 
 
+async def test_a_list_row_carries_its_live_records_properties_and_warning_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As main's list reads them (`document_reads.list_parses`): asked for the page's live
+    documents alone, each by its text's hash and version; a document with no current
+    record has no properties, and a deleted one none of either."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1)])
+    fakes.rows[1] = [_row(NS, 1), _row(NS, 2), _row(NS, 3, state="deleted")]
+    fakes.parsed = PageParses(
+        anchor_warnings={("docs", "doc://1"): 2, ("docs", "doc://2"): 1},
+        properties={("docs", "doc://1"): {"team": "a"}},
+        decision_warnings={("docs", "doc://2"): 1},
+    )
+    page = await app.list_page("acme", "docs", frozenset({ANA}), include_superseded=True)
+    found = {
+        d.source_uri: (d.properties, d.anchor_warnings, d.decision_warnings) for d in page.documents
+    }
+    assert found == {
+        "doc://1": ({"team": "a"}, 2, 0),
+        "doc://2": (None, 1, 1),
+        "doc://3": (None, 0, 0),
+    }
+    live = {("docs", f"doc://{d}"): (str(_row(NS, d)["content_sha256"]), 100 + d) for d in (1, 2)}
+    assert fakes.parsed_for == [live]
+
+
 def _newest(
     docs: Sequence[tuple[int, int]], edge: tuple[int, int], scanned: int
 ) -> list[dict[str, Any]]:
@@ -1335,9 +1374,322 @@ async def test_a_list_newest_first_merges_the_shards_windows_up_to_the_newest_fu
     page = await app.list_page("acme", "docs", frozenset({ANA}), limit=10, order="ingested")
     assert [d.source_uri for d in page.documents] == ["doc://2"]
     assert page.after == app.ListPlace(jan + timedelta(days=6), "doc://9")
-    for order in ("stale_since", "deleted"):
-        with pytest.raises(ValueError, match="serves no"):
-            await app.list_page("acme", "docs", frozenset({ANA}), order=order)
+    with pytest.raises(ValueError, match="serves no"):
+        await app.list_page("acme", "docs", frozenset({ANA}), order="deleted")
+
+
+def _stale(doc: int, day: int, *, last: int = 0, listed: int = 1, **columns: Any) -> dict[str, Any]:
+    """A stale list's place: document `doc`, its oldest open mark on `day`, `last` when
+    every open mark sorts last, and `listed` when the list lists its head."""
+    since = datetime(2026, 1, 1) + timedelta(days=day)
+    return _row(NS, doc, sorts_last=last, since=since, listed=listed, **columns)
+
+
+def _bound(doc: int, day: int, last: bool = False) -> tuple[bool, datetime, str, str]:
+    return (last, datetime(2026, 1, 1) + timedelta(days=day), "docs", f"doc://{doc}")
+
+
+async def test_a_stale_list_pages_the_oldest_open_mark_first_as_mains_keyset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each shard sends one place past the page in main's keyset order, in whatever order
+    its rows come; a marked document the list does not list keeps its place and no row,
+    so the page is short while a cursor follows; and the cursor is main's keyset of the
+    page's last place, sent back as the statement's bound. The last page has none."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1, 2)])
+    fakes.rows[1] = [_stale(3, 4, last=1), _stale(1, 2), _stale(5, 1, listed=0)]
+    fakes.rows[2] = [_stale(2, 3), _stale(4, 1)]
+    page = await app.list_page("acme", "docs", frozenset({ANA}), limit=3, order="stale_since")
+    assert sorted(fakes.statements(store.LIST_STALE)) == [1, 2]
+    assert {p["limit"] for _, sql, p, _ in fakes.sent} == {4}
+    assert "c_since" not in fakes.sent[0][2]
+    # doc://4 and doc://5 sort on day 1 by address; doc://5 is not listed.
+    assert [d.source_uri for d in page.documents] == ["doc://4", "doc://1"]
+    assert page.after == _bound(1, 2)
+    fakes.sent.clear()
+    fakes.rows[1] = [_stale(3, 4, last=1)]
+    fakes.rows[2] = [_stale(2, 3)]
+    page = await app.list_page(
+        "acme", "docs", frozenset({ANA}), limit=3, order="stale_since", after=_bound(1, 2)
+    )
+    assert [d.source_uri for d in page.documents] == ["doc://2", "doc://3"]
+    assert page.after is None
+    params = fakes.sent[0][2]
+    assert (params["c_last"], params["c_since"], params["c_ns"], params["c_uri"]) == (
+        0,
+        datetime(2026, 1, 3),
+        "docs",
+        "doc://1",
+    )
+
+
+async def test_a_stale_list_with_a_property_reads_on_past_the_least_last_place_of_a_full_shard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a filter of the documents only listed documents take a place, as main's
+    documents term keeps them; a round the property thins ends at the last place of a full
+    shard, its rows sorted first, past which the next round reads; `cause` narrows the
+    marks."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1, 2)])
+    monkeypatch.setattr(settings, "knowledge_content_list_scan_heads", 3)
+
+    def answer(shard: int, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if "c_since" not in params:
+            return [_stale(1, 1), _stale(3, 3)] if shard == 1 else [_stale(d, d) for d in (6, 2, 4)]
+        assert params["c_uri"] == "doc://6"
+        return [_stale(7, 7)] if shard == 1 else [_stale(8, 8)]
+
+    teams = {1: "a", 2: "b", 3: "b", 4: "b", 6: "b", 7: "a", 8: "a"}
+
+    async def records_of(org: str, namespace: str, keys: Any, columns: Any) -> dict[str, Any]:
+        docs = sorted(int.from_bytes(k, "big") for k in keys)
+        return {f"doc://{d}": SimpleNamespace(row={"properties": {"team": teams[d]}}) for d in docs}
+
+    fakes.answer = answer
+    monkeypatch.setattr(shard_parses, "records_of", records_of)
+    page = await app.list_page(
+        "acme",
+        "docs",
+        frozenset({ANA}),
+        limit=2,
+        order="stale_since",
+        property_equals={"team": "a"},
+        cause="code",
+    )
+    assert [d.source_uri for d in page.documents] == ["doc://1", "doc://7"]
+    assert page.after == _bound(7, 7)
+    sql, params = fakes.sent[0][1], fakes.sent[0][2]
+    assert "h.state IN ('live', 'deleted')" not in sql and "h.landed = 0" not in sql
+    assert params["cause"] == "code"
+    # No filter of the documents: a deleted or unlisted head, or an address with no
+    # document, takes its place.
+    fakes.answer = None
+    await app.list_page("acme", "docs", frozenset({ANA}), limit=2, order="stale_since")
+    assert "h.state IN ('live', 'deleted')" in fakes.sent[-1][1]
+    assert "h.landed = 0" in fakes.sent[-1][1]
+
+
+async def test_a_stale_list_places_only_listed_documents_under_a_withhold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A withhold in the namespace narrows the places to listed documents, as main's
+    documents term then keeps them; a label condition that is not plain keeps a deleted
+    document's place but none of an address with no document; a derived shadow's open rows
+    count only where the scope admits their episodes."""
+    shadow = naming.shadow_of("docs")
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1), _entry(shadow, NS + 1, 1)])
+    held = HeadTerms(tags=frozenset({"source:wiki"}))
+
+    async def withheld(org: str, asked: Any, principals: Any, **kw: Any) -> AccessScope:
+        return AccessScope(principals, {ns: held for ns in asked.values()}, frozenset())
+
+    monkeypatch.setattr(access_scope, "shard_scope", withheld)
+    await app.list_page("acme", "docs", frozenset({ANA}), limit=2, order="stale_since")
+    sql = fakes.sent[-1][1]
+    assert "h.state IN ('live', 'deleted')" not in sql and "h.landed = 0" not in sql
+    monkeypatch.undo()
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1), _entry(shadow, NS + 1, 1)])
+    labels = LabelScope(targets=("docs",), shadows={shadow: (5,)})
+    await app.list_page(
+        "acme", "docs", frozenset({ANA}), limit=2, order="stale_since", labels=labels
+    )
+    sql = fakes.sent[-1][1]
+    assert "h.state IN ('live', 'deleted')" in sql and "h.landed = 0" not in sql
+    assert "document_marks FINAL" not in sql
+    await app.list_page(
+        "acme", shadow, frozenset({ANA}), limit=2, order="stale_since", labels=labels
+    )
+    sql, params = fakes.sent[-1][1], fakes.sent[-1][2]
+    assert "document_marks FINAL" in sql and "withheld = 0" in sql
+    assert params["so_sh"] == [shadow]
+
+
+async def test_a_shadows_stale_list_takes_the_requests_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A derived shadow's open marks are judged by the request's label scope: its stale list
+    without one is refused before any read."""
+    shadow = naming.shadow_of("docs")
+    fakes = _Reads(monkeypatch, [_entry(shadow, NS + 1, 1)])
+    with pytest.raises(ValueError, match="label scope"):
+        await app.list_page("acme", shadow, frozenset({ANA}), limit=2, order="stale_since")
+    assert fakes.sent == [] and fakes.resolved == []
+
+
+async def test_a_list_leaves_out_a_labelled_moves_tombstone_as_mains_lists_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Docs 2 to 4 are deleted. The derived shadow's newest head is live at doc 2's address
+    and deleted at doc 3's version, the tombstones a labelled move left there: neither takes
+    a place or serves a row, and the page reads on past its round to fill. Doc 4's shadow
+    head is of an earlier version, so doc 4 keeps its place, with a row under
+    `include_superseded`. Where the namespace may hold no such tombstone, no shadow head is
+    read."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1)])
+    asked: list[tuple[str, list[str]]] = []
+    moved = {"doc://2": (110, 0), "doc://3": (103, 1), "doc://4": (90, 1)}
+
+    async def heads(org: str, namespace: str, uris: Sequence[str], **kw: Any) -> dict[str, Head]:
+        asked.append((namespace, list(uris)))
+        return {
+            u: Head({"version": moved[u][0], "deleted": moved[u][1]}, False)
+            for u in uris
+            if u in moved
+        }
+
+    judges = True
+
+    async def judges_deleted_heads(org: str, *namespaces: str) -> bool:
+        return judges
+
+    monkeypatch.setattr(shard_heads, "heads", heads)
+    monkeypatch.setattr(documents, "judges_deleted_heads", judges_deleted_heads)
+
+    async def page(listed: int, **kw: Any) -> tuple[list[str], Any]:
+        def answer(shard: int, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+            if "c_since" in params:
+                assert params["c_uri"] == "doc://4"
+                return [_stale(5, 5), _stale(6, 6)]
+            gone = [_stale(d, d, state="deleted", listed=listed) for d in (2, 3, 4)]
+            return [_stale(1, 1), *gone]
+
+        fakes.answer = answer
+        found = await app.list_page(
+            "acme", "docs", frozenset({ANA}), limit=3, order="stale_since", **kw
+        )
+        return [d.source_uri for d in found.documents], found.after
+
+    assert await page(0) == (["doc://1", "doc://5"], _bound(5, 5))
+    assert asked == [(naming.shadow_of("docs"), ["doc://2", "doc://3", "doc://4"])]
+    listed = await page(1, include_superseded=True)
+    assert listed == (["doc://1", "doc://4", "doc://5"], _bound(5, 5))
+    asked.clear()
+    judges = False
+    assert await page(0) == (["doc://1"], _bound(3, 3))
+    assert asked == []
+
+
+class MarkShard(SearchShard):
+    TABLES = (*SearchShard.TABLES, "document_open_marks", "document_marks")
+
+
+def _open(doc: int, day: int, *, ns: int = NS, name: str = "docs", **columns: Any) -> Any:
+    """An open mark of `doc` in section `s1`, opened on `day`."""
+    at = datetime(2026, 1, 1) + timedelta(days=day)
+    return {
+        "org_id": ORG,
+        "ns_id": ns,
+        "doc_key": _doc(doc),
+        "content_version": 100 + doc,
+        "org": "acme",
+        "namespace": name,
+        "source_uri": f"doc://{doc}",
+        "section_key": "s1",
+        "cause": "code",
+        "mark_id": UUID(int=doc),
+        "worst_state": "changed",
+        "opened_at": at,
+        "changed_at": at,
+        "version": 1,
+        **columns,
+    }
+
+
+def _episode(doc: int, *, label: int, withheld: int = 0, ns: int = NS, name: str = "docs") -> Any:
+    """The episode of `doc`'s open mark, under label set `label`."""
+    row = {k: v for k, v in _open(doc, 0, ns=ns, name=name).items() if k != "opened_at"}
+    return {
+        **row,
+        "open": 1,
+        "opened_at": datetime(2026, 1, 1),
+        "label_set_id": label,
+        "withheld": withheld,
+    }
+
+
+async def _places(
+    shard: MarkShard, keep: ListFilter | None = None, ns: int = NS, **kw: Any
+) -> list[tuple[int, int]]:
+    """Each place of a stale page of `ns` for ana, (document, listed), in the list's order."""
+    sql, params = store.list_stale_sql(
+        ORG,
+        [ns],
+        AccessScope(frozenset({ANA}), {ns: HeadTerms()}, frozenset({ns})),
+        HeadCheck(),
+        keep or ListFilter(),
+        after=None,
+        limit=10,
+        **kw,
+    )
+    client: Any = shard
+    rows = (await store.run(client, sql, params, {})).rows
+    return [(_number(r), int(r["listed"])) for r in rows]
+
+
+@needs_ch
+async def test_a_stale_place_is_a_live_or_deleted_head_or_an_address_with_no_document(
+    tmp_path: Path,
+) -> None:
+    """Doc 1 live, 2 deleted, 3 erased, 4 taken back, 5 with no head, 6 live in a group ana
+    is not in: under UNFOUND, the live and deleted heads and the addresses with no document
+    take places, the erased and the unreadable ones none; only the live head is listed.
+    Under FOUND, the addresses with no document take none; under LISTED, only the listed
+    head takes one."""
+    shard = MarkShard(tmp_path)
+    _members(shard)
+    shard.insert(
+        "heads",
+        [
+            _version(1, 101),
+            _version(2, 102, state="deleted"),
+            _version(3, 103, state="erased"),
+            _version(4, 104, state="taken_back"),
+            _version(6, 106, group=G_BOB),
+        ],
+    )
+    shard.insert("document_open_marks", [_open(d, 7 - d) for d in range(1, 7)])
+    unfound = await _places(shard, places=store.StalePlaces.UNFOUND)
+    assert unfound == [(5, 0), (4, 0), (2, 0), (1, 1)]
+    assert await _places(shard) == [(2, 0), (1, 1)]
+    assert await _places(shard, places=store.StalePlaces.LISTED) == [(1, 1)]
+    # A prefix keeps an address with no document only under it.
+    narrowed = ListFilter(prefixes=("doc://5",))
+    assert await _places(shard, narrowed, places=store.StalePlaces.UNFOUND) == [(5, 0)]
+
+
+@needs_ch
+async def test_a_shadows_open_mark_takes_a_place_only_where_the_scope_admits_its_episode(
+    tmp_path: Path,
+) -> None:
+    """At a derived shadow's address, doc 1's episode is under the set the scope reads, doc
+    2's under another and doc 3's withheld: only doc 1 takes a place, and a scope that reads
+    no set of the shadow places none. Without `shadow`, every open row counts."""
+    shadow = naming.shadow_of("docs")
+    shard = MarkShard(tmp_path)
+    _members(shard)
+    shard.insert("placement", [{**PLACED, "ns_id": NS + 1}])
+    shard.insert(
+        "heads",
+        [{**_version(d, 100 + d), "ns_id": NS + 1, "namespace": shadow} for d in (1, 2, 3)],
+    )
+    shard.insert(
+        "access_members",
+        [{**MEMBER, "ns_id": NS + 1, "access_group": G_ANA, "principal": ANA}],
+    )
+    shard.insert("document_open_marks", [_open(d, d, ns=NS + 1, name=shadow) for d in (1, 2, 3)])
+    shard.insert(
+        "document_marks",
+        [
+            _episode(1, label=5, ns=NS + 1, name=shadow),
+            _episode(2, label=6, ns=NS + 1, name=shadow),
+            _episode(3, label=5, withheld=1, ns=NS + 1, name=shadow),
+        ],
+    )
+    reader = LabelScope(targets=("docs",), shadows={shadow: (5,)})
+    assert await _places(shard, ns=NS + 1, shadow=(shadow, reader)) == [(1, 1)]
+    none = LabelScope(targets=("docs",))
+    assert await _places(shard, ns=NS + 1, shadow=(shadow, none)) == []
+    assert await _places(shard, ns=NS + 1) == [(1, 1), (2, 1), (3, 1)]
 
 
 async def test_a_list_with_a_property_reads_on_until_its_page_holds_the_limit(

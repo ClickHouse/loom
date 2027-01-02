@@ -26,7 +26,7 @@ TABLE = "loom.document_parses"
 # no document, as a document's version is a clock.
 LEFT_BEHIND: Final = 0
 # not a setting: a record per document; one write or outline reads a handful
-_RECORDS_MAX = 1_000
+RECORDS_MAX = 1_000
 # The elements of an `md_links` tuple, in column order.
 LINK_FIELDS = ("section_key", "line", "raw", "target_namespace", "target_uri", "alt_uri")
 
@@ -251,7 +251,7 @@ async def records(
           AND source_uri IN {{uris:Array(String)}}
         LIMIT {{n:UInt32}}
         """,
-        {"org": org, "ns": namespace, "uris": wanted, "n": min(len(wanted), _RECORDS_MAX)},
+        {"org": org, "ns": namespace, "uris": wanted, "n": min(len(wanted), RECORDS_MAX)},
     )
     return {str(r["source_uri"]): _record(r) for r in rows}
 

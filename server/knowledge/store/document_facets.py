@@ -179,7 +179,8 @@ _ITEM: Final = (
 )
 
 
-def _explain(raw: Any) -> Mapping[str, Any]:
+def explain_of(raw: Any) -> Mapping[str, Any]:
+    """A value's explanation as a read parses it: {} for anything but an object."""
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
@@ -202,7 +203,7 @@ async def item_facets(
             str(r["value_type"]),
             str(r["rule_id"]),
             int(r["revision"]),
-            _explain(r["explain"]),
+            explain_of(r["explain"]),
         )
         for r in rows
     ]

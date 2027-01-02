@@ -16,6 +16,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -24,6 +25,7 @@ from server.core.content_directory import Entry, Resolution
 from server.core.content_placement import Placed, Verdict
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import BackendUnavailableError, ErasureRunningError, NamespaceRestoring
+from server.core.label_scope import LabelScope, namespaces_sql
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.content_postings import full_keys
@@ -31,10 +33,12 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.store import vector_codes
 from server.knowledge.store.content_postings import DOC_KEY8
 from server.knowledge.store.content_search import HeadCheck, head_terms
+from server.knowledge.store.document_marks import cause_term
 
 GET: Final = "/* content:get */"
 LIST: Final = "/* content:list */"
 LIST_ORDERED: Final = "/* content:list_ordered */"
+LIST_STALE: Final = "/* content:list_stale */"
 GREP_TERMS: Final = "/* content:grep_terms */"
 GREP_SIZES: Final = "/* content:grep_sizes */"
 GREP: Final = "/* content:grep */"
@@ -256,7 +260,7 @@ async def read_shards(
     )
 
 
-def _past(
+def past_key(
     params: dict[str, Any], key: str, after: tuple[int, Any] | None, *, inclusive: bool
 ) -> str:
     """The term (ns_id, `key`) past `after` (from it, `inclusive`), values bound in
@@ -430,23 +434,45 @@ class ListFilter:
     protected: tuple[str, ...] | None = None
     deleted_since: datetime | None = None
 
+    @property
+    def narrows(self) -> bool:
+        """Whether it keeps documents by their own fields, as main's stale list keeps them
+        through its documents term (`list_living.Selection.documents_term`)."""
+        return (
+            self.tags is not None
+            or bool(self.tags_none)
+            or self.dated is not None
+            or self.protected is not None
+        )
+
+
+def _state_terms(params: dict[str, Any], keep: ListFilter) -> list[str]:
+    """The terms over the newest heads `h` that keep the states a list lists."""
+    if keep.deleted_since is None:
+        params["l_states"] = ["live", "deleted"] if keep.deleted else ["live"]
+        return ["toString(h.state) IN {l_states:Array(String)}"]
+    params["l_deleted_since"] = to_naive_utc(keep.deleted_since).replace(microsecond=0)
+    params["l_copy"] = _COPY_TAG
+    return [
+        "h.state = 'deleted'",
+        "h.deleted_at >= {l_deleted_since:DateTime}",
+        "NOT arrayExists(t -> startsWith(t, {l_copy:String}), h.tags)",
+    ]
+
 
 def _list_terms(
-    params: dict[str, Any], scope: AccessScope, check: HeadCheck, keep: ListFilter, org_id: int
+    params: dict[str, Any],
+    scope: AccessScope,
+    check: HeadCheck,
+    keep: ListFilter,
+    org_id: int,
+    *,
+    states: bool = True,
 ) -> list[str]:
-    """The terms over the newest heads `h` a list passes, values bound in `params`."""
-    if keep.deleted_since is not None:
-        params["l_deleted_since"] = to_naive_utc(keep.deleted_since).replace(microsecond=0)
-        params["l_copy"] = _COPY_TAG
-        states = [
-            "h.state = 'deleted'",
-            "h.deleted_at >= {l_deleted_since:DateTime}",
-            "NOT arrayExists(t -> startsWith(t, {l_copy:String}), h.tags)",
-        ]
-    else:
-        params["l_states"] = ["live", "deleted"] if keep.deleted else ["live"]
-        states = ["toString(h.state) IN {l_states:Array(String)}"]
-    terms = [*states, *head_terms(params, scope, check, org_id=org_id)]
+    """The terms over the newest heads `h` a list passes (but their state's, without
+    `states`), values bound in `params`."""
+    terms = _state_terms(params, keep) if states else []
+    terms += head_terms(params, scope, check, org_id=org_id)
     prefixes = [p for p in keep.prefixes if p]
     if prefixes:
         params["l_prefixes"] = prefixes
@@ -515,7 +541,7 @@ def list_sql(
     }
     terms = _list_terms(params, scope, check, keep, org_id)
     mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
-    window_heads = held_heads(_past(params, "doc_key", after, inclusive=False) + mine, _WINDOW)
+    window_heads = held_heads(past_key(params, "doc_key", after, inclusive=False) + mine, _WINDOW)
     ordered = "ORDER BY ns_id, doc_key"
     seen = (
         f"SELECT *, sum(passed) OVER ({ordered} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) "
@@ -625,6 +651,153 @@ def list_ordered_sql(
     return f"{LIST_ORDERED} {placed(data)}", params
 
 
+def served_open_term(
+    scope: LabelScope,
+    shadows: Sequence[str],
+    params: dict[str, Any],
+    *,
+    within: str,
+    rows: str = "",
+) -> str:
+    """`document_marks.served_open_term` on a shard: the condition that keeps an open row of
+    one of the derived shadows `shadows` only when its episode's newest version is one
+    `scope` admits and not withheld; '' for no shadow, and a target's rows are kept.
+    `within`, ' AND …' over the episodes' own columns, bounds the episodes read; `rows` is
+    the alias of the open rows, if any. Values bound in `params`."""
+    if not shadows:
+        return ""
+    params["so_sh"] = sorted(shadows)
+    names = namespaces_sql(scope, params, prefix="so", shadows_only=True)
+    t = f"{rows}." if rows else ""
+    return (
+        f"({t}namespace NOT IN {{so_sh:Array(String)}} OR ({t}ns_id, {t}doc_key, {t}cause, "
+        f"{t}mark_id) IN (SELECT ns_id, doc_key, cause, mark_id FROM document_marks FINAL "
+        "WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "
+        f"AND namespace IN {{so_sh:Array(String)}}{within} AND {names} AND withheld = 0))"
+    )
+
+
+class StalePlaces(Enum):
+    """Which marked documents take a stale list's places (`list_stale_sql`)."""
+
+    LISTED = "listed"  # only a document the list lists
+    FOUND = "found"  # a document whose newest landed head is live or deleted
+    UNFOUND = "unfound"  # those, and a marked address with no document
+
+
+# A stale list's place, as its page collects it: the marked document's key, its newest
+# landed head's columns and its place in the order, then whether the list lists it.
+_STALE_PLACE: Final = (
+    "ns_id",
+    "doc_key",
+    "content_version",
+    *HEAD_COLUMNS,
+    "sorts_last",
+    "since",
+)
+_STALE_COLUMNS: Final = (*_STALE_PLACE, "listed")
+# The columns of a stale place that its marks hold: the address, which a place with no
+# document keeps, and the place in the order. Every other column is its head's.
+_FROM_MARKS: Final = {
+    "ns_id": "m.ns_id",
+    "doc_key": "m.doc_key",
+    "namespace": "m.namespace",
+    "source_uri": "m.source_uri",
+    "sorts_last": "m.m_last",
+    "since": "m.m_since",
+}
+# A marked address with no document: no landed head, or one taken back.
+_NO_DOCUMENT: Final = "(h.landed = 0 OR h.state NOT IN ('live', 'deleted', 'erased'))"
+
+
+def list_stale_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    keep: ListFilter,
+    *,
+    after: tuple[bool, datetime, str, str] | None,
+    limit: int,
+    cause: str = "",
+    places: StalePlaces = StalePlaces.FOUND,
+    shadow: tuple[str, LabelScope] | None = None,
+    owned: Mapping[int, tuple[int, int]] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """`document_marks.stale_page` of `ns_ids` on one shard, as `knowledge.list` pages it in
+    the `stale_since` order: the documents with an open mark (of `cause` when set) past the
+    keyset `after` (sorts last, since, namespace, source_uri), in that order, at most
+    `limit`, of those the shard owns of a namespace of `owned`. A document takes a place
+    when its newest landed head is live or deleted and passes the caller's head check and
+    the list's prefixes (under `StalePlaces.LISTED`, when the list lists it), and under
+    `StalePlaces.UNFOUND` a marked address with no document under the prefixes takes one
+    too. `listed` says whether the list lists it, as main's list serves a row only for an
+    address with a live row: a place not listed keeps the page short. With `shadow`, a
+    derived shadow's name and the label scope the list reads it under, an open row counts
+    only where that scope admits its episode (`served_open_term`). The page's places are
+    collected once, in a scalar subquery, so each table's aggregation runs once."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "limit": limit}
+    states = _state_terms(params, keep)
+    reach = _list_terms(params, scope, check, keep, org_id, states=False)
+    kept = states if places is StalePlaces.LISTED else ["h.state IN ('live', 'deleted')"]
+    place = " AND ".join(["h.landed = 1", *kept, *reach])
+    if places is StalePlaces.UNFOUND:
+        lost = [_NO_DOCUMENT]
+        if any(keep.prefixes):
+            lost.append("arrayExists(p -> startsWith(m.source_uri, p), {l_prefixes:Array(String)})")
+        place = f"({place}) OR ({' AND '.join(lost)})"
+    mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
+    marks = (
+        "org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND tombstoned_at IS NULL"
+        f"{cause_term(params, cause)}{mine}"
+    )
+    marked = f"SELECT ns_id, doc_key FROM document_open_marks WHERE {marks}"
+    served = ""
+    if shadow is not None:
+        name, labels = shadow
+        within = f" AND (ns_id, doc_key) IN ({marked})"
+        served = " AND " + served_open_term(labels, [name], params, within=within)
+    past = ""
+    if after is not None:
+        last, since, namespace, uri = after
+        params |= {
+            "c_last": int(last),
+            "c_since": to_naive_utc(since),
+            "c_ns": namespace,
+            "c_uri": uri,
+        }
+        past = (
+            " HAVING (m_last, m_since, namespace, source_uri) > ({c_last:UInt8}, "
+            "{c_since:DateTime64(3)}, {c_ns:String}, {c_uri:String})"
+        )
+    picked = ", ".join(f"{_FROM_MARKS.get(c, f'h.{c}')} AS {c}" for c in _STALE_PLACE)
+    page = f"""(SELECT groupArray(tuple({", ".join(_STALE_COLUMNS)})) FROM (
+    SELECT {picked}, toUInt8(h.landed = 1 AND {" AND ".join(states)}) AS listed
+    FROM m LEFT JOIN (SELECT *, 1 AS landed FROM h) AS h ON h.ns_id = m.ns_id
+        AND h.doc_key = m.doc_key AND h.source_uri = m.source_uri
+    WHERE {place}
+    ORDER BY sorts_last, since, namespace, source_uri LIMIT {{limit:UInt32}}
+)) AS _page"""
+    fields = ", ".join(f"t.{i} AS {c}" for i, c in enumerate(_STALE_COLUMNS, start=1))
+    data = f"""
+WITH {newest_heads(f" AND (ns_id, doc_key) IN ({marked})" + mine)},
+m AS (
+    SELECT ns_id, doc_key, namespace, source_uri, min(sorts_last) AS m_last,
+        min(ifNull(oldest_alarm_at, opened_at)) AS m_since
+    FROM document_open_marks FINAL WHERE {marks}{served}
+    GROUP BY ns_id, doc_key, namespace, source_uri{past}
+),
+{page},
+w AS (SELECT {fields} FROM (SELECT arrayJoin(_page) AS t))
+SELECT 1 AS found, w.ns_id AS ns_id, hex(w.doc_key) AS doc_key_hex,
+    w.content_version AS content_version, {_columns("w")}, w.sorts_last AS sorts_last,
+    w.since AS since, w.listed AS listed, {_CHUNK_COUNT}
+FROM w LEFT JOIN ({_chunk_counts("w")}) AS c ON c.ns_id = w.ns_id AND c.doc_key = w.doc_key
+    AND c.content_version = w.content_version
+"""
+    return f"{LIST_STALE} {placed(data)}", params
+
+
 # -- knowledge.grep -----------------------------------------------------------------------
 
 
@@ -658,7 +831,7 @@ def grep_terms_sql(
     held = " OR ".join(
         f"hasAll(groupUniqArray(term), {{t_b{i}:Array(UInt64)}})" for i in range(len(branches))
     )
-    past = _past(params, "doc_key8", start, inclusive=inclusive)
+    past = past_key(params, "doc_key8", start, inclusive=inclusive)
     past += vector_codes.owned_term(params, owned or {}, "doc_key8")
     data = (
         f"WITH {', '.join(readable)} SELECT 1 AS found, ns_id, doc_key8, content_version "
@@ -703,7 +876,7 @@ def grep_sizes_sql(
     `text_end` alone. One row a passing head, and one of the last head read (`last`),
     passing or not, with `read`, the heads read."""
     params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "window": window}
-    past = _past(params, "doc_key", start, inclusive=inclusive)
+    past = past_key(params, "doc_key", start, inclusive=inclusive)
     if docs:
         heads = held_heads(f"{_ranges(params, docs)}{past}")
     else:
@@ -767,12 +940,14 @@ __all__ = [
     "KEPT_STATES",
     "LIST",
     "LIST_ORDERED",
+    "LIST_STALE",
     "NEWEST",
     "ORDER_TIMES",
     "ListFilter",
     "Pick",
     "Read",
     "ShardRows",
+    "StalePlaces",
     "get_sql",
     "grep_sizes_sql",
     "grep_sql",
@@ -780,10 +955,13 @@ __all__ = [
     "held_heads",
     "keyed",
     "list_ordered_sql",
+    "list_stale_sql",
     "list_sql",
     "newest_heads",
+    "past_key",
     "placed",
     "read_shards",
     "run",
+    "served_open_term",
     "split",
 ]

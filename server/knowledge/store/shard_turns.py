@@ -17,9 +17,9 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.core import request_work
-from server.knowledge.domain.discussion import discussion_kind
+from server.knowledge.domain.discussion import TurnMap, discussion_kind
 from server.knowledge.store import shard_tables
-from server.knowledge.store.discussion_turns import PendingDoc, UnlinkedKey
+from server.knowledge.store.discussion_turns import MapKey, PendingDoc, UnlinkedKey, turn_map_of
 from server.knowledge.store.shard_tables import Joined, LiveHead
 
 _TABLE = "discussion_turns"
@@ -29,6 +29,40 @@ _PAST = " AND h.source_uri > {after:String}"
 # A map past the page's address, of its document's live revision.
 _PAST_MAP = " AND source_uri > {after:String}"
 _AT_REVISION = " AND t.revision = h.revision"
+# The maps asked for by key, each (namespace, source_uri, revision).
+_KEYED = " AND (namespace, source_uri, revision) IN {keys:Array(Tuple(String, String, UInt64))}"
+# A map's header and its turns as `discussion_turns.turn_map_of` reads them, a sealed column
+# by its stored name.
+_HEADER = (
+    "namespace",
+    "source_uri",
+    "revision",
+    "kind",
+    "item_type",
+    "item_time",
+    "time_precision",
+    "recording_start",
+    "recording_link_enc",
+    "recording_files",
+    "topic_enc",
+    "participants_enc",
+    "confidence_available",
+)
+_TURNS = (
+    "turn_speaker_enc",
+    "turn_speaker_ref",
+    "turn_start_ms",
+    "turn_end_ms",
+    "turn_file",
+    "turn_said_at",
+    "turn_char_start",
+    "turn_char_end",
+    "turn_permalink_enc",
+    "turn_confidence",
+    "turn_author_kind",
+    "turn_kind",
+    "low_confidence",
+)
 
 
 def _metadata(sealed: Mapping[str, Any]) -> dict[str, Any]:
@@ -273,6 +307,61 @@ async def precisions_of(org: str, namespace: str, uris: Sequence[str]) -> dict[s
     return await _precisions(org, namespace, heads, where, params, addresses=wanted)
 
 
+async def _keyed(org: str, keys: Sequence[MapKey], columns: Sequence[str]) -> list[Joined]:
+    """The maps of `keys` that are stored, of documents whose newest landed head is live or
+    deleted, as main reads them whatever their document's state, each with `columns`."""
+    params: dict[str, Any] = {"keys": sorted(set(keys))}
+    where = shard_tables.addressed(params, [uri for _, uri, _ in keys]) + _KEYED
+    return await shard_tables.joined(
+        org,
+        sorted({ns for ns, _, _ in keys}),
+        _TABLE,
+        columns,
+        where=where,
+        params=params,
+        deleted=True,
+    )
+
+
+async def turn_maps_many(
+    org: str, keys: Sequence[MapKey], *, with_turns: bool = True
+) -> dict[MapKey, TurnMap]:
+    """`discussion_turns.turn_maps_many`: the map of each of `keys` that has one, read by
+    key; without `with_turns` the turn arrays are not read. No key, no read."""
+    if not keys:
+        return {}
+    columns = (*_HEADER, *_TURNS) if with_turns else _HEADER
+    maps = await _keyed(org, keys, columns)
+    return {
+        (m.entry.namespace, str(m.row["source_uri"]), int(m.row["revision"])): turn_map_of(
+            m.row, with_turns=with_turns
+        )
+        for m in maps
+    }
+
+
+async def turn_maps(
+    org: str, namespace: str, pairs: Sequence[tuple[str, int]]
+) -> dict[tuple[str, int], TurnMap]:
+    """`discussion_turns.turn_maps`: (source_uri, revision) -> the map of each of `pairs` in
+    `namespace` that has one."""
+    found = await turn_maps_many(org, [(namespace, uri, revision) for uri, revision in pairs])
+    return {(uri, revision): tm for (_ns, uri, revision), tm in found.items()}
+
+
+async def topics(org: str, keys: Sequence[MapKey]) -> dict[MapKey, str]:
+    """`discussion_turns.topics`: the topic of each map of `keys` that has one. No key, no
+    read."""
+    if not keys:
+        return {}
+    maps = await _keyed(org, keys, ("source_uri", "revision", "topic_enc"))
+    return {
+        (m.entry.namespace, str(m.row["source_uri"]), int(m.row["revision"])): str(m.row["topic"])
+        for m in maps
+        if m.row["topic"]
+    }
+
+
 __all__ = [
     "CHANGES_SQL",
     "linked_keys",
@@ -282,5 +371,8 @@ __all__ = [
     "precisions_of",
     "source_document_count",
     "source_max_version",
+    "topics",
+    "turn_maps",
+    "turn_maps_many",
     "unlinked_keys",
 ]

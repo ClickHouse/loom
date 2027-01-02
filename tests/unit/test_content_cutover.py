@@ -763,7 +763,9 @@ def _hmacs(values: Sequence[str]) -> list[str]:
     return [f"h({v})" for v in values]
 
 
-def test_a_carried_row_names_its_text_under_its_sealed_columns_and_drops_the_label() -> None:
+def test_a_carried_row_names_its_text_under_its_sealed_columns() -> None:
+    """A mark episode keeps the label of the version it describes; a derivation record,
+    served through its head, drops it."""
     row = {
         "org": "acme",
         "namespace": "docs",
@@ -771,16 +773,21 @@ def test_a_carried_row_names_its_text_under_its_sealed_columns_and_drops_the_lab
         "section_path": ("A", "B"),
         "parts": [{"at": datetime(2026, 1, 2, tzinfo=UTC)}],
         "label_set_id": 7,
-        "reach_removed": 1,
-        "withheld": 0,
+        "reach_removed": ["r"],
+        "withheld": 1,
         "cause": "x",
     }
     assert cc.carried_row("document_marks", row, _hmacs) == {
         "source_uri": "doc://a",
         "section_path_enc": ["A", "B"],
         "parts_enc": [{"at": "2026-01-02T00:00:00+00:00"}],
+        "label_set_id": 7,
+        "reach_removed": ["r"],
+        "withheld": 1,
         "cause": "x",
     }
+    record = {"source_uri": "doc://a", "label_set_id": 7, "reach_removed": ["r"]}
+    assert cc.carried_row("item_derivations", record, _hmacs) == {"source_uri": "doc://a"}
 
 
 def test_a_text_facet_keeps_an_hmac_of_its_value_and_a_typed_one_its_value() -> None:
