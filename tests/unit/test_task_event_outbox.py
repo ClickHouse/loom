@@ -634,29 +634,81 @@ async def test_a_cursor_page_stops_before_its_bound_read_first(
 
     monkeypatch.setattr(pg_task_outbox, "page_end", page_end)
 
-    async def read() -> Any:
+    async def read(keep: Any = _all) -> Any:
         return await repo.events_since(
-            ORG, since_seq=2, lag_s=2, warning_scope=None, inbox="work", limit=10, keep=_all, ch=ch
+            ORG, since_seq=2, lag_s=2, warning_scope=None, inbox="work", limit=10, keep=keep, ch=ch
         )
 
     # Stopped before an unsent event: the read answers its last event, not that one's seq.
+    # It passed the second copy of 3.
     page = await read()
-    assert [r["seq"] for r in page.events] == [3, 4] and page[1:] == (4, 4, False)
+    assert [r["seq"] for r in page.events] == [3, 4] and page[1:] == (4, 4, False, True)
     assert order == ["bound", "page"]
     [stopped] = ch.statements("FROM loom.task_events")
     assert "seq < {end:UInt64}" in stopped.sql and stopped.params["end"] == 9
+
+    # An event its reader is not served before the unsent one: the server goes on past
+    # it, the reader is answered the last event it is served.
+    async def not_4(rows: list[Any]) -> list[Any]:
+        return [r for r in rows if r["seq"] != 4]
+
+    page = await read(not_4)
+    assert [r["seq"] for r in page.events] == [3] and page[1:] == (4, 3, False, True)
     # The lag behind Postgres's clock is a bound as the server's clock is: the read
     # answers it.
     end[0] = PageEnd(9, unsent=False)
     page = await read()
-    assert [r["seq"] for r in page.events] == [3, 4] and page[1:] == (8, 8, False)
+    assert [r["seq"] for r in page.events] == [3, 4] and page[1:] == (8, 8, False, True)
     bounded = ch.statements("FROM loom.task_events")[-1]
     assert "{end:UInt64}" not in bounded.sql and bounded.params["upto"] == 8
     # An unsent event past the server's bound stops nothing before it.
     end[0] = PageEnd(_bound(2) + 1, unsent=True)
     page = await read()
-    assert page[1:] == (_bound(2), _bound(2), False)
+    assert page[1:] == (_bound(2), _bound(2), False, True)
     assert "{end:UInt64}" not in ch.statements("FROM loom.task_events")[-1].sql
+
+
+async def test_a_webhook_notice_stopped_before_an_unsent_event_tells_the_last_one_it_carries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres a read stops before the scope's oldest unsent event. Past an event no
+    notice carries, the next notice's `since_seq` is the last event this one carried and
+    the read goes on past the dropped one: its seq would tell the receiver it happened."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch = RecordingCH()
+    _page_route(ch, [_event(3), _event(4, item_set_id=7)])
+    monkeypatch.setattr(repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(pg_task_outbox, "page_end", AsyncMock(return_value=PageEnd(9, True)))
+
+    async def unlabelled(org: str, rows: list[Any]) -> list[Any]:
+        return [r for r in rows if not r.get("item_set_id")]
+
+    monkeypatch.setattr(per_item, "unlabelled", unlabelled)
+    stored: list[dict[str, Any]] = []
+
+    async def insert_webhook_cursor(row: dict[str, Any]) -> None:
+        stored.append(row)
+
+    monkeypatch.setattr(repo, "insert_webhook_cursor", insert_webhook_cursor)
+    sent: list[bytes] = []
+
+    async def post(transport: Any, url: str, headers: Any, body: bytes, **kw: Any) -> Any:
+        sent.append(body)
+        return webhook_deliver.webhooks.Delivery(204)
+
+    monkeypatch.setattr(webhook_deliver.webhooks, "post", post)
+    ref = "LOOM_WEBHOOK_SECRET_ACME__WORK"
+    inbox = {"org": ORG, "inbox": "work", "webhook_url": "https://x.invalid/h"}
+    done = await webhook_deliver._deliver_inbox(
+        None,
+        {**inbox, "owner_namespace": "team", "webhook_secret_ref": ref},  # type: ignore[arg-type]
+        None,
+        now=TS,
+        env={ref: "k" * 32},
+    )
+    assert done == "delivered"
+    assert [e["seq"] for e in json.loads(sent[0])["events"]] == [3]
+    assert [(c["last_seq"], c["read_seq"]) for c in stored] == [(3, 4)]
 
 
 async def test_a_cursor_names_a_scope_under_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -707,18 +759,19 @@ async def test_a_page_whose_events_its_reader_is_not_served_reads_past_them(
     page = await repo.events_since(
         ORG, since_seq=2, lag_s=2, warning_scope=None, limit=2, keep=none, ch=ch
     )
-    assert page == ([], _bound(2), _bound(2), False)
+    assert page == ([], _bound(2), _bound(2), False, True)
     limits = [c.params["limit"] for c in ch.statements("FROM loom.task_events")]
     assert limits == [2, repo.EVENT_PAGE_ROWS]
     # A page cut at its limit reads to its last event served, not to the last one read.
     page = await repo.events_since(
         ORG, since_seq=2, lag_s=2, warning_scope=None, limit=1, keep=odd, ch=ch
     )
-    assert [r["seq"] for r in page.events] == [3] and page[1:] == (3, 3, True)
+    assert [r["seq"] for r in page.events] == [3] and page[1:] == (3, 3, True, False)
     page = await repo.events_since(
         ORG, since_seq=3, lag_s=2, warning_scope=None, limit=2, keep=odd, ch=ch
     )
-    assert [r["seq"] for r in page.events] == [5] and page[1:] == (_bound(2), _bound(2), False)
+    assert [r["seq"] for r in page.events] == [5]
+    assert page[1:] == (_bound(2), _bound(2), False, True)
 
 
 async def test_a_read_its_reader_is_served_nothing_of_stops_after_its_pages(
@@ -738,7 +791,7 @@ async def test_a_read_its_reader_is_served_nothing_of_stops_after_its_pages(
     page = await repo.events_since(
         ORG, since_seq=2, lag_s=2, warning_scope=None, limit=2, keep=none, ch=ch
     )
-    assert page == ([], 2 + 2 * repo.EVENT_PAGES_MAX, 0, True)
+    assert page == ([], 2 + 2 * repo.EVENT_PAGES_MAX, 0, True, True)
     assert len(ch.statements("FROM loom.task_events")) == repo.EVENT_PAGES_MAX
 
 

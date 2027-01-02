@@ -42,7 +42,7 @@ from server.tasks.domain import cursors as task_cursors
 from server.tasks.domain.reminders import REMINDER_KIND
 from server.tasks.store import questions as questions_store
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import CHECKED_COLUMNS, LINE_COLUMNS
+from server.tasks.store.rows import CHECKED_COLUMNS, LINE_COLUMNS, TaskEventRow
 
 
 async def handle_task_get(input: TaskGetInput) -> TaskGetOutput:
@@ -206,13 +206,15 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
         key = task_wakeups.poster_key(input.org, subject)
     started = time.monotonic()
     deadline = started + input.wait_seconds
-    # A read that stopped at its pages past events the caller is not served reads on at
-    # once, whatever the wait, up to the longest wait: no answer moves past them.
+    # A read that stopped at its pages reads on at once, appending, whatever the wait, up
+    # to the longest wait: neither the answer's cursor nor its size tells of the events
+    # the caller is not served that it passed.
     reads_until = started + MAX_WAIT_SECONDS
     warning_scope = _warning_read_filters()
     # `cursor` goes on past the events the caller is not served, so a wake never reads them
     # again; `shown`, the answer, is a bound a read read to or an event served.
     cursor = shown = input.since_seq
+    rows: list[TaskEventRow] = []
     while True:
         # Each pass checks the items' lists anew, not on what an earlier pass found.
         namespace_labels.renew_items_memo()
@@ -225,15 +227,18 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
             inbox=input.inbox,
             from_subject=subject,
             warning_scope=warning_scope,
-            limit=input.limit,
+            limit=input.limit - len(rows),
             keep=functools.partial(per_item.events_served, input.org),
         )
-        rows = page.events
+        rows += page.events
         cursor, shown = max(cursor, page.read_to), max(shown, page.shown)
         now = time.monotonic()
-        if rows or now >= (reads_until if page.more else deadline):
+        if page.more:
+            if len(rows) >= input.limit or now >= reads_until:
+                break
+        elif rows or now >= deadline:
             break
-        if not page.more:
+        else:
             await task_wakeups.wait(key, deadline - now)
     return TaskUpdatesOutput(
         events=[_event_payload(r) for r in rows],

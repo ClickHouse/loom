@@ -709,13 +709,30 @@ async def test_a_call_reads_on_past_events_its_reader_is_not_served(
     """Events the reader is not served past a read's pages: the call reads on past them,
     whatever its wait, and answers the event after them with the bound it read to."""
     monkeypatch.setattr(repo, "EVENT_PAGES_MAX", 2)
-    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2, raising=False)
+    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2)
     events = [*_unserved_run(3, 20), _cursor_event(23, 1)]
     _cursor_store(monkeypatch, events, [CLOCK_US])
     out = await reads.handle_task_updates(_UPDATES.model_copy(update={"limit": 1}))
     assert [e.seq for e in out.events] == [23] and out.next_seq == 23
     out = await reads.handle_task_updates(_UPDATES.model_copy(update={"since_seq": 23}))
     assert out.events == [] and out.next_seq == _cursor_mark()
+
+
+async def test_a_call_cut_at_its_pages_reads_on_and_appends_up_to_its_limit(
+    checked: Any, task_lines: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer with fewer events than its limit and a cursor at its last event would tell
+    that a read stopped at its pages past events the caller is not served. The call reads
+    on and appends, up to its limit or its bound."""
+    monkeypatch.setattr(repo, "EVENT_PAGES_MAX", 2)
+    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2)
+    events = [_cursor_event(3, 1), *_unserved_run(4, 20), _cursor_event(24, 1)]
+    _cursor_store(monkeypatch, events, [CLOCK_US])
+    out = await reads.handle_task_updates(_UPDATES.model_copy(update={"limit": 2}))
+    assert [e.seq for e in out.events] == [3, 24] and out.next_seq == 24
+    events.pop()
+    out = await reads.handle_task_updates(_UPDATES.model_copy(update={"limit": 2}))
+    assert [e.seq for e in out.events] == [3] and out.next_seq == _cursor_mark()
 
 
 async def test_a_call_out_of_time_past_events_it_is_not_served_keeps_its_cursor(
@@ -725,7 +742,7 @@ async def test_a_call_out_of_time_past_events_it_is_not_served_keeps_its_cursor(
     reaches neither an event it serves nor its bound answers the cursor it was sent:
     any position past it would tell of those events."""
     monkeypatch.setattr(repo, "EVENT_PAGES_MAX", 2)
-    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2, raising=False)
+    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2)
     _cursor_store(monkeypatch, _unserved_run(3, 200), [CLOCK_US])
     ticks = iter(range(0, 10_000, 10))
     monkeypatch.setattr(reads, "time", SimpleNamespace(monotonic=lambda: float(next(ticks))))
@@ -818,6 +835,10 @@ async def test_a_webhook_notice_tells_nothing_of_an_event_no_notice_carries(
         )
     assert [b["since_seq"] for b in bodies] == [0, _cursor_mark()]
     assert [[e["seq"] for e in b["events"]] for b in bodies] == [[base + 1], [CLOCK_US + 1]]
+    assert [(c["last_seq"], c["read_seq"]) for c in stored] == [
+        (_cursor_mark(), _cursor_mark()),
+        (_cursor_mark(clock[0]), _cursor_mark(clock[0])),
+    ]
 
 
 async def test_the_watch_stream_frames_a_line_with_items_without_its_texts(

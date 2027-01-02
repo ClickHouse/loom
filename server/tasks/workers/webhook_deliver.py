@@ -1,11 +1,13 @@
 """Signed webhooks for the task inbox plane (wake-up layer).
 
 For each inbox with a ``webhook_url`` the pass reads the ``task_events``
-rows after the inbox's acknowledged cursor and POSTs one small notice per
-batch — "inbox X has new events since seq N", with the event kinds and the
-task ids, never the task text. The notice is a wake-up hint: the receiver
-pulls with ``task.pull`` (the claim is the pull) and the tables stay the
-source of truth, so a lost or duplicated notice costs one extra pull.
+rows after the inbox's cursor and POSTs one small notice per batch — "inbox X
+has new events since seq N", with the event kinds and the task ids, never the
+task text. N is a position the receiver may be told of (``last_seq``); the read
+goes on from ``read_seq``, past the events no notice carries. The notice is a
+wake-up hint: the receiver pulls with ``task.pull`` (the claim is the pull) and
+the tables stay the source of truth, so a lost or duplicated notice costs one
+extra pull.
 
 Signed per the Standard Webhooks spec (`server.core.webhooks`), with the
 batch's last seq as ``webhook-id`` (the receiver's idempotency key). The
@@ -22,7 +24,7 @@ import functools
 import json
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -36,7 +38,7 @@ from server.settings import settings
 from server.tasks.app import per_item
 from server.tasks.domain import cursors as task_cursors
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import TaskEventRow, WebhookCursorRow, WebhookInboxRow
+from server.tasks.store.rows import EventPage, TaskEventRow, WebhookCursorRow, WebhookInboxRow
 from server.workers import pass_context
 from server.workers.status import record_pass
 
@@ -116,6 +118,7 @@ def _cursor_row(
     inbox: str,
     *,
     last_seq: int,
+    read_seq: int,
     attempts: int,
     next_try_at: datetime,
     last_status: int,
@@ -124,6 +127,7 @@ def _cursor_row(
         "org": org,
         "inbox": inbox,
         "last_seq": int(last_seq),
+        "read_seq": int(read_seq),
         "attempts": int(attempts),
         "next_try_at": _naive(next_try_at),
         "last_status": int(last_status),
@@ -151,6 +155,37 @@ def _secret_for(inbox_row: WebhookInboxRow, env: Mapping[str, str] | None) -> by
     return secret
 
 
+def _no_read_on() -> bool:
+    return False
+
+
+async def _read(org: str, inbox: str, since_seq: int, may_read_on: Callable[[], bool]) -> EventPage:
+    """The inbox's events after `since_seq` that a notice carries, up to the batch limit.
+    A read cut at its pages goes on from where it stopped, appending, while the pass has
+    time for it (`may_read_on`), so a run of events no notice carries is read once."""
+    limit = int(settings.task_webhook_batch_limit)
+    events: list[TaskEventRow] = []
+    read_to, shown, passed = since_seq, 0, False
+    while True:
+        page = await repo.events_since(
+            org,
+            since_seq=read_to,
+            lag_s=task_cursors.LAG_SECONDS,
+            warning_scope=WHOLE_NAMESPACE,
+            inbox=inbox,
+            limit=limit - len(events),
+            # A receiver is checked against no item's list and is no identity a question's
+            # readers name, so no labelled line, no event of a task whose line is labelled
+            # and no kept question reaches it.
+            keep=functools.partial(per_item.unlabelled, org),
+        )
+        events += page.events
+        read_to, shown = max(read_to, page.read_to), max(shown, page.shown)
+        passed = passed or page.passed
+        if not page.more or len(events) >= limit or not may_read_on():
+            return EventPage(events, read_to, shown, page.more, passed)
+
+
 async def _deliver_inbox(
     transport: httpx.AsyncBaseTransport | None,
     inbox_row: WebhookInboxRow,
@@ -158,41 +193,34 @@ async def _deliver_inbox(
     *,
     now: datetime,
     env: Mapping[str, str] | None,
+    may_read_on: Callable[[], bool] = _no_read_on,
 ) -> str:
     """One inbox: ``"delivered"``, ``"failed"`` or ``"skipped"`` (nothing new,
     a retry not yet due, or no secret)."""
     org, inbox = str(inbox_row["org"]), str(inbox_row["inbox"])
+    # `last_seq` is what a receiver was told; `read_seq`, past the events no notice carries,
+    # where the read goes on from (0 on a row an older build wrote).
     last_seq = int(cursor["last_seq"]) if cursor else 0
+    read_seq = int(cursor.get("read_seq") or 0) if cursor else 0
     if cursor and _naive(cursor["next_try_at"]) > _naive(now):
         return "skipped"
     secret = _secret_for(inbox_row, env)
     if secret is None:
         return "skipped"
-    page = await repo.events_since(
-        org,
-        since_seq=last_seq,
-        lag_s=task_cursors.LAG_SECONDS,
-        warning_scope=WHOLE_NAMESPACE,
-        inbox=inbox,
-        limit=settings.task_webhook_batch_limit,
-        # A receiver is checked against no item's list and is no identity a question's
-        # readers name, so no labelled line, no event of a task whose line is labelled and
-        # no kept question reaches it.
-        keep=functools.partial(per_item.unlabelled, org),
-    )
+    page = await _read(org, inbox, max(last_seq, read_seq), may_read_on)
     rows = page.events
     if not rows:
-        if page.more:
-            # Only events no notice carries, past the read's pages: the cursor moves past
-            # them, nothing is sent. Read to its bound, the cursor stays, so a quiet inbox
-            # writes no row a pass; the next pass reads those events again.
+        if page.passed:
+            # Only events no notice carries: the next read goes on past them, and the next
+            # notice's `since_seq` stays. The inbox keeps its place in the pass's order.
             await repo.insert_webhook_cursor(
                 _cursor_row(
                     org,
                     inbox,
-                    last_seq=page.read_to,
+                    last_seq=last_seq,
+                    read_seq=page.read_to,
                     attempts=0,
-                    next_try_at=now,
+                    next_try_at=_naive(cursor["next_try_at"]) if cursor else now,
                     last_status=int(cursor["last_status"]) if cursor else 0,
                 )
             )
@@ -216,6 +244,7 @@ async def _deliver_inbox(
                 org,
                 inbox,
                 last_seq=page.shown,
+                read_seq=page.read_to,
                 attempts=0,
                 next_try_at=now,
                 last_status=delivery.status,
@@ -231,12 +260,14 @@ async def _record_failure(
 ) -> None:
     """Keep the cursor, count the attempt and schedule the retry."""
     last_seq = int(cursor["last_seq"]) if cursor else 0
+    read_seq = int(cursor.get("read_seq") or 0) if cursor else 0
     attempts = (int(cursor["attempts"]) if cursor else 0) + 1
     await repo.insert_webhook_cursor(
         _cursor_row(
             org,
             inbox,
             last_seq=last_seq,
+            read_seq=read_seq,
             attempts=attempts,
             next_try_at=now + timedelta(seconds=backoff_seconds(attempts)),
             last_status=status,
@@ -273,6 +304,13 @@ async def deliver_once(
         return DeliverResult()
     cursors = {(str(c["org"]), str(c["inbox"])): c for c in await repo.fetch_webhook_cursors()}
     counts = {"delivered": 0, "failed": 0, "skipped": 0, "deferred": 0}
+    started = time.monotonic()
+
+    def may_read_on() -> bool:
+        # A read goes on while the pass keeps an ack window for every notice it may still
+        # send inside its deadline.
+        posts_left = MAX_POSTS_PER_PASS - counts["delivered"] - counts["failed"]
+        return time.monotonic() - started + posts_left * ACK_TIMEOUT_SECONDS < MAX_PASS_SECONDS
 
     def _due_at(row: WebhookInboxRow) -> datetime:
         c = cursors.get((str(row["org"]), str(row["inbox"])))
@@ -285,7 +323,9 @@ async def deliver_once(
         org, inbox = str(row["org"]), str(row["inbox"])
         cursor = cursors.get((org, inbox))
         try:
-            outcome = await _deliver_inbox(transport, row, cursor, now=now, env=env)
+            outcome = await _deliver_inbox(
+                transport, row, cursor, now=now, env=env, may_read_on=may_read_on
+            )
         except Exception as e:  # noqa: BLE001 — one inbox's bad URL or secret must not stop the rest
             # Type only: the message of a secret-decoding error must not reach a log line.
             log.warning("task webhook: inbox %s/%s failed: %s", org, inbox, type(e).__name__)

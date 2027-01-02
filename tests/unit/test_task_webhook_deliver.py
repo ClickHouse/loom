@@ -26,8 +26,8 @@ from tests.unit._hosts import resolves
 
 SECRET = "whsec_" + base64.b64encode(b"0123456789abcdef0123456789abcdef").decode()
 NOW = datetime(2026, 9, 20, 12, 0, tzinfo=UTC)
-# The bound the fake cursor read reads to: the server's clock less the lag, past every
-# event a test stores.
+# The bound the fake cursor read reads to at first: the server's clock less the lag, past
+# every event a test stores.
 BOUND = 900
 
 
@@ -51,6 +51,7 @@ class FakeRepo:
         self.events: list[dict[str, Any]] = []
         self.writes: list[dict[str, Any]] = []
         self.reads: list[int] = []
+        self.bound = BOUND
         # The item set of each task whose row's line is labelled, by task id.
         self.task_lines: dict[str, int] = {}
 
@@ -71,13 +72,15 @@ class FakeRepo:
         rows = [
             dict(e)
             for e in self.events
-            if e["org"] == org and e["inbox"] == inbox and e["seq"] > since_seq
+            if e["org"] == org and e["inbox"] == inbox and since_seq < e["seq"] <= self.bound
         ]
         kept = (await keep(rows))[:limit]
         if len(kept) == limit:
-            return EventPage(kept, kept[-1]["seq"], kept[-1]["seq"], more=True)
-        bound = max(since_seq, BOUND)
-        return EventPage(kept, bound, bound, more=False)
+            last = kept[-1]["seq"]
+            passed = sum(r["seq"] <= last for r in rows) > limit
+            return EventPage(kept, last, last, more=True, passed=passed)
+        bound = max(since_seq, self.bound)
+        return EventPage(kept, bound, bound, more=False, passed=len(rows) > len(kept))
 
     async def task_line_sets(self, org: str, pairs: Any) -> dict[str, int]:
         return {tid: self.task_lines[tid] for _, tid in pairs if tid in self.task_lines}
@@ -183,7 +186,8 @@ async def test_a_2xx_advances_the_cursor_and_resets_attempts(fake: FakeRepo, cap
     )
     # The cursor stands at the bound the read read to, the next notice's `since_seq`.
     cursor = fake.cursors[("acme", "private-bot")]
-    assert cursor["last_seq"] == BOUND and cursor["attempts"] == 0
+    assert cursor["last_seq"] == BOUND and cursor["read_seq"] == BOUND
+    assert cursor["attempts"] == 0
     assert cursor["last_status"] == 204
     assert cursor["next_try_at"] == NOW.replace(tzinfo=None)
     # the secret is in no log line and in no cursor row
@@ -220,7 +224,8 @@ async def test_a_5xx_keeps_the_cursor_and_backs_off(fake: FakeRepo) -> None:
     async with _client(handler) as client:
         r1 = await wd.deliver_once(transport=client, now=NOW, env=env)
         cur = fake.cursors[("acme", "private-bot")]
-        assert r1.failed == 1 and cur["attempts"] == 1 and cur["last_seq"] == 0
+        assert r1.failed == 1 and cur["attempts"] == 1
+        assert (cur["last_seq"], cur["read_seq"]) == (0, 0)
         assert cur["next_try_at"] == NOW.replace(tzinfo=None)  # immediate: next pass
         r2 = await wd.deliver_once(transport=client, now=NOW, env=env)
         cur = fake.cursors[("acme", "private-bot")]
@@ -295,7 +300,7 @@ async def test_a_labelled_event_reaches_no_receiver_and_the_cursor_moves_past_it
 ) -> None:
     # A receiver is checked against no item's list: an event of a labelled line is left
     # out of its notice. A kept line's event still goes; a notice holds no text. The
-    # cursor, the next notice's `since_seq`, never stands at a labelled event.
+    # next notice's `since_seq` never stands at a labelled event; the read goes on past it.
     fake.events[:] = [
         {**_event(101), "item_set_id": 7},
         {**_event(102), "item_set_id": 7, "kept_person": "ann@example.com"},
@@ -313,19 +318,125 @@ async def test_a_labelled_event_reaches_no_receiver_and_the_cursor_moves_past_it
         assert first.delivered == 1
         assert [n["task_id"] for n in bodies[0]["events"]] == [_event(102)["task_id"]]
         assert fake.cursors[("acme", "private-bot")]["last_seq"] == BOUND
-        # Only events no notice carries, read to the bound: no request, and no cursor row,
-        # so a quiet inbox writes none a pass.
+        # Only events no notice carries: no request, and the read goes on past them while
+        # the next notice's `since_seq` stays.
         fake.events.append({**_event(BOUND + 1), "item_set_id": 7})
+        fake.bound = BOUND + 100
         second = await wd.deliver_once(transport=client, now=NOW, env=env)
-        assert second.skipped == 1 and len(bodies) == 1 and len(fake.writes) == 1
-        # Past a read's pages, the cursor moves past them, to where the read read to.
-        cut = EventPage([], BOUND + 50, 0, more=True)
-        monkeypatch.setattr(fake, "events_since", AsyncMock(return_value=cut))
+        assert second.skipped == 1 and len(bodies) == 1
+        cursor = fake.cursors[("acme", "private-bot")]
+        assert (cursor["last_seq"], cursor["read_seq"]) == (BOUND, BOUND + 100)
+        # Read to the bound past nothing: no cursor row, so a quiet inbox writes none a pass.
         third = await wd.deliver_once(transport=client, now=NOW, env=env)
-    assert third.skipped == 1 and len(bodies) == 1
+        assert third.skipped == 1 and len(fake.writes) == 2
+        # Past a read's pages, the pass reads on from where it stopped; the read goes on
+        # from where that read read to.
+        cut = EventPage([], BOUND + 150, 0, more=True, passed=True)
+        rest = EventPage([], BOUND + 200, BOUND + 200, more=False)
+        reads = AsyncMock(side_effect=[cut, rest])
+        monkeypatch.setattr(fake, "events_since", reads)
+        fourth = await wd.deliver_once(transport=client, now=NOW, env=env)
+    assert fourth.skipped == 1 and len(bodies) == 1
     cursor = fake.cursors[("acme", "private-bot")]
-    assert cursor["last_seq"] == BOUND + 50 and cursor["last_status"] == 204
-    assert fake.reads == [0, BOUND]
+    assert (cursor["last_seq"], cursor["read_seq"]) == (BOUND, BOUND + 200)
+    assert cursor["last_status"] == 204
+    assert fake.reads == [0, BOUND, BOUND + 100]
+    assert [c.kwargs["since_seq"] for c in reads.call_args_list] == [BOUND + 100, BOUND + 150]
+
+
+@pytest.mark.asyncio
+async def test_a_notice_cut_at_its_pages_stores_the_last_event_it_carries(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read stopped at its pages past events no notice carries: the next notice's
+    `since_seq` is the last event this one carries, and the read goes on from where it
+    read to. Storing that position as `last_seq` would tell the receiver of a seq no
+    notice carries."""
+    cut = EventPage([_event(102)], 500, 102, more=True, passed=True)
+    monkeypatch.setattr(fake, "events_since", AsyncMock(return_value=cut))
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    env = {"LOOM_WEBHOOK_SECRET_ACME__PRIVATEBOT": SECRET}
+    async with _client(handler) as client:
+        done = await wd._deliver_inbox(client, fake.inboxes[0], None, now=NOW, env=env)  # type: ignore[arg-type]
+    assert done == "delivered" and bodies[0]["last_seq"] == 102
+    cursor = fake.cursors[("acme", "private-bot")]
+    assert (cursor["last_seq"], cursor["read_seq"]) == (102, 500)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_reads_on_past_a_cut_page_into_one_notice(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read stopped at its pages goes on from where it read to inside the pass, with
+    what is left of the batch limit, so the notice does not stop short of its limit
+    where a run of events no notice carries begins."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "task_webhook_batch_limit", 5)
+    reads = AsyncMock(
+        side_effect=[
+            EventPage([_event(101)], 500, 101, more=True, passed=True),
+            EventPage([_event(600)], BOUND, BOUND, more=False),
+        ]
+    )
+    monkeypatch.setattr(fake, "events_since", reads)
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    env = {"LOOM_WEBHOOK_SECRET_ACME__PRIVATEBOT": SECRET}
+    async with _client(handler) as client:
+        result = await wd.deliver_once(transport=client, now=NOW, env=env)
+    assert result.delivered == 1
+    assert [(e["seq"], bodies[0]["since_seq"]) for e in bodies[0]["events"]] == [(101, 0), (600, 0)]
+    calls = [(c.kwargs["since_seq"], c.kwargs["limit"]) for c in reads.call_args_list]
+    assert calls == [(0, 5), (500, 4)]
+    cursor = fake.cursors[("acme", "private-bot")]
+    assert (cursor["last_seq"], cursor["read_seq"]) == (BOUND, BOUND)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_goes_on_from_the_read_position_and_tells_the_last_one_told(
+    fake: FakeRepo,
+) -> None:
+    """The read goes on from `read_seq`, past events no notice carries, while the notice's
+    `since_seq` is the position the receiver was last told of. A row an older build wrote
+    has no `read_seq`: the read goes on from `last_seq`."""
+    fake.events[:] = [{**_event(101), "item_set_id": 7}, _event(102), _event(103)]
+    fake.cursors[("acme", "private-bot")] = {
+        "org": "acme",
+        "inbox": "private-bot",
+        "last_seq": 100,
+        "read_seq": 102,
+        "attempts": 0,
+        "next_try_at": NOW.replace(tzinfo=None),
+        "last_status": 204,
+        "version": 1,
+    }
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    env = {"LOOM_WEBHOOK_SECRET_ACME__PRIVATEBOT": SECRET}
+    async with _client(handler) as client:
+        await wd.deliver_once(transport=client, now=NOW, env=env)
+        del fake.cursors[("acme", "private-bot")]["read_seq"]
+        fake.cursors[("acme", "private-bot")]["last_seq"] = 102
+        await wd.deliver_once(transport=client, now=NOW, env=env)
+    assert fake.reads == [102, 102]
+    assert [(b["since_seq"], [e["seq"] for e in b["events"]]) for b in bodies] == [
+        (100, [103]),
+        (102, [103]),
+    ]
 
 
 @pytest.mark.asyncio

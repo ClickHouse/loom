@@ -9415,6 +9415,7 @@ CREATE TABLE IF NOT EXISTS loom.task_webhook_cursor
     `org` LowCardinality(String),
     `inbox` LowCardinality(String),
     `last_seq` UInt64 DEFAULT 0,
+    `read_seq` UInt64 DEFAULT 0,
     `attempts` UInt8 DEFAULT 0,
     `next_try_at` DateTime DEFAULT now(),
     `last_status` Int32 DEFAULT 0,

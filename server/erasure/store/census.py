@@ -2089,7 +2089,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.task_webhook_cursor": (
         "The signed-webhook delivery cursor per inbox (last acknowledged "
-        "event seq, attempts, next try, last HTTP status) — identifiers only, no task text."
+        "event seq, read position, attempts, next try, last HTTP status) — identifiers "
+        "only, no task text."
     ),
     "loom.code_repos": (
         "A repository entry a person added (GitHub owner/name, branch, "

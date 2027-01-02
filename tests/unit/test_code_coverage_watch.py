@@ -196,6 +196,23 @@ async def test_watch_then_the_pass_once_covered_emits_one_event(
 
 
 @pytest.mark.asyncio
+async def test_a_ready_event_stored_is_checked_against_the_cursor_lag(
+    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ready event goes straight to ClickHouse: one stored more than the cursor lag after
+    its seq is logged and counted, as a task's own event is (`repo.count_late`)."""
+    from server.tasks.store import repo as tasks_repo
+
+    checked: list[dict[str, Any]] = []
+    monkeypatch.setattr(tasks_repo, "count_late", checked.append)
+    _, (a, b, c) = history
+    fake.set_heads(fast=c, clang=b)
+    await h.handle_code_coverage_watch(_watch(b))
+    await code_coverage_notify.run_pass()
+    assert len(fake.events) == 1 and checked == fake.events
+
+
+@pytest.mark.asyncio
 async def test_a_workers_pod_delivers_only_the_watches_of_its_shards_entries(
     fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

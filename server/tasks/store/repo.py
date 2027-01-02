@@ -41,8 +41,9 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.domain.read_scope import ReadFilters, scope_where
+from server.observability import metrics
 from server.settings import settings
-from server.tasks.domain.cursors import BACKFILLED
+from server.tasks.domain.cursors import BACKFILLED, LAG_SECONDS
 from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
 from server.tasks.store.rows import (
     CHECKED_COLUMNS,
@@ -134,11 +135,41 @@ async def server_version(floor: int = 0, *, ch: _CHClient | None = None) -> UInt
     stamped. Event cursors order by it: replicas whose clocks disagree would
     otherwise stamp a later event below a cursor that already passed it."""
     global _last_server_version
-    ch = ch or _default_client()
-    row = await ch.query_one("SELECT toUnixTimestamp64Micro(now64(6)) AS v")
-    v = max(int((row or {})["v"]), int(floor) + 1, _last_server_version + 1)
+    v = max(
+        await _server_clock_us(ch or _default_client()), int(floor) + 1, _last_server_version + 1
+    )
     _last_server_version = v
     return v
+
+
+async def _server_clock_us(ch: _CHClient) -> int:
+    """The ClickHouse server's clock, in ``next_version``'s microseconds."""
+    global _server_clock_offset_us
+    row = await ch.query_one("SELECT toUnixTimestamp64Micro(now64(6)) AS v")
+    v = int((row or {})["v"])
+    _server_clock_offset_us = v - time.monotonic_ns() // 1000
+    return v
+
+
+def count_late(row: TaskEventRow | dict[str, Any]) -> None:
+    """Log and count an event whose insert returned more than `LAG_SECONDS` after its seq,
+    on the server's clock: a cursor read of a quiet scope answers its bound, so one that
+    read before the event became visible has passed it for good. A backfilled created
+    event goes before a later event on purpose (`transitions`), so it is not counted."""
+    if _server_clock_offset_us is None or _backfilled(cast(TaskEventRow, row)):
+        return
+    age = (time.monotonic_ns() // 1000 + _server_clock_offset_us - int(row["seq"])) / 1e6
+    if age > LAG_SECONDS:
+        log.warning(
+            "a task event became visible %.1f s after its stamp; a cursor may have passed "
+            "it: org=%s inbox=%s task=%s seq=%d",
+            age,
+            row["org"],
+            row["inbox"],
+            row["task_id"],
+            int(row["seq"]),
+        )
+        metrics.record_task_event_late_commit()
 
 
 # JSON numbers a JavaScript client keeps exact.
@@ -148,6 +179,10 @@ JS_SAFE_INTEGER = 2**53 - 1
 UInt64 = int
 _last_version: int = 0
 _last_server_version: int = 0
+# The server's clock less this process's monotonic clock, in microseconds, as the last
+# clock statement read it: `count_late` estimates the server's clock from it when an insert
+# returns, with no statement of its own. None until the first read.
+_server_clock_offset_us: int | None = None
 
 
 def _projection(fields: list[str] | None, all_cols: str, allowed: tuple[str, ...]) -> str:
@@ -895,6 +930,7 @@ async def insert_event(row: TaskEventRow, *, ch: _CHClient | None = None) -> Non
         # first (docs/architecture/rolling-upgrades.md, rule 10).
         settings["insert_deduplication_token"] = f"task.created:{row['org']}:{row['task_id']}"
     await ch.insert("loom.task_events", [dict(row)], settings=settings)
+    count_late(row)
 
 
 async def send_heartbeat_event(row: TaskEventRow, *, ch: _CHClient | None = None) -> None:
@@ -1083,6 +1119,7 @@ async def events_since(
     # event it drops would tell that the event happened, and when.
     kept: list[TaskEventRow] = []
     read_to = int(since_seq)
+    read = 0  # the stored rows read up to `read_to`
     for _ in range(EVENT_PAGES_MAX):
         rows = cast("list[TaskEventRow]", await ch.query_all(sql, params=params))
         page = await keep(await _drop_second_creations(org, rows, ch=ch))
@@ -1090,7 +1127,9 @@ async def events_since(
         if len(kept) >= int(limit):
             kept = kept[: int(limit)]
             last = int(kept[-1]["seq"])
-            return EventPage(kept, last, last, more=True)
+            read += sum(1 for r in rows if int(r["seq"]) <= last)
+            return EventPage(kept, last, last, more=True, passed=read > len(kept))
+        read += len(rows)
         if rows:
             read_to = int(rows[-1]["seq"])
         if len(rows) < params["limit"]:
@@ -1098,11 +1137,11 @@ async def events_since(
         params["since"] = read_to
         params["limit"] = max(int(limit), EVENT_PAGE_ROWS)
     else:
-        return EventPage(kept, read_to, _last_seq(kept), more=True)
+        return EventPage(kept, read_to, _last_seq(kept), more=True, passed=read > len(kept))
     if unsent is not None:
-        return EventPage(kept, read_to, _last_seq(kept), more=False)
+        return EventPage(kept, read_to, _last_seq(kept), more=False, passed=read > len(kept))
     mark = max(int(since_seq), upto)
-    return EventPage(kept, mark, mark, more=False)
+    return EventPage(kept, mark, mark, more=False, passed=read > len(kept))
 
 
 async def _read_bound(
@@ -1118,8 +1157,7 @@ async def _read_bound(
     (under the Postgres authority, no later than that on Postgres's clock), and the seq of
     the scope's oldest event not yet sent that it stops before, or None. The bound is no
     event's: a read that reads every event up to it answers it."""
-    row = await ch.query_one("SELECT toUnixTimestamp64Micro(now64(6)) AS v")
-    upto = int((row or {})["v"]) - int(lag_s) * 1_000_000
+    upto = await _server_clock_us(ch) - int(lag_s) * 1_000_000
     end = None
     if pg.enabled():
         end = await pg_task_outbox.page_end(
@@ -1170,7 +1208,7 @@ def _last_seq(events: list[TaskEventRow]) -> int:
 
 # ---------------------------------------------------------------- webhooks
 
-WEBHOOK_CURSOR_COLS = "org, inbox, last_seq, attempts, next_try_at, last_status, version"
+WEBHOOK_CURSOR_COLS = "org, inbox, last_seq, read_seq, attempts, next_try_at, last_status, version"
 
 
 async def list_webhook_inboxes(*, ch: _CHClient | None = None) -> list[WebhookInboxRow]:
