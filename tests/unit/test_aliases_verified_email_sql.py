@@ -834,6 +834,7 @@ async def test_grants_list_folds_a_verified_email_only(ch: _CH) -> None:
 async def test_the_user_list_marks_a_platform_admin_by_a_verified_email_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.auth import context
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.core import org_admins
@@ -849,7 +850,7 @@ async def test_the_user_list_marks_a_platform_admin_by_a_verified_email_only(
     async def no_collection(_org: str) -> list[str]:
         return []  # the org holds no collection, and an org admin's role opens none
 
-    monkeypatch.setattr(admin_users, "readable_collections", no_collection)
+    monkeypatch.setattr(context, "readable_collections", no_collection)
     listed = {f"{who}@corp.example" for who in ("bob", "carol", "dave", "erin")}
     monkeypatch.setattr(type(settings), "platform_admins_set", property(lambda _s: listed))
     set_current_auth(

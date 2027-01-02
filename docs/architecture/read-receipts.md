@@ -1363,8 +1363,13 @@ was served nothing.
   key, and reads their versions from the table's own order, a range an identity and
   key. One more statement reads the versions at or below the ones the receipts name,
   the named ones with their text and the others without, and today's text of the items
-  that changed since is one more statement by identity and key. Each statement reads
-  the ranges of the run's items, whatever the namespace holds:
+  that changed since is one more statement, of the history's row at the name, identity
+  and version `now` names, so the text is that version's even where another person's
+  kept version is stored over it. A changed item whose version the history does not hold
+  yet has `found: true` and the version but no `value`: under the Postgres memory
+  authority, a head written after the request's wait for ClickHouse; on ClickHouse, a
+  write cut off between its row and its history row. Each statement reads the ranges of
+  the run's items, whatever the namespace holds:
   `tests/integration/test_run_as_served_scale.py` holds each statement to twice the
   rows of the index granules that hold the run's items, a bound below the namespace's
   rows when the run's keys lie beside each other in key order, and checks in the query
@@ -1448,7 +1453,7 @@ was served nothing.
   `delete` act removed since, or whose files no longer hash to the receipt's hash,
   returns nothing.
 - **`now` stands beside it**: whether today's read serves the item, its version, and
-  its value when the item changed since.
+  its value when the item changed since and the history holds that version.
 - **The read writes nothing**: no receipt, no credit and no audit row of its own.
 
 `run.list` with `served_key` (and `served_kind`, `memory` by default) keeps the runs

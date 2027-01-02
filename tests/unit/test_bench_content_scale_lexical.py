@@ -45,12 +45,13 @@ async def test_the_labelled_set_is_written_among_the_first_namespaces_text_and_d
     monkeypatch.setattr(content_embedding, "query_embedder", lambda model: embedder)
     written: list[tuple[str, list[corpus.Document]]] = []
 
-    async def write_batch(entry, docs, layout):
+    # Each passage written as a resumed load writes it: not again once a killed run wrote it.
+    async def write_again(entry, docs, layout):
         assert layout is run.layouts[hosted.FIXED]
         written.append((entry.namespace, list(docs)))
         return load.Loaded(documents=len(docs), chunks=sum(len(d.texts) for d in docs))
 
-    monkeypatch.setattr(load, "write_batch", write_batch)
+    monkeypatch.setattr(load, "write_again", write_again)
     run = _h2_run(batch=2, embed_concurrency=2, labelled_questions=5)
     run.args.labelled = _labelled_set(tmp_path)
     beside: Any = [SimpleNamespace(namespace=f"lexical-{i}", ns_id=100 + i) for i in range(2)]
@@ -99,7 +100,7 @@ async def test_the_labelled_set_is_written_among_the_first_namespaces_text_and_d
     async def refusing(entry, docs, layout):
         return load.Loaded(documents=len(docs), refused=int(entry.namespace == "lexical-1"))
 
-    monkeypatch.setattr(load, "write_batch", refusing)
+    monkeypatch.setattr(load, "write_again", refusing)
     with pytest.raises(RuntimeError, match="lexical-1: 1 passages refused"):
         await lexical.write_labelled(run, np.random.default_rng(0), beside)
 

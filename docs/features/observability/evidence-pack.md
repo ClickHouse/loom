@@ -67,17 +67,18 @@ audit rows the caller is served, read as `admin.users` reads them, in the namesp
 whole, outside the namespaces a listing of the org leaves out for it, the repositories its
 reach as an org admin does not cover, the namespaces its claim names that the gate refuses
 it and the collections it cannot read, and without an erasure row under `-` that names
-one; for any other, the namespaces it reads. Where `admin.users` would withhold it (a
+one; for any other, the namespaces it reads. It leaves out a row of one document's
+removal, deferral, purge, rewrite or held erasure in a namespace the caller's label scope
+leaves a row of out, which carries no label. Where `admin.users` would withhold it (a
 label state that cannot be read, or the org's audit rows in the namespaces it reads carry
-more than 50,000 label lists, served or not), each row's `last_active` is null with
-`last_active_withheld` true beside it, so no null reads as no activity; a row whose last
-activity was judged carries no such field
+more than 50,000 label lists and namespaces of rows of one document, served or not), each
+row's `last_active` is null with `last_active_withheld` true beside it, so no null reads
+as no activity; a row whose last activity was judged carries no such field
 ([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). A
 grant, a restricted set or a repository registry that cannot be read when the last
 activity is read stops the pack with 503, as it does when the list of namespaces in scope
-is read.
-Each read of a restricted namespace leaves the `namespace.restricted_access` audit row its
-op leaves when called directly, with `transport` `compliance.pack`.
+is read. Each read of a restricted namespace leaves the `namespace.restricted_access`
+audit row its op leaves when called directly, with `transport` `compliance.pack`.
 
 | File          | Read, as the caller                                                                                                                                                                                                          | Fields kept                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

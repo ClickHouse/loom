@@ -2824,6 +2824,32 @@ trail outlives the document without keeping what was removed. A sync's retiremen
 document outside a mirror is the exception: its `knowledge.delete` row names the address
 in `source_uri`, as a person's delete does.
 
+A removal, deferral, purge or rewrite row (`knowledge.document.removed`, `.deferred`,
+`.purged`, `.rewritten`), and the row of a waiting erasure finished once its legal hold
+was released (`erasure.hold_wait.finished`), carries no label, though its document can be
+one a reader's labels leave out: a source's copy is stored in its namespace under its
+upload's label, which can carry a removal. So these rows go only to a reader whose label
+scope leaves no row of the namespace out. For any other reader, `audit.list` and its pages
+across the org, the audit tail of `namespace.snapshot` and the audit section of
+`erasure.export` leave them out, `/v1/admin/audit.summary`, the last activity of
+`admin.users` and the evidence pack's `grants` file do not count them, a check by
+`document` matches none of them, and a check by `document_source` and `document_day` reads
+none, so it matches no row at all. An `audit.list` of one namespace whose filters admit
+such a row says when it left them out with `documents_withheld: true`, as does a check by
+day whose filters admit a delete, an exclusion or a row of one document, the rows it
+matches by hash, and `audit.mirror_purges` says so when it left out a mirror's, each
+decided from the caller's scope before any row is read. The dashboard's **Check a
+document** and `loom audit document` then say that some of the namespace's deletion rows
+are not shown rather than that no deletion was recorded, as for a retirement page's row
+left out (below), and the dashboard's Events tab shows the same note above the list. While
+the server cannot read the org's label removals, because the org holds more than
+`label_removals_max` of them or for a poll interval after a failed read, every scope
+leaves rows out: every reader of every namespace, platform admins and
+`audit.mirror_purges` included, is then served none of these rows, and every read of one
+namespace, day check and `audit.mirror_purges` whose filters admit one answers
+`documents_withheld: true`. The compliance pack's size estimate counts none of them for
+any caller.
+
 A purge of only the versions below a kept document's head, which a speaker erasure and
 the attribution opt-out run after their rewrite, adds `older_versions: true` to its
 `knowledge.document.purged` row. The document check reads such a row as "Older versions of
