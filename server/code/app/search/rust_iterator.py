@@ -246,13 +246,15 @@ def _prefix(method: CodeUnit, code: str, call: int) -> tuple[int, int] | None:
 
 def _setup(header: re.Match[str], result: re.Match[str], fields: dict[str, str]) -> int:
     """Include the first returned field's initializer, skipping any local functions."""
+    # A field can take a differently named local, including through a conversion.
+    inputs = fields.keys() | set(re.findall(r"\w+", result[2]))
     depth = 0
     for token in re.finditer(r"[{}]|\blet\s+([^;=]+)(?=[;=])", header.string[: result.start()]):
         if token[0] == "{":
             depth += 1
         elif token[0] == "}":
             depth -= 1
-        elif depth == 1 and fields.keys() & set(re.findall(r"\w+", token[1])):
+        elif depth == 1 and inputs.intersection(re.findall(r"\w+", token[1])):
             return token.start()
     return result.start()
 

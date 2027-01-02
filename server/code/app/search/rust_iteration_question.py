@@ -69,6 +69,15 @@ _RESULTS_ONLY = re.compile(
 def _input_context(text: str) -> bool:
     if not _CONTEXT.match(text):
         return False
+    # A leading language or environment can precede a separate request
+    # for source coordinates. Leave that decision to the ordinary classifier.
+    if re.search(
+        rf"\b(?:with|including|alongside|plus) {_COORDINATE}"
+        rf"(?=\s*(?:$|[,;.!?])| (?:and|or) {_COORDINATE})",
+        text,
+        re.I,
+    ):
+        return False
     # An instruction can follow an introductory phrase without punctuation.
     # Leave those sentences to the ordinary classifier.
     return not re.search(

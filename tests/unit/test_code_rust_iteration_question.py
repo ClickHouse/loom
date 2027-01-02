@@ -212,6 +212,8 @@ async def test_incomplete_or_reserved_results_keep_their_order(case: str) -> Non
         "If possible, cite line numbers. " + _DEFAULT,
         "In Rust, cite line numbers, " + _DEFAULT,
         "In Rust, list all callers. " + _DEFAULT,
+        "In Rust, with the source file and line numbers, " + _DEFAULT,
+        "In Rust, with source links, " + _DEFAULT,
         "In Rust return the source file. " + _DEFAULT,
         "In your answer please include file paths and line numbers. " + _DEFAULT,
         "I would like to see line numbers. " + _DEFAULT,
@@ -231,14 +233,19 @@ async def test_a_source_location_request_keeps_the_original_order(query: str) ->
     assert not st.body_group and not st.result_windows
 
 
-@pytest.mark.parametrize("hint", ["", ": Vec<u8>"])
+@pytest.mark.parametrize(
+    "hint, local", [("", "pending"), (": Vec<u8>", "pending"), ("", "initial")]
+)
 async def test_the_initializer_that_selects_the_result_fits_before_the_shorter_return(
     hint: str,
+    local: str,
 ) -> None:
     source = _SOURCE.replace(
         "let pending = bytes(text);",
-        "let pending" + hint + ' = if text == "sample" { vec![42] } else { bytes(text) };',
+        f"let {local}{hint}" + ' = if text == "sample" { vec![42] } else { bytes(text) };',
     )
+    if local != "pending":
+        source = source.replace("        pending,", f"        pending: {local},")
     rows, st = _rows(source), _state()
     order = await _order(st, rows, _CONFIGURED, k=4)
     await _serve_page(
