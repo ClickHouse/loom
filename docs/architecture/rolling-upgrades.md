@@ -40824,15 +40824,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1498. **`tracker.similar` on a binding on Loom's store fills its answer with the items the
       binding serves the caller** (no migration, no setting, no stored form, no wire field;
       `loom_reads._searched`, `loom_reads._item_prefixes`, `loom_reads._read_on`). N
-      searches no restricted read namespace unless the tracker namespace is restricted with
-      an audience that holds one of its containers, keeps the search to the item addresses
-      of the requested families in the binding's containers where they fit its
-      `uri_prefix`, and when hits that added no item took places among fewer kept items
-      than requested, sends the search again once, wider by those places, appending the new
-      items after the first reply's. N-1 searches every read namespace the caller reads,
-      counts each in `query.namespaces_unsearched` past the search's limit, sends no
-      address prefix and keeps what its one page admits. So the same call can be answered
-      fewer items, or `empty`, by N-1 and more items by N, by the replica it reaches; each
+      searches nothing for a binding with no container and no restricted read namespace
+      unless the tracker namespace is restricted with an audience that holds one of its
+      containers, keeps the search to the item addresses of the requested families in the
+      binding's containers (the audience's alone when every namespace searched is
+      restricted) where they fit its `uri_prefix`, and when hits that added no item took
+      places among fewer kept items than requested, sends the search again once, wider by
+      those places: at most twice the first page, within the widest page a vector index's
+      graph serves when the first page was within it, and within `search_top_k_max`. It
+      appends the new items after the first reply's. N-1 searches every read namespace the
+      caller reads, counts each in `query.namespaces_unsearched` past the search's limit,
+      sends no address prefix and keeps what its one page admits. So the same call can be
+      answered fewer items, or `empty`, by N-1 and more items by N, or as many items in
+      another order, or other items, each with another `search_score`, since the address
+      prefixes change which documents rank in the page, by the replica it reaches; each
       holds for every call once every replica runs N, and a rollback needs no step.
       `tests/unit/test_tracker_loom_reads.py` checks N's side; the mixed-version gate does
       not check this rule.

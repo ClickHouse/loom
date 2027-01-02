@@ -46,7 +46,6 @@ from typing import Any, Final
 from server.core import naming
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.read_envelope import SERVED_STATES
-from server.core.vectors.index.domain import candidate_count
 from server.knowledge.api.models_docset import URI_PREFIXES_MAX
 from server.knowledge.api.models_knowledge import (
     NAMED_NAMESPACES_MAX,
@@ -403,10 +402,13 @@ def _withheld(reach: ItemReach, spec: StoreSpec, namespace: str, address: str) -
 
 def _searched(cfg: TrackerNamespace, scope: ReadScope) -> list[str]:
     """The read namespaces `scope`'s caller reads whose items `cfg`'s binding may serve:
-    a restricted one only when the tracker namespace is restricted with an audience that
-    holds one of its containers, as `ItemReach.admits` serves no item stored there
-    otherwise, so none of its hits takes a place in the search's page."""
+    none when the binding binds no container, and a restricted one only when the tracker
+    namespace is restricted with an audience that holds one of its containers, as
+    `ItemReach.admits` serves no item stored there otherwise, so none of its hits takes a
+    place in the search's page."""
     reach = _reach(cfg, scope)
+    if not reach.containers:
+        return []
     return [
         ns
         for ns in scope.namespaces
@@ -414,11 +416,21 @@ def _searched(cfg: TrackerNamespace, scope: ReadScope) -> list[str]:
     ]
 
 
-def _item_prefixes(scope: ReadScope, families: Sequence[Family]) -> list[str]:
-    """The address prefixes of the binding's containers' items of `families`, when they fit
-    a search's `uri_prefix` (`URI_PREFIXES_MAX`); none otherwise, and the search keeps
-    documents of every address."""
-    prefixes = [p for f in families for p in scope.prefixes.get(f, ())]
+def _item_prefixes(
+    cfg: TrackerNamespace, spec: StoreSpec, scope: ReadScope, families: Sequence[Family]
+) -> list[str]:
+    """The address prefixes of the items of `families` the binding may serve from the
+    namespaces it searches (`_searched`), when they fit a search's `uri_prefix`
+    (`URI_PREFIXES_MAX`): those of its containers, and of only its audience's when each
+    of those namespaces is restricted, as `ItemReach.admits` serves no other item stored
+    there. None when they do not fit, and the search keeps documents of every address."""
+    reach = _reach(cfg, scope)
+    private = all(ns in reach.private for ns in _searched(cfg, scope))
+    containers = [c for c in cfg.repos if not private or c in reach.audience]
+    kinds = spec.kinds or {}
+    prefixes = [
+        p for f in families for p in store_loom.address_prefixes(kinds[f].address, containers)
+    ]
     return prefixes if len(prefixes) <= URI_PREFIXES_MAX else []
 
 
@@ -440,8 +452,8 @@ def similar_request(
     `SIMILAR_QUERY_CHARS`; the knowledge section alone, so the search never reads the
     tracker back and runs neither the memory nor the tracker section, which ask models;
     the families' source kinds and, where they fit, the address prefixes of the families'
-    items in the binding's containers (`_item_prefixes`), so no other document takes a
-    place in the page; with an item, only documents created no later than it;
+    items the binding may serve (`_item_prefixes`), so no other document takes a place in
+    the page; with an item, only documents created no later than it;
     the query rewrite off and no reranker, the knowledge section's model calls, so the
     search asks no model (it still embeds the query); no literal pass or preference; no
     similarity floor, as the tracker's own legs keep a candidate at any similarity; copies
@@ -460,7 +472,7 @@ def similar_request(
         query=query,
         sections=["knowledge"],
         kinds=sorted({kinds[f].kind for f in wanted}),
-        uri_prefix=_item_prefixes(scope, wanted),
+        uri_prefix=_item_prefixes(cfg, spec, scope, wanted),
         until=until,
         date="created" if until is not None else None,
         order="relevance",
@@ -502,12 +514,12 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     (`_read_on`). The k-th kept hit scores `1 / (RRF_K + k)`, as the k-th candidate of one
     tracker leg scores, so a repository's fan-out over several trackers ranks it among a
     single leg's candidates. Beside the search, an issue's record is read as on any binding
-    (`similar._similar_record`): `query.record` is its status. A caller who reads no read
-    namespace the binding serves from, a query with no word or no family asked for
-    searches nothing; past `NAMED_NAMESPACES_MAX` such namespaces the rest are not
-    searched, and `query.namespaces_unsearched` counts them. Raises `TrackerUnavailable`
-    when the item cannot be read or a search's knowledge section did not run to its end
-    (failed, cut by the deadline or skipped)."""
+    (`similar._similar_record`): `query.record` is its status. A binding with no
+    container, a caller who reads no read namespace the binding serves from, a query with
+    no word or no family asked for searches nothing; past `NAMED_NAMESPACES_MAX` such
+    namespaces the rest are not searched, and `query.namespaces_unsearched` counts them.
+    Raises `TrackerUnavailable` when the item cannot be read or a search's knowledge
+    section did not run to its end (failed, cut by the deadline or skipped)."""
     from server.memory.app.loom_search.handler import handle_search  # it imports this plane
     from server.tracker.app import similar as tracker_similar  # it imports this module
 
@@ -626,11 +638,10 @@ def _graph_width(request: SearchInput, cap: int) -> int:
     """The widest `top_k`, at most `cap`, at which each leg of `request`'s search asks a
     vector index for no more candidates than `vector_index_candidate_ceiling`, so a
     namespace read through its graph is not ranked by its scan for the page's size
-    (`vector_index_read._graph_count`); 0 when none does. The legs' rows are the search's
-    own (`plan.knowledge_input`, `knowledge_search.page_rows`, `search_legs.fused_rows`),
-    with no reranker's pool, as `similar_request` asks for none."""
-    from server.knowledge.app.knowledge_search import page_rows
-    from server.knowledge.app.search_legs import fused_rows
+    (`vector_index_read._graph_count`); 0 when none does. The candidates are the search's
+    own (`plan.knowledge_input`, `knowledge_search.index_candidates`), with no reranker's
+    head, as `similar_request` asks for none."""
+    from server.knowledge.app.knowledge_search import index_candidates
     from server.memory.app.loom_search.plan import knowledge_input  # it imports this plane
 
     per_row = settings.vector_hnsw_rescore_multiplier
@@ -639,7 +650,7 @@ def _graph_width(request: SearchInput, cap: int) -> int:
         asked = knowledge_input(
             request.model_copy(update={"top_k": top_k}), "this", order="relevance"
         )
-        return candidate_count(fused_rows(page_rows(asked, 0)), per_row)
+        return index_candidates(asked, 0, per_row)
 
     widths = range(1, cap + 1)
     fit = bisect.bisect_right(widths, settings.vector_index_candidate_ceiling, key=candidates)
