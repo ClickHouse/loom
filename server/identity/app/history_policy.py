@@ -119,19 +119,11 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
     if compiled.unresolved:
         out.append(LeafResult(op=leaf.op, holds=False, skipped="args reference unresolved"))
         return False
-    # The gate shows the values of the rows that carry no labels (`CallContext.shown`),
-    # while its verdict counts every row.
-    shown: Any = None
     if compiled.kind == "not_since":
         anchor_ts = row.get("anchor_ts")
         left_ts = row.get("left_ts")
         holds = anchor_ts is not None and (left_ts is None or left_ts <= anchor_ts)
         value: Any = {"anchor_ts": _iso(anchor_ts), "left_ts": _iso(left_ts)}
-        if "anchor_shown" in row:
-            shown = {
-                "anchor_ts": _iso(row.get("anchor_shown")),
-                "left_ts": _iso(row.get("left_shown")),
-            }
     elif compiled.kind == "breadth_within":
         n = int(row.get("n", 0) or 0)
         value = {"distinct_keys": n}
@@ -154,11 +146,10 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
         n = int(row.get("n", 0) or 0)
         value = n
         holds = n > 0 if compiled.kind == "formerly" else _compare(n, leaf.cmp, leaf.value)
-        if "n_shown" in row:
-            shown = int(row.get("n_shown", 0) or 0)
     if compiled.withheld and not _settled(leaf, compiled.kind, row.get("withheld"), value):
         out.append(LeafResult(op=leaf.op, holds=False, error=_PROTECTED_HISTORY))
         raise _ProtectedHistory(_PROTECTED_HISTORY)
+    shown = _shown_value(compiled.kind, row)
     out.append(
         LeafResult(
             op=leaf.op,
@@ -168,6 +159,19 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
         )
     )
     return holds
+
+
+def _shown_value(kind: str, row: dict[str, Any]) -> Any:
+    """The leaf's value over the rows that carry no labels (`CallContext.shown`), or None
+    when its statement reads no such value apart: the gate shows this value, while its
+    verdict counts every row."""
+    if kind == "not_since":
+        if "anchor_shown" not in row:
+            return None
+        return {"anchor_ts": _iso(row.get("anchor_shown")), "left_ts": _iso(row.get("left_shown"))}
+    if kind == "breadth_within" or "n_shown" not in row:
+        return None
+    return int(row.get("n_shown", 0) or 0)
 
 
 def _settled(leaf: Any, kind: str, withheld: Any, n: Any) -> bool:
