@@ -1242,6 +1242,7 @@ def _canonical_embedding_row(
         memory_type=row["memory_type"],
         scope="private",
         content_excerpt=str(row["value"])[:256],
+        content_sha256=row["content_sha256"],
         # The class search and ask read off this row to fence the summary.
         source_class=row["source_class"],
         embedding_model=embedder.model_name,

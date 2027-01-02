@@ -506,6 +506,7 @@ async def test_merged_from_rows_get_full_tombstone_version_rows(
     emb_rows = [r for t, rows in ch.inserts if t == "loom.memory_embeddings" for r in rows]
     assert len(emb_rows) == 1
     assert emb_rows[0]["tags"] == ["pet", "food"]
+    assert emb_rows[0]["content_sha256"] == canonical[0]["content_sha256"] != ""
     assert not [c for c in EMBEDDING_PERSISTED_COLS if c not in emb_rows[0]]
 
     runs = [r for t, rows in ch.inserts if t == "loom.consolidation_runs" for r in rows]
