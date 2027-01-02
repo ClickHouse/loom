@@ -41,14 +41,27 @@ async def names_of(
     return {source_id: name for source_id, ns, name in found if ns in readable}
 
 
+def spend_marked(src: KnowledgeSource) -> bool:
+    """Whether the decision mining worker books a run of `src` as a marked row
+    (`cost_event.write_marked_cost_event_for`), whose spend goes only where a marked
+    request's goes: a source whose counts no caller is shown (`counts_shown`: a per-item
+    source, whose copies each item's list lets some readers read). A namespace's uploads,
+    which the worker mines as a source of their own, are not."""
+    return src.source_id != mining.uploads_source_id(src.org, src.namespace) and not (
+        counts_shown(src)
+    )
+
+
 async def spend_withheld(org: str, booked: Sequence[tuple[str, str]]) -> frozenset[str]:
     """The source ids among `booked` ((namespace, source id) of the ledger rows the decision
-    mining worker booked) whose spend goes only where a mirror's spend goes: a source whose
+    mining worker booked) whose spend goes only where marked spend goes: a source whose
     counts no caller is shown (`counts_shown`: a per-item source, whose copies each item's
-    list lets some readers read), and an id the registry does not hold as a source of that
-    namespace, such as one whose name a newer source took, or a row's empty id. A namespace's
-    uploads, which the worker mines as a source of their own, are not withheld. A failed
-    read raises."""
+    list lets some readers read; the worker marks such a run's row, `spend_marked`, but a
+    row booked before it did is unmarked), and an id the registry does not hold as a source
+    of that namespace, such as one whose name a newer source took, or a row's empty id. A
+    namespace's uploads, which the worker mines as a source of their own, are not withheld.
+    The registry is read only when `booked` names an id other than an uploads id, so while
+    it cannot be read, whether this raises turns on the ledger. A failed read raises."""
     sources = [(ns, s) for ns, s in booked if s != mining.uploads_source_id(org, ns)]
     ids = sorted({source_id for _, source_id in sources if source_id})
     found = {src.source_id: src for src in await store.latest_by_id(org, ids)} if ids else {}

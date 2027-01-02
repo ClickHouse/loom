@@ -405,3 +405,112 @@ def test_a_pass_starts_with_no_degradation_note() -> None:
     degradations.partial("code_index", "lexical_leg_dropped", "x")
     sup._begin_pass_accounting()
     assert degradations.current() == []
+
+
+_SOURCE = "5f0c1d2e-0000-4000-8000-0000000000a1"
+
+
+class _Inserts:
+    """A ClickHouse client that keeps each insert: (table, rows, settings and the rest)."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+        self.fail = fail
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        self.inserts.append((table, rows, kw))
+        if self.fail:
+            raise RuntimeError("insert refused")
+
+
+def _book_both(monkeypatch: pytest.MonkeyPatch, client: _Inserts) -> tuple[list, list]:
+    """One mining run's spend booked through the queue, and the same spend booked marked,
+    inside one source turn: (the queued events, the cost counters' calls)."""
+    from server.core import source_context
+    from server.observability import metrics
+
+    queued = _Emitter()
+    counted: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(ev_mod, "get_emitter", lambda: queued)
+    monkeypatch.setattr(ev_mod, "get_client", lambda: client)
+    monkeypatch.setattr(metrics, "record_cost", lambda op, **kw: counted.append((op, kw)))
+    booked = {"org": "acme", "namespace": "team-a", "operation": "worker.decision_mining"}
+
+    async def run() -> None:
+        with source_context.for_source(_SOURCE, operation="worker.decision_mining"):
+            for marked in (False, True):
+                _cost.begin_op()
+                _cost.report_llm("gpt-4.1-mini", 2000, 300)
+                started = time.monotonic()
+                if marked:
+                    await cost_event.write_marked_cost_event_for(**booked, started=started)
+                else:
+                    cost_event.emit_worker_cost_event_for(**booked, started=started)
+
+    asyncio.run(run())
+    return queued.events, counted
+
+
+def test_a_marked_cost_row_is_the_queued_row_committed_marked_to_the_private_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a marked mining row goes through the queue, lands in the ordinary stream,
+    differs from the row the queue would have written in any field but its mark, its clock
+    and its latency, or leaves the cost counters out."""
+    client = _Inserts()
+    (queued,), counted = _book_both(monkeypatch, client)
+    ((table, (row,), kw),) = client.inserts
+    assert table == "loom.agent_events_private"
+    assert kw["required_columns"] == frozenset({"mirror_marked"})
+    plain = ev_mod.for_this_cell(queued).to_row()
+    assert (plain["mirror_marked"], row["mirror_marked"]) == (0, 1)
+    changes = ("ts", "latency_ms", "mirror_marked")
+    assert {k: v for k, v in row.items() if k not in changes} == {
+        k: v for k, v in plain.items() if k not in changes
+    }
+    assert row["args"] == {"source_id": _SOURCE} and row["kind"] == "worker"
+    assert row["model"] == "gpt-4.1-mini" and row["upstream_cost_usd"] > 0
+    assert [op for op, _ in counted] == ["worker.decision_mining"] * 2
+    assert counted[0][1] == counted[1][1]
+
+
+def test_a_marked_cost_row_the_store_refuses_fails_quiet_and_still_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _Inserts(fail=True)
+    _queued, counted = _book_both(monkeypatch, client)
+    assert len(client.inserts) == 1 and len(counted) == 2
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"mirror_marked": False}, {"kind": "request"}, {"namespace": "acl-" + "0" * 24}],
+    ids=["unmarked", "request", "reserved_namespace"],
+)
+def test_the_marked_worker_writer_refuses_any_other_row(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    from datetime import UTC, datetime
+
+    client = _Inserts()
+    monkeypatch.setattr(ev_mod, "get_client", lambda: client)
+    event = ev_mod.AgentEvent(
+        **{
+            "ts": datetime.now(UTC),
+            "org": "acme",
+            "namespace": "team-a",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "operation": "worker.decision_mining",
+            "request_id": "",
+            "latency_ms": 0,
+            "success": True,
+            "kind": "worker",
+            "mirror_marked": True,
+            **fields,
+        }
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(ev_mod.write_marked_worker_event(event))
+    assert client.inserts == []

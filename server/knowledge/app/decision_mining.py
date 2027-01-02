@@ -116,7 +116,13 @@ from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import LLMDisabledError
 from server.identity.app import upload_mining
-from server.knowledge.app import collection_wide_ack, mining_budget, mirrors, source_windows
+from server.knowledge.app import (
+    collection_wide_ack,
+    mining_budget,
+    mirrors,
+    source_names,
+    source_windows,
+)
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget
 from server.knowledge.app.source_sync import SourceTally, as_source
@@ -1684,14 +1690,15 @@ async def _mine_one(
     with the link scopes again (`MiningRow.compare_keys`), a rolling copy as
     `_record_rolling` recorded it alone (`rolling_copy`), the copy judged with no read by
     `src` and `window`, the window its turn read, its spend billed to the source's
-    namespace, which the cap reads, and kept in `spend`, whether the run ends or raises.
+    namespace, which the cap reads, in a marked row for a per-item source
+    (`source_names.spend_marked`), and kept in `spend`, whether the run ends or raises.
     Run as its own task, so the cost accumulator it binds leaves the pass's own as it was.
     Once its writes finished, the decisions it recorded from a held document that quote a
     person a speaker erasure keeps out go (`speaker_saga.after_mined`): memory is not
     held."""
     from server.erasure.app import speaker_saga  # it imports this plane's app modules
     from server.memory.app.decision_extract import extract_document, finish_writes
-    from server.workers.cost_event import emit_worker_cost_event_for
+    from server.workers.cost_event import emit_worker_cost_event_for, write_marked_cost_event_for
 
     started = time.monotonic()
     acc = cost_accumulator.begin_op()
@@ -1718,12 +1725,17 @@ async def _mine_one(
             await finish_writes(writes)
         finally:
             spend.usd, spend.calls = acc.cost_usd, acc.llm_calls
-            emit_worker_cost_event_for(
-                org=src.org,
-                namespace=src.namespace,
-                operation=mining.LEDGER_OPERATION,
-                started=started,
-            )
+            org, namespace, op = src.org, src.namespace, mining.LEDGER_OPERATION
+            # A per-item source's run read copies only some readers may read: its row is
+            # marked, so its spend goes where a marked request's goes.
+            if source_names.spend_marked(src):
+                await write_marked_cost_event_for(
+                    org=org, namespace=namespace, operation=op, started=started
+                )
+            else:
+                emit_worker_cost_event_for(
+                    org=org, namespace=namespace, operation=op, started=started
+                )
     await speaker_saga.after_mined(src.org, doc_namespace, uri)
     return report
 

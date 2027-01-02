@@ -83,7 +83,11 @@ flowchart LR
    the previous month, or whose insert committed more than 70 seconds after ClickHouse
    took it, is never folded: `loom.cost.rollup_missed_rows` counts them. Budgets read
    their own hourly roll-up ([the spend read](../../architecture/cost-budgets.md#the-spend-read))
-   and are unaffected. Any other dimension needs a ledger scan.
+   and are unaffected. Any other dimension needs a ledger scan. A summary that leaves a
+   per-item source's decision mining out (`source` below) reads every decision mining
+   row from the ledger beside the roll-up, which holds no source: where a retention
+   window is set for the ledger, it counts mining spend only for the days the ledger
+   keeps, and it counts a mining row the roll-up never folded.
 
 ## `cost.summary`
 
@@ -179,12 +183,18 @@ bench by label.
   rows go where a marked request's spend goes: to an org admin of the org on a token it
   uses itself, and into complete namespace-day totals, whose compute leaves them out as it
   leaves out a marked request's. Any other summary leaves them out of its rows and its
-  totals. It first reads which sources the window's mining rows book to, then reads the
-  operation's rows from `agent_events` in a statement leg of their own, while the roll-up
-  answers the rest, so its rows keep the roll-up's fields. A summary that may leave such
-  rows out, which its request alone decides, holds its store figures out of
-  `Server-Timing` and its ledger row whether or not it does, so neither its answer nor
-  its figures tell whether a per-item source mined.
+  totals. The worker writes a per-item source's run as a
+  [marked](../../architecture/live-broker.md#marked-requests) row, in
+  `agent_events_private`, which the roll-up folds as marked spend and every reader that
+  masks a marked row masks. A run booked before the worker marked them is an ordinary
+  row, so a summary that may leave such rows out first reads which sources the window's
+  mining rows book to, then reads the operation's rows from the ledger in a statement
+  leg of their own, while the roll-up answers the rest, so its rows keep the roll-up's
+  fields. A summary that may leave such rows out, which its request alone decides, holds
+  its store figures out of `Server-Timing` and its ledger row whether or not it does, so
+  neither its answer nor its figures tell whether a per-item source mined. While the
+  source registry cannot be read, such a summary fails only when the window's mining
+  rows name a source: it reads the registry only then.
 - **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
   its ledger row: the calls that state a decision again from its remaining sources after
   a removal took one (`worker.decision_rederive`,
@@ -222,8 +232,8 @@ model calls'. A mirrored source's turns and a rechunk run of its copies write th
 to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
 well; no card counts those rows (its `includes_mirrors` is false), since they follow
 items a namespace admin may not be admitted to. For the same reason the card of a
-per-item source counts none of its `worker.decision_mining` rows, though they sit in its
-namespace.
+per-item source counts none of its `worker.decision_mining` rows: the worker marks them,
+and one booked before it did sits in the namespace's `agent_events` unmarked.
 
 ### Storage, index memory and compute
 
@@ -358,7 +368,9 @@ What the measures leave out:
   statements' work goes to no other reader. Either is left out by its own row, which
   says so, and no other call's statements carry its tag, so no other call is left out
   with it. A decision mining run of a per-item source counts only for an org admin as
-  well, left out by the source its row books to (see `source` above).
+  well, left out by the source its row books to (see `source` above). A viewer's
+  `cost.summary` call that may leave such a run out is a held request too, so a viewer's
+  compute counts none of those calls, as it counts no summary that reads compute.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide

@@ -11,8 +11,9 @@ production table definitions."""
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -29,6 +30,7 @@ from server.knowledge.app import source_names
 from server.knowledge.domain import mining
 from server.knowledge.domain.sources import MIRRORED_ACCESS, OBSERVED_ACCESS, KnowledgeSource
 from tests.fixtures.ledger_rows import event_row, insert_sql
+from tests.unit import schema_ddl
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 NOW = datetime.now(UTC)
@@ -80,12 +82,13 @@ class _Recording(LocalCH):
     """clickhouse-local over `rows`, the roll-up folding none of them (`_summary`), so a
     summary it answers reads them from the events; the statements sent are kept."""
 
-    def __init__(self, rows: Sequence[dict[str, Any]]) -> None:
+    def __init__(self, rows: Sequence[dict[str, Any]], *more: str) -> None:
         super().__init__(
             ddl("agent_events"),
             ddl("agent_events_private"),
             ddl("agent_cost_rollup_daily"),
             *(insert_sql("loom.agent_events", [r]) for r in rows),
+            *more,
         )
         self.sent: list[str] = []
 
@@ -128,8 +131,10 @@ def _summary(
     namespace: str | None = "team-a",
     measures: Sequence[str] = (),
     ch: LocalCH | None = None,
+    folded: bool = False,
 ) -> tuple[CostSummaryOutput, bool]:
-    """The summary, and whether it held its store figures back."""
+    """The summary, and whether it held its store figures back. Unless `folded`, the
+    roll-up holds no mark, so the summary reads every row from the events."""
 
     async def nothing_folded(ch: Any) -> tuple[date, dict[date, Any]]:
         return TODAY.replace(day=1), {}
@@ -137,7 +142,8 @@ def _summary(
     client = ch or _Recording(LEDGER)
     monkeypatch.setattr(h, "get_client", lambda: client)
     monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
-    monkeypatch.setattr(cost_store, "rollup_marks", nothing_folded)
+    if not folded:
+        monkeypatch.setattr(cost_store, "rollup_marks", nothing_folded)
     inp = CostSummaryInput(
         org="acme",
         namespace=namespace,
@@ -226,6 +232,133 @@ def test_a_summary_answers_alike_whether_or_not_it_leaves_rows_out(
     if "source" not in group_by:
         assert {r.response_tokens for r in left_out.rows} == {None}
         assert {r.cache_read_tokens for r in left_out.rows} == {0}
+
+
+# Rows a refresh folded took their ingest this long before the refresh, which then folds to
+# an hour past it in every run: each statement runs the refresh again, and the marks a
+# summary reads first must be those its statement reads.
+FOLDED_AT = NOW - timedelta(hours=2)
+
+
+def _fold() -> str:
+    """One refresh of the roll-up: its view's statement, appended to the target."""
+    head, body = schema_ddl.ddl("agent_cost_rollup_refresh").split("SQL SECURITY DEFINER\nAS ", 1)
+    listed = ", ".join(re.findall(r"^    `(\w+)`", head, re.M))
+    return f"INSERT INTO loom.agent_cost_rollup_daily ({listed}) {body.rstrip(';')}"
+
+
+def _at(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=UTC)
+
+
+class _Folded(_Recording):
+    """`_Recording` that answers the roll-up's marks, and the sentinels its statement
+    reads, as the driver types them: a date and UTC datetimes."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        for r in rows:
+            if "mark_month" in r:
+                r["mark_month"] = date.fromisoformat(r["mark_month"])
+                r["mark"], r["mark_since"] = _at(r["mark"]), _at(r["mark_since"])
+        return rows
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        row = await super().query_one(sql, params, **kw)
+        if sql == cost_store._MARKS_SQL:
+            row["this_month"] = date.fromisoformat(row["this_month"])
+            row["marks"] = [(date.fromisoformat(d), _at(m), _at(t)) for d, m, t in row["marks"]]
+        return row
+
+
+def _folded_ledger() -> _Recording:
+    """The roll-up folded a search call, a per-item source's run booked before the worker
+    marked such runs, a shared source's run and a marked run of the per-item source; past
+    its mark come another run of each source, the per-item one marked."""
+
+    def stored(table: str, row: dict[str, Any], **more: Any) -> str:
+        return insert_sql(f"loom.{table}", [{**row, **more}])
+
+    def marked(cost: float) -> dict[str, Any]:
+        return {**_mined(PER_ITEM, cost), "mirror_marked": 1}
+
+    return _Folded(
+        (),
+        stored("agent_events", LEDGER[0], ingested_at=FOLDED_AT),
+        stored("agent_events", _mined(PER_ITEM, 0.5), ingested_at=FOLDED_AT),
+        stored("agent_events", _mined(SHARED, 0.25), ingested_at=FOLDED_AT),
+        stored("agent_events_private", marked(0.03125), ingested_at=FOLDED_AT),
+        _fold(),
+        stored("agent_events", _mined(SHARED, 0.125)),
+        stored("agent_events_private", marked(0.015625)),
+    )
+
+
+@sql_test
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org_admin"])
+def test_mining_rows_the_rollup_folded_count_once_and_marked_runs_as_marked_spend(
+    monkeypatch: pytest.MonkeyPatch, registry: list[list[str]], org_admin: bool
+) -> None:
+    """A viewer's summary reads every mining row from the events and none from the roll-up,
+    so a folded shared run counts once, and counts no run of the per-item source, marked or
+    not; an org admin's reads the roll-up and the rows past its mark, the marked runs as
+    marked spend, each row once. Complete totals count every row."""
+    ch = _folded_ledger()
+    # The roll-up folded the rows ingested before its mark, the marked run as marked spend.
+    folded = asyncio.run(
+        ch.query_all(
+            "SELECT operation, countMerge(ops_state) AS ops, countMerge(marked_ops_state) AS "
+            "marked FROM loom.agent_cost_rollup_daily WHERE org = 'acme' GROUP BY operation"
+        )
+    )
+    assert {r["operation"]: (int(r["ops"]), int(r["marked"])) for r in folded} == {
+        "memory.search": (1, 0),
+        MINING: (2, 1),
+    }
+    out, held = _summary(monkeypatch, ["operation"], org_admin=org_admin, ch=ch, folded=True)
+    if org_admin:
+        mined = 0.5 + 0.25 + 0.03125 + 0.125 + 0.015625
+        assert {r.operation: (r.ops, r.cost_usd) for r in out.rows} == {
+            "memory.search": (1, 1.0),
+            MINING: (5, mined),
+        }
+        assert not held
+    else:
+        assert {r.operation: (r.ops, r.cost_usd) for r in out.rows} == {
+            "memory.search": (1, 1.0),
+            MINING: (2, 0.375),
+        }
+        assert held
+    totals, held = _summary(monkeypatch, ["namespace", "day"], ch=_folded_ledger(), folded=True)
+    assert [(r.ops, r.cost_usd) for r in totals.rows] == [(6, 1.921875)]
+    assert not held
+
+
+@sql_test
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org_admin"])
+def test_by_group_a_viewer_reads_no_per_item_source_s_mining(
+    monkeypatch: pytest.MonkeyPatch, registry: list[list[str]], org_admin: bool
+) -> None:
+    """The scan that joins the groups leaves the rows out as the roll-up's reads do."""
+    ledger = (
+        event_row(
+            ts=NOW, subject="alice@example.com", operation="memory.search", upstream_cost_usd=1.0
+        ),
+        *LEDGER[1:],
+    )
+    group = {
+        "org": "acme",
+        "group_id": "eng",
+        "members": ["alice@example.com"],
+        "deleted": False,
+        "version": 1,
+    }
+    ch = _Recording(ledger, ddl("principal_groups"), insert_sql("loom.principal_groups", [group]))
+    out, held = _summary(monkeypatch, ["idp_group"], org_admin=org_admin, ch=ch)
+    mined = 0.96875 if org_admin else 0.375
+    assert {r.idp_group: r.cost_usd for r in out.rows} == {"group:eng": 1.0, "": mined}
+    assert out.total_cost_usd == 1.0 + mined
+    assert held is not org_admin
 
 
 @sql_test
@@ -357,9 +490,13 @@ def test_complete_totals_leave_the_rows_out_of_their_compute_alone(
 
 
 def _reads(rows: Any) -> Any:
-    """A `_summary_reads` that answers `rows()` and no cache totals."""
+    """A `_summary_reads` that answers `rows()` and no cache totals, for complete totals:
+    its reads leave no row out."""
 
-    async def reads(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], None, int, float]:
+    async def reads(
+        *_a: Any, cut: cost_store.MiningCut | None, **_k: Any
+    ) -> tuple[list[dict[str, Any]], None, int, float]:
+        assert cut is None
         return await rows(), None, 0, 0.0
 
     return reads

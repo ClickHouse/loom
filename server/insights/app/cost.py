@@ -130,7 +130,7 @@ async def _mining_cut(
     include_marked: bool,
 ) -> cost_store.MiningCut | None:
     """The decision mining worker's rows the summary leaves out: those of the sources whose
-    spend goes only where a mirror's spend goes (`source_names.spend_withheld`). A per-item
+    spend goes only where marked spend goes (`source_names.spend_withheld`). A per-item
     source's copies are each read by the people its item's list admits, so what mining
     them spent goes to an org admin of the org, and into complete namespace-day totals, as
     marked spend does (`_marked_costs_allowed`); any other summary leaves the rows out of
@@ -139,13 +139,20 @@ async def _mining_cut(
     None for an org admin, for an operation filter that holds no mining row, and for
     complete totals that do not measure compute.
 
+    The worker marks such a run's row (`source_names.spend_marked`), which the roll-up then
+    folds as marked spend; the cut is for the rows booked before it did, which the roll-up
+    folded as any other. The roll-up holds no source, so the cut leaves every mining row
+    out of it and reads that operation's rows from the events (`cost_store.mining_cut`):
+    such a summary counts mining spend only while the ledger keeps its rows.
+
     Whether the cut applies follows the request alone, and so does what it changes: a
     summary the roll-up answers keeps its shape (`_rollup_summary_sql`), and one that takes
     the cut holds its store parts back before the ledger is read, whatever the cut leaves
     out, so neither the answer's fields nor `Server-Timing` tells whether a per-item source
     mined. The rows' sources are read and judged as decision statements, since their answer
-    decides which rows the caller reads; the registry read, which runs only when the ledger
-    names a source, counts in no figure."""
+    decides which rows the caller reads; the registry read counts in no figure. It runs
+    only when the ledger names a source, so while the registry cannot be read, whether the
+    summary fails can turn on whether a source mined in its window."""
     from server.knowledge.app.source_names import spend_withheld
     from server.knowledge.domain import mining
 

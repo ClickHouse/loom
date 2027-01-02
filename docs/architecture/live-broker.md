@@ -858,6 +858,11 @@ host labels that check gates, and a span that ends after the mark, the request's
 included, is not exported, nor is a Langfuse score posted. A log line or metric written
 before the mark is kept.
 
+The decision mining worker books each run of a per-item source, mirrored or observed, as a
+marked row as well, so its spend goes where a marked request's goes
+([cost and usage](../features/observability/cost-and-usage.md)). The run is not private
+work: only its ledger row is marked.
+
 ## Fresh reads
 
 A fresh read re-reads one cited copy upstream, through its source's own credential, and

@@ -236,6 +236,19 @@ def test_an_answer_whose_labels_were_unread_gives_one_cause_in_its_mining_line_t
     assert not any(inspect_cli.LABELS_MAY_HIDE in line for line in lines)
 
 
+def test_a_per_item_source_s_mining_line_gives_its_own_cause_over_unread_labels(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a mirrored source's answer whose labels could not be read gives the
+    labels as the cause of its withheld mining counts: no caller is shown them, whatever
+    its labels."""
+    view = KnowledgeSourceMiningView(mine_decisions=True, origin="document")
+    answer = {**_plain(mining=view, access="mirrored", counts_withheld=True), "degraded": _UNREAD}
+    lines = _shown(monkeypatch, capsys, answer)
+    assert inspect_cli.MINING_PER_ITEM_WITHHELD in lines
+    assert inspect_cli.MINING_WITHHELD_UNREAD not in lines
+
+
 def test_an_answer_that_showed_every_count_prints_no_withheld_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

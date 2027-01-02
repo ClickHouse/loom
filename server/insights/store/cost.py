@@ -321,8 +321,11 @@ def mining_cut(operation: str, withheld: Sequence[str] | None) -> MiningCut:
     """The cut that leaves out the `operation` rows booked to one of `withheld`, or every
     `operation` row for None. The term reads `args`, which only the events hold: the
     roll-up reads of a summary leave the operation out and read its rows from the events
-    in a leg of their own (`_rollup_summary_sql`). An empty `withheld` binds an empty list
-    in the same statement text, which keeps every row."""
+    in a leg of their own (`_rollup_summary_sql`). The events take the ledger's retention
+    and the roll-up keeps every day, so a summary that takes the cut counts the operation's
+    rows only while the ledger keeps them, and counts a row the roll-up never folded too.
+    An empty `withheld` binds an empty list in the same statement text, which keeps every
+    row."""
     params: dict[str, Any] = {"mined_op": operation}
     if withheld is None:
         return MiningCut("false", params)
