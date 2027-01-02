@@ -1231,6 +1231,10 @@ _EVERY_REVISION = {
     ("server/memory/app/decision_residue.py", "_published"): (
         "a pass with no caller, which keeps a row a person brought back by any version of it"
     ),
+    ("server/memory/app/session_memory.py", "_every_row_published"): (
+        "a receipt is judged by every row of its key, and a row its caller does not read "
+        "hides the key only once published"
+    ),
 }
 _WAITS = {"admit", "published_reads", "admit_review_rows"}
 
