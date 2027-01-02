@@ -499,6 +499,7 @@ class _Strays:
 
 # Above every version (`next_version`, wall-clock nanoseconds): a check counting from it
 # counts no change request.
+# not a setting: the largest version a row can carry, not a bound anyone tunes.
 _ABOVE_EVERY_VERSION: Final = 2**63 - 1
 
 
