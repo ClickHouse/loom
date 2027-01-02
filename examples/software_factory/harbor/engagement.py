@@ -22,8 +22,18 @@ HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
 # server percent-escapes whitespace and brackets inside a label, so it is one token.
 ITEM_LABEL = re.compile(r"^[ \t]*- \[([^\s\]]+)", re.MULTILINE)
 # Labels of items that are no memory row: conversation turns, the namespace's guide
-# (`guide/<revision>`) and another's, knowledge passages, documents and skills.
-NOT_MEMORY = ("session:", "guide:", "guide/", "knowledge:", "document:", "skill:")
+# (`guide/<revision>`) and another's, knowledge passages, documents, skills, and the
+# memory stack's profile and knowledge lines.
+NOT_MEMORY = (
+    "session:",
+    "guide:",
+    "guide/",
+    "knowledge:",
+    "document:",
+    "skill:",
+    "profile/",
+    "knowledge/",
+)
 # A relative file path with at least one directory and an extension, with an optional
 # `:line`. Neither a URL nor a memory label (`memory:org/key`) starts one.
 CODE_PATH = re.compile(r"(?<![\w./:%-])((?:[\w.-]+/)+[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]*)(?![\w/])")
@@ -49,8 +59,8 @@ def injected_text(row) -> str | None:
 
 def memory_keys(text: str) -> list[str]:
     """The memory rows a recalled section names, in order, by label as the server writes
-    it (`namespace/key`, or `layer/key` for a line of the memory stack) less any
-    `memory:` citation prefix."""
+    it (`namespace/key`, or `layer/key` for a pinned, recent or procedure line of the
+    memory stack) less any `memory:` citation prefix."""
     keys = []
     for label in ITEM_LABEL.findall(text):
         label = unquote(label).removeprefix("memory:")
@@ -60,9 +70,9 @@ def memory_keys(text: str) -> list[str]:
 
 
 def code_paths(text: str) -> list[str]:
-    """The repository files a text names, in order."""
+    """The repository files a text names, in order; an item's label names none."""
     paths = []
-    for path in CODE_PATH.findall(text):
+    for path in CODE_PATH.findall(ITEM_LABEL.sub("", text)):
         if path not in paths:
             paths.append(path)
     return paths

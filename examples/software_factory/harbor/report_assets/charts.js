@@ -74,7 +74,8 @@ function addFirstPrompt(cell, valueFor) {
   cell.append(node("small", `${read} read · ${write} written · ${uncached} uncached`));
 }
 function aggregate(rows, arm, metric) {
-  const observed = rows.filter((row) => row.arm === arm && row.state !== "pending");
+  // A failed treatment tested no treatment: it is in no total, rate or mean.
+  const observed = rows.filter((row) => row.arm === arm && row.state !== "pending" && !row.failed_treatment);
   const measured = observed.filter((row) => metric.key !== "resolved" || row.state === "complete");
   const values = measured
     .map((row) => row[metric.key])

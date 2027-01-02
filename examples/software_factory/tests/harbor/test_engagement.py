@@ -143,6 +143,8 @@ class HookContext(TestCase):
                 "- [guide:ns/3] another namespace's guide",
                 "- [guide/3 by=human:x] the namespace's guide",
                 "- [knowledge:ns/docs%2Fa.md] a passage",
+                "- [profile/profile.render] the profile's stack line",
+                "- [knowledge/doc://handbook] a knowledge stack line",
                 "- [ch-port] no namespace",
                 "- [ ] a checkbox",
                 "text - [ns/not/an/item] inside a line",
@@ -153,6 +155,7 @@ class HookContext(TestCase):
 
     def test_code_paths_are_files_with_a_directory_and_an_extension(self):
         text = (
+            "- [profile/profile.render] an item's label is no file\n"
             "See src/flask/app.py:120, (tests/test_basic.py) and `src/flask/json/provider.py`. "
             "Not https://github.com/pallets/flask/blob/main/src/flask/cli.py, "
             "memory:org/notes.md, a bare setup.py, pallets/flask or src/flask/app.py again."

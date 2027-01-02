@@ -154,7 +154,8 @@ uninformative about Loom, whatever its reward.
 A Loom attempt whose session shows no loaded plugin, including one whose session
 never started, is a failed treatment, not a result. The paired analysis lists it apart
 and computes no contrast while one stands; the reports, summaries and charts count it
-and its spend but leave it out of every result total, rate and mean. Before the next attempt, and before a
+but leave it out of every result total, rate and mean, and its spend shows in its own
+attempt rows and the run's spending summary. Before the next attempt, and before a
 cache wait, the live run stops once two Loom attempts in a row were failed treatments,
 with baseline attempts between them not counted; it exits with status 3 and the
 reason, as a spend stop does, and does not resume.

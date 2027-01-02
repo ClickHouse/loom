@@ -399,6 +399,9 @@ class HarborReporting(unittest.TestCase):
         )
         self.assertIn("| Loom + SCIP + historical memory | 8 / 9 |", comparison)
         self.assertIn("## Loom engagement", comparison)
+        # The notes on the arm table sit under it, and the scenarios have their own heading.
+        self.assertLess(comparison.index("Cost uses"), comparison.index("## Loom engagement"))
+        self.assertIn("## Scenarios\n\n- [scenario-a]", comparison)
         self.assertIn("| Loom + SCIP | 0 | 360 | 0 | 0 |", comparison)
         self.assertIn(
             "1 Loom + SCIP + historical memory attempt(s) show no loaded Loom plugin: "

@@ -836,19 +836,20 @@ def _generate(
     if not report["blind_judge"]:
         text += "The blind judge was off: hidden tests alone grade the attempts.\n\n"
     text += _table(primary) + "\n"
+    text += (
+        report["timing"]
+        + "\n\nCost uses Claude Code session totals. Spend per verified solve includes "
+        "spend on attempts that failed hidden tests. Provider cache reads and writes are "
+        "recorded as observed.\n\n"
+    )
     text += " · ".join(f"[{key}]({value})" for key, value in links.items()) + "\n\n"
     text += "## Loom engagement\n\n" + _engagement_table(primary).rstrip("\n")
     for family, cohort in cohort_reports.items():
         if family != cohorts["default"]:
             text += "\n\n## " + cohort["label"] + "\n\n"
-            text += _table(cohort["arms"])
-    text += (
-        "\n\n"
-        + report["timing"]
-        + "\n\nCost uses Claude Code session totals. Spend per verified solve includes "
-        "spend on failed attempts. Provider cache reads and writes are recorded as observed.\n"
-    )
-    text += "\n" + "\n".join(f"- [{task}]({path})" for task, path in scenario_links)
+            text += _table(cohort["arms"]).rstrip("\n")
+    text += "\n\n## Scenarios\n\n"
+    text += "\n".join(f"- [{task}]({path})" for task, path in scenario_links)
     _atomic(report_dir / "COMPARISON.md", text)
     _atomic(
         output / "reporting-manifest.json",
