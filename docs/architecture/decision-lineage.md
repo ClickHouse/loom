@@ -1009,11 +1009,11 @@ edge `retired`, and counted in neither, nor in `knowledge.list`'s counts: the ca
 next pass keeps the restore on the edges (R8), and releases them once every document is
 back (R11). One read of the edges of the served rows a `retired` edge at the document
 names tells them apart (`_restored_rows`). A row a restore of another of its documents
-brought back before this restore's read marks no restore: its edge at this document is
-turned live, and it counts as restored. One brought back after the read is found served
-and answers as a row another call brought back (below): it counts in neither, and its edge
-here stays `retired` until the document's next mining or, once every own document is live,
-R11 turns it live.
+brought back marks no restore: its edge at this document is turned live, and it counts as
+restored. Brought back before this restore's read, the row reads served; brought back
+after it, the row is found served (below), and another own edge that is `live`, or that
+carries that restore's stamp while its live write is still to come, tells it from a row a
+person restored (`_another_document_back`: one read of the key's edges, made only then).
 
 Each decision is restored under its review lease, taken without waiting: a busy lease
 defers the decision before anything is written, noted in `decisions_deferred` as a busy
@@ -1054,37 +1054,42 @@ Postgres authority the lock takes no lease across processes, and the commit chec
 lands each write only over the head it read, orders them. A person's clear that lands
 after a document restore's stamp moves the edge's version, so that restore's live write
 misses and the row reads as the person's restore. A document restore whose stamp lands
-after the person's edge read, and whose own `memory.restore` then finds the row served,
-which it read tombstoned with its edge unstamped, clears its stamp and counts the decision
-in none, as a row a person restored (`decision_lineage.clear_served_stamps`); the revive
-clears its own the same way when it finds the row served. That clear is strict, since no
-pass clears the stamp while a document is gone: one that fails is noted
-(`decisions_deferred`, or the pass's failures) and leaves the row answering to its
-documents. A clear that writes short, on an edge rewritten since the stamp, answers as
-done: the person's clear moved it, or a privacy mark (`mark_source`, which keeps
-`kept_by`) rewrote it with the stamp on, which then stays on a row a person restored.
+after the person's edge read finds the row served:
 
-Three paths around the stamp answer otherwise:
+- Its own `memory.restore` runs after the person's row is written and finds it live.
+- Under Postgres, when the person's commit lands first, the document restore's commit is
+  sent back (`HeadChangedError`, with nothing written), and `restore_row` makes its
+  `memory.restore` once more, which finds the row live.
+- Under ClickHouse, a `memory.restore` of a live row whose undelete left its search row
+  deleted brings that search row back under the key's lock, after checking again there
+  (`restore._restore_live`). The person's restore, which holds the lock between its row and
+  its search row, ends first. The `memory.restore` a document's restore makes answers such
+  a row found live even when it does bring the search row back, as after a person's search
+  row that failed: that undelete was another call's.
 
-- A document restore whose stamp lands after the person's edge read can finish over the
-  person's restore without finding the row served. Under Postgres, when the person's
-  commit lands first, the document restore's commit is sent back (`HeadChangedError`, a
-  503 its `restore_row` lets through), and the restore, reading the row served, keeps its
-  stamp (`_clear_unless_back`), as the revive does (`_clear_stamps`). Under ClickHouse,
-  `memory.restore` of a live row repairs an undelete whose search row is still deleted
-  without the key's lock (`restore._restore_live`) and answers it restored: a document
-  restore that reads while the person's restore is between its row and its search row
-  counts the row restored, and its live write lands over its stamp. Either way the row the
-  person restored answers to its documents.
-- The revive reads every row it finds served as a person's restore. When it read an edge
-  carrying the stamp of a document restore whose row then landed, and stamps over it once
-  that restore lets the lease go, its clear leaves the row reading as a person's restore,
-  and that restore's live write misses. Until the next pass releases the edges (R11, every
-  document live as R3 found them), a removal, a privacy one too, keeps the row (R8).
-- A row another document's restore brought back after this restore's read is found served
-  with its edge unstamped, and answers as a row another call brought back: it counts in
-  neither, and its edge here stays `retired` until the document's next mining or, once
-  every own document is live, R11 turns it live.
+Two paths keep such a stamp on the person's served row, which then answers to its
+documents: a `memory.restore` of the document's restore or of the revive that raises while
+the person's row reads served (the key's lock busy past its wait, the lease store down, or
+a second `HeadChangedError`) keeps it (`_clear_unless_back`, `_clear_stamps`), and so does
+a process that stops between the stamp and its restore's found-live rule, since no pass
+clears a stamp on a served row while a document is gone.
+
+Such a restore, which read the row tombstoned with its edge unstamped, clears its stamp and
+counts the decision in none, as a row a person restored
+(`decision_lineage.clear_served_stamps`), unless another own edge marks a document's
+restore (above). The revive clears its own the same way when it finds the row served,
+unless an own edge it read carried a document restore's stamp: that restore brought the row
+back and let the review lease go before its live write, which misses the version the
+revive's stamp moved, so the revive turns the own edges live itself and counts the row
+restored. That clear is strict, since no pass clears the stamp while a document is gone:
+one that fails is noted (`decisions_deferred`, or the pass's failures) and leaves the row
+answering to its documents. A clear that writes short, on an edge rewritten since the
+stamp, reads the row's edges again with sequential consistency and clears each that still
+carries the stamp at its new version: the person's clear moved it, or a privacy mark
+(`mark_source`, which keeps `kept_by`) rewrote it with the stamp on. One that moves again
+fails, noted the same way.
+While build N-1 serves, its restores answer these races as before
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 1468).
 
 A person's restore whose clear landed and whose row write was then refused or failed (a
 blacklist refusal, a failed insert, a cancelled request) leaves the row tombstoned with
