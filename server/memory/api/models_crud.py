@@ -1324,7 +1324,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # `newest_wins_contradiction`, `subject_correction` (a correction of the same subject
+    # below the conflict threshold), `subject_revert` (an undo retired the live row behind
+    # the restored one), `value_update`, `kept_in_review` (its writer kept a
     # session memory that replaces it), `decision_supersedes` (a decision.record named it
     # in `supersedes`), or `clean_up_misleading` or `clean_up_unused` (the automatic clean-up
     # expired it: nothing replaced it).
