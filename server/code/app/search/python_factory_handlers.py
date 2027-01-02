@@ -180,11 +180,25 @@ class _Dispatch:
     owns_job: bool | None = True
 
 
+def _child_types(nodes: list[ast.AST]) -> dict[str, set[str]]:
+    """A method on a separately constructed receiver can use its own handler map."""
+    fields: dict[str, set[str]] = {}
+    for node in nodes:
+        match node:
+            case ast.Assign(
+                targets=[ast.Attribute(attr=field)],
+                value=ast.Call(func=ast.Name(id=owner) | ast.Attribute(attr=owner)),
+            ):
+                fields.setdefault(field, set()).add(owner)
+    return fields
+
+
 def _dispatch_receiver(
     nodes: list[ast.AST],
     receiver: str,
     field: str,
     targets: dict[str, _Dispatch],
+    children: dict[str, set[str]],
     choices: set[ast.BoolOp],
     module: str,
     owns_job: bool | None,
@@ -215,6 +229,7 @@ def _dispatch_receiver(
         obj = resolve(value)
         return isinstance(obj, ast.Name) and obj.id == receiver
 
+    handlers = {target.name: target for target in targets.values()}
     same_job = True
     for call in nodes:
         if not isinstance(call, ast.Call):
@@ -229,6 +244,15 @@ def _dispatch_receiver(
             case ast.Attribute(value=obj, attr=name) if original(obj):
                 if owns_job:
                     pending.add(_Dispatch("", name))
+                continue
+            case ast.Attribute(value=obj, attr=name):
+                child = resolve(obj)
+                if isinstance(child, ast.Attribute) and original(child.value):
+                    for owner in children.get(child.attr, ()):
+                        pending.add(_Dispatch(owner, name, False))
+                elif target := handlers.get(name):
+                    job = owns_job if call.args and original(call.args[0]) else False
+                    pending.add(_Dispatch(target.scope, name, job))
                 continue
             case ast.Subscript(value=mapping, slice=key):
                 pass
@@ -258,6 +282,7 @@ def _entry_nodes(
     fn: ast.FunctionDef,
     table: str,
     targets: dict[str, _Dispatch],
+    children: dict[str, set[str]],
     module: str,
     owns_job: bool | None,
     pending: set[_Dispatch],
@@ -290,7 +315,7 @@ def _entry_nodes(
             ) if name == field == table and name in optional and owner == receiver:
                 choices.add(choice)
     same_job = _dispatch_receiver(
-        nodes, receiver, table, targets, choices, module, owns_job, pending
+        nodes, receiver, table, targets, children, choices, module, owns_job, pending
     )
     if same_job is None:
         return None
@@ -300,7 +325,7 @@ def _entry_nodes(
 @dataclass(slots=True)
 class _DispatchSources:
     definitions: dict[tuple[str, str], list[ast.FunctionDef | ast.AsyncFunctionDef | None]]
-    delegates: dict[str, list[CodeUnit]]
+    delegates: dict[tuple[str, str], list[CodeUnit]]
     origins: dict[ast.AST, str]
     nodes: list[ast.AST]
     complete: bool
@@ -314,7 +339,7 @@ def _neighbors(
     factory_module: str,
     factory: _Factory,
 ) -> _DispatchSources | None:
-    """Read helpers beside the factory only when reached from its methods."""
+    """Read factory helpers and methods on child objects only when a call reaches them."""
     # An inherited entry can run on a subclass with its own initializer and delegates.
     owners = {entry.symbol.rpartition("::")[0], factory.job} - {""}
     scopes = {module, *owners, *(owner.partition("::")[0] for owner in owners)}
@@ -327,7 +352,9 @@ def _neighbors(
         if prefix in scopes:
             groups.setdefault((unit.path, unit.symbol), []).append(unit)
         elif prefix == factory_module:
-            sources.delegates.setdefault(name, []).append(unit)
+            sources.delegates.setdefault((prefix, name), []).append(unit)
+        if prefix.count("::") == 1:
+            sources.delegates.setdefault((bare_name(prefix), name), []).append(unit)
     # A missing piece rules out the callback. Other bodies can still show a table write.
     for part, *rest in groups.values():
         prefix, _, name = unnumbered(part.symbol).rpartition("::")
@@ -385,6 +412,7 @@ def _callback_sources(
         return None, False
     # Check each receiver once, including handlers known only from the registration.
     handlers = {target.name for target in targets.values()}
+    children = _child_types(sources.nodes + factory.nodes)
     pending = {_Dispatch(module, name, None) for name in handlers}
     pending.add(_Dispatch("", bare_name(entry.symbol)))
     seen: set[_Dispatch] = set()
@@ -396,11 +424,16 @@ def _callback_sources(
         if current.scope == module and current.name in handlers and current.owns_job is False:
             complete = False
         key = (current.scope, current.name)
-        if current.scope == factory_module and (pieces := sources.delegates.pop(current.name, [])):
+        if pieces := sources.delegates.pop(key, []):
             sources.remaining -= sum(len(p.body) for p in pieces)
-            if sources.remaining < 0 or not (helper := plain_function(pieces[0], pieces[1:])):
+            if (
+                sources.remaining < 0
+                or len({(p.path, p.symbol) for p in pieces}) != 1
+                or not (helper := plain_function(pieces[0], pieces[1:]))
+            ):
                 return None, False
             definitions[key] = [helper]
+            sources.origins[helper] = pieces[0].symbol.partition("::")[0]
             sources.nodes.extend(ast.walk(helper))
         matches = definitions.get(key, [])
         if current.scope and len(matches) > 1:
@@ -410,7 +443,7 @@ def _callback_sources(
                 return None, False
             origin = sources.origins.get(method, current.scope or entry_module)
             checked = _entry_nodes(
-                method, factory.field, targets, origin, current.owns_job, pending
+                method, factory.field, targets, children, origin, current.owns_job, pending
             )
             if not checked:
                 return None, False

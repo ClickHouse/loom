@@ -2271,3 +2271,111 @@ async def test_a_subclass_delegate_uses_helpers_in_its_own_module(table: str) ->
     )
     order = await place_factory_handlers(state, rows, _CALLBACK, [other])
     assert (order is not rows) is (table == "handlers")
+
+
+def _job_case(setup: str) -> tuple[_SearchState, list[CodeUnit]]:
+    state, rows = _case(callback=True)
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers):\n"
+        "        self.data = data; self.meter = meter; self.handlers = handlers\n"
+        f"        {setup}",
+        6,
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, value): return 0", 3)
+    return state, rows
+
+
+@pytest.mark.parametrize("receiver", ["self", "self.child"])
+@pytest.mark.parametrize("call", ["ops.round_off", "actions.round_off"])
+async def test_a_qualified_handler_call_can_pass_a_child_job(receiver: str, call: str) -> None:
+    state, rows = _job_case("self.child = Child()")
+    alias = " as actions" if call.startswith("actions.") else ""
+    rows.append(_unit("api", "", f"from cart import ops{alias}", 1, "other"))
+    rows.append(_unit("api", "Child::__init__", "    def __init__(self): self.meter = Fixed()", 14))
+    rows[
+        0
+    ].body = f"    def apply_rules(self, data): return {call}({receiver}, self.data['round'])\n"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[2].unit_id == "round_off"
+    assert ("Meter::add_fee" in state.body_group) is (receiver == "self")
+
+
+async def test_a_callback_can_share_the_registered_handler_name() -> None:
+    state, rows = _job_case("self.child = Child()")
+    rows[
+        0
+    ].body = (
+        "    def apply_rules(self, data): return self.handlers['round'](self, self.data['round'])\n"
+    )
+    rows[1].body = rows[1].body.replace("add_fee", "round_off")
+    rows[5].body = rows[5].body.replace("add_fee", "round_off")
+    rows[7] = _unit("fees", "Meter::round_off", "    def round_off(self, n): return n + 1", 2)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::round_off"]
+
+
+@pytest.mark.parametrize("receiver", ["job", "job.child"])
+async def test_a_child_delegate_can_select_a_different_handler_table(receiver: str) -> None:
+    state, rows = _job_case("self.child = Child()")
+    rows[0].body = (
+        "    def apply_rules(self, data): "
+        "return self.handlers['bundle'](self, self.data['bundle'])\n"
+    )
+    rows[9].body = f"def bundle(job, parts): return {receiver}.process(parts)\n"
+    rows.append(
+        _unit(
+            "api",
+            "Child::__init__",
+            "    def __init__(self): self.rules = {'round': fixed_round}",
+            14,
+        )
+    )
+    for owner, field in (("Job", "handlers"), ("Child", "rules")):
+        rows.append(
+            _unit(
+                "api",
+                f"{owner}::process",
+                f"    def process(self, data): return self.{field}['round'](self, data['round'])",
+                11 if owner == "Job" else 15,
+            )
+        )
+    order = await _order(state, rows, _CALLBACK)
+    if receiver == "job":
+        assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize("field", ["handlers", "meter"])
+@pytest.mark.parametrize(
+    "write",
+    [
+        "self.__dict__.update(FIELD=other)",
+        "self.__dict__.update({'FIELD': other})",
+        "self.__dict__['FIELD'] = other",
+        "vars(self)['FIELD'] = other",
+        "object.__setattr__(self, 'FIELD', other)",
+        "self.__setattr__('FIELD', other)",
+    ],
+)
+async def test_a_namespace_write_can_replace_the_job_table(write: str, field: str) -> None:
+    other = "{'round': fixed_round}" if field == "handlers" else "Fixed()"
+    state, rows = _job_case(f"other = {other}; {write.replace('FIELD', field)}")
+    rows[
+        0
+    ].body = (
+        "    def apply_rules(self, data): return self.handlers['round'](self, self.data['round'])\n"
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if field == "handlers":
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+    else:
+        assert order[2].unit_id == "round_off"
+        assert "Meter::add_fee" not in state.body_group

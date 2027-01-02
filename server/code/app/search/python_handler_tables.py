@@ -425,6 +425,43 @@ def _table_aliases(nodes: list[ast.AST], target: str) -> set[ast.Name]:
     }
 
 
+def _namespace(expr: ast.expr) -> bool:
+    return (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "__dict__"
+        or isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "vars"
+    )
+
+
+def _namespace_write(call: ast.Call, target: str) -> bool:
+    """An instance dictionary and a low-level setter can both replace a stored table."""
+    if not isinstance(call.func, ast.Attribute):
+        return False
+    name = call.func.attr
+    args = call.args
+    if name == "__setattr__" and len(args) >= 2:
+        key = args[-2]
+    elif name == "__delattr__" and args:
+        key = args[-1]
+    elif _namespace(call.func.value):
+        if name in {"update", "__ior__"}:
+            if any(k.arg in (target, None) for k in call.keywords):
+                return True
+            return any(
+                not isinstance(arg, ast.Dict)
+                or any(not isinstance(k, ast.Constant) or k.value == target for k in arg.keys)
+                for arg in args
+            )
+        if name not in {"pop", "__setitem__", "__delitem__"} or not args:
+            return name in {"clear", "popitem"}
+        key = args[0]
+    else:
+        return False
+    return not isinstance(key, ast.Constant) or key.value == target
+
+
 def _mutated(nodes: list[ast.AST], target: str) -> bool:
     """Only the verified factory handoff may pass a table to an unknown callable."""
     if writes_attribute(nodes, {target}):
@@ -454,8 +491,12 @@ def _mutated(nodes: list[ast.AST], target: str) -> bool:
                         return True
             case ast.AugAssign() if table(node.target):
                 return True
-            case ast.Subscript(value=obj):
-                if table(obj) and not isinstance(node.ctx, ast.Load):
+            case ast.Subscript(value=obj, slice=key):
+                if not isinstance(node.ctx, ast.Load) and (
+                    table(obj)
+                    or _namespace(obj)
+                    and (not isinstance(key, ast.Constant) or key.value == target)
+                ):
                     return True
             case ast.Attribute(value=obj, attr=attr):
                 if table(obj) and attr not in {
@@ -468,8 +509,9 @@ def _mutated(nodes: list[ast.AST], target: str) -> bool:
                 }:
                     return True
             case ast.Call():
-                if not _copy(node) and (
-                    any(map(table, node.args)) or any(table(k.value) for k in node.keywords)
+                if _namespace_write(node, target) or (
+                    not _copy(node)
+                    and (any(map(table, node.args)) or any(table(k.value) for k in node.keywords))
                 ):
                     return True
             case ast.Compare():
