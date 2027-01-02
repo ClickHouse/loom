@@ -593,9 +593,9 @@ def _key_params(prefix: str, key: Key) -> dict[str, Any]:
     }
 
 
-def _shown(key: Sequence[int | bytes]) -> str:
-    """A staged key, or the ids it starts with, as a fault's text writes it: the shard's
-    numbers and the document key in hex, none of them a name a request sent."""
+def _key_text(key: Sequence[int | bytes]) -> str:
+    """A staged key, or the ids it starts with, as a fault's text writes it: its ids and
+    version as numbers and its document key in hex, none of them a name a request sent."""
     return "/".join(part.hex() if isinstance(part, bytes) else str(part) for part in key)
 
 
@@ -658,8 +658,8 @@ async def page_end(c: ch.ContentShardClient, run: int, after: Key) -> Key | None
         # A page of keys lay past `after`, so this is a fault: taking the rest of the run
         # as the page would send one delete of unbounded size.
         raise RuntimeError(
-            f"handed run {run}: no page end in namespace {_shown(tuple(namespace.values()))}"
-            f" past key {_shown(after)}"
+            f"handed run {run}: no page end in namespace"
+            f" {_key_text((namespace['org'], namespace['ns']))} past key {_key_text(after)}"
         )
     return _key(rows[0])
 
