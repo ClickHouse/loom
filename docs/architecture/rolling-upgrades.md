@@ -38998,13 +38998,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       an edit or an outcome on the row keeps it. A speaker erasure that completes in that
       time can be reported clean while such a row quotes the person: it finds a decision
       through the edges that serve it, and a `deleted` edge keeps no address. Neither build
-      finds by its edges a row a purge under an erasure cause left there, since such a
-      purge deletes every edge of its keys; N's lineage worker finds those an erasure's
-      record still names (rule 1505, which states each record's limits). A turn an N-1
-      worker takes of a namespace reads no page, and N reads the namespace at its own next
-      turn. A rollback needs no step: N-1 leaves the rows its purges leave, reads no
-      `kept_by` of a `deleted` edge, and N purges those rows once it serves again.
-      `tests/unit/test_decision_shadow_residue.py`,
+      finds the rows a purge under an erasure cause left there, since such a purge deletes
+      every edge of its keys. A turn an N-1 worker takes of a namespace reads no page, and N
+      reads the namespace at its own next turn. A rollback needs no step: N-1 leaves the
+      rows its purges leave, reads no `kept_by` of a `deleted` edge, and N purges those rows
+      once it serves again. `tests/unit/test_decision_shadow_residue.py`,
       `tests/unit/test_decision_cascade_backfill.py`
       (`test_the_cascade_sweeps_when_its_documents_or_mark_move`),
       `tests/unit/test_decision_cascade_legs.py`
@@ -40126,12 +40124,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and the counts of either build take it under the label it records; an N-1 turn that
       takes a row an erasure kept leaves the key's marked edges, and N deletes the key's
       links and those edges at its next reading of that page, and N-1's own erasure purges
-      delete every edge of their keys, so N does not find by their edges the rows such a
-      purge kept there, nor those any erasure purge before the upgrade kept; the lineage
-      worker finds those an erasure's record still names (rule 1505, which states each
-      record's limits). A rollback needs no step: N-1 reads N's `deleted` edges of an
-      erasure as any other, an erasure purge of both names deletes them with the rest, and
-      N-1 leaves the rows living on under the namespace's name as it found them.
+      delete every edge of their keys, so N does not find the rows such a purge kept there,
+      nor those any erasure purge before the upgrade kept: no edge names them. A rollback
+      needs no step: N-1 reads N's `deleted` edges of an erasure as any other, an erasure
+      purge of both names deletes them with the rest, and N-1 leaves the rows living on
+      under the namespace's name as it found them.
       `tests/unit/test_decision_shadow_residue.py` and `tests/unit/test_decision_purge.py`
       (`test_an_erasure_that_keeps_the_row_there_writes_its_edges_deleted`) check N's side;
       the mixed-version gate does not check this rule.
@@ -41177,7 +41174,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and the audit's retention drops rows, so N finds nothing of a purge past those, a row
       it kept and the key's rows in the shadow, their texts redacted, staying from then on,
       and under the Postgres authority a late extraction's copy a person stands behind
-      stays. A rollback needs no step: N-1 reads no such record, and N takes the rows once
+      stays. Rules 1448 and 1480 say N does not find by their edges the rows an erasure
+      purge left in the shadow; N finds those an erasure's record still names, as this rule
+      states. A rollback needs no step: N-1 reads no such record, and N takes the rows once
       it serves again, while their records last.
       `tests/unit/test_decision_shadow_erasure_residue.py` checks N's side; the
       mixed-version gate does not check this rule.
