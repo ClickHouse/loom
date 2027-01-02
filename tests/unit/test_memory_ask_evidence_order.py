@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.ask import rendering, synthesis
+from server.memory.app.ask import question_shapes, rendering, synthesis
 from server.memory.domain.query_intent import parse_query_intent
 
 
@@ -57,6 +57,37 @@ def test_evidence_order_reads_the_question_when_the_grammar_abstains() -> None:
     assert rendering.evidence_order(mems, latest)[1] == "reverse_chronological"
 
 
+def test_a_causal_since_keeps_relevance_order() -> None:
+    mems = [_hit("a", "2026-03-01"), _hit("b", "2025-01-01")]
+    questions = (
+        "Since the user asked for a summary, what is the project status?",
+        "Since the build failed, what is the project status?",
+        "Since you mentioned it, what is the project status?",
+    )
+    for question in questions:
+        out, mode = rendering.evidence_order(mems, None, question)
+        assert mode == "rank", question
+        assert [m.memory_key for m in out] == ["a", "b"]
+        assert not question_shapes.looks_temporal(question)
+
+
+def test_since_a_time_keeps_chronological_order() -> None:
+    mems = [_hit("a", "2026-03-01"), _hit("b", "2025-01-01"), _hit("c", "")]
+    questions = (
+        "What is the project status since last week?",
+        "What is the project status since yesterday?",
+        "What is the project status since March?",
+        "What is the project status since 2024?",
+        "What is the project status since Monday?",
+        "What is the project status since then?",
+    )
+    for question in questions:
+        out, mode = rendering.evidence_order(mems, None, question)
+        assert mode == "chronological", question
+        assert [m.memory_key for m in out] == ["b", "a", "c"]
+        assert question_shapes.looks_temporal(question)
+
+
 def test_evidence_order_goes_chronological_for_temporal_questions() -> None:
     mems = [_hit("a", "2026-03-01"), _hit("b", "2025-01-01"), _hit("c", "")]
     intent = SimpleNamespace(chronological_intent="", resolved_dates=(), op="date_span")
@@ -101,3 +132,14 @@ def test_synthesize_orders_prompt_and_appends_elision() -> None:
     llm2 = _LLM()
     asyncio.run(synthesis._synthesize(llm2, "favorite color", mems))
     assert "CHRONOLOGICAL" not in llm2.calls[0][0] and "not shown" not in llm2.calls[0][1]
+    causal = "Since the user asked for a summary, what is the project status?"
+    llm3 = _LLM()
+    asyncio.run(synthesis._synthesize(llm3, causal, mems))
+    system, user = llm3.calls[0]
+    assert "CHRONOLOGICAL" not in system
+    assert user.index("[2026-03-01] [a]") < user.index("[2025-01-01] [b]")
+    llm4 = _LLM()
+    asyncio.run(synthesis._synthesize(llm4, "What is the project status since yesterday?", mems))
+    system, user = llm4.calls[0]
+    assert "CHRONOLOGICAL order" in system
+    assert user.index("[2025-01-01] [b]") < user.index("[2026-03-01] [a]")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any, NamedTuple
 
 from server.code.app.search.priors import is_generated_file
 from server.code.app.search.script_evidence import (
@@ -16,6 +17,7 @@ from server.code.app.search.script_evidence import (
     _production,
 )
 from server.code.app.search.script_factories import _checked, _Function
+from server.code.app.search.script_options import _Function as _Method
 from server.code.app.search.script_options import _parse
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -24,17 +26,24 @@ from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, budget_units
 
 
-def _returned(entry: CodeUnit, name: str, st: _SearchState) -> bool:
+class _Return(NamedTuple):
+    method: _Method
+    arguments: list[Any]
+
+
+def _returned(entry: CodeUnit, name: str, st: _SearchState) -> _Return | None:
+    """The private call that supplies the result and the arguments it receives."""
     parsed = _parse(entry, st.result.budget)
     if not parsed or len(calls := parsed.arguments(name)) != 1:
-        return False
+        return None
+    arguments = _children(calls[0])
     fn = _Function(_children(parsed.body), parsed.calls, entry.start_line)
     result = fn.result()
     if not result or fn.other_returns([]):
-        return False
+        return None
     call = calls[0].parent
     if result == call:
-        return True
+        return _Return(parsed, arguments)
     # An async operation can return the original promise after recording it.
     binding = call.parent
     if (
@@ -42,11 +51,11 @@ def _returned(entry: CodeUnit, name: str, st: _SearchState) -> bool:
         or binding.type != "variable_declarator"
         or binding.child_by_field_name("value") != call
     ):
-        return False
+        return None
     declaration = binding.parent
     kind = declaration.child_by_field_name("kind")
     target = binding.child_by_field_name("name")
-    return bool(
+    if (
         declaration in fn.steps
         and _only(declaration) == binding
         and kind
@@ -54,7 +63,9 @@ def _returned(entry: CodeUnit, name: str, st: _SearchState) -> bool:
         and target
         and target.type == "identifier"
         and target.text == result.text
-    )
+    ):
+        return _Return(parsed, arguments)
+    return None
 
 
 def _source(unit: CodeUnit) -> str:

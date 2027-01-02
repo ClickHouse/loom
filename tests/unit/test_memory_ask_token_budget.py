@@ -1,5 +1,5 @@
-"""memory.ask `token_budget`: the synthesis window is cut to an input budget
-in estimated tokens, from the tail, never mid-excerpt (memory.domain.ask_budget)."""
+"""memory.ask `token_budget`: the synthesis window is packed to an input budget
+in estimated tokens, never mid-excerpt (memory.domain.ask_budget)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,12 @@ from pydantic import ValidationError
 
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
-from server.memory.domain.ask_budget import estimate_memory_tokens, trim_to_token_budget
+from server.memory.domain.ask_budget import (
+    estimate_memory_tokens,
+    trim_to_token_budget,
+    window_tokens,
+)
+from server.memory.domain.use_guidance import DefinitionDisputeDetail, OtherClaim
 
 
 def _hit(key: str, excerpt: str) -> _MemorySearchHit:
@@ -49,6 +54,79 @@ def test_budget_drops_from_the_tail_and_keeps_rank_order() -> None:
     kept, est, dropped = trim_to_token_budget(ms, 320)
     assert [m.memory_key for m in kept] == ["m0", "m1", "m2"]
     assert dropped == 3 and est <= 320
+
+
+def test_a_later_row_that_fits_the_room_left_is_kept() -> None:
+    big = [_hit(f"m{i}", "z" * 400) for i in range(3)]
+    small = _hit("tail", "short fact")
+    one = estimate_memory_tokens(big[0])
+    budget = one * 2 + estimate_memory_tokens(small)
+    kept, est, dropped = trim_to_token_budget([*big, small], budget)
+    assert [m.memory_key for m in kept] == ["m0", "m1", "tail"]
+    assert dropped == 1 and est <= budget
+
+
+def _claim(key: str, body: str) -> OtherClaim:
+    return OtherClaim(
+        memory_key=key,
+        memory_id=key,
+        version=1,
+        content_sha256="a" * 64,
+        actor="writer",
+        term="Active User",
+        applies_to={},
+        body=body,
+    )
+
+
+def _definition(key: str, excerpt: str, others: list[OtherClaim]) -> _MemorySearchHit:
+    hit = _hit(key, excerpt)
+    hit.memory_type = "definition"
+    hit.use_guidance = SimpleNamespace(
+        definition_dispute=DefinitionDisputeDetail(
+            state="suspected",
+            names=["active user"],
+            applies_to={},
+            others=others,
+            incomplete=False,
+        )
+    )
+    return hit
+
+
+def test_a_skipped_definition_does_not_cheapen_a_later_one() -> None:
+    """The later definition's precomputed cost takes back a line the skipped
+    definition printed. That line is not in the window, so the later definition
+    stays out when its real lines do not fit."""
+    plain = _hit("m0", "fact")
+    first = _definition("definition/a", "z" * 2000, [_claim("definition/b", "x" * 40)])
+    later = _definition("definition/b", "w" * 200, [_claim("definition/a", "y" * 800)])
+    memories = [plain, first, later]
+    costs = window_tokens(memories)
+    true_later = sum(window_tokens([plain, later]))
+    budget = costs[0] + costs[2]
+    assert costs[2] > 0 and budget < true_later
+    kept, sized, dropped = trim_to_token_budget(memories, budget)
+    assert [m.memory_key for m in kept] == ["m0"]
+    assert sized == costs[0] and dropped == 2
+
+
+def test_a_later_definition_that_fits_the_kept_window_is_kept() -> None:
+    plain = _hit("m0", "fact")
+    huge = _hit("m1", "z" * 2000)
+    later = _definition("definition/b", "short body", [])
+    memories = [plain, huge, later]
+    budget = estimate_memory_tokens(plain) + estimate_memory_tokens(later)
+    kept, sized, dropped = trim_to_token_budget(memories, budget)
+    assert [m.memory_key for m in kept] == ["m0", "definition/b"]
+    assert sized == sum(window_tokens(kept)) and sized <= budget and dropped == 1
+
+
+def test_rows_that_fit_the_budget_are_not_elided() -> None:
+    ms = [_hit(f"m{i}", "fact") for i in range(15)]
+    total = sum(estimate_memory_tokens(m) for m in ms)
+    kept, est, dropped = trim_to_token_budget(ms, total)
+    assert dropped == 0 and len(kept) == 15 and est == total
 
 
 def test_the_top_memory_is_always_kept() -> None:
@@ -150,5 +228,6 @@ async def test_summary_hits_counts_summary_leg_rows_in_the_window(env) -> None:
     env.search_output = MemorySearchOutput(results=hits + [s1], embedding_model="fake-embed")
     out = await _run()
     assert out.summary_hits == 1
-    out2 = await _run(token_budget=256)  # keeps two facts; the summary row is past the budget
-    assert out2.context_trimmed == 2 and out2.summary_hits == 0
+    # Two facts fit. The third does not, and the short summary after it does.
+    out2 = await _run(token_budget=256)
+    assert out2.context_trimmed == 1 and out2.summary_hits == 1
