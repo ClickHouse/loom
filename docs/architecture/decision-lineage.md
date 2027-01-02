@@ -1922,9 +1922,9 @@ only a reader of the row is served the subject, and counted in the pass's `delet
 subject names no document, since a `deleted` edge keeps no address. A head the purge left
 is neither audited nor counted, and a key whose history alone is left takes no subject: its
 head was audited when it went. Each redaction of a kept row's history deletes the key's
-change requests under both names, as the live cascade's redactions of a kept row do, since
-a request can quote a text it removes, and the org's cached answers and precedents that
-list the key, and sends the `memory.redacted` webhook (`curation.redact_version`).
+change requests under both names and the org's cached answers and precedents that list the
+key, and sends the `memory.redacted` webhook (`curation.redact_version`), as the live
+cascade's redactions of a kept row do: a request can quote a text it removes.
 
 A purge under an erasure cause, the speaker saga's, a speaker erasure's release or mining
 of a held document, or the cascade's after an erasure removed a document, that takes both
@@ -1955,16 +1955,16 @@ time it gives:
   the Postgres authority a read of the items writes back to ClickHouse those it lacks
   (`speaker_items.page`), which a build before this one stamped at that read, which may
   follow the purge, and this one at the request where ClickHouse holds no row of the item
-  (now where it replaces another value, so `FINAL` reads the new one). So there the step's
-  start alone bounds the versions taken whole, and the item's record those judged as a
-  residue key of a privacy cause, as a wait row's are below. Under that authority
-  Postgres's ledger (`loom.erasure_ledger`), which keeps no speaker run's `detail`, and
-  its copy of the items are read too: an erasure either ledger holds unfinished counts for
-  none, and one only Postgres's ledger holds counts from its request. Of several erasures
-  that recorded the key, the latest time counts. Up to the time that bounds it whole, the
-  key is taken whole, a frozen row too, as the saga's purge takes every version and copy
-  (`speaker_decisions.purge`). The ids and keys are bound a form field's worth a
-  statement.
+  (stamped at the write where it replaces another value, so `FINAL` reads the new one). So
+  there the step's start alone bounds the versions taken whole, and the item's record those
+  judged as a residue key of a privacy cause, as a wait row's are below. Under that
+  authority Postgres's ledger (`loom.erasure_ledger`), which keeps no speaker run's
+  `detail`, and its copy of the items are read too: an erasure either ledger holds
+  unfinished counts for none, and one only Postgres's ledger holds counts from its request.
+  Of several erasures that recorded the key, the latest time counts. Up to the time that
+  bounds it whole, the key is taken whole, a frozen row too, as the saga's purge takes
+  every version and copy (`speaker_decisions.purge`). The ids and keys are bound a form
+  field's worth a statement.
 - A speaker erasure's wait row for a held document that names the key among its
   `decision_keys` (`ledger_reads.decisions_released`, `hold_waits.speaker_decision_keys`):
   a decision the release of the document, or a mining of it while it was held
@@ -1991,15 +1991,20 @@ time it gives:
 A key written since its record and one with no record are left. A key whose head in the
 shadow is a move's tombstone is judged as above, and its row living on under the
 namespace's name is judged as a privacy cause's, never taken whole: the saga's purge took
-every version under that name, so that row was written since. Where a person wrote a
-version of it there, it reads as restored and stays (`decision_residue._brought_back`),
-read at sequential consistency as the row is, so a version written seconds before counts: a
-namespace's restore of a snapshot taken before the purge brings the memory back with its
-id, under the restoring person's name. A move's version there names the last writer before
-the move, a pinner among them, so such a row reads as restored too; the pass keeps more
-than it must rather than purge a row a person brought back. Where the pass keeps that row,
-its history redacted as above, the history in the shadow of a key the saga takes whole also
-loses every version, a person's and that row's own text too
+every version under that name, so that row was written since. Where a person wrote the row,
+or a version of it there, it reads as restored and stays
+(`decision_residue._brought_back`): a namespace's restore of a snapshot taken before the
+purge brings the memory back with its id, under the restoring person's name. The history
+there is read at sequential consistency, as the row is, so a version written seconds before
+counts (`decision_sources.histories_here`). Under the Postgres authority the row is read
+from Postgres, and a version reaches that history once its commit is published, so while
+the history lacks the row's version, the key is left for a later turn. A row there newer
+than `SETTLE_NS` leaves its key for a later turn too, as a key of the shadow does: a mining
+writes its row before its edge, which the page may not have read. A move's version there
+names the last writer before the move, a pinner among them, so such a row reads as restored
+too; the pass keeps more than it must rather than purge a row a person brought back. Where
+the pass keeps that row, its history redacted as above, the history in the shadow of a key
+the saga takes whole also loses every version, a person's and that row's own text too
 (`decision_purge.stating_under_other_name`'s `every`): the move's tombstone keeps the
 decision's text, and the saga asked for every version there. What the redaction scrubs by
 the text is the shadow's, so the row keeps its text and its records under the namespace's
@@ -2007,15 +2012,17 @@ name. The redaction is in place and keeps each version's hash, and the rows stay
 shadow's history is what leads the pass back to the key, the row's author is read there
 first by that hash, and the redaction under the namespace's name matches the extractor's
 texts there. So the key is judged again at each walk, and once nothing keeps the row, it
-goes with the key's rows under both names. The records have limits. A saga's lives as long
-as the erasure's ledger row, about 90 days after the request, a wait row 90 days after its
-release, and an audit write fails open and the audit's retention drops rows, so the pass
-finds no record of a purge past those, and a row it kept stays from then on, with the key's
-rows in the shadow, whose texts are redacted. Under the Postgres authority a late
-extraction the saga purged is judged as a privacy cause's, so its copy stays while a person
-stands behind it, where under ClickHouse alone it goes whole. Each key taken is audited as
-any residue key, `reason: source_removed:erasure`. A speaker erasure of this build counts
-the rows of the keys it purged under both names in its census, and its purge takes both.
+goes with the key's rows under both names, over the rows the pass read under each, so a
+write since under either leaves the key for a later turn. The records have limits. A saga's
+lives as long as the erasure's ledger row, about 90 days after the request, a wait row 90
+days after its release, and an audit write fails open and the audit's retention drops rows,
+so the pass finds no record of a purge past those, and a row it kept stays from then on,
+with the key's rows in the shadow, whose texts are redacted. Under the Postgres authority a
+late extraction the saga purged is judged as a privacy cause's, so its copy stays while a
+person stands behind it, where under ClickHouse alone it goes whole. Each key taken is
+audited as any residue key, `reason: source_removed:erasure`. A speaker erasure of this
+build counts the rows of the keys it purged under both names in its census, and its purge
+takes both.
 
 ### Restore
 

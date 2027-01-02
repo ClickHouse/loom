@@ -1466,11 +1466,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "out would keep a purged decision's text in the shadow"
     ),
     "server.memory.store.decision_sources:written_by_people": (
-        "the lineage worker's read of which extractor keys under a namespace's derived shadow, "
-        "or under its own name, hold a version a person wrote, whatever their labels: a "
-        "worker's read with no caller, which keeps the row of such a key a purge under the "
-        "erasure cause left there or a person brought back; it returns keys, never text, and "
-        "a key it left out would lose a row a person restored"
+        "the lineage worker's read of which extractor keys under a namespace's derived shadow "
+        "hold a version a person wrote, whatever their labels: a worker's read with no "
+        "caller, which keeps the row of such a key a purge under the erasure cause left "
+        "there; it returns keys, never text, and a key it left out would lose a row a person "
+        "restored"
+    ),
+    "server.memory.store.decision_sources:histories_here": (
+        "the lineage worker's read of the history under a namespace's own name of the "
+        "extractor keys whose row lives on there, whatever their labels: a worker's read "
+        "with no caller, which keeps a row a person brought back after an erasure's purge; "
+        "it returns keys, versions and whether a person wrote one, never text, and a key it "
+        "left out waits"
     ),
     "server.memory.store.decision_purge:versions_stating": (
         "the decision cascade's read of the memory versions of an extractor's decision key "

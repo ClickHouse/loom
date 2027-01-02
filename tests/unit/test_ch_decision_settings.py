@@ -2901,14 +2901,14 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # tombstone: whether the memory lives on there, and after a purge, whether it went.
     await decision_residue._heads_here("acme", "team", ["k1"])
     # The records of a purge under the erasure cause of a page's keys with no edge: the
-    # cascade's audit of it, and the versions a person wrote there and, for a row living on,
-    # under the namespace's name, read at sequential consistency as that row is, and a
-    # completed speaker erasure's ledger row, decision items and decisions step's start, and
-    # its wait rows' decision keys.
+    # cascade's audit of it, the versions a person wrote there and, for a row living on, the
+    # history under the namespace's name, read at sequential consistency as that row is
+    # under ClickHouse, and a completed speaker erasure's ledger row, decision items and
+    # decisions step's start, and its wait rows' decision keys.
     await decision_sources.erasure_purges_audited("acme", "team", ["m1"], 0, ch=c)
     await decision_sources.written_by_people("acme", "team", ["k1"], ch=c)
     before = len(client.sent)
-    await decision_sources.written_by_people("acme", "team", ["k1"], own_name=True, ch=c)
+    await decision_sources.histories_here("acme", "team", ["k1"], ch=c)
     people = client.sent[before:]
     assert people and all(sent.get("select_sequential_consistency") == 1 for _, sent in people)
     await ledger.speaker_erasures("acme", ch=c)

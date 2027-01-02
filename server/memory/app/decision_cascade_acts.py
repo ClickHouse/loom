@@ -2058,14 +2058,14 @@ async def settle_in_shadow(
     asked for every version there, a person's too. The redaction keeps each version's hash,
     which the author read of the row and `_redact_here` match, and what it scrubs by the
     text is the shadow's, so the row under the namespace's name keeps its text and its
-    records. Each redaction deletes the key's change requests under both names, as the live
-    cascade's redactions of a kept row do, since a request can quote a text it removes, and
-    the org's cached answers and precedents that list the key, and sends the
-    `memory.redacted` webhook (`curation.redact_version`). The rows derived from each key
-    of `taken` (key → its purge's cause) under a provider's terms go first
-    (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the keys of
-    `taken` whose purge may run, those not under a provider's terms and those whose derived
-    rows are all gone, and whether a key is left."""
+    records. Each redaction deletes the key's change requests under both names and the
+    org's cached answers and precedents that list the key, and sends the `memory.redacted`
+    webhook (`curation.redact_version`), as the live cascade's redactions of a kept row do:
+    a request can quote a text it removes. The rows derived from each key of `taken` (key →
+    its purge's cause) under a provider's terms go first (`purge_derived_of`), audited
+    naming no document (`_Unaddressed`). Answers the keys of `taken` whose purge may run,
+    those not under a provider's terms and those whose derived rows are all gone, and
+    whether a key is left."""
     batch = _Unaddressed(
         org=org,
         namespace=namespace,

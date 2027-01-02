@@ -238,12 +238,14 @@ class _Page:
     `erased`: the keys whose edges recorded an erasure among their causes
     (`Residue.erased`). `whole`: the keys of `here` a speaker erasure took whole whose row
     under the namespace's name the turn keeps, whose history in the shadow loses every
-    text, that row's own too."""
+    text, that row's own too. `held_there`: the version of the head in the shadow of each
+    key of `here` (the move's tombstone), at which the purge of both names finds it."""
 
     causes: Mapping[str, str]
     heads: Mapping[str, MemoryRow]
     here: frozenset[str]
     erased: frozenset[str]
+    held_there: Mapping[str, int] = field(default_factory=dict)
     taken: list[str] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)
     whole: set[str] = field(default_factory=set)
@@ -341,7 +343,7 @@ async def sweep(
     if not residues:
         return Swept(after if left and not cut else following, cut, left)
     versions = {k.memory_key: k.version for k in read.shadow}
-    judged = await _judge(org, namespace, residues, versions)
+    judged = await _judge(org, namespace, residues, versions, settled)
     prepared = await decision_cascade_acts.settle_in_shadow(
         org=org,
         namespace=namespace,
@@ -514,7 +516,11 @@ def _groups(ready: list[str], page: _Page) -> list[list[str]]:
 
 
 async def _judge(
-    org: str, namespace: str, residues: Mapping[str, Residue], versions: Mapping[str, int]
+    org: str,
+    namespace: str,
+    residues: Mapping[str, Residue],
+    versions: Mapping[str, int],
+    settled: int,
 ) -> _Page:
     """The residue keys' heads in the shadow, read once, and the authors of the served rows
     judged whose purge marked no restore and that no speaker erasure takes whole
@@ -523,13 +529,16 @@ async def _judge(
     has not reached `loom.memory_versions` yet) leaves its key for a later turn. A key
     whose head there is a move's tombstone is judged by its row under the namespace's name
     where the memory lives on there (`_living_on`), and otherwise as a tombstone a delete
-    left. A speaker erasure takes no such row whole: its saga's purge took every version
-    under that name, so the row there was written since, and it is judged as a privacy
-    cause's. Such a row of a key an erasure's record found reads as restored where a person
-    wrote a version of it there (`_brought_back`). The key's rows in the shadow, which that
-    purge asked for, go with it, and where the turn keeps it, lose every text, its own too
-    (`_Page.whole`): a purge of them alone would leave the pass no key to judge that row by
-    once nothing keeps it."""
+    left; a row there at or after `settled` (nanoseconds, `SETTLE_NS` before the page's
+    read) leaves its key for a later turn too, as a key of the shadow does: a mining writes
+    its row before its edge, which the page may not have read. A speaker erasure takes no
+    such row whole: its saga's purge took every version under that name, so the row there
+    was written since, and it is judged as a privacy cause's. Such a row of a key an
+    erasure's record found reads as restored where a person wrote it or a version of it
+    there (`_brought_back`), and its key waits while ClickHouse's history there lacks the
+    row's version. The key's rows in the shadow, which that purge asked for, go with it,
+    and where the turn keeps it, lose every text, its own too (`_Page.whole`): a purge of
+    them alone would leave the pass no key to judge that row by once nothing keeps it."""
     idents = {k: _ident(org, namespace, k) for k in residues}
     read = await decision_purge.rows_under_other_name(list(idents.values()))
     there = {k: read[i] for k, i in idents.items() if i in read}
@@ -538,9 +547,13 @@ async def _judge(
     here = await _living_on(
         org, namespace, {k: row for k, row in there.items() if left_by_a_move(row)}
     )
+    since = {k for k, row in here.items() if int(row.version) >= settled}
+    brought, unread = await _brought_back(
+        org, namespace, {k: row for k, row in here.items() if k not in since}, residues
+    )
+    waiting = rewritten | since | unread
     heads = there | here
     whole_here = {k for k in here if residues[k].whole}
-    brought = await _brought_back(org, namespace, here, residues)
     residues = {
         k: r._replace(whole=False, restored=r.restored or k in brought) if k in here else r
         for k, r in residues.items()
@@ -548,7 +561,10 @@ async def _judge(
     served = {
         k: row
         for k, row in heads.items()
-        if decision_lineage.served(row) and not residues[k].restored and not residues[k].whole
+        if k not in waiting
+        and decision_lineage.served(row)
+        and not residues[k].restored
+        and not residues[k].whole
     }
     authors = await _authors(org, namespace, served, here)
     page = _Page(
@@ -556,10 +572,11 @@ async def _judge(
         heads,
         frozenset(here),
         frozenset(k for k, r in residues.items() if r.erased),
-        left=bool(rewritten),
+        held_there={k: int(there[k].version) for k in here},
+        left=bool(waiting),
     )
     for k, residue in residues.items():
-        if k in rewritten:
+        if k in waiting:
             continue
         act = _judged(heads.get(k), residue, authors.get(k))
         if act == "take":
@@ -572,18 +589,32 @@ async def _judge(
 
 
 async def _brought_back(
-    org: str, namespace: str, here: Collection[str], residues: Mapping[str, Residue]
-) -> set[str]:
-    """The keys of `here` an erasure's record found (`Residue.recorded`) whose history
-    under the namespace's name holds a version a person wrote (`store.written_by_people`,
-    at sequential consistency, as `_heads_here` reads the row), which read as restored: the
-    purge took every version under that name, so the row there was written since, and a
+    org: str, namespace: str, here: Mapping[str, MemoryRow], residues: Mapping[str, Residue]
+) -> tuple[set[str], set[str]]:
+    """The keys of `here` an erasure's record found (`Residue.recorded`) whose row there a
+    person wrote, or whose history under the namespace's name holds a version a person
+    wrote (`store.by_a_person`, `store.histories_here`), which read as restored: the purge
+    took every version under that name, so the row there was written since, and a
     namespace's restore of a snapshot taken before the purge brings the memory back with
     its id, under the restoring person's name. A move's version there names the last writer
     before the move, a pinner among them, so such a row reads as restored too: the pass
-    keeps more than it must rather than purge a row a person brought back."""
-    asked = [k for k in here if residues[k].recorded and not residues[k].restored]
-    return await store.written_by_people(org, namespace, asked, own_name=True) if asked else set()
+    keeps more than it must rather than purge a row a person brought back. Answers those,
+    and the other keys asked whose history there does not hold the row's version yet, which
+    wait: under ClickHouse the history is read at sequential consistency, as the row is,
+    but under the Postgres authority the row is read from Postgres and its version reaches
+    ClickHouse's history once its commit is published, so a version a person wrote before
+    the row's could be missing from it too."""
+    asked = {k: row for k, row in here.items() if residues[k].recorded and not residues[k].restored}
+    brought = {k for k, row in asked.items() if store.by_a_person(row.actor)}
+    rest = [k for k in asked if k not in brought]
+    history = await store.histories_here(org, namespace, rest) if rest else {}
+    brought |= {k for k in rest if k in history and history[k].people}
+    unread = {
+        k
+        for k in rest
+        if k not in brought and (k not in history or history[k].newest < int(asked[k].version))
+    }
+    return brought, unread
 
 
 async def _authors(
@@ -665,10 +696,12 @@ async def _take(
     """The purge of one group over the version of each row the pass judged (`held_at`):
     under the shadow's name alone (`decision_purge.purge_other_name`), or for keys living
     on under the namespace's name, of the decision under both names with the purge's cause
-    (`decision_purge.purge_keys`), which deletes the keys' lineage links, and whose
-    confirm finds every edge `deleted` already, or under an erasure cause deletes them;
-    then, for the keys of `page.erased`, what the purge did not delete of their links and
-    edges (`_erased`). Answers the keys confirmed."""
+    (`decision_purge.purge_keys`), over the version of the head in the shadow too
+    (`held_there`: a write there since the read leaves its key unconfirmed, for a later
+    turn to judge), which deletes the keys' lineage links, and whose confirm finds every
+    edge `deleted` already, or under an erasure cause deletes them; then, for the keys of
+    `page.erased`, what the purge did not delete of their links and edges (`_erased`).
+    Answers the keys confirmed."""
     keys = [(namespace, *EXTRACTOR_WRITER, k) for k in group]
     held = {k: int(page.heads[k].version) for k in group if k in page.heads}
     if group[0] not in page.here:
@@ -685,6 +718,7 @@ async def _take(
         vectors="now",
         held_at=held,
         both_names=True,
+        held_there={k: page.held_there[k] for k in group if k in page.held_there},
     )
     if cause == ERASURE_CAUSE:
         return gone
