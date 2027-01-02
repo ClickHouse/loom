@@ -7,9 +7,11 @@ clear refuses the restore with nothing written. The restores a document's restor
 itself keep the stamp for the live write after them, a restore of a row already served
 reads and writes no edge, and neither does a restore of another identity. A document's
 restore that finds the row served, read tombstoned with its edge unstamped, clears its
-stamp and counts the row in none. Each test runs
-the real memory.restore on clickhouse-local over edges that land as
-`decision_sources.set_edge_state` lands them: only on an edge still at the version read."""
+stamp and counts the row in none: also when its commit was sent back by the person's, when
+the person's undelete is still between its row and its search row, and when the person's
+search row failed and it repairs it. Each test runs the real memory.restore on
+clickhouse-local over edges that land as `decision_sources.set_edge_state` lands them:
+only on an edge still at the version read."""
 
 from __future__ import annotations
 
@@ -27,10 +29,11 @@ from server.core.errors import BackendUnavailableError, OverloadedError
 from server.memory.api.models_crud import MemoryRestoreInput, MemoryRestoreOutput
 from server.memory.app import blacklist_guard, decision_lineage, decision_review, restore
 from server.memory.domain.lineage import DOCUMENT_RESTORE, EXTRACTOR_AGENT, LineageEdge
-from server.memory.store import decision_sources, key_write_lock, records
+from server.memory.store import decision_sources, key_write_lock, pg_memory, records
+from server.memory.store.rows import build_embedding_row
 from server.observability import audit
 from tests.unit.clickhouse_local import CLICKHOUSE
-from tests.unit.test_decision_counts_served_rows import _request, _stored_decision
+from tests.unit.test_decision_counts_served_rows import _DELETED, _request, _stored_decision
 from tests.unit.test_decision_counts_served_rows import lapsed as lapsed  # the fixture
 from tests.unit.test_decision_counts_served_rows import restoring as restoring  # the fixture
 from tests.unit.test_decision_lineage_app import M1, _edge, _row
@@ -120,6 +123,59 @@ def _retired(*, stamped: bool) -> list[LineageEdge]:
         ),
         _edge(row, "b.md", state="retired", cause="deleted", changed_at=now),
     ]
+
+
+def _deleted_search_row() -> dict[str, Any]:
+    """The decision's search row, deleted with its row (a stub with no vector)."""
+    return build_embedding_row(
+        org="o",
+        namespace="ns",
+        agent=EXTRACTOR_AGENT,
+        user_id="-",
+        session_id="-",
+        memory_key=KEY,
+        memory_type="semantic",
+        content_excerpt="ship on Fridays",
+        embedding_model="stub",
+        tombstoned_at=_DELETED,
+        version=100,
+    )
+
+
+def _stamp_after_the_persons_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The person's restore reads the row's edges (the first read of them) before the
+    document restore's stamp lands, so its clear finds no stamp to clear."""
+    reads, writes = decision_sources.edges_of_decisions, decision_sources.set_edge_state
+    read = asyncio.Event()
+
+    async def read_first(org: str, keys: Any, **kw: Any) -> Any:
+        got = await reads(org, keys, **kw)
+        read.set()
+        return got
+
+    async def stamp_after(edges: Any, **kw: Any) -> int:
+        if kw.get("kept_by") == DOCUMENT_RESTORE:
+            await read.wait()
+        return int(await writes(edges, **kw))
+
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", read_first)
+    monkeypatch.setattr(decision_sources, "set_edge_state", stamp_after)
+
+
+async def _both(person: Any) -> tuple[tuple[int, int, int], MemoryRestoreOutput]:
+    """The restore of a.md and `person`, a person's restore, side by side."""
+
+    async def document() -> tuple[int, int, int]:
+        with _request():
+            return await decision_lineage.restore_for_document("o", "docs", "a.md")
+
+    async def persons() -> MemoryRestoreOutput:
+        with _request():
+            return await person()
+
+    async with asyncio.timeout(30):
+        counts, out = await asyncio.gather(document(), persons())
+    return counts, out
 
 
 def _person(agent: str = EXTRACTOR_AGENT) -> MemoryRestoreInput:
@@ -280,6 +336,133 @@ async def test_a_document_restore_that_stamps_after_a_persons_edge_read_counts_t
     async with asyncio.timeout(30):
         counts, out = await asyncio.gather(document(), person())
     assert out.restored and counts == (0, 0, 0)
+    assert fake.landed == [("a.md", "retired", DOCUMENT_RESTORE), ("a.md", "retired", "")]
+    assert await _marks_a_persons_restore(fake)
+
+
+async def test_a_document_restore_whose_commit_a_persons_restore_sent_back_counts_it_in_none(
+    restoring: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres, a restore of a.md and a person's restore of the row on another
+    replica, whose key locks take no lease: the person's restore reads the row's edges,
+    the document's stamp lands, and the person's commit lands first, so the commit of the
+    document restore's own memory.restore is sent back (`HeadChangedError`) with nothing
+    written. Fails when the document's restore lets that error through: reading the row
+    served, it keeps its stamp, so the row the person was told is restored answers to its
+    documents. Its memory.restore, made once more, finds the row served, and the stamp is
+    cleared as for any row another call brought back."""
+    await restoring.insert("loom.memory", [_stored_decision(KEY, M1)])
+    fake = _Edges(monkeypatch, _retired(stamped=False))
+    _document_restore(monkeypatch)
+    _stamp_after_the_persons_read(monkeypatch)
+    real_write = restore._write_undeleted
+    at_commit, committed = asyncio.Event(), asyncio.Event()
+
+    async def commit(*args: Any, **kw: Any) -> None:
+        if decision_lineage.document_restore_call():
+            at_commit.set()
+            await committed.wait()
+            raise pg_memory.HeadChangedError("the memory changed while it was read")
+        await at_commit.wait()
+        await real_write(*args, **kw)
+        committed.set()
+
+    monkeypatch.setattr(restore, "_write_undeleted", commit)
+    counts, out = await _both(lambda: restore.handle_memory_restore(_person()))
+    assert out.restored and counts == (0, 0, 0)
+    assert fake.landed == [("a.md", "retired", DOCUMENT_RESTORE), ("a.md", "retired", "")]
+    assert await _marks_a_persons_restore(fake)
+
+
+async def test_a_document_restore_waits_out_a_persons_undelete_before_its_search_row(
+    restoring: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ClickHouse, a person's restore holds the key's write lock between its row and
+    its search row when the memory.restore of a restore of a.md finds the row served with
+    its search row still deleted; the person's restore read the row's edges before the
+    document's stamp landed. Fails when that memory.restore repairs the search row outside
+    the lock and answers restored: the document's restore counts the row and turns a.md's
+    edge live over its stamp, which the person's clear never saw, so the row the person
+    restored answers to its documents. Under the lock it waits for the person's restore,
+    finds the search row back, writes none, and the row counts in none."""
+    await restoring.insert("loom.memory", [_stored_decision(KEY, M1)])
+    await restoring.insert("loom.memory_embeddings", [_deleted_search_row()])
+    fake = _Edges(monkeypatch, _retired(stamped=False))
+    _document_restore(monkeypatch)
+    _stamp_after_the_persons_read(monkeypatch)
+    lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def hold(*_key: str, **_kw: Any) -> AsyncIterator[None]:
+        async with lock:
+            yield
+
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", hold)
+    real_mirror, real_check = restore._restore_embedding_mirror, restore._undelete_left_unmirrored
+    real_restore = restore.handle_memory_restore
+    between, checked = asyncio.Event(), asyncio.Event()
+    repaired: list[int] = []
+
+    async def mirror(*args: Any, **kw: Any) -> None:
+        if decision_lineage.document_restore_call():
+            repaired.append(kw["version"])
+        else:
+            between.set()
+            await checked.wait()
+        await real_mirror(*args, **kw)
+
+    async def check(*args: Any, **kw: Any) -> bool:
+        got = await real_check(*args, **kw)
+        if decision_lineage.document_restore_call():
+            checked.set()
+        return got
+
+    async def document_restore_after_the_row(input: MemoryRestoreInput) -> MemoryRestoreOutput:
+        await between.wait()
+        return await real_restore(input)
+
+    monkeypatch.setattr(restore, "_restore_embedding_mirror", mirror)
+    monkeypatch.setattr(restore, "_undelete_left_unmirrored", check)
+    monkeypatch.setattr(restore, "handle_memory_restore", document_restore_after_the_row)
+    counts, out = await _both(lambda: real_restore(_person()))
+    assert out.restored and counts == (0, 0, 0)
+    assert repaired == []
+    assert fake.landed == [("a.md", "retired", DOCUMENT_RESTORE), ("a.md", "retired", "")]
+    assert await _marks_a_persons_restore(fake)
+
+
+async def test_a_document_restore_never_takes_a_persons_undelete_as_its_own(
+    restoring: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's restore of the row read its edges before a restore of a.md stamped
+    a.md's edge, and its search row failed to land (logged under ClickHouse: the row is
+    in). The document restore's memory.restore then finds the row served with its search
+    row deleted, and brings the search row back. Fails when it answers that undelete as
+    its own restore: the document's restore counts the row and turns a.md's edge live over
+    its stamp, so the row the person restored answers to its documents."""
+    await restoring.insert("loom.memory", [_stored_decision(KEY, M1)])
+    await restoring.insert("loom.memory_embeddings", [_deleted_search_row()])
+    fake = _Edges(monkeypatch, _retired(stamped=False))
+    _document_restore(monkeypatch)
+    writes, real_mirror = decision_sources.set_edge_state, restore._restore_embedding_mirror
+    person: list[MemoryRestoreOutput] = []
+
+    async def lost_for_the_person(*args: Any, **kw: Any) -> None:
+        if not decision_lineage.document_restore_call():
+            raise BackendUnavailableError("the search row's insert failed")
+        await real_mirror(*args, **kw)
+
+    async def person_before_the_stamp(edges: Any, **kw: Any) -> int:
+        if kw.get("kept_by") == DOCUMENT_RESTORE and not person:
+            person.append(await restore.handle_memory_restore(_person()))
+        return int(await writes(edges, **kw))
+
+    monkeypatch.setattr(restore, "_restore_embedding_mirror", lost_for_the_person)
+    monkeypatch.setattr(decision_sources, "set_edge_state", person_before_the_stamp)
+    with _request():
+        assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (0, 0, 0)
+    assert person[0].restored
+    assert not await restore._undelete_left_unmirrored(_person(), "ns", ch=restoring)
     assert fake.landed == [("a.md", "retired", DOCUMENT_RESTORE), ("a.md", "retired", "")]
     assert await _marks_a_persons_restore(fake)
 

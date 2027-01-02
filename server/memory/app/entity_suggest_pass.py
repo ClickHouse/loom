@@ -17,9 +17,9 @@ again, and writes the same rows. A window reads no row newer than SETTLE_SECONDS
 may still land behind one it read, and plans its records and mentions a pool read at a
 time, off the event loop. A suggestion row is stored once for every admin of the
 namespace, so the mentions and co-mentions are read only from the items every reader of
-it reads, whatever a grant does later: those with no label set and no removal entry, less
-the copies a read of the namespace withholds now (`copy_freshness.withheld`, read once a
-window); a window that cannot learn what is withheld plans nothing. Each window also
+it reads, whatever grants or settings change later: those with no label set and no removal
+entry, less the copies a read of the namespace withholds now (`copy_freshness.withheld`,
+read once a window); a window that cannot learn what is withheld plans nothing. Each window also
 checks a page of the open suggestions again from the position its watermark keeps
 (`_recheck`), so a suggestion or a count those items no longer bear out is served for at
 most one lap of them.

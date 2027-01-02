@@ -180,6 +180,7 @@ async def _order_window(
     ):
         st.script_parts = duplicates
 
+    st.repeated_units = duplicates
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
     st.fan_in_explain, st.saturation_explain = fan_in_explain, saturation_explain

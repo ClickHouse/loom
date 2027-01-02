@@ -282,11 +282,11 @@ async def not_held_in(
 ) -> set[str]:
     """The memory ids of `memory_ids` with an ask or a decision in `namespace`, at a version
     newer than the id's stamp in `since` (0, every row, for one it leaves out), that
-    `held_in` holds at no version as new: what a decision move's purge of `namespace`,
-    which takes every row of the ids, would delete that `held_in`, the store the decision
-    moves to, lacks, of the rows written since the move's stamp. A row `held_in` holds
-    newer stands over it there. Read with sequential consistency, as the purge's deletes
-    follow it."""
+    `held_in` holds at no version as new: what a decision purge of `namespace`, which takes
+    every row of the ids, would delete that `held_in` lacks, of the rows written since the
+    move's stamp. `held_in` is the store the decision moves to, or, for the removal of a
+    move's copy, the one it stays in. A row `held_in` holds newer stands over it there.
+    Read with sequential consistency, as the purge's deletes follow it."""
     if not memory_ids:
         return set()
     ids = sorted(set(memory_ids))

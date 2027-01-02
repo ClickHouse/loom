@@ -27,6 +27,15 @@ class PreviewPair:
     model: str
 
 
+@dataclass(frozen=True)
+class DeferredBody:
+    """A whole function that can replace its card after risk annotation."""
+
+    card: CodeUnit
+    source: CodeUnit
+    extra_tokens: int
+
+
 @dataclass
 class CodeSearchResult:
     units: list[CodeUnit] = dc_field(default_factory=list)
@@ -71,6 +80,7 @@ class CodeSearchResult:
     # budgeted). The continuation cursor stores its ids so the next page is
     # a point read, not a re-search (code/app/search_cursor.py).
     pool: list[CodeUnit] = dc_field(default_factory=list)
+    deferred_body: DeferredBody | None = None
     # A continuation's declaration is rebuilt from live chunks on a later page.
     signature_parts: dict[str, tuple[str, ...]] = dc_field(default_factory=dict)
     # Constrained search: a pattern / path filter narrowed both legs' pools;
@@ -214,6 +224,8 @@ class _SearchState:
     group_question: str = ""
     # These hits explain the same call, but their bodies are optional.
     supporting_ids: tuple[str, ...] = ()
+    # A function may have a continuation outside the distinct first page.
+    repeated_units: list[CodeUnit] = dc_field(default_factory=list)
     named_method_id: str = ""
     imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again

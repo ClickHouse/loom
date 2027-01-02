@@ -28,6 +28,7 @@ pytestmark = pytest.mark.skipif(
 BILLING = "entity:service/billing"
 NAMED = "entity:service/billing api"
 HIDDEN_NAME = "entity:service/payroll api"
+SET_NAME = "entity:service/ledger api"
 REMOVAL = ("ops#1:everyone",)
 UPTO = 10**18
 # the link reads themselves, before a world's fakes replace them
@@ -46,11 +47,14 @@ async def _links(tmp_path: Path, rows: list[dict[str, Any]], *setup: str) -> Any
 
 def _mixed() -> list[dict[str, Any]]:
     """A plain item, an item that carries a removal entry, a labelled item in the derived
-    shadow, and an item whose newest version took a removal, each mentioning both ends."""
+    shadow, a row of a label set under the namespace itself, which no write stores there
+    and the read still leaves out, and an item whose newest version took a removal, each
+    mentioning both ends."""
     return [
         *_mentions("kb://docs/plain.md", BILLING, NAMED),
         *_mentions("kb://docs/removed.md", BILLING, NAMED, HIDDEN_NAME, reach_removed=REMOVAL),
         *_mentions("kb://docs/labelled.md", BILLING, NAMED, ns="eng~derived", label_set_id=7),
+        *_mentions("kb://docs/set.md", BILLING, NAMED, SET_NAME, label_set_id=7),
         *_mentions("kb://docs/later.md", BILLING, NAMED, version=1),
         *_mentions("kb://docs/later.md", BILLING, NAMED, version=2, reach_removed=REMOVAL),
     ]
@@ -122,7 +126,7 @@ async def test_a_pass_opens_no_suggestion_from_a_mention_only_a_hidden_item_hold
 SOURCE_ID = "0f0e0d0c-0b0a-4908-8706-050403020100"
 COPY = assigned_uri(SOURCE_ID, "page-1")
 NATIVE = "kb://wiki/native.md"
-WITHHELD_NAME = "entity:service/ledger api"
+WITHHELD_NAME = "entity:service/archive api"
 # A worker's source past its bound, and a native source withheld: no reader is served
 # their copies now.
 HELD = copy_freshness.Withheld(
@@ -179,7 +183,7 @@ async def test_a_pass_reads_no_mention_of_a_copy_withheld_from_every_reader(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = World(monkeypatch)
-    world.records += [_record("billing", "Billing API"), _record("ledger", "Ledger API")]
+    world.records += [_record("billing", "Billing API"), _record("archive", "Archive API")]
     monkeypatch.setattr(entity_link_reads, "mention_forms_since", FORMS)
     monkeypatch.setattr(entity_link_reads, "co_mentions_many", CO_MENTIONS)
     asked: list[list[str]] = []
@@ -204,7 +208,7 @@ async def test_a_pass_that_cannot_read_the_withhold_state_plans_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = World(monkeypatch)
-    world.records += [_record("billing", "Billing API"), _record("ledger", "Ledger API")]
+    world.records += [_record("billing", "Billing API"), _record("archive", "Archive API")]
     monkeypatch.setattr(entity_link_reads, "mention_forms_since", FORMS)
     monkeypatch.setattr(entity_link_reads, "co_mentions_many", CO_MENTIONS)
 

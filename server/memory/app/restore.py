@@ -296,33 +296,52 @@ async def _restore_live(
     answer was lost from a live head no restore wrote, such as one a `namespace.rollback`
     reinstated beside a version under the other name, and a call that stores no row
     deletes none. The retry of an Undo whose restore landed (`_landed_late`) stores no row
-    either, but supersedes: the Undo's record names that row."""
+    either, but supersedes: the Undo's record names that row.
+
+    The repair runs under the key's write lock and checks again there, so an undelete
+    still between its row and its search row, which holds the lock, ends first and is not
+    answered as this call's. A document's restore (`decision_lineage.restore_row`) wrote
+    no undelete before this call, so the one it repairs is another call's, a person's
+    perhaps: it answers the row found live."""
     memory_id, version = str(row.memory_id), int(row.version)
     if not pg.enabled() and await _undelete_left_unmirrored(input, row.namespace, ch=ch):
-        existing = await _read_restorable(input)
-        # A high or redacted row has no search row to bring back.
-        if (
-            existing is not None
-            and existing.tombstoned_at is None
-            and existing.sensitivity != "high"
-            and existing.redacted_at is None
-        ):
-            await blacklist_guard.enforce_rows([build_memory_version_row(existing)])
-            await _restore_embedding_mirror(
-                ch,
-                input,
-                existing,
-                row.memory_type,
-                version=existing.version,
-                status=str(existing.status or "active"),
-            )
-            return MemoryRestoreOutput(
-                restored=True,
-                memory_id=memory_id,
-                version=int(existing.version),
-                from_status="tombstoned",
-            )
+        from server.memory.app import decision_lineage
+
+        async with _key_lock(input, "the restore"):
+            if await _undelete_left_unmirrored(input, row.namespace, ch=ch):
+                repaired = await _repair_search_row(input, row.memory_type, ch=ch)
+                if repaired is not None and not decision_lineage.document_restore_call():
+                    return MemoryRestoreOutput(
+                        restored=True,
+                        memory_id=memory_id,
+                        version=repaired,
+                        from_status="tombstoned",
+                    )
     return MemoryRestoreOutput(restored=False, memory_id=memory_id, version=version)
+
+
+async def _repair_search_row(input: MemoryRestoreInput, memory_type: str, *, ch: Any) -> int | None:
+    """Bring back the search row of the key's live head as its undelete would have, under
+    the key's lock: the head's version, or None when the head has no search row to bring
+    back (gone, deleted, high or redacted)."""
+    existing = await _read_restorable(input)
+    if (
+        existing is None
+        or existing.tombstoned_at is not None
+        or existing.sensitivity == "high"
+        or existing.redacted_at is not None
+    ):
+        return None
+    await blacklist_guard.enforce_rows([build_memory_version_row(existing)])
+    await _restore_embedding_mirror(
+        ch,
+        input,
+        existing,
+        memory_type,
+        version=existing.version,
+        status=str(existing.status or "active"),
+    )
+    return int(existing.version)
 
 
 async def _undelete_left_unmirrored(input: MemoryRestoreInput, namespace: str, *, ch: Any) -> bool:

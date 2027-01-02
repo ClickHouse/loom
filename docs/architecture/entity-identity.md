@@ -798,20 +798,20 @@ ago on another replica, and so are both windows:
    every reader of the namespace reads that mention both ends, counted up to 1,000: a record end
    is named by its address and the live aliases it owns, one count per 500 pairs.
 
-A suggestion row, its counts and the worklist's `entity_suggestion` count are stored once and
-served to every admin of the namespace, so the pass reads only the links of the items every reader
-of the namespace reads whatever a grant does later: those stored under the namespace's own name
-that carry no label set and no removal entry, which each link copies from its owner head. The test
-is of each link's newest version, so a version that took a removal hides the older plain ones. A
-labelled item lives in the derived shadow, which the pass never reads. Every reader reads an item
-that carries a removal entry while the removal is in force, but the removal lapses once a grant
-widens the namespace to someone who does not read the removed namespace, and no pass restates a
-pair when a grant changes. So such an item feeds no pair even while the removal is in force: no
-name it alone mentions opens a suggestion, and it counts in no pair's co-mentions. The test reads
-no label state, so no unread state can widen it. A count is of the items as they stood when the
-pass last planned the pair: an item deleted, or given a label or a removal entry, after it was
-counted stays counted until the pair is planned again. `entity.suggestions` reads the mentioning
-items it shows under each caller's own label condition.
+A suggestion row and its counts are stored once and served to every admin of the namespace, and the
+worklist's `entity_suggestion` count is computed from the stored rows, so the pass reads only the
+links of the items every reader of the namespace reads whatever changes later: those stored under
+the namespace's own name that carry no label set and no removal entry, which each link copies from
+its owner head. The test is of each link's newest version, so a version that took a removal hides
+the older plain ones. A labelled item lives in the derived shadow, which the pass never reads. Every
+reader reads an item that carries a removal entry while the removal is in force, but the removal can
+lapse when a grant or setting changes ([lapsed removals](labels.md#lapsed-removals)), and no pass
+restates a pair then. So such an item feeds no pair even while the removal is in force: no name it
+alone mentions opens a suggestion, and it counts in no pair's co-mentions. The test reads no label
+state, so no unread state can widen it. A count is of the items as they stood when the pass last
+planned the pair: an item deleted, or given a label or a removal entry, after it was counted stays
+counted until the pair is planned again. `entity.suggestions` reads the mentioning items it shows
+under each caller's own label condition.
 
 The scorer is deterministic and runs no model: two names score 1 when their compact forms are
 equal, else the share of words they hold in common, the best over every pair of names, ties
@@ -980,7 +980,7 @@ state. A build whose suggestion pass reads every item of the namespace opens a s
 name only an item that carries a removal entry mentions and counts such an item in a pair's
 co-mentions; the row stays as written until a decision holds the pair, the cap drops it, a better
 candidate outranks it or a later plan of the pair restates it
-([rule 1468](rolling-upgrades.md#the-rules)). What an older build does with decisions,
+([rule 1471](rolling-upgrades.md#the-rules)). What an older build does with decisions,
 and what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 
