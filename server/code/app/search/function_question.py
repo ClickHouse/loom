@@ -574,23 +574,25 @@ _FIELD_QUESTION = re.compile(r"(?i:\bwhat is) `(\w+)(?:\.\w+|\[\d+\])+`(?:, in o
 _CONTENTS = re.compile(
     r"\bwhat (?:is|are) (?:the )?(?:(?:exact|final) )?"
     r"(contents|elements|keys|entries|rows|slices|items|pairs) "
-    r"(?:of|in|under|for) (?:(?:the|my|our) )?\w+(?: and \w+)?(?: afterwards?)?\?$",
+    r"(?:of|in|under|for) (?:(?:the|my|our) )?(?:\w+|`\w+`)"
+    r"(?: and (?:\w+|`\w+`))?(?: afterwards?)?\?$",
     re.I,
 )
 
 
-def _collection_result(query: str, prose: str) -> str:
+def _collection_result(query: str) -> str:
     """A question about container contents needs an operation and a point in time."""
-    if prose.count("?") != 1 or not (request := _CONTENTS.search(prose)):
+    if not (request := _CONTENTS.search(query)):
         return ""
-    setup = prose[: request.start()]
-    if not (
-        re.search(r"\bafter it,?\s*$", setup, re.I) or re.search(r"\bafterwards?\?$", prose, re.I)
+    example = query[: request.start()]
+    setup = _QUOTED_INPUT.sub("it", example)
+    if "?" in setup or not (
+        re.search(r"\bafter it,?\s*$", setup, re.I) or re.search(r"\bafterwards?\?$", query, re.I)
     ):
         return ""
     if not any(
         re.search(r"\b\w+\s*\(.*\)", _QUOTED_INPUT.sub("it", snippet))
-        for snippet in re.findall(r"`([^`\n]+)`", query)
+        for snippet in re.findall(r"`([^`\n]+)`", example)
     ):
         return ""
     # The source object in a copy operation describes input data.
@@ -602,7 +604,7 @@ def _collection_result(query: str, prose: str) -> str:
     )
     # Only change the observation word. A request for the contents of
     # a module or directory still needs the ordinary lookup checks.
-    return setup + prose[request.start() : request.start(1)] + "values" + prose[request.end(1) :]
+    return setup + query[request.start() : request.start(1)] + "values" + query[request.end(1) :]
 
 
 def asks_for_coding_source(query: str) -> bool:
@@ -634,7 +636,7 @@ def asks_for_coding_source(query: str) -> bool:
     if any(m in outside or (block and m in block["code"]) for m in ("```", "~~~")):
         return False
     prose = _QUOTED_INPUT.sub("it", outside)
-    collection = "" if block else _collection_result(outside, prose)
+    collection = "" if block else _collection_result(outside)
     if collection:
         prose = collection
     if (
