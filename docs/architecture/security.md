@@ -1733,6 +1733,29 @@ whether the name is taken, so a free name and a taken one get the same answer. A
 writes a grant for the token's subject and leaves the token as it was: its map stays its
 ceiling.
 
+### Inbox names
+
+A task inbox is addressed by its name alone from every namespace of its org: a poster of
+another namespace posts to it, and `question.ask` asks in it with `to`, by that name. So an
+inbox name is unique in the org, as a collection name and a
+[repository group's name](repository-groups.md) are, and `inbox.register` of a name another
+namespace holds must fail: its 409 `INBOX_OWNED_ELSEWHERE` tells an admin of any namespace
+in the org that the name is taken. This is a deliberate exception to answering as for a
+missing row. The refusal names the owner namespace only to a caller who may read it, and
+"another namespace" to anyone else, and the name is all it tells: it carries none of the
+inbox's settings or tasks. Per-namespace names would make every poster name the owner
+namespace as well, and give one name two inboxes in the org. The reads addressed by an
+inbox name answer an inbox the caller may not read as an unregistered name
+(`common._load_readable_inbox`), and so do a post, a reassignment and a question to it by a
+caller who may neither post there nor read its namespace (`trust._require_poster`).
+
+A name that starts with `questions-` spells the namespace whose question inbox it is, and
+that namespace's first question registers it. `inbox.register` refuses such a name, other
+than the caller's namespace's own, with one 422 `VALIDATION_FAILED` whether or not it is
+registered and whoever else holds it, so the refusal tells nothing of whether the namespace
+it spells exists or has asked a question. A `questions-` inbox the caller's namespace
+already holds stays its to edit.
+
 ### Presence across namespaces
 
 `run.active` and `run.intent` are the reads that cross namespaces by repository: they

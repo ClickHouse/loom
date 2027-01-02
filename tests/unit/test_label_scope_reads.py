@@ -969,10 +969,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _SCHEMA,
     ),
     **dict.fromkeys(
-        ("server.core.schema.mode_views:redefined", "server.core.schema.mode_views:stale"),
+        (
+            "server.core.schema.mode_views:_state",
+            "server.core.schema.mode_views:defined_by",
+            "server.core.schema.mode_views:stale",
+        ),
         f"{_SCHEMA}: credited with `loom.conversations` through `MODE_VIEWS`, whose view "
-        "text reads it, and running no statement on it: `redefined` matches a migration's "
-        "text, `stale` compares the stored view's text in `system.tables`",
+        "text reads it, and running no statement on it: `defined_by` matches a migration "
+        "statement's text, `_state` compares the stored view's text in `system.tables`, "
+        "and `stale` lists the views by that comparison",
     ),
     **dict.fromkeys(
         (

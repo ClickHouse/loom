@@ -3,8 +3,12 @@
 Under the Postgres authority a compacted or undone turn's tombstone is a row of
 `loom.conversation_states`, not a stamp on its `loom.conversations` rows, so the SQL
 surface's conversation view reads both tables. The migrations define the ClickHouse-only
-text; under Postgres the migration runner puts the variant here in its place after a file
-that redefines the view and at the end of every run (`migrate.py`).
+text; under Postgres the migration runner sends the variant here in the place of a file's
+statement that creates or replaces the view, once every table the variant reads exists,
+so such a statement does not store the file's text. Before they exist the variant cannot
+be created: the statement is sent as the file wrote it, and the end of a run that applied
+its files, or had none pending, puts the variant into a view that does not hold it
+(`migrate.py`).
 """
 
 from __future__ import annotations
@@ -105,31 +109,52 @@ _CHECK = """SELECT
      WHERE database = {db:String} AND name = {name:String})"""
 
 
-def redefined(sql: str) -> list[str]:
-    """The MODE_VIEWS views a migration file's statements create or replace."""
-    return [
-        name
-        for name in MODE_VIEWS
-        if re.search(
-            rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.{name}\b",
-            sql,
-            re.I,
-        )
-    ]
+# A statement that creates or replaces a view of this schema: after any comments, with the
+# name in backticks, in double quotes or bare, with or without the schema's name before
+# it. A name that goes on (`name$old`, `name.x`, a quote that does not close) is another.
+_DEFINES = re.compile(
+    r"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*(?:\n|\Z))*"
+    r"(?i:CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?)"
+    r"(?:(?:`loom`|\"loom\"|loom)\s*\.\s*)?"
+    r"(?:`(\w+)`|\"(\w+)\"|(\w+))(?![\w.$`\"]|\s*\.)"
+)
+
+
+def defined_by(stmt: str) -> str | None:
+    """The MODE_VIEWS view one migration statement creates or replaces, None for any
+    other statement."""
+    found = _DEFINES.match(stmt)
+    if found is None:
+        return None
+    name = found[1] or found[2] or found[3]
+    return name if name in MODE_VIEWS else None
+
+
+def _state(ch: Client, name: str) -> tuple[bool, bool]:
+    """Whether every table the variant of `name` reads exists, and whether the stored
+    view is the variant."""
+    view = MODE_VIEWS[name]
+    params = {
+        "db": ch_names.database(),
+        "reads": list(view.reads),
+        "select": ch_names.qualify(view.select),
+        "name": name,
+    }
+    present, same = ch.query(_CHECK, parameters=params).result_rows[0]
+    return present == len(view.reads), bool(same)
+
+
+def tables_exist(ch: Client, name: str) -> bool:
+    """Whether every table the variant of `name` reads exists, so the view can hold it."""
+    return _state(ch, name)[0]
 
 
 def stale(ch: Client) -> list[str]:
     """The MODE_VIEWS views not holding their variant whose tables all exist."""
     out = []
-    for name, view in MODE_VIEWS.items():
-        params = {
-            "db": ch_names.database(),
-            "reads": list(view.reads),
-            "select": ch_names.qualify(view.select),
-            "name": name,
-        }
-        present, same = ch.query(_CHECK, parameters=params).result_rows[0]
-        if present == len(view.reads) and not same:
+    for name in MODE_VIEWS:
+        present, same = _state(ch, name)
+        if present and not same:
             out.append(name)
     return out
 
