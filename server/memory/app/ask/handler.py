@@ -21,6 +21,7 @@ from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
 from server.memory.api.models_common import run_next_hint
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
+from server.memory.app.ask.result import format_answer_citations
 from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
 from server.memory.app.search.hit_labels import label_memory_hits
@@ -273,6 +274,10 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
     if llm_off:
         input = input.model_copy(update={"allow_synthesis": False})
     out = await _handle_ask(input)
+    # Keys are already parsed off the raw answer. The request only chooses how
+    # the served text writes them.
+    if out.answer:
+        out.answer = format_answer_citations(out.answer, out.memory_keys, mode=input.citations)
     if llm_off and out.source == "retrieval_only":
         out.abstain_reason = "llm_disabled"
         # memory.brief carries no abstain_reason: the note tells its caller too.

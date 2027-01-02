@@ -25,7 +25,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from . import email_thread, jsonpath
+from . import email_thread, feed, jsonpath
 from ._syntax import canonical, folded_revision, utf8_size
 from .issue_thread import person, record_link
 from .jsonpath import Star
@@ -322,7 +322,8 @@ def sized(result: ToolResult, most: int) -> ToolResult:
 
 def result_value(structured: Any, texts: Sequence[str], mode: str) -> Any:
     """The value an answer holds, read as `mode` says: its structured content, its one
-    text, or that text parsed as JSON."""
+    text, that text parsed as JSON, or the entries of the feed that text holds
+    (`feed.entries`)."""
     if mode == "structured":
         if structured is None:
             raise ReaderError("protocol")
@@ -331,6 +332,8 @@ def result_value(structured: Any, texts: Sequence[str], mode: str) -> Any:
         raise ReaderError("protocol")
     if mode == "text":
         return texts[0]
+    if mode == "feed":
+        return feed.entries(texts[0])
     try:
         return json.loads(texts[0])
     except (ValueError, RecursionError):
