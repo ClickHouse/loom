@@ -1337,7 +1337,9 @@ them in `review_rule` (`writer` or `participant`), and the review's audit row re
 collection, is listed only to a caller the item's list admits, as the decision is. A queue row of a per-item decision
 carries `access: per_item` and the collection as its `namespace`. As `memory.get` serves the decision, the row's quotes,
 check flags and item title, link and address come only from the item the decision governs from, and a pending revision
-stated in another item shows only its origin, its quotes' times and the fields it changes.
+stated in another item shows only its origin, its quotes' times and the fields it changes. The decisions the lists
+refuse you change neither which rows a page holds nor whether a `next_cursor` follows, unless a page reads 1,000
+per-item decisions first, and the cursor is sealed, so it tells nothing of the decision a page ends at.
 
 - **No reviewer.** When the list admits none of the collection's writers and no one who took part in the item and
   reads the collection, the decision has no reviewer: a person with no access to the collection can't reach the

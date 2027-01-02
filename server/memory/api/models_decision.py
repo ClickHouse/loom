@@ -521,6 +521,11 @@ ReviewKind = Literal[
     "owner_unadmitted",
 ]
 
+# The longest `cursor` of decision.review_queue: a page's position sealed
+# (`cursors.seal_bound`), padded to 2,048 bytes when the key of the decision it ends at is
+# long.
+CURSOR_MAX_CHARS = 4096  # not a setting: the length of that sealed text
+
 
 class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
@@ -572,7 +577,7 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     # Decisions per page (1-100, default 20).
     limit: int = Field(default=20, ge=1, le=100)
     # The `next_cursor` of the page before; '' reads the first page.
-    cursor: str = Field(default="", max_length=512)
+    cursor: str = Field(default="", max_length=CURSOR_MAX_CHARS)
 
 
 class QueueItem(BaseModel):

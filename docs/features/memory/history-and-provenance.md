@@ -306,7 +306,9 @@ for the newest.
 
 `since` and `until` keep the revisions recorded after `since` and at or before `until`.
 `next_cursor` is present while older revisions remain: send it back as `cursor` with the
-same identity, key, `since` and `until`. A page may hold fewer rows than `limit`. A
+same identity, key, `since` and `until`. It is sealed, so it tells nothing of the revision
+it continues below, which can be one the page leaves out. A page may hold fewer rows than
+`limit`. A
 server that does not read these three fields names them in `ignored_args` and answers
 the newest revisions; the Python client raises on that answer.
 

@@ -811,6 +811,55 @@ async def test_only_a_first_page_of_the_whole_history_lists_versions(
     assert resumed_below(1) == 301
 
 
+async def test_the_history_cursor_tells_nothing_of_a_version_the_guards_hide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `next_cursor` of a page whose last read version the guards hide can
+    be read for that version, whose number and time say when a revision no caller is
+    served was written, or when a cursor in the readable form is read as a position."""
+    import base64
+
+    import server.memory.store as memory_repo
+    from server.core.cursors import encode_bound_cursor
+    from server.core.errors import ValidationError
+    from server.memory.api.models_temporal import MemoryHistoryInput
+    from server.memory.app import curation
+
+    hidden = 1_954_000_000_123_456_789
+    stored = [
+        replace(_row(v), confidence=1.0, source_trace="", created_at=BORN)
+        for v in (hidden + 2_000, hidden, hidden - 2_000)
+    ]
+
+    async def list_history(*_a: Any, limit: int, below: int | None = None, **_k: Any) -> Any:
+        return [r for r in stored if below is None or r.version < below][:limit]
+
+    async def aged(*_a: Any) -> HistoryGuard:
+        return replace(_guard(), aged=frozenset({(MEMORY_ID, hidden)}))
+
+    async def versions(*_a: Any, **_k: Any) -> Any:
+        return decision_history.NO_HISTORY
+
+    _history_reads(monkeypatch)
+    monkeypatch.setattr(memory_repo, "list_history", list_history)
+    monkeypatch.setattr(curation, "history_guard", aged)
+    monkeypatch.setattr(decision_history, "versions", versions)
+    asked = MemoryHistoryInput(
+        org="acme", namespace="team", agent=EXTRACTOR_AGENT, memory_key=KEY, limit=2
+    )
+    out = await curation.handle_memory_history(asked)
+    assert [r.version for r in out.rows] == [hidden + 2_000] and out.next_cursor
+    text = base64.urlsafe_b64decode(out.next_cursor + "=" * (-len(out.next_cursor) % 4))
+    assert str(hidden).encode() not in text
+    assert bound_time(hidden).isoformat().encode() not in text
+    assert curation._history_below(asked.model_copy(update={"cursor": out.next_cursor})) == hidden
+    readable = encode_bound_cursor(
+        curation._history_cursor_scope(asked), bound_time(hidden), str(hidden)
+    )
+    with pytest.raises(ValidationError):
+        curation._history_below(asked.model_copy(update={"cursor": readable}))
+
+
 async def test_a_failed_refusal_probe_fails_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
     """A statement no probe checked is never served: a failed refusal probe fails the
     versions and the page, where a failed versions read leaves the rows served."""

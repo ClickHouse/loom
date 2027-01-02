@@ -107,6 +107,7 @@ class _Mirror:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.page = [_key(n) for n in (5, 4, 3, 2)]
+        self.own: list[store.QueueKey] = []  # the collection's own decisions
         self.admitted = {"m-05", "m-04", "m-03"}
         self.reviewing = frozenset({"m-05"})
         self.unreviewed = frozenset({"m-04"})
@@ -123,9 +124,11 @@ class _Mirror:
         mirror = self
 
         async def queue_keys(org: str, namespace: str, f: Any, **kw: Any) -> store.KeyPage:
-            if namespace == COLLECTION:  # the collection holds none of its own
+            if namespace == COLLECTION:
                 mirror.windows.append(f.since)
-                return store.KeyPage([], 0, 0)
+                at = kw.get("after")
+                own = [k for k in mirror.own if at is None or rq._order(k) > rq._place(at)]
+                return store.KeyPage(own[: kw["limit"] + 1], len(mirror.own), 0)
             assert namespace == MIRROR
             mirror.asked, mirror.view = kw, f
             mirror.limits.append(kw["limit"])
@@ -364,6 +367,58 @@ async def test_a_page_reads_on_no_further_than_the_mirror_bound(
     assert sum(mirror.limits) == rq.decision_mirror.MIRROR_FETCH_MAX
     assert mirror.limits == [40, 80, 160, 320, 400]
     assert page.last == _at(mirror.page[999])
+
+
+def _own(hours: int) -> store.QueueKey:
+    """A decision of the collection itself, said `hours` after T0."""
+    return _key(hours)._replace(
+        memory_key=f"own-{hours:02d}", memory_id=f"o-{hours:02d}", doc_namespace=COLLECTION
+    )
+
+
+async def _reader_page(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, *, limit: int
+) -> tuple[list[str], rq._Position | None]:
+    """The ids of the page `_waiting` serves a reader of the collection, in its order, and
+    its next page's position."""
+    _as_reader(monkeypatch)
+    inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=limit)
+    page = await rq._waiting(inp, CALLER, IDS, None)
+    return [r.memory_id for r in page.rows], page.last
+
+
+@pytest.mark.parametrize("refused", [0, 7, 30])
+async def test_the_rows_a_page_serves_and_where_it_ends_depend_on_no_refused_row(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, refused: int
+) -> None:
+    """Fails when mirror rows the caller's lists refuse cut the collection's own rows from
+    a page, or set where the next page starts: with one own row newer than them and two
+    older, the page holds all three and no next page, however many refused rows a full
+    leg reads."""
+    mirror.own = [_own(50), _own(20), _own(10)]
+    mirror.page = [_key(n) for n in range(40, 40 - refused, -1)]
+    mirror.admitted = set()
+    rows, last = await _reader_page(mirror, monkeypatch, limit=3)
+    assert (rows, last) == (["o-50", "o-20", "o-10"], None)
+
+
+@pytest.mark.parametrize("refused", [0, 5, 30])
+async def test_a_full_page_ends_at_its_last_row_and_names_a_next_page_by_readable_rows(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, refused: int
+) -> None:
+    """Fails when a page whose full leg ends in refused rows resumes after one of them
+    rather than after the last row it served, or names a next page that refused rows
+    alone would fill: it does only while a row the caller is served follows."""
+    mirror.own = [_own(50)]
+    admitted = _key(45)
+    mirror.page = [admitted, *(_key(n) for n in range(44, 44 - refused, -1))]
+    mirror.admitted = {admitted.memory_id}
+    mirror.reviewing = mirror.unreviewed = frozenset()
+    rows, last = await _reader_page(mirror, monkeypatch, limit=2)
+    assert (rows, last) == (["o-50", "m-45"], None)
+    mirror.own.append(_own(5))
+    rows, last = await _reader_page(mirror, monkeypatch, limit=2)
+    assert (rows, last) == (["o-50", "m-45"], _at(admitted))
 
 
 async def test_an_owner_unadmitted_page_reads_the_owned_rows_its_entry_counts(

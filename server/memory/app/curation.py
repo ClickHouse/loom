@@ -33,12 +33,7 @@ from server.core import (
 )
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import CHClient, get_client
-from server.core.cursors import (
-    decode_bound_cursor,
-    encode_bound_cursor,
-    not_issued,
-    sent_instant,
-)
+from server.core.cursors import not_issued, open_bound, seal_bound, sent_instant
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -603,6 +598,10 @@ async def _key_classes(ch: _CHClient, org: str, namespace: str, keys: list[str])
 _HISTORY_READ_MAX = 500
 
 
+# The purpose a page cursor is sealed for (`cursors.seal_bound`).
+_HISTORY_CURSOR: Final = "memory-history-cursor"
+
+
 def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
     """What a cursor of this request is bound to: the op, the identity, the key and the
     period as sent. A cursor reads back only under them."""
@@ -619,14 +618,22 @@ def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
     ]
 
 
+def _history_cursor(scope: Sequence[str], version: int) -> str:
+    """The cursor of the page below `version`, sealed under `scope` (`cursors.seal_bound`):
+    the last version a page read can be one the guards hide, and the cursor tells nothing
+    of it."""
+    return seal_bound(_HISTORY_CURSOR, scope, version)
+
+
 def _history_below(input: MemoryHistoryInput) -> int | None:
-    """The version a page continues below: the last one the page before covered."""
+    """The version a page continues below: the last one the page before covered. A cursor
+    not sealed here for the request is refused 422."""
     if input.cursor is None:
         return None
-    _, extra = decode_bound_cursor(input.cursor, _history_cursor_scope(input))
-    if not extra.isdigit():
+    below, _ = open_bound(_HISTORY_CURSOR, _history_cursor_scope(input), input.cursor)
+    if not isinstance(below, int) or isinstance(below, bool):
         raise not_issued()
-    return int(extra)
+    return below
 
 
 def _served_sha256(r: HistoryVersion) -> str:
@@ -824,8 +831,9 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     lost (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
-    continues below the last revision the page before covered. Every page passes the
-    guards (`history_guard`). A page whose revisions the guards all hide reads on, and
+    continues below the last revision the page before covered, sealed, since the guards
+    can hide that revision (`_history_cursor`). Every page passes the guards
+    (`history_guard`). A page whose revisions the guards all hide reads on, and
     `next_cursor` is set only by a page that lists a revision, so a key the guards hide
     answers every page as a key that was never written. The first page of a decision key
     also lists the decision's versions (`decision_history.versions`).
@@ -951,7 +959,7 @@ async def _memory_history(
         )
     next_cursor = None
     if more and listed:
-        next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
+        next_cursor = _history_cursor(cursor_scope, last)
     # A decision's versions come with the first page of the whole history alone, under the
     # checks its rows passed, read as its rows were: they are ordered by said time, which a
     # period of record time does not bound.
@@ -977,9 +985,7 @@ async def _memory_history(
         coverage=present_read_coverage(len(listed)),
         decision_versions=list(decided.versions),
     )
-    output._cursor_below = lambda version: encode_bound_cursor(
-        cursor_scope, bound_time(version), str(version)
-    )
+    output._cursor_below = lambda version: _history_cursor(cursor_scope, version)
     return output
 
 

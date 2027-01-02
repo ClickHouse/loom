@@ -40763,6 +40763,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **`decision.review_queue` and `memory.history` seal their cursors, and a review queue
+      page ends at a row its caller is served** (no migration, no setting; the `cursor` of
+      `decision.review_queue` takes up to 4,096 characters; `review_queue._cursor`,
+      `review_queue._read_on`, `curation._history_cursor`). N seals the `next_cursor` of
+      both ops and the continuation of a `memory.history` reply cut to its budget
+      (`cursors.seal_bound`), since the position one carries can be a row its caller is not
+      served: a per-item decision the caller's lists refuse, a decision a page's reads
+      dropped, or a version the history's guards hide. N-1's are readable: a cursor in its
+      form tells that decision's time, id and key, or that version's number and time. Each
+      build refuses the other's with a 422, N-1 refusing N's review queue cursor as longer
+      than 512 characters, and the client starts the list again from its first page. A
+      review queue page of N that ends where a full leg of the collection's mirror stopped,
+      short of a row past the last it serves, reads the mirror on from there until it finds
+      one, the mirror ends or it read `decision_mirror.MIRROR_FETCH_MAX` rows, where N-1
+      ends the page there: the same request can be answered more of the collection's own
+      decisions, a next page after another row, or no next page, by N. Both builds read the
+      same stored rows and store nothing, so a rollback needs no step.
+      `tests/unit/test_review_queue.py`, `tests/unit/test_review_queue_per_item.py` and
+      `tests/unit/test_decision_history.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

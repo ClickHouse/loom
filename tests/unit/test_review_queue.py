@@ -20,6 +20,7 @@ on clickhouse-local."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
 import json
 import re
@@ -32,6 +33,8 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.core import label_scope, naming, pg
+from server.core.cursor_envelope import filters_digest
+from server.core.cursors import encode_bound_cursor
 from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.knowledge.app import discussion_reads
@@ -715,6 +718,29 @@ async def test_the_cursor_names_the_next_position_and_its_filters(queue: _Queue)
     )
     three = await _list(limit=1, cursor=two.next_cursor)
     assert _ids(three) == [str(rows[2].memory_id)] and three.next_cursor == ""
+
+
+async def test_the_cursor_tells_nothing_of_the_row_the_next_page_starts_after(
+    queue: _Queue,
+) -> None:
+    """Fails when `next_cursor` can be read for the id, key or time of the row the next
+    page starts after, which can be a row its caller was not served, or when a cursor in
+    the readable form, whose position any holder can read, is read as a position."""
+    rows = [queue.add(n) for n in (1, 2, 3)]
+    one = await _list(limit=1)
+    text = base64.urlsafe_b64decode(one.next_cursor + "=" * (-len(one.next_cursor) % 4))
+    at = NOW - timedelta(days=1)
+    for told in (str(rows[0].memory_id), rows[0].memory_key, at.isoformat()):
+        assert told.encode() not in text
+    digest = filters_digest(
+        DecisionReviewQueueInput(org="o", namespace=NS).model_dump(exclude={"cursor", "limit"})
+    )
+    readable = encode_bound_cursor(
+        (rq._OP, "o", NS), at, f"{digest}|{rows[0].memory_id}|{rows[0].memory_key}"
+    )
+    with pytest.raises(ValidationError) as refused:
+        await _list(limit=1, cursor=readable)
+    assert not isinstance(refused.value, CursorFiltersChangedError)
 
 
 @pytest.mark.parametrize(

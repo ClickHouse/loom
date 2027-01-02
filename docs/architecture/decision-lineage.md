@@ -3862,11 +3862,15 @@ sees nothing rather than a refusal.
   An item with a participant known only by a person key that none of its recorded emails
   gives (a chat handle with no email) claims nothing, since no list check can ask after
   that person. The queue reads a mirror leg of at most `decision_mirror.leg_size(limit)`
-  rows a page, so its `total` counts the per-item decisions only as far as that leg read.
-  A page that leg would leave empty reads on from where the leg stopped, twice as many
-  rows each time, until it holds a row, the mirror ends or it read
-  `decision_mirror.MIRROR_FETCH_MAX` rows; only then is a page empty with a next page,
-  which the dashboard and the CLI word as a part of the list with nothing in it. The
+  rows a page, so its `total` counts the per-item decisions only as far as the page read.
+  A page that ends where a full leg stopped, short of a row past the last it serves,
+  reads on from there, twice as many rows each time, until it holds such a row, the
+  mirror ends or it read `decision_mirror.MIRROR_FETCH_MAX` rows, so the rows a page
+  serves and whether a next page follows depend on no decision the caller's lists
+  refuse; only a page that read that many ends short, or empty, with a next page, which
+  the dashboard and the CLI word as a part of the list with nothing in it. The page's
+  cursor is sealed (`cursors.seal_bound`), since that page ends at a mirror row its
+  caller is not served. The
   `discussion_decision` count and a collection admin's `no_reviewer_count` read at most
   `decision_mirror.MIRROR_FETCH_MAX` mirror rows; past that the kind is `capped`, and the
   admin's count `no_reviewer_capped`, a floor, once its per-item part counted a decision,
