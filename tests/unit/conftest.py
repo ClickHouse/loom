@@ -1979,7 +1979,7 @@ _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
 # the export reader's steps, the reply fit's measures, the content writers' builds, the
-# content replays' parses, a local embedder's loads and a budgeted or large one's
+# content replays' steps, a local embedder's loads and a budgeted or large one's
 # inferences) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",

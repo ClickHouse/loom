@@ -23,7 +23,7 @@ import base64
 import json
 import math
 import time
-from collections.abc import Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
 from enum import StrEnum
@@ -898,8 +898,7 @@ def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
 def heads_of(text: str) -> list[dict[str, Any]]:
     """`rows_of(text).get("heads", [])`, reading no table after the heads. A payload holds
     its tables in sorted order and without spaces, so the postings and pairs, most of a
-    large payload, come after the heads and are never parsed. The tables before them are
-    parsed a row a call, as `rows_of` parses every table."""
+    large payload, come after the heads and are never parsed."""
     at = 1
     while text.startswith('"', at):
         table, at = _DECODER.raw_decode(text, at)
@@ -907,37 +906,31 @@ def heads_of(text: str) -> list[dict[str, Any]]:
             break
         if table == "heads":
             return _rows_at(text, at + 1)[0]
-        _, at = _array_at(text, at + 1)
+        _, at = _array_at(text, at + 1, lambda item: item)
         at += 1
     return []
 
 
 def _rows_at(text: str, at: int) -> tuple[list[dict[str, Any]], int]:
-    """The rows of the table whose array starts at `at` in `text`, each value as the batch
-    inserted it (`_value`), and the index just past the array. A row a call: one call holds
-    the GIL, and on a worker thread the event loop takes it back between two. Each call
-    makes new strings of a row's column names, so the rows keep the first ones, as one
-    `json.loads` would: a batch of 100 long documents logs about 270,000 postings of a dozen
-    columns each."""
-    rows = []
+    """`_array_at` of a table's rows, each value as the batch inserted it (`_value`). Column
+    names are interned per table."""
     names: dict[str, str] = {}
-    at += 1
-    while text[at] != "]":
-        row, at = _DECODER.raw_decode(text, at)
-        rows.append({names.setdefault(k, k): _value(v) for k, v in row.items()})
-        if text[at] == ",":
-            at += 1
-    return rows, at + 1
+
+    def row(found: dict[str, Any]) -> dict[str, Any]:
+        return {names.setdefault(k, k): _value(v) for k, v in found.items()}
+
+    return _array_at(text, at, row)
 
 
-def _array_at(text: str, at: int) -> tuple[list[Any], int]:
-    """The JSON array that starts at `at` in `text`, parsed an item a call, and the index
-    just past it."""
+def _array_at[T](text: str, at: int, item: Callable[[Any], T]) -> tuple[list[T], int]:
+    """The JSON array that starts at `at` in `text`, each item as `item` makes it, and the
+    index just past it. One `raw_decode` an item, so a worker thread hands the GIL back
+    between items."""
     items = []
     at += 1
     while text[at] != "]":
-        item, at = _DECODER.raw_decode(text, at)
-        items.append(item)
+        found, at = _DECODER.raw_decode(text, at)
+        items.append(item(found))
         if text[at] == ",":
             at += 1
     return items, at + 1

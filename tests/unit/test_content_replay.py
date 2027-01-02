@@ -320,7 +320,7 @@ def test_a_mark_events_row_is_found_by_its_day() -> None:
         "doc_key": DOC_A,
         "mark_id": uuid.UUID(int=1),
     }
-    assert replay.present_key(table, row)[3] == b"2026-01-02".hex().upper()
+    assert replay.present_key(table, row).split(",")[3] == b"2026-01-02".hex().upper()
     assert replay.missing(table, [row], {replay.present_key(table, row)}) == []
 
 
@@ -387,6 +387,27 @@ def test_queue_rows_go_in_whole_with_the_time_the_writer_queued_them() -> None:
     assert replay.missing(table, rows, set()) == rows
 
 
+def test_a_presence_reads_leads_are_sorted_a_slice_a_call_each_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the leads are sorted in one call, which held the GIL for 0.4 s over a
+    batch's postings, or when the merged slices are out of order or repeat a lead."""
+    table = replay.TABLES["postings"]
+    terms = [5, 3, 9, 1, 3, 8, 2, 7, 5, 6, 4]
+    rows = [{"term": t, "level": 0, "doc_key8": 1} for t in terms]
+    sizes: list[int] = []
+
+    def sorting(values: list[Any]) -> list[Any]:
+        sizes.append(len(values))
+        return sorted(values)
+
+    monkeypatch.setattr(replay, "_SORT_SLICE", 3)
+    monkeypatch.setattr(replay, "sorted", sorting, raising=False)
+    assert replay.leads(table, rows) == [(t, 0, 1) for t in sorted(set(terms))]
+    assert sizes == [3, 3, 3]
+    assert replay.leads(table, []) == []
+
+
 @pytest.mark.parametrize(
     ("value", "text"),
     [
@@ -399,7 +420,7 @@ def test_queue_rows_go_in_whole_with_the_time_the_writer_queued_them() -> None:
 def test_a_key_reads_as_its_presence_read_returns_it(value: Any, text: str) -> None:
     # `hex(toString(column))`: a FixedString's bytes, a number's or UUID's text.
     table = replay.Table("t", ("k",), replay.KEY, ("k",), "String")
-    assert replay.present_key(table, {"k": value}) == (text,)
+    assert replay.present_key(table, {"k": value}) == text
 
 
 # -- code rows and epochs -----------------------------------------------------------------

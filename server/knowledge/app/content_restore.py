@@ -151,11 +151,9 @@ LOG_MARGIN: Final = timedelta(hours=1)
 # The states a run restores a namespace from: a namespace being moved or dropped waits for
 # its operation.
 _RESTORABLE: Final = frozenset({"active", "restoring"})
-# The thread a replay parses its logged batches on (`_parsed`), off the event loop, one
-# batch at a time in a process. Not the writers' build thread: a parse of a batch of 100
-# long documents takes about a second, which a take's close of a batch
-# (`content_writer.close_batch`) would wait for there.
-_PARSES: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-content-restore")
+# A replay's parses and row work (`_off_loop`). Not `content_writer._BUILDS`: a batch take's
+# close must not wait behind a second-long parse.
+_REPLAYS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-content-restore")
 
 
 @dataclass
@@ -494,18 +492,38 @@ async def _insert_missing(
     inserted = 0
     for name in cb.INSERT_ORDER:
         table = content_replay.TABLES.get(name) if name in tables else None
-        rows = content_replay.candidates(table, found) if table is not None else []
-        if table is None or not rows:
+        if table is None:
             continue
-        present: set[tuple[str, ...]] = set()
-        if table.rule in (content_replay.KEY, content_replay.HEAD):
-            leads = [table.lead_of(r) for r in rows]
+        rows, leads = await _off_loop(_candidates, table, found)
+        if not rows:
+            continue
+        present: set[str] = set()
+        if leads:
             present = await store.present(c, table, entry.org_id, entry.ns_id, leads)
-        todo = content_replay.missing(table, rows, present)
-        for group in cb.same_columns(todo):
+        for group in await _off_loop(_missing, table, rows, present):
             await shard_writes.insert(c, name, group)
-        inserted += len(todo)
+            inserted += len(group)
     return inserted
+
+
+def _candidates(
+    table: content_replay.Table, found: Sequence[content_replay.Batch]
+) -> tuple[list[Mapping[str, Any]], list[Any]]:
+    """The rows of `table` in `found` a replay may insert (`content_replay.candidates`) and,
+    on a KEY or HEAD table, the leads their presence read takes (`content_replay.leads`).
+    Run on the replay thread."""
+    rows = content_replay.candidates(table, found)
+    if table.rule not in (content_replay.KEY, content_replay.HEAD):
+        return rows, []
+    return rows, content_replay.leads(table, rows)
+
+
+def _missing(
+    table: content_replay.Table, rows: Sequence[Mapping[str, Any]], present: set[str]
+) -> list[Sequence[Mapping[str, Any]]]:
+    """The inserts of the `rows` the restored `table` lacks (`content_replay.missing`), in
+    groups that share their columns. Run on the replay thread."""
+    return cb.same_columns(content_replay.missing(table, rows, present))
 
 
 async def _erasures(org: str, since: datetime) -> list[content_replay.Erasure]:
@@ -526,27 +544,25 @@ async def _logged(
 ) -> AsyncIterator[content_replay.Batch]:
     """Bucket `bucket`'s batches logged since `since`, in head order
     (`content_replay.Reader`), read up to `limit` log rows and `max_bytes` of payload at a
-    time, each parsed only as it is taken, on the parse thread (`_parsed`)."""
+    time, each parsed only as it is taken, on the replay thread (`_off_loop`)."""
     reader = content_replay.Reader()
     after = None
     while page := await batch_logs.page(
         cell, entry.org_id, entry.ns_id, bucket, since, after, limit, max_bytes
     ):
         decided = reader.feed(page)
-        while (b := await _parsed(next, decided, None)) is not None:
+        while (b := await _off_loop(next, decided, None)) is not None:
             yield b
         after = page[-1]
-    for b in await _parsed(reader.end):
+    for b in await _off_loop(reader.end):
         yield b
 
 
-async def _parsed[T](step: Callable[..., T], *args: Any) -> T:
-    """`step(*args)` on the parse thread, awaited: the next batch a reader decides, which
-    it parses there (`content_batch.rows_of` parses a row a call, so the loop takes the
-    GIL back between two). A cancelled awaiter leaves its step running on the thread; the
-    batch it parses belongs to the cancelled replay, which nothing reads again: a run
-    started again reads the logs with a reader of its own."""
-    return await asyncio.get_running_loop().run_in_executor(_PARSES, step, *args)
+async def _off_loop[T](step: Callable[..., T], *args: Any) -> T:
+    """`step(*args)` on the replay thread, awaited. A cancelled awaiter leaves its step
+    running there; what it makes belongs to the cancelled replay, which nothing reads
+    again: a run started again reads the logs with a reader of its own."""
+    return await asyncio.get_running_loop().run_in_executor(_REPLAYS, step, *args)
 
 
 _NEVER: Final = datetime.min.replace(tzinfo=UTC)
@@ -672,7 +688,7 @@ async def replay_postings(
         filled = 0
         logged = _logged(cell, entry, bucket, since, settings.content_restore_page_rows, cap)
         async for batch in logged:
-            batch = _in_buckets(batch, entry.writer_buckets, buckets)
+            batch = await _off_loop(_in_buckets, batch, entry.writer_buckets, buckets)
             page.append(batch)
             filled += batch.size
             if filled >= cap:
@@ -688,7 +704,8 @@ def _in_buckets(
 ) -> content_replay.Batch:
     """`batch`'s postings, pairs and heads of the documents in `buckets` of
     `writer_buckets` alone. A bucket's log from before a change of bucket count holds
-    documents of other buckets now, which a move's target does not take."""
+    documents of other buckets now, which a move's target does not take. Run on the replay
+    thread."""
 
     def kept(row: Mapping[str, Any]) -> bool:
         key = row["doc_key8"].to_bytes(8, "big") if "doc_key8" in row else bytes(row["doc_key"])
