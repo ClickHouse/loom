@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, rmt_carry
+from server.core.errors import ValidationError
 from server.memory import store as memory_repo
 from server.memory.domain import protection
 from server.memory.store import lifecycle, pg_memory, pg_publish, protection_gate
@@ -433,6 +434,53 @@ async def test_a_strict_judge_raises_a_failed_write(
     monkeypatch.setattr(lifecycle, target, _refused)
     with pytest.raises(RuntimeError, match=f"refused the {fails}"):
         await memory_repo.downgrade_consolidated_dependents("o", "ns", "k1", ch=ch, strict=True)
+
+
+@pytest.mark.parametrize("other_source", [True, False], ids=["downgraded", "tombstoned"])
+@pytest.mark.asyncio
+async def test_a_strict_judge_leaves_a_downgrade_the_fence_refuses_and_writes_the_rest(
+    monkeypatch: pytest.MonkeyPatch, other_source: bool
+) -> None:
+    """Fails when one summary that quotes a value a delete refused fails the entry of every
+    delete of its sources on each run of `loom restore-carry`. Its downgrade is left, and
+    the batch's others are written. A tombstone the fence refuses still fails."""
+    quotes, plain = _head("m1", "s:quotes", ["k1", "k2"]), _head("m2", "s:plain", ["k1", "k2"])
+    ch = _CH()
+    ch.all_answers.extend([_scan(quotes, plain), [{"memory_key": "k2"}] if other_source else []])
+    out = _wire(monkeypatch, quotes, plain)
+    write = lifecycle.insert_versions_over_heads
+
+    async def _fenced(rows, read, **kw):
+        if any(r["memory_id"] == "m1" for r in rows):
+            raise ValidationError("The value is refused", reason="forgotten")
+        return await write(rows, read, **kw)
+
+    async def _refused_rows(ch, rows):
+        return [at for at, r in enumerate(rows) if r["memory_id"] == "m1"]
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", _fenced)
+    monkeypatch.setattr(lifecycle.refusals, "refused_rows", _refused_rows)
+    judge = memory_repo.downgrade_consolidated_dependents("o", "ns", "k1", ch=ch, strict=True)
+    if other_source:
+        assert await judge == (0, 1)
+        assert [(r["memory_id"], r["status"]) for r in out.rows] == [("m2", "conflicted")]
+    else:
+        with pytest.raises(ValidationError, match="refused"):
+            await judge
+
+
+@pytest.mark.asyncio
+async def test_the_sources_of_many_summaries_are_read_a_field_at_a_time() -> None:
+    """One source may have more summaries than one form field holds the other keys of."""
+    from server.core.ch_params import FIELD_BYTES
+
+    keys = [f"{i:096d}" for i in range(1500)]
+    ch = _CH()
+    ch.all_answers.extend([[{"memory_key": keys[0]}], [], [{"memory_key": keys[-1]}]])
+    assert await memory_repo.live_source_keys("o", "ns", keys, ch=ch) == {keys[0], keys[-1]}
+    sent = [params["keys"] for _, params in ch.calls]
+    assert len(sent) == 3 and [k for part in sent for k in part] == keys
+    assert all(sum(len(k) for k in part) < FIELD_BYTES for part in sent)
 
 
 @pytest.mark.asyncio

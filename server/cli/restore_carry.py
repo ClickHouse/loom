@@ -128,11 +128,12 @@ _REFUSALS = (
     "GROUP BY namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
     "source_class, created_at ORDER BY created_at"
 )
-# The columns a reader's label scope judges a memory row by (`audit_label`): the entries of
-# its label, their set and the removals it carries. The record keeps those a removed row
-# holds, so the history and audit rows an apply writes of a version the copy lacks are
-# served to the readers the store's row was (`_label`).
-_LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed")
+# The columns that say who a memory row is served to: the entries of its label, their set
+# and the removals it carries (`audit_label`), and the principals it names
+# (`memory_readers`). The record keeps those a removed row holds, so the history and audit
+# rows an apply writes of a version the copy lacks are served to the readers the store's row
+# was (`_label`).
+_LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed", "readers")
 # Who wrote a memory row's value and the class of what it was written from, which a removal
 # leaves on its row: the record keeps a removed row's, so the history row an apply writes of
 # a version the copy lacks names them as the store's row does. A read takes a row that names
@@ -770,12 +771,13 @@ _HEADLESS_RUNS = (
 )
 _HEADLESS_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
 # And the summaries built from those keys that the copy holds, with the source tag each
-# names, whether it is tombstoned, and whether it is up for review since a delete of a
-# source of it (`_summaries`): a tag is matched after FINAL, so a summary whose head no
-# longer names the source is not read.
+# names, whether it is tombstoned, whether it is redacted, and whether it is up for review
+# since a delete of a source of it (`_summaries`): a tag is matched after FINAL, so a
+# summary whose head no longer names the source is not read.
 _SUMMARIES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, version, source, "
-    "tombstoned_at IS NOT NULL AS gone, status = 'conflicted' "
+    "tombstoned_at IS NOT NULL AS gone, redacted_at IS NOT NULL AS redacted, "
+    "status = 'conflicted' "
     "AND arrayExists(t -> startsWith(t, 'stale-source:'), tags) AS flagged "
     "FROM loom.memory FINAL ARRAY JOIN tags AS source PREWHERE org = {org:String} "
     "AND namespace IN {namespaces:Array(String)} WHERE has(tags, 'consolidated') "
@@ -1655,7 +1657,7 @@ def _label(r: dict[str, Any]) -> dict[str, dict[str, Any]]:
     those that hold something, and no `label` when none does."""
     from server.core import label_scope
 
-    columns = {c: label_scope.HEAD_COLUMNS[c] for c in _LABEL_COLUMNS}
+    columns = {c: label_scope.HEAD_COLUMNS.get(c, ()) for c in _LABEL_COLUMNS}
     held = {c: v for c, v in label_scope.carried(r, columns).items() if v}
     for c in _LABEL_COLUMNS:
         r.pop(c, None)
@@ -2913,13 +2915,21 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "says",
             file=sys.stderr,
         )
-    summaries = await _summaries_left(run)
+    summaries, unflagged = await _summaries_left(run), await _unflagged(run)
     for (org, namespace, *_, name), (version, sources) in sorted(summaries.items()):
         print(
             f"  summary {org}/{namespace} {name} v{version}: left: written after the store's "
             f"tombstone of its source {', '.join(sorted(sources))}, with no live value there "
             "it could be built from: delete it if its text came from the deleted value"
         )
+    for (org, namespace, *_, name), (version, sources) in sorted(unflagged.items()):
+        print(
+            f"  summary {org}/{namespace} {name} v{version}: left: it quotes a value a delete "
+            "refused, so it is not flagged for review, though its source "
+            f"{', '.join(sorted(sources))} was deleted: delete it if its text came from the "
+            "deleted value"
+        )
+    summaries |= unflagged
     if summaries:
         print(
             f"loom restore-carry: {len(summaries)} summaries of deleted keys are left: "
@@ -3936,13 +3946,14 @@ async def _derived_held(
 
 class _Summary(NamedTuple):
     """A summary the copy holds, by the source it names (`_summaries`): its key and version,
-    that source, a key under its target, whether it is tombstoned, and whether it is
-    `conflicted` since a delete of a source of it, this one or another."""
+    that source, a key under its target, whether it is tombstoned, whether it is redacted,
+    and whether it is `conflicted` since a delete of a source of it, this one or another."""
 
     key: IdentityKey
     version: int
     source: tuple[str, str]
     gone: bool
+    redacted: bool
     flagged: bool
 
 
@@ -3964,6 +3975,7 @@ async def _summaries(run: _Apply, org: str, sources: set[tuple[str, str]]) -> li
             int(r["version"]),
             (target_of(str(r["namespace"])), str(r["source"]).removeprefix("src:")),
             bool(r["gone"]),
+            bool(r["redacted"]),
             bool(r["flagged"]),
         )
         for r in await query_all_sliced(run.ch, _SUMMARIES, params, "keys")
@@ -4010,19 +4022,20 @@ async def _unjudged(
     held = [(identity_key({"org": org, **r}), int(r["version"])) for r in rows]
 
     def sourced(s: _Summary, key: IdentityKey, version: int) -> bool:
-        """Whether the copy holds a live row it may be built from, but the deleted one's."""
+        """Whether the copy holds a live row it may be built from, but the deleted one's: an
+        older one of the key under its other name too, which the delete kept, or whose own
+        tombstone the apply carries with it (`_other_name`), judging the summary."""
         return any(
-            (target_of(k[1]), k[5]) == s.source
-            and v < s.version
-            and (v > version or k[2:] != key[2:])
+            (target_of(k[1]), k[5]) == s.source and v < s.version and (v > version or k != key)
             for k, v in held
         )
 
     unjudged: dict[tuple[Any, ...], _Unjudged] = {}
     for at, (key, version, named) in found.items():
-        since = [s for s in named if s.version >= version and not sourced(s, key, version)]
+        later = [s for s in named if s.version >= version and not s.redacted]
+        since = [s for s in later if not sourced(s, key, version)]
         flagged = {s.key: s.version for s in since if s.flagged}
-        doubtful = await memory_repo.deleted_with_source(key, flagged, ch=run.ch)
+        doubtful = await memory_repo.deleted_with_source(key, version, flagged, ch=run.ch)
         unjudged[at] = _Unjudged(
             frozenset(s.key for s in named if s.version < version),
             {s.key: s.version for s in since if not s.flagged or s.key in doubtful},
@@ -4919,6 +4932,38 @@ async def _summaries_left(run: _Apply) -> dict[IdentityKey, tuple[int, frozenset
         for s, held in run.doubtful.items()
         if s in heads and int(heads[s].version) == held[0]
     }
+
+
+async def _unflagged(run: _Apply) -> dict[IdentityKey, tuple[int, frozenset[str]]]:
+    """The live summaries an apply left unflagged when it judged them by a delete the record
+    proves, each with its version and the deleted keys it was built from: the write fence
+    refuses to write again one that quotes a value a delete refused
+    (`downgrade_consolidated_dependents`). Read from the copy as the run leaves it, so each
+    later apply names one until it goes. A dry run, which judges none, names none."""
+    import server.memory.store as memory_repo
+    from server.core.naming import target_of
+
+    if not run.apply:
+        return {}
+    judged: dict[str, dict[tuple[str, str], int]] = {}
+    for key, (at, types) in run.deleted.items():
+        # A delete from before the backup judged its summaries there (`_unjudged`).
+        if types and key not in run.apart and as_aware_utc(at) >= run.since:
+            source, by_source = (target_of(key[1]), key[5]), judged.setdefault(key[0], {})
+            last = max(d.version for d in types.values())
+            by_source[source] = max(by_source.get(source, 0), last)
+    left: dict[IdentityKey, tuple[int, frozenset[str]]] = {}
+    for org, by_source in judged.items():
+        for part in batched(sorted(by_source), _BATCH):
+            sources: dict[IdentityKey, set[str]] = {}
+            for s in await _summaries(run, org, set(part)):
+                open_ = not (s.gone or s.redacted or s.flagged)
+                if open_ and s.version < by_source.get(s.source, 0):
+                    sources.setdefault(s.key, set()).add(s.source[1])
+            for k, version in (await memory_repo.refused_heads(list(sources), ch=run.ch)).items():
+                _, held = left.get(k, (version, frozenset()))
+                left[k] = (version, held | sources[k])
+    return left
 
 
 async def _keep_delete(

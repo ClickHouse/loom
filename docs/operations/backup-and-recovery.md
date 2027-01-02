@@ -2477,12 +2477,18 @@ live value of the key in the copy it could be built from, may repeat an older on
 or be one written since, which the store kept: once every entry has run, the apply names
 each one no entry has judged, deleted or written again, and exits 3; delete it if its text
 came from the deleted value. The dry run may name one that a later entry would take. Neither
-names one that is `conflicted` with a `stale-source:` tag when another source of it is live
-in the copy or was removed after the summary was written, or when a person's pin or
-verification keeps it under `memory_protection`: that is why the store kept it flagged. The
+names one redacted since, which holds no text, nor one that is `conflicted` with a
+`stale-source:` tag when another source of it is live in the copy or was removed after the
+summary was written, or when a person's pin or verification keeps it under
+`memory_protection`: that is why the store kept it flagged. A version of the key under the
+namespace's other name that a `memory.delete_version` kept is a live source, in both. The
 apply judges the summaries of each delete the file proves that is later than eight times the
 write limit and the clocks' skew before the point: an older one judged its summaries before
 the backup.
+
+To flag a summary is to write it again, which the store refuses for one that quotes a value
+a delete refused. The apply carries the delete all the same, names each such summary of it on
+every run and exits 3, until the summary is deleted. The dry run does not name them.
 
 The shared copies of its key the store's redaction scrubbed, as the file names them, are
 scrubbed too, whatever that head keeps, and no other copy of the text: one promoted after

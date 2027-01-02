@@ -2942,6 +2942,7 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
         "input_namespaces": ["other", "user:erin"],
         "label_set_id": 7,
         "reach_removed": ["other#1:holders"],
+        "readers": ["human:erin"],
     }
     classes = {"k1": "asserted", "k2": "derived", "k3": "external", "k4": ""}
     wrote = {k: {"actor": f"human:of-{k}", "source_class": c} for k, c in classes.items()}
@@ -3619,7 +3620,11 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
     summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     ch.on(
         "FROM loom.memory FINAL ARRAY JOIN",
-        [summary | {"memory_key": "s", "version": 9, "source": "src:k1", "gone": 1, "flagged": 0}],
+        [
+            summary
+            | {"memory_key": "s", "version": 9, "source": "src:k1"}
+            | {"gone": 1, "redacted": 0, "flagged": 0}
+        ],
     )
     copy = _Copy(monkeypatch, _copy(ch))
 
@@ -3645,11 +3650,14 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
     [
         ("before the delete", True, False),
         ("before the delete, flagged by an earlier one", True, False),
+        ("before the delete, quoting a refused value", True, False),
         ("before an old delete", False, False),
         ("before a clear", False, False),
         ("before an entry the record does not prove", False, False),
         ("after it", False, True),
+        ("after it, redacted", False, False),
         ("after it, flagged", False, True),
+        ("after it, flagged, an older version under the other name live", False, False),
         ("after it, flagged, another source of it live", False, False),
         ("after it, flagged, another source removed since", False, False),
         ("after it, flagged, another source removed before", False, True),
@@ -3672,24 +3680,29 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     summary built from it. Written before the delete, flagged by an earlier one or not, a
     backup copied it between the two: the carry judges it as the delete did.
     Written after the delete, it may be a later value's of the key, a live row of which says
-    so, or a copy of the deleted text, or a write the store kept: with no such row it is
-    named and left, and the run exits 3. So is a flagged one, a copy of one an earlier delete
+    so, as may an older version under the namespace's other name, or a copy of the deleted
+    text, or a write the store kept: with no such row it is named and left, and the run
+    exits 3, but one redacted since, which holds no text. So is a flagged one, a copy of one an earlier delete
     flagged maybe, unless the delete would have flagged it too: another of its sources is
     live, or went after it was written, or a person stands behind it where only people
     change such memories. A delete from before the backup's window judged its summaries
-    before the backup, and a clear judges none."""
+    before the backup, and a clear judges none. An apply names one it judged and could not
+    flag, for it quotes a value a delete refused, and exits 3; the dry run judges none."""
+    import server.memory.store as memory_repo
     from server.memory.app import handlers
     from server.memory.store import lifecycle
 
     summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     after = case.startswith("after it")
     row = summary | {"memory_key": "s", "version": 12 if after else 3, "source": "src:k1"}
-    row |= {"gone": 0, "flagged": int("flagged" in case)}
+    row |= {"gone": 0, "redacted": int("redacted" in case), "flagged": int("flagged" in case)}
     live = {
         "after it, the key written again": [summary | {"version": 11}],
         "after it, another user's value of the key live": [
             summary | {"user_id": "u2", "version": 5},
-            summary | {"namespace": "n~derived", "version": 5},  # the deleted value's own
+        ],
+        "after it, flagged, an older version under the other name live": [
+            summary | {"namespace": "n~derived", "version": 5},
         ],
         "after it, the key written again later still": [summary | {"version": 15}],
     }.get(case, [])
@@ -3723,7 +3736,11 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
         asked.append(kwargs)
         return len(kwargs["unjudged"])
 
+    async def refused_heads(keys: Any, *, ch: Any) -> dict[Any, int]:
+        return dict.fromkeys(keys, 3) if "quoting" in case else {}
+
     monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    monkeypatch.setattr(memory_repo, "refused_heads", refused_heads)
     again = max(
         (int(r["version"]) for r in live if r == summary | {"version": r["version"]}), default=0
     )
@@ -3740,14 +3757,17 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
         asked.clear()
         rc = _run(_record(tmp_path, entry), apply=apply, ch=copy.ch)
         captured = capsys.readouterr()
-        assert rc == (3 if left else 0), captured.out
+        quoting = apply and "quoting" in case
+        assert rc == (3 if left or quoting else 0), captured.out
+        quoted = "  summary o/n s v3: left: it quotes a value a delete refused,"
+        assert (quoted in captured.out) is quoting, captured.out
         found = [k["unjudged"] for k in asked if k["unjudged"]]
         assert found == ([{("o", *list(summary.values()), "s")}] if judged else [])
         status = restore_carry.ISSUED if apply else restore_carry.WOULD
         assert (f": {status}, {restore_carry._DELETED_ROWS}\n" in captured.out) is judged
         named = "  summary o/n s v12: left: written after the store's tombstone of its source k1,"
         assert (named in captured.out) is left, captured.out
-        assert ("1 summaries of deleted keys are left" in captured.err) is left
+        assert ("1 summaries of deleted keys are left" in captured.err) is (left or quoting)
 
 
 @pytest.mark.parametrize(
@@ -3779,7 +3799,7 @@ def test_a_summary_another_entry_takes_is_not_named_as_left(
 
     who = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     sources = ["src:k1", "src:k2"]
-    row = who | {"memory_key": "s", "version": 15, "gone": 0, "flagged": 0}
+    row = who | {"memory_key": "s", "version": 15, "gone": 0, "redacted": 0, "flagged": 0}
     ch = RecordingCH().on(
         "FROM loom.memory FINAL ARRAY JOIN", [row | {"source": source} for source in sources]
     )
@@ -3853,6 +3873,7 @@ def test_the_deletes_run_in_the_order_the_store_ran_them(
         ([{"memory_key": "k2", "version": 15, "gone": True}], False),
         ([{"memory_key": "k1", "version": 15}], True),
         ([{"memory_key": "k1", "version": 15, "namespace": "n~derived"}], True),
+        ([{"memory_key": "k1", "version": 5, "namespace": "n~derived"}], False),
         ([{"memory_key": "k1", "version": 5, "user_id": "u2"}], False),
         ([{"memory_key": "k1", "version": 5, "user_id": "u2", "gone": True}], True),
         ([{"memory_key": "k1", "version": 15, "user_id": "u2", "gone": True}], False),
@@ -3863,8 +3884,8 @@ def test_a_delete_would_have_taken_a_summary_no_other_source_of_which_lived(
 ) -> None:
     """What a delete of k1 at v10 would have done to a live summary of k1 and k2 at v12:
     flagged it for another source that is live, or that went after v12. Another user's
-    value of k1 is a source of it. A later write at the deleted value's identity is none,
-    under either name of the namespace."""
+    value of k1 is a source of it, and so is an older version at the deleted value's identity
+    under the namespace's other name. A later write at that identity is none, under either."""
     import server.memory.store as memory_repo
     from server.memory.store import protection_gate
     from tests.unit import clickhouse_local
@@ -3892,14 +3913,15 @@ def test_a_delete_would_have_taken_a_summary_no_other_source_of_which_lived(
     monkeypatch.setattr(protection_gate, "of", unprotected)
     removed = ("o", "n", "a", "u1", "-", "k1")
     summary = (*removed[:5], "s")
-    got = asyncio.run(memory_repo.deleted_with_source(removed, {summary: 12}, ch=Local()))
+    got = asyncio.run(memory_repo.deleted_with_source(removed, 10, {summary: 12}, ch=Local()))
     assert got == ({summary} if taken else set())
 
 
 def test_the_summaries_of_a_key_are_read_with_the_mark_of_a_delete_of_a_source() -> None:
     """A summary a delete of one source flagged is read as flagged under each source it
     names, and as unflagged once a person has made it active again, its tag kept; a
-    tombstoned one is gone, and one whose head names the source no longer is not read."""
+    tombstoned one is gone, a redacted one is read as such, and one whose head names the
+    source no longer is not read."""
     from tests.unit import clickhouse_local
 
     if clickhouse_local.CLICKHOUSE is None:
@@ -3918,20 +3940,25 @@ def test_the_summaries_of_a_key_are_read_with_the_mark_of_a_delete_of_a_source()
         base | {"memory_key": "rebuilt", "version": 3, "tags": both[:2]},
         base | {"memory_key": "rebuilt", "version": 6, "tags": ["consolidated", "src:k3"]},
         base | {"memory_key": "plain", "version": 3, "tags": ["src:k1"]},
+        base
+        | {"memory_key": "scrubbed", "version": 3, "tags": both[:2]}
+        | {"redacted_at": "2026-01-01 00:00:00"},
     ]
     setup = [clickhouse_local.ddl("memory"), *(_insert("memory", json.dumps(r)) for r in rows)]
     keys = [("n", "src:k1"), ("n", "src:k2")]
     params = {"org": "o", "namespaces": ["n"], "keys": keys}
     got = clickhouse_local.run(setup, restore_carry._SUMMARIES, params)
     assert sorted(
-        (r["memory_key"], int(r["version"]), r["source"], int(r["gone"]), int(r["flagged"]))
+        (r["memory_key"], int(r["version"]), r["source"])
+        + tuple(int(r[c]) for c in ("gone", "redacted", "flagged"))
         for r in got
     ) == [
-        ("disputed", 8, "src:k1", 0, 0),
-        ("gone", 5, "src:k1", 1, 0),
-        ("kept", 7, "src:k1", 0, 0),
-        ("s", 4, "src:k1", 0, 1),
-        ("s", 4, "src:k2", 0, 1),
+        ("disputed", 8, "src:k1", 0, 0, 0),
+        ("gone", 5, "src:k1", 1, 0, 0),
+        ("kept", 7, "src:k1", 0, 0, 0),
+        ("s", 4, "src:k1", 0, 0, 1),
+        ("s", 4, "src:k2", 0, 0, 1),
+        ("scrubbed", 3, "src:k1", 0, 1, 0),
     ]
 
 

@@ -1855,7 +1855,9 @@ async def retire_headless(
                 memory_key,
                 ch=ch,
                 strict=True,
-                carried=memory_repo.CarriedDelete(key, unjudged),
+                carried=memory_repo.CarriedDelete(
+                    key, max(d.version for d in memory_types.values()), unjudged
+                ),
             )
         )
     elif unjudged:
