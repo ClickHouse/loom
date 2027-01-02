@@ -939,6 +939,36 @@ async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_ru
     assert (await _status(batch)).status == "applied"
 
 
+async def test_a_part_of_an_applied_batch_replaced_as_the_next_one_moves_marks_its_files(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch is applied, and an upload replaces its part once the next batch's run last read
+    the parts, before its move takes the watermark's record of the first. The move is taken
+    back, the record with it, and the run held: the namespace's next run marks the file the
+    first apply wrote, and both batches apply."""
+    first, second = _batch(), _batch()
+    await _upload(first, 0, total=1, payload=DELTA)
+    assert (await _apply_pass()).batches_applied == 1
+    await _upload(second, 0, total=1, payload=DELTA)
+    before, publish = dict(ch.rows[(NS, "scip_commit")]), scip_apply._publish
+
+    async def publishes(*args: Any, **kw: Any) -> bool:
+        await _upload(first, 0, total=1, payload=DELTA[:-1] + " }")
+        return await publish(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", publishes)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    assert ch.rows[(NS, "scip_commit")] == before
+    assert ch.marks == {}
+    await _lease_passed(second)
+    ch.written = ["a.cpp"]
+    assert (await _apply_pass()).batches_applied == 2
+    assert ch.marks == {"scip_stale:clang:a.cpp": SHA}
+    assert [(await _status(b)).status for b in (first, second)] == ["applied", "applied"]
+
+
 @pytest.mark.parametrize("replaced", [True, False])
 async def test_a_run_postgres_does_not_answer_once_it_moved_takes_its_watermark_back(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, replaced: bool

@@ -321,6 +321,23 @@ class ScipStagingMixin(CodeRepoBase):
             {"keys": list(batches)},
         )
 
+    async def scip_part_replaced(self, org: str, ns: str, batch_id: str, total: int) -> bool:
+        """Whether the stored copies of one of the batch's `total` parts hold different bytes,
+        which has `code.scip_ingest` write the batch's record pending again; reads no
+        payload."""
+        row = await self._ch.query_one(
+            """
+            SELECT count() AS n FROM (
+                SELECT seq FROM loom.code_scip_parts
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND batch_id = {bid:UUID} AND seq < {total:UInt32}
+                GROUP BY seq HAVING uniqExact(payload_hash) > 1
+            )
+            """,
+            {"org": org, "ns": ns, "bid": batch_id, "total": int(total)},
+        )
+        return bool(row and row["n"])
+
     async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
         """How many of the batch's `total` parts are stored, those `scip_parts` reads."""
         row = await self._ch.query_one(

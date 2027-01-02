@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -215,7 +216,7 @@ async def _index_and_apply(
         # applied while the file is there: the rounds are read from it
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier="clang")
     check_held()
-    await mark_done(repo, cfg.org, cfg.namespace, target, past=past)
+    await mark_done(repo, cfg.org, cfg.namespace, target, past=past, applied=delta.named())
     return stats, out
 
 
@@ -244,12 +245,18 @@ def _keep(delta_path: Path, keep_delta: str) -> None:
 
 
 async def mark_done(
-    repo: CodeRepo, org: str, ns: str, commit: str, *, past: int | None = None
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    commit: str,
+    *,
+    applied: Collection[str],
+    past: int | None = None,
 ) -> None:
-    """A full index applied at `commit`: the watermark (`move_after_full_run`, one version
-    past `past`, the watermark's row as the run read it, when it is given) and the weekly
-    clock."""
+    """A full index applied at `commit`: the watermark (`move_after_full_run`, given the files
+    its delta names, `applied`, and one version past `past`, the watermark's row as the run
+    read it, when it is given) and the weekly clock."""
     from server.code.app.index.scip_delta import move_after_full_run
 
-    await move_after_full_run(repo, org, ns, "clang", commit, past=past)
+    await move_after_full_run(repo, org, ns, "clang", commit, past=past, applied=applied)
     await repo.set_state(org, ns, FULL_DONE_AT, str(int(time.time())))

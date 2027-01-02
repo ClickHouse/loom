@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -1315,8 +1316,6 @@ async def test_a_restamp_claims_its_tiers_rows_before_it_writes(
     claim, which would wait out its apply, or hold it off, only to give up, and one whose
     last part arrived since is found by the read under the claim. Without one the restamp
     writes, one version past the row it read, and a batch waits for the run's end."""
-    from datetime import datetime
-
     from server.code.app.index import entry_lock as el
 
     repo = _Restamping(upload=upload, pending=pending)
@@ -1349,8 +1348,6 @@ async def test_a_native_move_that_applied_nothing_claims_the_tier_first(
     ends and writes marks (`mark_uncovered`): it takes the claim before them, so a batch
     waits from there, and a batch that published since the pass read the watermark
     supersedes the move, which then writes no mark and leaves the batch's watermark."""
-    from datetime import datetime
-
     from server.code.app.index import entry_lock as el
     from server.code.app.index import scip_delta
 
@@ -1372,6 +1369,156 @@ async def test_a_native_move_that_applied_nothing_claims_the_tier_first(
         with pytest.raises(EntryLockHeld):
             async with el.batch_held("typescript", "o", "n"):
                 pass
+
+
+_PARTS = ["1" * 64, "2" * 64]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "stored", "copies_differ", "producer", "expected"),
+    [
+        ("pending", ["3" * 64, _PARTS[1]], False, "typescript", True),
+        ("applied", ["3" * 64, _PARTS[1]], True, "typescript", True),
+        ("failed", ["3" * 64, _PARTS[1]], False, "typescript", True),
+        ("applied", _PARTS[:1], False, "typescript", False),
+        ("applied", ["3" * 64], True, "typescript", False),
+        ("applied", ["3" * 64, _PARTS[1]], False, "typescript", False),
+        ("applied", _PARTS, True, "typescript", False),
+        ("pending", _PARTS, False, "typescript", False),
+        (None, ["3" * 64, _PARTS[1]], False, "typescript", False),
+        ("pending", ["3" * 64, _PARTS[1]], False, "python", False),
+    ],
+    ids=["pending", "not-yet-pending", "failed", "a-part-expired", "one-of-a-replaced-one-s"]
+    + [
+        "sent-again-once-expired",
+        "applied-again",
+        "left-to-apply-again",
+        "no-record",
+        "another-tier-s",
+    ],
+)
+async def test_a_batch_that_moved_is_replaced_once_a_stored_part_holds_other_bytes(
+    status: str | None, stored: list[str], copies_differ: bool, producer: str, expected: bool
+) -> None:
+    """`code.scip_ingest` stores a part before it writes the batch's record pending again, so a
+    batch still recorded applied is replaced too where the copies of a part differ. One whose
+    parts expired is not, sent again or not, nor one that holds the parts it applied."""
+    from server.code.app.index import entry_lock as el
+    from server.code.domain.index.compiler_tiers import MovedAttempt
+    from server.code.domain.index.scip_jobs import parts_digest
+
+    repo = AsyncMock()
+    record = {"status": status, "total_parts": 2, "producer": producer}
+    repo.get_scip_batch.return_value = record if status else None
+    repo.scip_part_hashes.return_value = [
+        {"seq": seq, "payload_hash": h} for seq, h in enumerate(stored)
+    ]
+    repo.scip_part_replaced.return_value = copies_differ
+    moved = MovedAttempt("b1", parts_digest(_PARTS), _NAMED_AT, "c" * 40)
+    assert await el.replaced(repo, "o", "n", "scip_commit_ts", moved) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", [False, True], ids=["stored-still", "replaced"])
+async def test_the_claim_looks_at_the_batch_a_put_back_pass_kept(
+    monkeypatch: pytest.MonkeyPatch, gone: bool
+) -> None:
+    """A pass moved over a batch and stopped before it looked at its parts. The next one took
+    that batch on in its own key, and its move was put back to the first pass's, which names
+    no batch. The claim after it finds the batch in that key."""
+    from server.code.app.index import entry_lock as el
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, MovedAttempt, moved_detail
+
+    before = MovedAttempt("b0", "0" * 64, _NAMED_AT, "a" * 40)
+    repo = _store()
+    detail = moved_detail(PASS_APPLY + "b" * 40, "")
+    _watermark_row(repo, {"value": "b" * 40, "version": 7, "detail": detail})
+    marks = AsyncMock()
+    monkeypatch.setattr(el, "replaced", AsyncMock(return_value=gone))
+    monkeypatch.setattr(el, "mark_unmoved_rows", marks)
+    commit = "c" * 40
+    named = el.NamedBatch(PASS_APPLY + commit, commit, "expired", _NAMED_AT, over=before)
+    kept = await el.mark_reopened_rows(repo, "o", "n", "scip_commit_ts", named)
+    assert [c.args[4].batch_id for c in marks.await_args_list] == (["b0"] if gone else [])
+    assert kept == (None if gone else before)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", [[], ["b1"], ["b0"], ["b0", "b1"]], ids=str)
+async def test_the_claim_looks_at_the_batch_a_failed_one_moved_over_too(
+    monkeypatch: pytest.MonkeyPatch, gone: list[str]
+) -> None:
+    """A batch moved the watermark, its run stopped before it looked at the parts of the batch
+    before it, which its key keeps, and it was recorded failed. The next writer marks the files
+    of each of the two an upload replaced a part of, and keeps the one that moved, or else the
+    one before it, to look at again once its own write lands."""
+    from server.code.app.index import entry_lock as el
+    from server.code.domain.index.compiler_tiers import MovedAttempt, moved_detail
+
+    before = MovedAttempt("b0", "0" * 64, _NAMED_AT - _MINUTE, "a" * 40)
+    moved = MovedAttempt("b1", "1" * 64, _NAMED_AT, "b" * 40)
+    repo = _store()
+    detail = moved_detail("b1", "1" * 64, since=_NAMED_AT)
+    _watermark_row(repo, {"value": "b" * 40, "version": 5, "detail": detail})
+    parts = AsyncMock(side_effect=lambda *a: a[-1].batch_id in gone)
+    marks = AsyncMock()
+    monkeypatch.setattr(el, "replaced", parts)
+    monkeypatch.setattr(el, "mark_unmoved_rows", marks)
+    named = el.NamedBatch("b1", "b" * 40, "", _NAMED_AT, "1" * 64, over=before)
+    kept = await el.mark_reopened_rows(repo, "o", "n", "scip_commit_ts", named)
+    assert sorted(c.args[4].batch_id for c in marks.await_args_list) == gone
+    assert kept == next((m for m in (moved, before) if m.batch_id not in gone), None)
+
+
+def test_a_kept_attempt_reads_back_past_a_field_a_later_release_adds() -> None:
+    from server.code.domain.index.compiler_tiers import MovedAttempt, named_detail, named_over_of
+
+    over = MovedAttempt("b0", "0" * 64, _NAMED_AT, "a" * 40)
+    detail = named_detail("b" * 40, None, over=over)
+    assert named_over_of(detail) == over
+    assert named_over_of(detail.replace('"over":{', '"over":{"later":1,')) == over
+    assert named_over_of(named_detail("b" * 40, None)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [False, True], ids=["a-window", "a-full-run"])
+async def test_only_a_full_run_moves_over_a_batch_whose_part_was_replaced(
+    monkeypatch: pytest.MonkeyPatch, full: bool
+) -> None:
+    """An upload replaces a part of the batch the watermark records after the pass's claim. A
+    pass that applied a window puts the row back, its key naming the apply still, and is given
+    up. A full run's move stands, as the next run would index the whole tree again: the files
+    of the batch it did not apply itself are marked."""
+    from server.code.app.index import entry_lock as el
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, moved_detail
+
+    parts = AsyncMock(return_value=False)
+    monkeypatch.setattr(el, "replaced", parts)
+    repo, commit, stamp = _store(), "c" * 40, datetime(2026, 1, 1)
+    repo.scip_marks_written_since.return_value = []
+    repo.scip_paths_written_since.return_value = ["src/a.cpp", "utils/b.cpp"]
+    row = {"value": "b" * 40, "version": 5, "updated_at": stamp}
+    row["detail"] = moved_detail("b1", "d" * 64, since=_NAMED_AT)
+    _watermark_row(repo, row)
+    cfg = repo_config(org="o", namespace="n")
+    async with el.tier_rows("scip_commit", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit")
+        await el.claim_tier_rows(repo, "o", "n")
+        await el.name_pass_apply(repo, "o", "n", commit)
+        parts.return_value = True
+        repo.set_state.reset_mock()
+        applied = {"src/a.cpp"} if full else None
+        with contextlib.nullcontext() if full else pytest.raises(el.BatchPending):
+            await el.pass_move(
+                repo, "o", "n", "scip_commit", commit, stamp=stamp, past=5, applied=applied
+            )
+    written = [(*c.args[2:4], c.kwargs.get("detail")) for c in repo.set_state.await_args_list]
+    moved = ("scip_commit", commit, moved_detail(PASS_APPLY + commit, ""))
+    after = ("scip_commit_applying", "", None) if full else ("scip_commit", "b" * 40, row["detail"])
+    assert written == [moved, after]
+    marked = [c.args[2] for c in repo.set_states.await_args_list]
+    assert marked == ([{"scip_stale:clang:utils/b.cpp": "b" * 40}] if full else [])
 
 
 @pytest.mark.asyncio

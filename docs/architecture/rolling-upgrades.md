@@ -40481,8 +40481,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and records the parts it read. An N move keeps the version its rows are read from
       (`since`) in the watermark's detail, and the tier's next N batch or native pass, as
       it starts to apply, marks stale the files it wrote where an upload had replaced a
-      part of its batch by then; N-1 neither writes `since` nor
-      marks, so such a file of a batch either applied reads current past an N-1 move. An N
+      part of its batch by then. That next one keeps the attempt in its `_applying` key
+      (`over`), and puts its own move back where a part was replaced before the move
+      landed, but for a C++ full run, whose move stands and marks the files its index does
+      not list. N-1 writes neither `since` nor `over` and marks nothing, so such a file of a
+      batch either applied reads current past an N-1 move. An N
       apply reads only the parts the record counts, where N-1 reads every part stored
       under the ID, and holds a batch whose parts are no delta of the record's commit for
       two minutes after its newest part before it fails it, named by the tier's
@@ -40505,8 +40508,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its part under the record of another tier's first upload to an N pod.
       N refuses a first upload under an ID that holds parts and no record, whose record
       expired, where N-1 counts those parts as the new upload's. N-1 stores a first part
-      before its record, so an upload whose N-1 pod stopped between the two is refused by N
-      and takes another ID.
+      before its record, so a part N receives between the two, or after an N-1 pod stopped
+      there, is refused, and its upload takes another ID.
       Under the Postgres authority a failing N run leaves the batch's job running where an
       upload recorded a part since the run's claim, and an N part that replaces one, or the
       last of those a failed N run found no longer stored, makes an ended job ready again.

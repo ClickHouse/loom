@@ -3798,12 +3798,19 @@ as it applied them until the next pass: as the tier's next batch or native pass 
 apply, that batch again or another, each file the replaced parts' apply wrote is marked
 stale, with any the tier wrote in the minute before that apply, so one the new parts leave
 out stays stale until a build applies it. A replaced batch that fails, its upload stopped
-halfway, is marked the same way. A part replaced while another batch, of its commit too,
-or a native pass applies, or after, marks nothing: that one's move takes the only record
-of the first apply, so a file the new parts leave out reads current as the first apply
-left it. A Go upload is a batch per module, so only its last one to apply keeps a
-record. A batch that no longer holds a part stays pending too, until its uploader sends
-that part again. Parts that are no delta of the commit the record names apply nothing: the
+halfway, is marked the same way. The watermark's row holds the only record of that first
+apply, and the move of the batch or native pass after it, of its commit too, takes it.
+So that move reads the first batch's stored parts again once it has landed, and is put
+back where one was replaced meanwhile. The tier's `_applying` key keeps the record until
+then, so the next to apply marks the files of both, also where the run stopped before
+that read. The move of a C++ full run stands, as the next run would index the whole tree
+again, and marks the files of the first apply its index does not list. Where that run
+stopped before the read, the files it indexed are marked too, and read stale until a
+delta or the next full run applies them. A part replaced once a later move stands, or a
+pass cleared the watermark to index in full, marks nothing: a file the new parts leave
+out reads current as the first apply left it. A Go upload is a batch per module, so only
+its last one to apply keeps a record. A batch that no longer holds a part stays pending
+too, until its uploader sends that part again. Parts that are no delta of the commit the record names apply nothing: the
 rest of an upload may follow them, so the batch fails only two minutes after its newest
 part. A batch whose record names no commit fails at once. Once a batch is applied or
 failed, a part that replaces one stored makes it pending again, and the next pass applies

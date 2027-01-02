@@ -255,6 +255,10 @@ class DeltaFile:
         self.paths, self._nodes, self._chars = parsed.paths, parsed.nodes, parsed.chars
         self._round_nodes, self._max_bytes = round_nodes, max_bytes  # as read at open
 
+    def named(self) -> set[str]:
+        """Each path the delta names: its entries, the deleted and the skipped."""
+        return {*self.paths, *self.deleted_files, *self.skipped_files}
+
     def _plan(self, max_files: int, keep: Callable[[str], bool]) -> list[array[int]]:
         """The rounds by entry index: at most `max_files` kept entries and the round's
         counted bytes and characters each; an entry alone may fill a round."""

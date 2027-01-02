@@ -75,6 +75,7 @@ from server.code.app.index.entry_lock import (
     built_from,
     check_unmoved,
     claim_unmoved_apply,
+    clear_watermark,
 )
 from server.code.app.index.sandbox import tool_mounts
 from server.code.domain.index.repos import checkout_for
@@ -670,11 +671,11 @@ async def _rebuild_every_root(
     lands one version past that row, so one that publishes after the check keeps its own."""
     await check_unmoved(repo, cfg.org, cfg.namespace)
     at = _VOUCHES_FOR_NONE if stored is None else (state.get(WATERMARK) or {}).get("updated_at")
-    cleared = await repo.set_state(
+    cleared = await clear_watermark(
+        repo,
         cfg.org,
         cfg.namespace,
         WATERMARK,
-        "",
         detail="note inputs changed",
         updated_at=at,
         past=past,

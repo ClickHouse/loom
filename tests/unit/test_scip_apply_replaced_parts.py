@@ -265,3 +265,26 @@ async def test_a_named_batch_whose_parts_no_apply_takes_is_recorded_failed(
     result = await _pass(monkeypatch, repo, apply)
     assert (result.batches_failed, result.batches_applied) == (1, 1)
     assert [(b, s) for _, b, s in repo.upserts] == [("b1", "failed"), ("b2", "applied")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_an_unread_batch_before_it_holds_the_move_and_fails_a_job_s_run(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """The batch whose record a move takes may have been replaced where its parts cannot be
+    read. The batch stays pending; a job's run fails, which counts toward its cap."""
+    from server.code.domain.index.compiler_tiers import MovedAttempt
+
+    async def unread(*_args: Any) -> bool:
+        raise BackendUnavailableError("the store does not answer")
+
+    monkeypatch.setattr(w, "replaced", unread)
+    monkeypatch.setattr(w.pg, "enabled", lambda: authority == "postgres")
+    over = MovedAttempt("b0", "0" * 64, 1, "a" * 40)
+    taken = w._record_taken(FakeApplyRepo([]), pending_batch("code-x", "b1"), "python", over)
+    if authority == "postgres":
+        with pytest.raises(BackendUnavailableError):
+            await taken
+    else:
+        assert await taken is False

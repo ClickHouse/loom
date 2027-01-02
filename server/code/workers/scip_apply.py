@@ -38,6 +38,8 @@ from server.code.app.index.entry_lock import (
     EntryLockLost,
     EntryLockUnavailable,
     OrderUnread,
+    WatermarkMove,
+    replaced,
     stored_digest,
 )
 from server.code.domain.index.blame_range import git_sha, sha_text
@@ -70,7 +72,7 @@ if TYPE_CHECKING:
 
     from server.code.app.index.entry_lock import NamedBatch
     from server.code.app.index.scip_delta import ScipApplyStats, ScipDelta
-    from server.code.domain.index.state import StateEntry
+    from server.code.domain.index.compiler_tiers import MovedAttempt
     from server.code.store.index import CodeRepo, pg_scip_jobs
     from server.code.store.index.scip_staging import PendingScipBatch, ScipPart
 
@@ -684,7 +686,8 @@ async def _apply_held(
     pass holds the rows, the lease store does not answer, the lease is lost before the batch
     is recorded applied, a read of the mirror it needs fails (`OrderUnread`), the parts
     `stored` by then, or once the watermark moved (`_publish`), are not those of `digest`,
-    as an upload replaced them, or were not read (None), or the move is held. A batch whose
+    as an upload replaced them, or were not read (None), nor those of the batch whose record
+    in the watermark the move takes (`_record_taken`), or the move is held. A batch whose
     base is not the commit its tier's watermark holds marks the files of the window between
     that it does not list stale (`window_unbuilt`). A batch of a commit its tier's watermark
     follows, or the later commit a late batch's move kept in it, by the entry's mirror
@@ -750,7 +753,7 @@ async def _apply_held(
                     return None
                 if (named.batch_id, named.digest) != (str(batch["batch_id"]), digest):
                     key = applying_key(watermark_key_for(tier))
-                    detail = named_detail(commit, batch.get("created_at"), digest)
+                    detail = named_detail(commit, batch.get("created_at"), digest, named.over)
                     await repo.set_state(org, ns, key, str(batch["batch_id"]), detail=detail)
             # the move reads the rows from this stamp, though a pass moves it before the
             # move (`watermark_stamp`); a tier dated by indexed_at reads none
@@ -768,7 +771,12 @@ async def _apply_held(
                     late=later,
                     late_base=later_base,
                 )
-                agreed = functools.partial(_stored_as_read, batch, digest, stored)
+
+                async def agreed() -> bool:
+                    return await _stored_as_read(batch, digest, stored) and await _record_taken(
+                        repo, batch, tier, named.over
+                    )
+
                 if not await agreed():
                     return None
                 async with leased():
@@ -850,6 +858,34 @@ async def _stored_as_read(
     return now == digest
 
 
+async def _record_taken(
+    repo: CodeRepo, batch: PendingScipBatch, tier: str, over: MovedAttempt | None
+) -> bool:
+    """Whether the batch's move may take the watermark's record of `over`, another batch's
+    attempt (None for none): False where an upload replaced a part of that one since it
+    applied (`replaced`), or its parts were not read. The next pass then marks the files of
+    that attempt before it applies this batch again (`_named_before`). Under the Postgres
+    authority a read that fails fails the job's run."""
+    if over is None:
+        return True
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), batch["batch_id"]
+    try:
+        if not await replaced(repo, org, ns, watermark_key_for(tier), over):
+            return True
+        why = "an upload replaced its parts"
+    except Exception as e:  # unread, they may have been replaced: pending
+        if pg.enabled():
+            raise  # a job's run counts it toward the cap (`_apply_job`)
+        why = f"its parts were not read again: {caller_text(e)}"
+    logger.info(
+        "code_scip_apply: batch %s waits for batch %s, which moved before it: %s",
+        batch_id,
+        over.batch_id,
+        why,
+    )
+    return False
+
+
 async def _named_before(
     repo: CodeRepo, batch: PendingScipBatch, tier: str, digest: str
 ) -> NamedBatch | None:
@@ -864,8 +900,10 @@ async def _named_before(
     held, applies again and its delta ends the marks of the files it lists, so this one
     waits behind no batch, whose place in the poll may be past it. So it marks the files of
     the attempt the watermark records, where an upload replaced its parts once it moved
-    (`mark_reopened_rows`): this one's move takes the record of it. None, the batch left
-    pending, when the key or the marks cannot be read or written."""
+    (`mark_reopened_rows`): this one's move takes the record of it. The answer's `over` is
+    that attempt where its parts are still those it applied, which the move looks at again
+    (`_record_taken`). None, the batch left pending, when the key or the marks cannot be read
+    or written."""
     from server.code.app.index.entry_lock import (
         mark_reopened_rows,
         mark_unmoved_rows,
@@ -880,13 +918,13 @@ async def _named_before(
         if named.batch_id and named.owed and (named.batch_id, named.digest) not in known:
             await mark_unmoved_rows(repo, org, ns, watermark, named)
             known.append((named.batch_id, named.digest))
-        await mark_reopened_rows(repo, org, ns, watermark, but=known)
+        over = await mark_reopened_rows(repo, org, ns, watermark, named, but=known)
     except Exception as e:  # unread or unmarked, the rows could read current
         if pg.enabled():
             raise  # a job's run counts it toward the cap (`_apply_job`)
         logger.warning("code_scip_apply: batch %s waits for its tier's key: %s", batch_id, e)
         return None
-    return named
+    return named._replace(over=over)
 
 
 async def _give_key_up(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> None:
@@ -956,50 +994,6 @@ async def _keep_stale(
     await repo.set_state(org, ns, applying_key(watermark_key_for(tier)), "")
 
 
-class _Move:
-    """A batch's move of its tier's `watermark`, written by `to`. It stands once `stands` is
-    set (`_publish`)."""
-
-    def __init__(self, repo: CodeRepo, org: str, ns: str, watermark: str) -> None:
-        self._repo, self._org, self._ns, self._watermark = repo, org, ns, watermark
-        self._before: StateEntry | None = None
-        self._begun = self.stands = False
-
-    async def to(self, commit: str, attempt: str, holds_to: datetime) -> None:
-        """Write the watermark's row at `commit`, its detail `attempt`, holding to
-        `holds_to`, and keep the one it replaces."""
-        with own_write_reads():
-            self._before = await self._repo.get_state_entry(self._org, self._ns, self._watermark)
-        self._begun = True  # from here its write may land, whatever it answers
-        await self._repo.set_state(
-            self._org, self._ns, self._watermark, commit, detail=attempt, updated_at=holds_to
-        )
-
-    @contextlib.asynccontextmanager
-    async def taken_back_unless_it_stands(self) -> AsyncIterator[None]:
-        """Run the block, then put the watermark's row back where the block wrote it and the
-        move does not stand, an error the block raised included, but for a cancelled run,
-        which writes nothing more."""
-        try:
-            yield
-        except Exception:
-            await self._take_back()
-            raise
-        await self._take_back()
-
-    async def _take_back(self) -> None:
-        """Put the row back as it was before the move, or unset for none. Only the watermark
-        of the batch's tier is written, under its rows lease, and past the move's row, so a
-        native pass that read either builds nothing from it (`entry_lock.BuildSuperseded`)."""
-        if self.stands or not self._begun:
-            return
-        put = functools.partial(self._repo.set_state, self._org, self._ns, self._watermark)
-        if (row := self._before) is None:
-            await put("")
-        else:
-            await put(row["value"], detail=row["detail"], updated_at=row["updated_at"])
-
-
 async def _publish(
     repo: CodeRepo,
     batch: PendingScipBatch,
@@ -1034,15 +1028,17 @@ async def _publish(
     The move stands only where the parts stored once it landed are the ones applied
     (`agreed`): an upload may replace one after the apply last read them, and the watermark
     would then vouch for rows of parts no longer stored, and for files only the new ones
-    list. Otherwise its row is put back as it was (`_Move`), past the fence, whose
+    list. So with the parts of the batch whose record in the watermark the move takes: they
+    may leave out a file that batch wrote, which that record alone finds (`_record_taken`).
+    Otherwise its row is put back as it was (`WatermarkMove`), past the fence, whose
     deadline may have cut the read: where the parts differ, or anything but a cancelled run
     ends the phase before they were read the same. The tier's `applying_key` still names
     the attempt, so the files it wrote read stale, and the next pass marks them. A part that
     replaces one after that read makes the applied batch pending again, and the tier's next
     batch or native pass marks the files this attempt wrote as it starts to apply
     (`mark_reopened_rows`), as it does where the run was cut, or the row could not be put
-    back. One that replaces a part while that next one applies marks nothing: its move takes
-    the record.
+    back, for the batch before it too, whose attempt the key keeps (`named_detail`). One that
+    replaces a part once a later move stands marks nothing: that move took the record.
     False, the batch left pending, when it cannot take the fence, when its work in the fence
     runs past the fence's deadline, before or after the watermark moved, or when its move
     was taken back: each pass applies the parts stored then until one records them
@@ -1052,7 +1048,7 @@ async def _publish(
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = delta.commit, str(batch.get("producer") or "")
-    move = _Move(repo, org, ns, watermark_key_for(producer))
+    move = WatermarkMove(repo, org, ns, watermark_key_for(producer))
     try:
         # left in turn: the fence given up, then a move that does not stand taken back
         async with move.taken_back_unless_it_stands(), contextlib.AsyncExitStack() as stack:

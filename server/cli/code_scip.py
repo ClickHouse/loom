@@ -60,7 +60,7 @@ async def _scip_apply_only(
     check_held()
     from server.code.app.index.scip_full import mark_done
 
-    await mark_done(repo, org, ns, delta.commit)
+    await mark_done(repo, org, ns, delta.commit, applied=delta.named())
     print(f"applied: {stats.model_dump()}")
     print(f"{key} -> {delta.commit[:12]}")
     _note(head=delta.commit[:12], harness_exit=0, **stats.model_dump())

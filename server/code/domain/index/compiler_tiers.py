@@ -60,18 +60,34 @@ def applying_key(watermark: str) -> str:
 PASS_APPLY = "pass:"
 
 
-def named_detail(commit: str, uploaded: datetime | None, digest: str = "") -> str:
+class MovedAttempt(NamedTuple):
+    """An attempt of an uploaded batch whose move a tier's watermark records
+    (`moved_attempt_of`): the batch's ID, the digest of the parts it applied, the version
+    its rows are read from (`moved_since_of`) and the commit it moved the watermark to."""
+
+    batch_id: str
+    digest: str
+    since: int
+    commit: str
+
+
+def named_detail(
+    commit: str, uploaded: datetime | None, digest: str = "", over: MovedAttempt | None = None
+) -> str:
     """The detail a batch writes beside its ID under its tier's `applying_key`: the commit
     it applies, when its first part arrived (`created_at`, naive UTC), in nanoseconds,
     which every row of every attempt of it follows, one that named itself again after a
     later batch replaced the key included (`entry_lock.named_batch`), and the digest of
     its parts (`scip_jobs.parts_digest`), which an upload may replace while the batch is
     pending: an attempt of other parts under the same ID is another batch's. A native
-    pass names no parts."""
+    pass names no parts. `over` is the attempt whose record in the watermark the move of
+    this apply takes, kept here until the move accounts for it (`entry_lock.replaced`)."""
     at = 0 if uploaded is None else int(uploaded.replace(tzinfo=UTC).timestamp()) * 10**9
     held: dict[str, object] = {"commit": commit, "uploaded": at}
     if digest:
         held["digest"] = digest
+    if over is not None:
+        held["over"] = over._asdict()
     return json.dumps(held, separators=(",", ":"))
 
 
@@ -93,6 +109,16 @@ def named_detail_of(detail: object) -> tuple[str, int, str]:
         int(held.get("uploaded") or 0),
         str(held.get("digest") or ""),
     )
+
+
+def named_over_of(detail: object) -> MovedAttempt | None:
+    """The attempt `named_detail` kept as `over`; None for a detail that holds none. A field
+    a later release adds to it is left unread."""
+    held = _json_object(detail).get("over")
+    if not isinstance(held, dict):
+        return None
+    batch_id, digest, commit = (str(held.get(k) or "") for k in ("batch_id", "digest", "commit"))
+    return MovedAttempt(batch_id, digest, int(held.get("since") or 0), commit)
 
 
 def moved_detail(
@@ -152,6 +178,18 @@ def moved_since_of(detail: object) -> int:
     """The version the rows of the attempt `moved_detail` names are read from; 0 for a
     detail that holds none, as a native pass's move and an earlier release's batch."""
     return int(_json_object(detail).get("since") or 0)
+
+
+def moved_attempt_of(entry: Mapping[str, Any] | None) -> MovedAttempt | None:
+    """The attempt of an uploaded batch whose move the watermark row `entry` records; None
+    for a native pass's move, a clear, and a move that kept no `since`, as an earlier
+    release's batch."""
+    detail, commit = (entry or {}).get("detail"), str((entry or {}).get("value") or "")
+    batch_id, digest, _ = moved_detail_of(detail)
+    since = moved_since_of(detail)
+    if not (batch_id and since and commit) or pass_moved(detail):
+        return None
+    return MovedAttempt(batch_id, digest, since, commit)
 
 
 def pass_moved(detail: object) -> bool:

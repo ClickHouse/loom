@@ -122,8 +122,8 @@ from server.code.app.index.entry_lock import (
     built_from,
     check_unmoved,
     claim_tier_rows,
-    give_pass_apply_up,
-    pass_move_detail,
+    clear_watermark,
+    pass_move,
 )
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
@@ -932,8 +932,8 @@ async def _clear_for_module_failure(
     await check_unmoved(repo, cfg.org, cfg.namespace)
     kept = sorted({*kept, scip_commit})
     await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(kept))
-    cleared = await repo.set_state(
-        cfg.org, cfg.namespace, WATERMARK, "", detail="module failure", past=past
+    cleared = await clear_watermark(
+        repo, cfg.org, cfg.namespace, WATERMARK, detail="module failure", past=past
     )
     built_from(WATERMARK, cfg.org, cfg.namespace, cleared, base="")  # the row it builds from
     return kept, cleared
@@ -1074,8 +1074,9 @@ async def _move_watermark(
     before it built (`read_watermark`): a batch that moved the watermark while the pass
     built keeps it, and the next pass runs every module from it. A pass that applied
     nothing claims the tier's rows before it reads the marks (`claim_tier_rows`); one that
-    applied gives up the key its apply named once the watermark moved
-    (`give_pass_apply_up`), and the watermark's row names that apply beside `target`
+    applied gives up the key its apply named once the watermark moved (`pass_move`, which
+    takes the move back where an upload replaced a part of the batch whose record it takes),
+    and the watermark's row names that apply beside `target`
     (`pass_move_detail`): a pass that stops before the give-up leaves a key the next claim
     reads as moved, and gives up with no mark. The detail names no batch, so the next pass
     reads the move as a native one (`_uploaded`, `restamp_current`)."""
@@ -1087,9 +1088,7 @@ async def _move_watermark(
     if set(owed) - set(kept):
         await _keep_owed(repo, cfg, kept, both := sorted({*kept, *owed}))
         kept = both
-    detail = pass_move_detail(org, ns)
-    await repo.set_state(org, ns, WATERMARK, target, detail=detail, updated_at=stamp, past=past)
-    await give_pass_apply_up(repo, org, ns)
+    await pass_move(repo, org, ns, WATERMARK, target, stamp=stamp, past=past)
     await _keep_owed(repo, cfg, kept, owed)
 
 

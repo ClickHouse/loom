@@ -36,6 +36,7 @@ from server.code.app.index.entry_lock import (
     check_held,
     claim_tier_rows,
     claim_unmoved_apply,
+    clear_watermark,
     entry_lock,
     pass_lease,
     tier_rows,
@@ -761,11 +762,11 @@ async def restart_full(
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
     check_held()
     # `code.index_status` returns the detail: the harness output (host paths) is logged.
-    await repo.set_state(
+    await clear_watermark(
+        repo,
         cfg.org,
         cfg.namespace,
         watermark_key,
-        "",
         detail="base unknown",
         past=built_version(cfg.org, cfg.namespace),
     )

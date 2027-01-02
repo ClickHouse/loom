@@ -399,6 +399,8 @@ def full_run(tmp_path, monkeypatch):
     def disk_usage(path):
         return SimpleNamespace(free=state.free)
 
+    delta = SimpleNamespace(named=lambda: {"src/a.cpp"})
+
     async def apply(*args, **_):
         published.write_text("candidate generation")
         return "applied"
@@ -411,7 +413,7 @@ def full_run(tmp_path, monkeypatch):
         "run_full_harness",
         AsyncMock(return_value=(0, "complete", Unmasked(b"complete"))),
     )
-    monkeypatch.setattr(full_index_app, "open_delta", lambda path: object())
+    monkeypatch.setattr(full_index_app, "open_delta", lambda path: delta)
     monkeypatch.setattr(full_index_app, "apply_delta", AsyncMock(side_effect=apply))
     monkeypatch.setattr(full_index_app, "mark_done", AsyncMock())
     monkeypatch.setattr(disk_reserve.shutil, "disk_usage", disk_usage)
@@ -588,7 +590,7 @@ async def test_the_full_run_moves_one_version_past_the_watermark_it_read_first(f
     full_run.repo.get_state_entry.return_value = {"value": "w" * 40, "version": 41}
     assert await full_run.run() == ("applied", "complete")
     full_index_app.mark_done.assert_awaited_once_with(
-        full_run.repo, "example", "source", "head", past=41
+        full_run.repo, "example", "source", "head", past=41, applied={"src/a.cpp"}
     )
 
 
@@ -602,8 +604,8 @@ async def test_a_full_runs_move_is_written_past_the_version_it_is_given(monkeypa
         moves.append({"tier": tier, "commit": commit, **kw})
 
     monkeypatch.setattr(scip_delta, "move_watermark", move)
-    await full_index_app.mark_done(AsyncMock(), "o", "n", "c" * 40, past=41)
-    assert moves == [{"tier": "clang", "commit": "c" * 40, "past": 41}]
+    await full_index_app.mark_done(AsyncMock(), "o", "n", "c" * 40, past=41, applied=["a"])
+    assert moves == [{"tier": "clang", "commit": "c" * 40, "past": 41, "applied": ["a"]}]
 
 
 @pytest.mark.asyncio
@@ -811,10 +813,10 @@ async def test_a_full_runs_move_waits_out_a_fence_left_to_expire(
     repo = AsyncMock()
     if not expires:
         with pytest.raises(scip_delta.FullMoveHeld, match="the full index at cccccccccccc"):
-            await full_index_app.mark_done(repo, "o", "n", "c" * 40)
+            await full_index_app.mark_done(repo, "o", "n", "c" * 40, applied=[])
         repo.set_state.assert_not_awaited()  # no weekly clock: the run did not land
     else:
-        await full_index_app.mark_done(repo, "o", "n", "c" * 40)
+        await full_index_app.mark_done(repo, "o", "n", "c" * 40, applied=[])
         assert repo.set_state.await_args.args[2] == full_index_app.FULL_DONE_AT
         assert takes[-1] >= freed_at
     assert set(clock.sleeps) == {scip_delta.FULL_MOVE_PAUSE_S}

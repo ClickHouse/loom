@@ -34,9 +34,8 @@ from server.code.app.index.entry_lock import (
     OrderUnread,
     check_held,
     claim_tier_rows,
-    give_pass_apply_up,
     name_pass_apply,
-    pass_move_detail,
+    pass_move,
 )
 from server.code.domain.extract.treesitter import symbol_id
 from server.code.domain.index.compiler_tiers import (
@@ -1998,6 +1997,7 @@ async def move_watermark(
     *,
     stamp: datetime | None = None,
     past: int | None = None,
+    applied: Collection[str] | None = None,
 ) -> None:
     """Move `tier`'s watermark to `commit`, stamped `stamp`, or two seconds before this
     call when it is None, after marking the rows the move reads current that hold bytes
@@ -2009,7 +2009,9 @@ async def move_watermark(
     (`read_watermark`): the move lands one version past it, and a batch that moved the
     watermark since keeps it. A pass claims its tier's rows before it reads the marks, as
     its first apply does, also when it applied nothing (`claim_tier_rows`), and once the
-    watermark moved gives up the key its apply named (`give_pass_apply_up`). The watermark's
+    watermark moved gives up the key its apply named (`pass_move`, which takes the move back
+    where an upload replaced a part of the batch whose record it takes, but for a full run's,
+    which names the files it `applied`). The watermark's
     row names that apply beside `commit` (`pass_move_detail`): a pass that stops before the
     give-up leaves a key the next claim reads as moved, and gives up with no mark. A tier
     dated by indexed_at (`INDEXED_AT_TIERS`) claims and moves only: its stamp alone reads a
@@ -2025,12 +2027,9 @@ async def move_watermark(
     await claim_tier_rows(repo, org, ns)
     if not dated:
         await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
-    check_held()
-    detail = pass_move_detail(org, ns)
-    await repo.set_state(
-        org, ns, _WATERMARKS[tier], commit, detail=detail, updated_at=stamp, past=past
+    await pass_move(
+        repo, org, ns, _WATERMARKS[tier], commit, stamp=stamp, past=past, applied=applied
     )
-    await give_pass_apply_up(repo, org, ns)
 
 
 # How long a full run's watermark move waits after a take of a held file-rows fence: a
@@ -2055,19 +2054,29 @@ def _full_move_deadline() -> float:
 
 
 async def move_after_full_run(
-    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, *, past: int | None = None
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    commit: str,
+    *,
+    past: int | None = None,
+    applied: Collection[str] | None = None,
 ) -> None:
     """`move_watermark` for a pass that applied the whole tree's index (a C++ full run, a
     Python first run): the next pass would build it again, so the move takes a held
     file-rows fence again, `FULL_MOVE_PAUSE_S` after each take, until the lifetime of a
     fence an unanswered insert left, and one wait more, have passed (`_full_move_deadline`).
-    One still held then fails the pass (`FullMoveHeld`) instead of holding it."""
+    One still held then fails the pass (`FullMoveHeld`) instead of holding it. `applied` are
+    the files the run's delta names: the move stands where an upload replaced a part of the
+    batch whose record it takes, and that batch's other files are marked (`pass_move`). A
+    Python first run names none, as it runs from an unset watermark, which records no batch."""
     from server.code.store.index.base import FileRowsHeld
 
     deadline = time.monotonic() + _full_move_deadline()
     while True:
         try:
-            await move_watermark(repo, org, ns, tier, commit, past=past)
+            await move_watermark(repo, org, ns, tier, commit, past=past, applied=applied)
             return
         except FileRowsHeld as e:
             if time.monotonic() >= deadline:
