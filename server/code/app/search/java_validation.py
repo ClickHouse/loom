@@ -4,21 +4,20 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import NamedTuple
 
 from server.code.app.search.java_context import (
-    _argument,
     _Method,
     _method,
     _production,
 )
+from server.code.app.search.java_dispatch import INDIRECT, dispatch, routes_for
 from server.code.app.search.java_documentation import (
     FURTHER_ACCESS,
     OBJECT_CALLS,
     complete_chains,
     same_object,
 )
-from server.code.app.search.java_members import _INERT, _LITERAL
+from server.code.app.search.java_members import _LITERAL
 from server.code.app.search.java_overloads import _quote
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
@@ -29,7 +28,6 @@ from server.code.domain.units import CodeUnit
 _CALL = re.compile(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\(([^()]*)\)")
 _FAILURE = re.compile(r"\b(?:throws?|thrown|exceptions?|errors?|fails?|failures?)\b", re.I)
 _THROWS = re.compile(r"\bif *\(([^;{}]+)\) *\{? *throw new [A-Z]\w* *\(")
-_INDIRECT = re.compile(r"\b(?:try|catch|finally)\b|->")
 
 
 def _reads(condition: str, name: str) -> bool:
@@ -43,7 +41,7 @@ def _rejects(guard: _Method, returned: str) -> bool:
         rf"private void {guard.name} *\( *(?:final )?{returned} (\w+) *\) *", guard.declaration
     )
     thrown = _THROWS.search(guard.body)
-    if not signature or not thrown or _INDIRECT.search(guard.body):
+    if not signature or not thrown or INDIRECT.search(guard.body):
         return False
     prefix = guard.body[: thrown.start()]
     arg = signature[1]
@@ -69,7 +67,7 @@ def _check(action: _Method, returned: str, peers: list[_Method]) -> tuple[str, _
         not allocation
         or re.search(rf"\b{result}\b", body[: allocation.start()])
         or len(re.findall(rf"\b{result} *=(?!=)", body)) != 1
-        or _INDIRECT.search(body)
+        or INDIRECT.search(body)
     ):
         return None
     guards = [
@@ -124,135 +122,7 @@ def _concrete(factory: _Method) -> tuple[str, str] | None:
         )
     ):
         return None
-    return match[1].partition("<")[0], match[3]
-
-
-class _Routes(NamedTuple):
-    methods: list[_Method]
-    assigned: set[str]
-
-
-def _routes(action: _Method, methods: list[_Method], pool: list[CodeUnit]) -> _Routes | None:
-    # A field initializer or a later assignment can select an unrelated implementation.
-    path = pool[action.index].path
-    assigned: set[str] = set()
-    for unit in pool:
-        if unit.path != path or "=" not in unit.body:
-            continue
-        if len(unit.body) > MAX_BODY_CHARS:
-            return None
-        assigned.update(re.findall(r"\b([a-z]\w*)\s*=(?!=)", _INERT.sub(" ", unit.body)))
-    return _Routes(methods, assigned)
-
-
-def _member_target(method: _Method, before: str, *, lookup: bool) -> str:
-    # A class call, another object's field or a local with the same name
-    # cannot stand in for an instance member of the configured reader.
-    args = r"(?: *\( *[\w.]+ *\))?" if lookup else ""
-    target = re.search(rf"(?<![\w.$])(?:this\.)?([a-z]\w*){args}$", before)
-    if not target or re.search(rf"\b{target[1]}\b", method.declaration + before[: target.start()]):
-        return ""
-    return target[1]
-
-
-def _direct(action: _Method, result: str, token: str) -> tuple[str, str] | None:
-    calls = list(re.finditer(rf"\.(\w+) *\( *this *, *(\w+) *, *{result} *\) *;", action.body))
-    if len(calls) != 1:
-        return None
-    call = calls[0]
-    # Only a declared local or a loop binding identifies the middle argument's type.
-    prefix = action.body[: call.start()]
-    if not (receiver := _member_target(action, prefix, lookup=False)):
-        return None
-    binding = rf"(?:final )?{token} {call[2]} *"
-    # A loop variable leaves scope at the end of its single statement.
-    if not re.search(rf"(?:^|;) *{binding}=(?!=)", prefix) and not re.search(
-        rf"\bfor *\( *{binding}: *[^;()]+ *\) *[\w.]+$", prefix
-    ):
-        return None
-    return receiver, call[1]
-
-
-def _matches_tail(caller: _Method, parameters: list[str], tail: str) -> bool:
-    arguments = tail.split(",")[1:]
-    if len(arguments) != len(parameters):
-        return False
-    for parameter, argument in zip(parameters, arguments, strict=True):
-        kind = parameter.split()[0]
-        value = argument.strip()
-        if value in {"true", "false", "null"} or value.isdecimal():
-            if not _argument(kind, value):
-                return False
-        elif not re.search(rf"[(,] *(?:final )?{kind} {value} *(?=[,)])", caller.declaration):
-            return False
-    return True
-
-
-def _invoked(
-    action: _Method,
-    direct: tuple[str, str],
-    types: tuple[str, str, str],
-    dispatcher: _Method,
-    routes: _Routes,
-) -> bool:
-    """Look for a matching call on the reader or in its argument handlers."""
-    name = dispatcher.name
-    extra = dispatcher.declaration.split(",")[3:]
-    if direct[1] == name:
-        return not extra and direct[0] not in routes.assigned
-    _, token, returned = types
-    for method in routes.methods:
-        if method.owner != action.owner or _INDIRECT.search(method.body):
-            continue
-        params = re.search(rf"\b{token} (\w+) *, *{returned} (\w+) *\)", method.declaration)
-        if not params or re.search(rf"\b(?:{params[1]}|{params[2]}) *=(?!=)", method.body):
-            continue
-        call = re.search(
-            rf"\.{name} *\( *this *, *{params[1]} *, *{params[2]}\b((?: *, *\w+)*) *\) *;",
-            method.body,
-        )
-        if (
-            call
-            and (target := _member_target(method, method.body[: call.start()], lookup=True))
-            and target not in routes.assigned
-            and _matches_tail(method, extra, call[1])
-        ):
-            return True
-    return False
-
-
-def _dispatch(
-    action: _Method,
-    result: str,
-    types: tuple[str, str, str],
-    name: str,
-    base: str,
-    routes: _Routes,
-) -> bool:
-    """The public operation or the declared base must pass the caller and its result."""
-    direct = _direct(action, result, types[1])
-    if not direct:
-        return False
-    if direct[1] == name:
-        return direct[0] not in routes.assigned
-    parameters = " *, *".join(rf"{kind} (\w+)" for kind in types)
-    for method in routes.methods:
-        if method.owner != base or _INDIRECT.search(method.body):
-            continue
-        values = re.fullmatch(
-            rf"(?:@Override )?(?:(?:public|protected) )?final void \w+ *\( *{parameters}"
-            r"(?: *, *\w+ \w+)* *\) *",
-            method.declaration,
-        )
-        if values:
-            if any(re.search(rf"\b{param} *=(?!=)", method.body) for param in values.groups()):
-                continue
-            args = " *, *".join(values.groups())
-            if re.search(
-                rf"(?<![\w.])(?:this\.)?{name} *\( *{args} *\) *;", method.body
-            ) and _invoked(action, direct, types, method, routes):
-                return True
-    return False
+    return match[1], match[3]
 
 
 def _builder(methods: list[_Method], owner: str, name: str) -> str:
@@ -301,9 +171,11 @@ def _configured(
                 and (types := _concrete(factory))
             ):
                 choices.append((factory, *types))
-    if len(choices) != 1 or not (routes := _routes(action, methods, pool)):
+    if len(choices) != 1:
         return ()
     factory, base, owner = choices[0]
+    if not (routes := routes_for(action, methods, pool, base, owner)):
+        return ()
     failures = [
         m
         for m in methods
@@ -315,11 +187,11 @@ def _configured(
                 m.declaration,
             )
         )
-        and not _INDIRECT.search(m.body)
+        and not INDIRECT.search(m.body)
         and (thrown := _THROWS.search(m.body))
         and _reads(thrown[1], signature[2])
         and not re.search(rf"\b{signature[2]} *=(?!=)", m.body[: thrown.end()])
-        and _dispatch(action, result, (action.owner, signature[1], returned), m.name, base, routes)
+        and dispatch(action, result, (action.owner, signature[1], returned), m.name, routes)
     ]
     if len(failures) != 1 or max(factory.index, failures[0].index) >= _POOL_KEEP:
         return ()

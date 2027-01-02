@@ -77,6 +77,8 @@ def _rows() -> tuple[list[CodeUnit], _SearchState]:
             "NumberField",
         ),
     ]
+    rows[2].body = "class FrameReader { private Field<?> stage; }\n"
+    rows[2].end_line = rows[2].start_line
     st = _state()
     st.java_methods["read"] = (rows[5].path, rows[5].symbol)
     return rows, st
@@ -292,6 +294,7 @@ def _forwarder() -> tuple[list[CodeUnit], _SearchState]:
 
 def _indirect() -> tuple[list[CodeUnit], _SearchState]:
     rows, st = _forwarder()
+    rows[2].body = "class FrameReader { private Stage stage; private Field<?> field; }\n"
     rows[5].body = rows[5].body.replace("stage.process", "stage.route")
     rows[10].body = rows[10].body.replace("Frame frame)", "Frame frame, boolean valid)")
     rows.append(
@@ -302,7 +305,125 @@ def _indirect() -> tuple[list[CodeUnit], _SearchState]:
             "FrameReader",
         )
     )
+    rows.append(
+        _function(
+            14,
+            "route",
+            "void route(FrameReader caller, String token, Frame result) { "
+            "caller.handle(token, result); }",
+            "Stage",
+        )
+    )
     return rows, st
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+@pytest.mark.parametrize("kind", ["AuditSink", "Field<String>", ""])
+async def test_the_named_receiver_must_accept_the_configured_type(
+    forwarded: bool, kind: str
+) -> None:
+    rows, st = _forwarder() if forwarded else _rows()
+    if kind:
+        rows[2].body = f"class FrameReader {{ private final {kind} stage; }}\n"
+    else:
+        rows[2].body = "class FrameReader { }\n"
+    rows.append(
+        _function(
+            15,
+            "consume",
+            "final void consume(FrameReader reader, String token, Frame frame) { log(token); }",
+            "AuditSink",
+        )
+    )
+    ordered = await _order(st, rows, _QUERY)
+    assert st.body_group == ("6", "7")
+    await _serve(st, ordered, _QUERY, 1200)
+    assert not any("BadNumber" in u.body for u in st.result.units)
+
+
+@pytest.mark.parametrize("change", ["matching", "other", "comment", "detached", "extra"])
+def test_the_callback_must_come_from_the_stage_factory_on_the_reader(change: str) -> None:
+    rows, st = _indirect()
+    rows[2].body = rows[2].body.replace("Stage stage", "Stage stage = active()")
+    rows[12] = _function(
+        14,
+        "active",
+        "static Stage active() { return new Stage() { @Override protected void "
+        "route(FrameReader caller, String token, Frame result) { "
+        "String input = token.trim(); caller.handle(input, token, result); } }; }",
+        "Stage",
+    )
+    rows[11].body = rows[11].body.replace("handle(", "handle(String input, ")
+    if change == "other":
+        rows[2].body = rows[2].body.replace("active()", "inactive()")
+    elif change == "detached":
+        rows[12].body = rows[12].body.replace("String input", "} void replay() { String input")
+    elif change == "comment":
+        rows[12].body = rows[12].body.replace(
+            "caller.handle(input, token, result);", "/* caller.handle(input, token, result); */"
+        )
+    elif change == "extra":
+        rows[12].body = rows[12].body.replace("String input", "Integer input")
+    place_java_context(st, rows, _QUERY, [])
+    assert st.body_group == (("6", "7", "9", "10") if change == "matching" else ("6", "7"))
+
+
+@pytest.mark.parametrize("kind", ["Field<?>", "NumberField", "AuditSink", "Field<String>", ""])
+def test_a_lookup_needs_a_compatible_result_declaration(kind: str) -> None:
+    rows, st = _indirect()
+    rows[11].body = rows[11].body.replace("field.process(", "find(token).process(")
+    if kind:
+        rows.append(
+            _function(
+                15,
+                "find",
+                f"private {kind} find(String name) {{ return registry.get(name); }}",
+                "FrameReader",
+            )
+        )
+    place_java_context(st, rows, _QUERY, [])
+    accepted = kind in {"Field<?>", "NumberField"}
+    assert st.body_group == (("6", "7", "9", "10") if accepted else ("6", "7"))
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["unrelated", "missing", "different", "result", "token", "reader", "argument", "rebound"],
+)
+async def test_an_indirect_call_needs_a_matching_route_to_the_reader(change: str) -> None:
+    rows, st = _indirect()
+    if change == "unrelated":
+        rows[2].body = rows[2].body.replace("Stage stage", "AuditSink stage = new AuditSink()")
+        rows[5].body = rows[5].body.replace("stage.route", "stage.record")
+        rows[11].body = rows[11].body.replace("handle(", "replay(")
+        rows[11].symbol = rows[11].symbol.replace(".handle", ".replay")
+        rows.append(
+            _function(
+                15,
+                "record",
+                "void record(FrameReader reader, String token, Frame result) { log(token); }",
+                "AuditSink",
+            )
+        )
+    elif change == "missing":
+        rows.pop()
+    elif change == "different":
+        rows[2].body = rows[2].body.replace("Stage stage", "AuditSink stage")
+    else:
+        rows[12].body = rows[12].body.replace(
+            "caller.handle(token, result)",
+            {
+                "result": "caller.handle(token, other)",
+                "token": "caller.handle(other, result)",
+                "reader": "other.handle(token, result)",
+                "argument": "caller.handle(42, token, result)",
+                "rebound": "result = other; caller.handle(token, result)",
+            }[change],
+        )
+    ordered = await _order(st, rows, _QUERY)
+    assert st.body_group == ("6", "7")
+    await _serve(st, ordered, _QUERY, 1200)
+    assert not any("BadNumber" in u.body for u in st.result.units)
 
 
 @pytest.mark.parametrize("route", ["direct", "through_base", "indirect"])
@@ -363,7 +484,7 @@ async def test_an_initialized_receiver_cannot_stand_in_for_the_configured_field(
 
 def test_assignments_in_a_different_class_or_comment_do_not_bind_the_receiver() -> None:
     rows, st = _rows()
-    rows[2].body = "class FrameReader { /* stage = new TextField(); */ }\n"
+    rows[2].body += "/* stage = new TextField(); */\n"
     rows[3].body = "class Field { private final Field stage = new TextField(); }\n"
     place_java_context(st, rows, _QUERY, [])
     assert st.body_group == ("6", "7", "9", "10")
