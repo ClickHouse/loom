@@ -166,6 +166,14 @@ def _dict_uses(fn: ast.FunctionDef) -> frozenset[ast.Name]:
     return frozenset(uses)
 
 
+def _calls_local(fn: ast.FunctionDef, local: set[str]) -> bool:
+    """A module helper can replace either class's methods without the receiver."""
+    return any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in local
+        for node in ast.walk(fn)
+    )
+
+
 def _stable(
     owner: _Owner,
     create: ast.Call,
@@ -174,6 +182,7 @@ def _stable(
     hidden: list[CodeUnit],
     names: set[str],
     classes: set[str],
+    local: set[str],
 ) -> bool:
     """Check constructors and their local calls for writes to the selected methods."""
     from server.code.app.search.python_context_manager import _arguments
@@ -216,6 +225,7 @@ def _stable(
             not _inside(owner, unit)
             or any(u.path == unit.path and unnumbered(u.symbol) == unit.symbol for u in hidden)
             or not (fn := _function(unit))
+            or _calls_local(fn, local)
             or writes_attribute(ast.walk(fn), protected)
             or (name == "__init__" and _arguments(fn, create, bound=True) is None)
         ):
@@ -331,6 +341,11 @@ def _select(
     names = _OPERATIONS | {accessor}
     readers = _methods(ranked, ranked[index].symbol)
     classes = {container.cls.name, view.cls.name}
+    local = {
+        bare_name(unnumbered(u.symbol))
+        for u in units
+        if u.kind == "function" and u.symbol.count("::") == 1
+    }
     counts = binding_counts(ast.walk(view.cls))
     if (
         any(u.kind in {"other", "file_header"} and _wildcard(u) for u in units)
@@ -339,8 +354,8 @@ def _select(
         or _bindings(container.cls).get(accessor) != accessor
         or _bindings(view.cls).get("__getitem__") != "__getitem__"
         or any(counts[n] != 1 for n in _OPERATIONS)
-        or not _stable(container, create, methods, ranked, hidden, names, classes)
-        or not _stable(view, returned[1], readers, ranked, hidden, names, classes)
+        or not _stable(container, create, methods, ranked, hidden, names, classes, local)
+        or not _stable(view, returned[1], readers, ranked, hidden, names, classes, local)
         or not _consistent({head.symbol: container, ranked[index].symbol: view}, units, names)
     ):
         return ()
@@ -360,7 +375,12 @@ def _select(
         # A call or descriptor read on the view could change the later deletion.
         if i == read:
             reads = _dependencies(fn, classes)
-            if reads is None or reads & counts.keys() or _calls(fn, include_discarded=True):
+            if (
+                reads is None
+                or reads & counts.keys()
+                or _calls(fn, include_discarded=True)
+                or _calls_local(fn, local)
+            ):
                 return ()
         if ast.get_docstring(fn) is not None and len(fn.body) > 1:
             start = unit.start_line + fn.body[1].lineno - 1

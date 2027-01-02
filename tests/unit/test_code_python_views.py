@@ -305,6 +305,37 @@ def test_a_second_definition_can_be_outside_the_ranked_pool() -> None:
     assert not st.body_group
 
 
+@pytest.mark.parametrize(
+    ("method", "before", "attribute"),
+    [
+        ("Bag.__init__", "self.data = data", "Bag.rows"),
+        ("Rows.__getitem__", "return self.bag", "Rows.__delitem__"),
+    ],
+)
+def test_a_module_function_can_change_dispatch_without_the_receiver(
+    method: str, before: str, attribute: str
+) -> None:
+    rows = _rows()
+    unit = next(u for u in rows if u.unit_id == method)
+    assert before in unit.body
+    unit.body = unit.body.replace(before, "install(); " + before)
+    rows.append(
+        CodeUnit(
+            unit_id="install",
+            path=unit.path,
+            kind="function",
+            symbol="src.queue::install",
+            start_line=12,
+            end_line=12,
+            body=f"def install(): {attribute} = other\n",
+            via="both",
+        )
+    )
+    st = _named()
+    assert place_python_views(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
 def test_each_assignment_and_slice_can_be_inline_code() -> None:
     query = (
         "I set `bag = Bag(['part', 'bag'])`. I save `part = bag.rows()`. "
