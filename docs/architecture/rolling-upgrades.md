@@ -40084,11 +40084,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       summary read from the events and in its roll-up statement's tail, and leaves them
       out of the days the roll-up folded. The analyst event views N writes at version 17
       leave them out; N-1 (version 16) never writes its views over them, and its
-      statements read the same view names. A rollback needs no step: N-1 writes no entry
-      again and reads none of those stored, the views keep leaving out rows that carry
-      one, the roll-up keeps folding none of them, and the analyst entities stay at
-      version 17, which N-1's probe leaves to the newer build.
-      `tests/unit/test_ledger_row_labels.py` and `tests/unit/test_ledger_label_readers.py`
+      statements read the same view names. N's erasure of a user or a person writes an
+      entry no reader is served over the entries of the rows it scrubs. N-1's erasure
+      rewrites the columns that name them on N's rows, and what each row pointed at, and
+      leaves the entry, which can hold a per-item decision's key or name the person; no
+      later erasure finds such a row by the person's columns. So each user erasure N runs
+      takes, in its org, and each person erasure, in its namespaces, the rows where
+      `user_id`, `subject`, `audience` or `impersonated_by` is `<erased>` and `row_labels`
+      is neither empty nor that entry, and writes the entry over their labels
+      (`steps_memory._LABELS_LEFT`); the rest of each row is as N-1's erasure left it. Until
+      N runs such an erasure in the org, clear them by hand: in `loom.agent_events` and
+      `loom.agent_events_private`, on those rows, write `audit_label.unread_labels_sql()`
+      over `row_labels`. A row N-1's user erasure scrubbed for an entry of its `args` alone
+      keeps its columns and may keep labels that name the user: run that user's erasure
+      again on N, which takes labels that name the user. A rollback needs the same
+      clearing after each erasure of a user or a person N-1 runs, since N-1's erasure
+      leaves the entries of N's rows. Otherwise N-1 writes no entry again and reads none of
+      those stored, the views keep leaving out rows that carry one, the roll-up keeps
+      folding none of them, and the analyst entities stay at version 17, which N-1's probe
+      leaves to the newer build. `tests/unit/test_ledger_row_labels.py`,
+      `tests/unit/test_ledger_label_readers.py` and `tests/unit/test_ledger_scrub_args.py`
       check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them

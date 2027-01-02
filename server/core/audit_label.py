@@ -360,11 +360,12 @@ def held_fields(org: str, namespace: str) -> dict[str, Any] | None:
     caller), else, where the pair is the namespace of the row the call acts on
     (`request_work.row_namespace`), under `FIELD` the labels the request noted of labelled
     rows of that namespace's target (`note`), or, for a row held in the target's shadow
-    alone before any is noted (`request_work.row_in_shadow`), an entry no reader is served
-    (`unread_entry`). So the call's access rows (`namespace.restricted_access`,
-    `namespace.platform_access`) and its ledger row there are served only to a reader the
-    row is served to (`served`), and those of a call that fails before its read noted the
-    label to none. None for a call that reached the pair through no such row."""
+    alone or by the target with a removal entry, before any is noted
+    (`request_work.row_in_shadow`), an entry no reader is served (`unread_entry`). So the
+    call's access rows (`namespace.restricted_access`, `namespace.platform_access`) and
+    its ledger row there are served only to a reader the row is served to (`served`), and
+    those of a call that fails before its read noted the label to none. None for a call
+    that reached the pair through no such row."""
     if kept := request_work.access_item(org, namespace):
         return kept
     if request_work.row_namespace() != (org, namespace):

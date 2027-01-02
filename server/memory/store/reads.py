@@ -866,6 +866,7 @@ async def namespaces_of_id(
     ch: _CHClient | None = None,
     own_actor: str = "",
     label: LabelScope | None = None,
+    removed: set[str] | None = None,
 ) -> list[str]:
     """The namespaces of `org` whose head of `memory_id` is live (a namespace restored
     from another's snapshot keeps its memory ids), as stored: a head in a derived shadow
@@ -875,18 +876,26 @@ async def namespaces_of_id(
     out moments ago.
     `strong`: read with sequential consistency at once, for a write that acts on the
     answer. `own_actor`: a write's writer, whose own derived shadow heads count too.
-    `label`: the request's org-wide scope, as an org-wide `live_heads` takes it."""
+    `label`: the request's org-wide scope, as an org-wide `live_heads` takes it.
+    `removed`, when given, takes those of them outside a derived shadow whose live head
+    carries a removal entry, which its label entry names (`audit_label.label_of`)."""
     if pg.enabled():
         heads = await live_heads(org, [memory_id], strong=strong, own_actor=own_actor, label=label)
-        return _live_namespaces(heads)
-    live = _live_namespaces(
-        await live_heads(org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label)
-    )
-    if not live and not strong and _reads_a_miss_again():
-        live = _live_namespaces(
-            await live_heads(org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label)
+    else:
+        heads = await live_heads(
+            org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label
         )
-    return live
+        if not _live_namespaces(heads) and not strong and _reads_a_miss_again():
+            heads = await live_heads(
+                org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label
+            )
+    if removed is not None:
+        removed.update(
+            h.namespace
+            for h in heads
+            if h.tombstoned_at is None and h.reach_removed and not is_shadow(h.namespace)
+        )
+    return _live_namespaces(heads)
 
 
 def _live_namespaces(heads: Sequence[IdHead]) -> list[str]:

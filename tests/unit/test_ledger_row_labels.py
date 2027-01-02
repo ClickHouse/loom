@@ -288,26 +288,33 @@ async def test_a_read_by_id_of_a_row_every_reader_reads_leaves_its_rows_as_befor
         assert _ledger_row(monkeypatch, "memory.search", TARGET) == ""
 
 
-@pytest.mark.parametrize("held_in_shadow", [True, False], ids=["shadow", "target"])
+@pytest.mark.parametrize("held", ["shadow", "removed", "target"])
 async def test_a_read_by_id_that_fails_before_its_row_is_read_leaves_a_ledger_row_no_one_reads(
-    monkeypatch: pytest.MonkeyPatch, held_in_shadow: bool
+    monkeypatch: pytest.MonkeyPatch, held: str
 ) -> None:
-    """Fails when a read by the id of a row held in the target's derived shadow alone that
-    fails once the id was found there, before the read noted the row's label, files an
-    unlabelled ledger row under the target: every reader of the target, one the label
-    scope leaves out among them, would list that someone read by id there, who and when.
-    The row carries an entry no reader is served. A row the target holds itself leaves the
-    row as before."""
+    """Fails when a read by the id of a row that carries a label entry, held in the
+    target's derived shadow alone or by the target with a removal entry, that fails once
+    the id was found there, before the read noted the row's label, files an unlabelled
+    ledger row under the target: every reader of the target, one the label scope or the
+    removal leaves out among them, would list that someone read by id there, who and when.
+    The row carries an entry no reader is served. A row the target holds with no removal
+    entry leaves the row unlabelled, as every reader of the target reads it."""
     import server.memory.store as memory_repo
     from server.auth import authz
     from server.memory.app import id_namespace
     from server.operations.base import Role
 
     memory_id = str(uuid.uuid4())
-    held = f"{TARGET}~derived" if held_in_shadow else TARGET
+    stored = f"{TARGET}~derived" if held == "shadow" else TARGET
 
-    async def namespaces_of_id(org: str, mid: str, **_: Any) -> list[str]:
-        return [held] if mid == memory_id else []
+    async def namespaces_of_id(
+        org: str, mid: str, *, removed: set[str] | None = None, **_: Any
+    ) -> list[str]:
+        if mid != memory_id:
+            return []
+        if held == "removed" and removed is not None:
+            removed.add(TARGET)
+        return [stored]
 
     async def soft_deleted(org: str) -> frozenset[str]:
         return frozenset()
@@ -323,7 +330,7 @@ async def test_a_read_by_id_that_fails_before_its_row_is_read_leaves_a_ledger_ro
         found = await id_namespace.namespace_for_id(ORG, memory_id, Role.VIEWER, strong=False)
         assert found == TARGET
         labels = _ledger_row(monkeypatch, "memory.get_by_id", TARGET, success=False)
-    if not held_in_shadow:
+    if held == "target":
         assert labels == ""
         return
     assert json.loads(labels) == {audit_label.FIELD: [_unread(TARGET)]}

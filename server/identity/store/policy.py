@@ -14,7 +14,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.ch_writes import batched_insert_settings, encodable_row
-from server.core.event_source import ROW_LABELS, SERVED_PARAM
+from server.core.event_source import (
+    LABEL_HASH,
+    ROW_LABELS,
+    SERVED_PARAM,
+    label_hash_sql,
+    served_labelled_sql,
+)
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.policy_rules import PolicyRule, parse_rule
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -242,15 +248,19 @@ async def list_decisions(
     # A decision filed with labels (`policy_gate._record`) is listed, before the LIMIT, only
     # to a caller the row it was reached through is served to (`event_reads.judged`). The
     # labels judged are those of the newest rows a page can reach past `LABELS_MAX` rows it
-    # leaves out, read in the table's order; a row past them is left out unjudged.
+    # leaves out, read in the table's order, every one of them however many they are; a
+    # row past them is left out unjudged.
+    reach = int(limit) + LABELS_MAX
     params[SERVED_PARAM] = await judged(
         org,
-        f"SELECT DISTINCT row_labels FROM (SELECT {_DECISION_LABELS} AS row_labels, "
+        f"SELECT DISTINCT row_labels, {label_hash_sql()} AS {LABEL_HASH} "
+        f"FROM (SELECT {_DECISION_LABELS} AS row_labels, "
         f"{_LABELLED} AS labelled FROM loom.policy_decisions "
         f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{clause} "
         f"ORDER BY ts DESC LIMIT {{lim:UInt32}} + {LABELS_MAX}) "
-        f"WHERE labelled ORDER BY row_labels LIMIT {LABELS_MAX + 1}",
+        f"WHERE labelled ORDER BY row_labels",
         params,
+        cap=reach,
         ch=ch,
     )
     return await ch.query_all(
@@ -258,7 +268,7 @@ async def list_decisions(
         SELECT {", ".join(_DECISION_COLUMNS)}
         FROM loom.policy_decisions
         WHERE org = {{org:String}} AND namespace = {{ns:String}}{clause}
-          AND (NOT {_LABELLED} OR {_DECISION_LABELS} IN {{{SERVED_PARAM}:Array(String)}})
+          AND (NOT {_LABELLED} OR {served_labelled_sql(labels=_DECISION_LABELS)})
         ORDER BY ts DESC
         LIMIT {{lim:UInt32}}
         """,

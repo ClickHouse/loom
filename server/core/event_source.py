@@ -88,8 +88,14 @@ ROW_LABELS = "row_labels"
 LABELLED_EVENTS = event_source(extra=(ROW_LABELS,))
 
 # The parameter a statement binds to the labels of the rows its request is served
-# (`event_reads.served_labels`): an array of `ROW_LABELS` values.
+# (`event_reads.served_labels`): an array of the hashes of those `ROW_LABELS` values
+# (`label_hash_sql`). A value can run to hundreds of bytes, a per-item decision's key and
+# its item's keyed hash among them, and one bound parameter is one HTTP field, which
+# ClickHouse caps at 128 KiB (`ch_params`): a few hundred values would fill it, where a
+# hash takes some 20 bytes.
 SERVED_PARAM = "ledger_labels"
+# The column a read of the labels names their hash in, as `label_hash_sql` computes it.
+LABEL_HASH = "label_hash"
 
 
 def _column(alias: str) -> str:
@@ -107,11 +113,25 @@ def unlabelled_sql(alias: str = "") -> str:
     return f"{_column(alias)} = ''"
 
 
+def label_hash_sql(labels: str = ROW_LABELS) -> str:
+    """The hash a statement binds a label value by (`SERVED_PARAM`), of the expression
+    `labels` that reads one: 64 bits of SipHash, computed by ClickHouse alone, in the read
+    that finds the labels and in the statement that binds them."""
+    return f"sipHash64({labels})"
+
+
 def served_sql(alias: str = "", param: str = SERVED_PARAM) -> str:
     """The condition a ledger row of the table aliased `alias` ('' for none) meets to be
     served: it carries no labels, or labels the request is served (`param`, an array of
-    them)."""
-    return f"({unlabelled_sql(alias)} OR {_column(alias)} IN {{{param}:Array(String)}})"
+    their hashes)."""
+    return f"({unlabelled_sql(alias)} OR {served_labelled_sql(alias, param)})"
+
+
+def served_labelled_sql(alias: str = "", param: str = SERVED_PARAM, *, labels: str = "") -> str:
+    """Whether a ledger row of the table aliased `alias` ('' for none) carries labels the
+    request is served (`param`, an array of their hashes, which never holds that of ''):
+    its column's, or those the expression `labels` reads (a policy decision's detail)."""
+    return f"{label_hash_sql(labels or _column(alias))} IN {{{param}:Array(UInt64)}}"
 
 
 # The `args` entry, valued "true", of a request's row whose request held its store parts

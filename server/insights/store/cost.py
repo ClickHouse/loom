@@ -17,8 +17,7 @@ from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.event_source import (
     ALL_EVENTS,
     LABELLED_EVENTS,
-    SERVED_PARAM,
-    labelled_sql,
+    served_labelled_sql,
     served_sql,
     unlabelled_sql,
 )
@@ -261,14 +260,15 @@ TURN_USAGE_COLUMNS = (
 # (`_LABELLED_SERVED`): which read a summary takes never turns on whether its window holds
 # such a row.
 EVENTS_SERVED: Final = f" AND {served_sql()}"
-_LABELLED_SERVED: Final = f"{labelled_sql()} AND row_labels IN {{{SERVED_PARAM}:Array(String)}}"
+_LABELLED_SERVED: Final = served_labelled_sql()
 
 
 async def served_labels(
     org: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
-) -> dict[str, list[str]]:
-    """`{SERVED_PARAM: labels}` for the summary's reads: the labels of the ledger rows of
-    its window and scope the request is served (`event_reads.served_labels`)."""
+) -> dict[str, list[int]]:
+    """`{SERVED_PARAM: hashes}` for the summary's reads: the hashes of the labels of the
+    ledger rows of its window and scope the request is served
+    (`event_reads.served_labels`)."""
     from server.observability.store.event_reads import served_labels as judged_labels
 
     return await judged_labels(

@@ -5,10 +5,15 @@ often) reads `MASKED_EVENTS`, which leaves out each row whose labels
 (`event_source.ROW_LABELS`) the request is not served: the row of a call filed under the
 namespace of the row it acts on, which it reached through a per-item decision or a
 labelled row (`audit_label.held_fields`). So a count, a timestamp or a name it answers
-depends on no row the caller may not read. The statement binds the labels the request is
-served (`SERVED_PARAM`), which `served_labels` reads and judges before it: the distinct
-labels of the rows under the reader's own condition, judged at once as `audit_label.served`
-judges audit rows, with no round trip for a row. A statement that binds none fails.
+depends on no row the caller may not read. The statement binds the hashes of the labels
+the request is served (`SERVED_PARAM`), which `served_labels` reads and judges before it:
+the distinct labels of the rows under the reader's own condition, with their hashes,
+judged at once as `audit_label.served` judges audit rows, with no round trip for a row. A
+statement that binds none fails.
+
+Every read that judges holds the request's store figures back
+(`request_work.withhold_store_parts`) before it reads anything, whatever its window holds:
+the rows and bytes a statement reads grow with each row it tests, one it leaves out too.
 """
 
 from __future__ import annotations
@@ -19,14 +24,17 @@ from typing import Any, Final
 from server.core import audit_label, request_work
 from server.core.diagnostics import private_work
 from server.core.event_source import (
+    LABEL_HASH,
     LABELLED_EVENTS,
     ROW_LABELS,
     SERVED_PARAM,
+    label_hash_sql,
     labelled_sql,
     served_sql,
 )
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.observability import degradations
 
 # This explicit projection never publishes an added column by default.
 _PARTICIPATION = (
@@ -95,59 +103,99 @@ MASKED_EVENTS = (
 )
 
 
-def none_served() -> dict[str, list[str]]:
+def none_served() -> dict[str, list[int]]:
     """`{SERVED_PARAM: []}`: what a statement over `MASKED_EVENTS` binds when it serves no
     labelled row: a worker's read, and a read kept for more than one caller or run on past
-    its caller (the mentor's profile)."""
+    its caller (the mentor's profile). Its statement tests each row for labels as a judged
+    one does, so a request's figures are held back (`judging`)."""
+    judging()
     return {SERVED_PARAM: []}
 
 
 # not a setting: the most distinct labels a reader judges. Past it, it serves none of them,
-# as a check that cannot finish serves nothing.
+# as a check that cannot finish serves nothing, and its answer says so (`_PAST_CAP`).
 LABELS_MAX: Final = 2_000
+# The note an answer carries when its reader found more labels than it judges: its counts,
+# times and names leave out every labelled call, served or not.
+_PAST_CAP: Final = ("ledger", "labelled_calls_left_out")
 
 
 async def served_labels(
     org: str, where: str, params: Mapping[str, Any], *, ch: _CHClient | None = None
-) -> dict[str, list[str]]:
-    """`{SERVED_PARAM: labels}` for a statement over `MASKED_EVENTS` in `org` under the
-    condition `where` (with `params`, over its columns): the distinct labels of the rows
-    that carry them under that condition, at most `LABELS_MAX`, those the request is served
-    (`judge`)."""
+) -> dict[str, list[int]]:
+    """`{SERVED_PARAM: hashes}` for a statement over `MASKED_EVENTS` in `org` under the
+    condition `where` (with `params`, over its columns): of the distinct labels of the rows
+    that carry them under that condition, at most `LABELS_MAX`, the hashes of those the
+    request is served (`judge`)."""
     return {SERVED_PARAM: await judged(org, _labels_sql(where), params, ch=ch)}
 
 
 def _labels_sql(where: str) -> str:
-    """The distinct labels of the ledger rows under `where` that carry them, in order, one
-    past `LABELS_MAX` at most."""
+    """The distinct labels of the ledger rows under `where` that carry them, with their
+    hashes, in order, one past `LABELS_MAX` at most."""
     return (
-        f"SELECT DISTINCT {ROW_LABELS} FROM {LABELLED_EVENTS} AS raw "
+        f"SELECT DISTINCT {ROW_LABELS}, {label_hash_sql()} AS {LABEL_HASH} "
+        f"FROM {LABELLED_EVENTS} AS raw "
         f"WHERE {labelled_sql('raw')} AND {not_reserved_sql('raw.namespace')} AND ({where}) "
         f"ORDER BY {ROW_LABELS} LIMIT {LABELS_MAX + 1}"
     )
 
 
 async def judged(
-    org: str, sql: str, params: Mapping[str, Any], *, ch: _CHClient | None = None
-) -> list[str]:
-    """Of the labels `sql` reads (a `row_labels` column, one row each, at most
-    `LABELS_MAX + 1`) for rows of `org`, those the request is served (`judge`). The read
-    runs as private work, so the answer's `Server-Timing` does not tell whether labelled
-    rows were there; none is read outside a request. For `served_labels`, and a reader of
-    another table whose rows carry such labels (a policy decision's)."""
+    org: str,
+    sql: str,
+    params: Mapping[str, Any],
+    *,
+    cap: int | None = None,
+    ch: _CHClient | None = None,
+) -> list[int]:
+    """Of the labels `sql` reads (a `row_labels` column and its `label_hash`, one row each,
+    at most one past `cap`) for rows of `org`, the hashes of those the request is served
+    (`judge`), for a statement to bind (`SERVED_PARAM`). The request's store figures are
+    held back first (`judging`), and the read runs as private work; none is read outside a
+    request. For `served_labels`, and a reader of another table whose rows carry such
+    labels (a policy decision's)."""
     if not request_work.bound():
         return []
+    judging()
     with private_work():
         rows = await (ch or _default_client()).query_all(sql, dict(params))
-    return await judge(org, [str(r["row_labels"]) for r in rows if r.get("row_labels")])
+    return await judged_hashes(org, rows, cap=cap)
 
 
-async def judge(org: str, labels: list[str]) -> list[str]:
+async def judged_hashes(
+    org: str, rows: list[dict[str, Any]], *, cap: int | None = None
+) -> list[int]:
+    """The hashes (`LABEL_HASH`) of the labels (`ROW_LABELS`) of `rows` the request is
+    served (`judge`), each label judged once; past `cap` labels, none."""
+    hashes = {str(r[ROW_LABELS]): int(r[LABEL_HASH]) for r in rows if r.get(ROW_LABELS)}
+    served = await judge(org, sorted(hashes), cap=cap)
+    return [hashes[label] for label in served]
+
+
+def judging() -> None:
+    """Hold the request's store figures back (`request_work.withhold_store_parts`), as
+    every reader that judges ledger labels does before its first read: its statements test
+    each row of their window for labels, so the rows and bytes they read grow with a row
+    the caller is not served. Decided by the read alone, never by what its window holds."""
+    request_work.withhold_store_parts()
+
+
+async def judge(org: str, labels: list[str], *, cap: int | None = None) -> list[str]:
     """Those of `labels`, ledger rows' labels of `org`, the request is served, judged at
-    once as audit rows are (`audit_label.served`), as private work; none past
-    `LABELS_MAX`, outside a request, and for a request with no caller, where no label
-    scope admits one."""
-    if not labels or len(labels) > LABELS_MAX or not request_work.bound():
+    once as audit rows are (`audit_label.served`), as private work; none outside a request
+    and for a request with no caller, where no label scope admits one. Past `cap` labels
+    (`LABELS_MAX` by default), none either, and the answer carries a note that its counts
+    leave out every labelled call (`_PAST_CAP`), so no served row drops out unseen. Holds
+    the store figures back (`judging`)."""
+    if not request_work.bound():
+        return []
+    judging()
+    if not labels:
+        return []
+    limit = LABELS_MAX if cap is None else cap
+    if len(labels) > limit:
+        degradations.partial(*_PAST_CAP, f"more than {limit} label sets")
         return []
     with private_work():
         shown = await audit_label.served(org, labels)

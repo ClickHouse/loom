@@ -37,6 +37,7 @@ from server.identity.domain.policy_rules import (
     compile_breadth,
     compile_leaf,
 )
+from server.observability.store import event_reads
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -100,6 +101,9 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
             out.append(LeafResult(op=leaf.op, holds=False, skipped="no actor on this call"))
             return False
     else:
+        # A ledger leaf's statement tests each row of its window for labels, one no caller
+        # is served too: the request's store figures are held back whatever it holds.
+        event_reads.judging()
         compiled = compile_leaf(leaf, ctx)
     try:
         rows = await ch.query_all(compiled.sql, compiled.params)

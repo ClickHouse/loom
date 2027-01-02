@@ -533,11 +533,9 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     )
     # A ledger row filed through a row the caller may not read counts only for a caller
     # that row is served to (`cost_store.served_labels`), whichever read the summary takes.
-    # Every read tests each row of its window for labels, so the rows and bytes it reads grow
-    # with such a row its caller is not served: it holds its store figures back
-    # (`request_work.withhold_store_parts`).
+    # The judgement holds the store figures back (`event_reads.judging`): every read tests
+    # each row of its window for labels.
     params.update(await cost_store.served_labels(input.org, where, params, ch=ch))
-    request_work.withhold_store_parts()
     turn_dim = next((d for d in dim_cols if d in TURN_DIMS), None)
     if turn_dim is not None:
         return await _turn_summary(input, turn_dim, where, params, ch)

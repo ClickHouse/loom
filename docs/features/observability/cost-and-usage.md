@@ -272,15 +272,16 @@ include them. The ledger read stays counted on the request, but every summary is
 request whose `Server-Timing` and ledger row leave its figures out (below): each read
 tests every ledger row of its window for labels, so what it reads grows with a row its
 caller is not served. By `idp_group` the ledger read is the read of the totals, which
-reads the same ledger rows without the memberships. The ledger tables are sorted by `(org, namespace, ...)`, so ClickHouse skips
-the granules that hold no namespace a member's scope lists, and those that hold only
-namespaces an org admin's scope names among those it leaves out. An org admin's scope also
-leaves out mirrors, code stores, derived shadows and the org layer by the form of their
-names, a term the sort key cannot narrow to, so each ledger table carries a skip index on
-it (`reserved_namespace_minmax`), and ClickHouse skips the granules that hold only those
-namespaces' rows. A part written before migration 537 has no such index until a merge
-rewrites it, and a past month's parts may never be merged again, so a window over those
-months counts their rows of those namespaces.
+reads the same ledger rows without the memberships. The ledger tables are sorted by
+`(org, namespace, ...)`, so ClickHouse skips the granules that hold no namespace a
+member's scope lists, and those that hold only namespaces an org admin's scope names among
+those it leaves out. An org admin's scope also leaves out mirrors, code stores, derived
+shadows and the org layer by the form of their names, a term the sort key cannot narrow
+to, so each ledger table carries a skip index on it (`reserved_namespace_minmax`), and
+ClickHouse skips the granules that hold only those namespaces' rows. A part written
+before migration 537 has no such index until a merge rewrites it, and a past month's parts
+may never be merged again, so a window over those months counts their rows of those
+namespaces.
 `ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on `agent_events`,
 `agent_events_private`, `agent_cost_rollup_daily` and `agent_turn_usage` builds the index
 into every part; it is a mutation, so run it at a quiet time. The granule at each end of a

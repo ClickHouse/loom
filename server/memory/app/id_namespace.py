@@ -23,7 +23,9 @@ log = logging.getLogger(__name__)
 
 # The request's memo of the live holders `namespace_for_id` read for an id (`read_holders`).
 _HOLDERS: Final = "id_namespace.holders"
-# The memo of the holders above whose head of the id is in their derived shadow alone.
+# The memo of the holders above whose head of the id carries a label entry before the read
+# that serves it notes one: a head in their derived shadow alone, or their own head that
+# carries a removal entry.
 _SHADOWED: Final = "id_namespace.shadowed"
 
 
@@ -78,8 +80,9 @@ async def namespace_for_id(
     reached = _one_reached(org, holders, await _holders_verdicts(org, holders, role))
     if reached is None and via_request and role is Role.VIEWER:
         reached = await _requested_holder(org, memory_id, holders)
-    # A row held in the target's shadow alone carries a label from the lookup on, before
-    # the read that serves it notes which (`request_work.note_row_in_shadow`).
+    # A row held in the target's shadow alone, or held by the target with a removal entry,
+    # carries a label from the lookup on, before the read that serves it notes which
+    # (`request_work.note_row_in_shadow`).
     shadowed = request_work.memo(_SHADOWED).get((org, memory_id), frozenset())
     if reached is not None and reached in shadowed:
         request_work.note_row_in_shadow(org, reached)
@@ -105,24 +108,27 @@ async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "
     across the org, those of a kept version and of a namespace the caller cannot reach too,
     so the read runs apart from the request (`_lookup_scope`, `apart_read`): a head a check
     the read could not verify left out is no holder, and marks nothing. The holders whose
-    head is in their shadow alone are kept in the request's memo (`_SHADOWED`)."""
+    head is in their shadow alone, or carries a removal entry, are kept in the request's
+    memo (`_SHADOWED`)."""
     import server.memory.store as memory_repo
 
     try:
         UUID(memory_id)
     except ValueError:
         return []
+    removed: set[str] = set()
     with checking_id():
         label = await _lookup_scope(org)
         stored = await apart_read(
             memory_repo.namespaces_of_id(
-                org, memory_id, strong=strong, own_actor=own_actor, label=label
+                org, memory_id, strong=strong, own_actor=own_actor, label=label, removed=removed
             )
         )
     from server.core import request_work
 
     targets = {naming.target_of(n) for n in stored}
-    request_work.memo(_SHADOWED)[(org, memory_id)] = frozenset(targets - set(stored))
+    labelled = (targets - set(stored)) | removed
+    request_work.memo(_SHADOWED)[(org, memory_id)] = frozenset(labelled)
     return await without_soft_deleted(org, sorted(targets))
 
 

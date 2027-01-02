@@ -7786,48 +7786,96 @@ column, `row_labels` (`event_source.ROW_LABELS`; empty on every other row): a pe
 decision's key and its item's entry once the item's list admits the caller; or, under
 `row_labels`, the labels the request noted of the rows of the target. An entry no label
 scope admits stands in where neither is known: for a call that fails before the item's
-list admits it, or before the read of a row held in the shadow alone notes its label
-(`request_work.note_row_in_shadow`), and for a repeat of a stored answer that served a
-mirrored item or touched a labelled row. No projection of either stream selects the
+list admits it, or before the read of a row held in the shadow alone, or by the target
+with a removal entry, notes its label (`request_work.note_row_in_shadow`), and for a
+repeat of a stored answer that served a mirrored item or touched a labelled row. No projection of either stream selects the
 column, so only a reader that judges it reads it, and a marked row keeps it. The
 `namespace.restricted_access` and `namespace.platform_access` rows of a read by id of a
 labelled row carry the same labels.
 
 A reader that serves the ledger's participation columns reads the rows through
 `event_reads.MASKED_EVENTS`, which leaves out each row that carries labels the request is
-not served. Before its statement, the reader reads the distinct labels of the rows under its
-own condition, at most 2,000, and judges them at once as `audit_label.served` judges audit
-rows (`event_reads.served_labels`); the statement binds the served ones (`ledger_labels`),
-and a row is read when its `row_labels` is empty or one of them. A reader past 2,000 labels,
-and a request with no caller, is served none of them, and a row whose labels appear after
-the judgement is served to nobody until the next read. The readers that do not read through
-`MASKED_EVENTS` judge the rows the same way: `session.receipt` over the session's rows,
-which takes no namespace from a row that carries labels; `erasure.export` over the rows past
-its page's cursor; `policy.check` over the window of the rule
-(`policy_rules.CallContext.served_labels`); the admin route's alert counts; and
-`policy.decisions`, whose decision rows carry the same labels as the first key of their
-detail (`policy_gate._record`) less a per-item decision's key, which a table with no
-erasure step does not keep, so the decision row of a per-item call is listed to nobody. The
-gate's verdict counts every row under the collection, and the values its decision shows, in
-a refusal and in the decision row, count the rows that carry no labels.
+not served. Before its statement, the reader reads the distinct labels of the rows under
+its own condition, at most 2,000, with their hashes, and judges them at once as
+`audit_label.served` judges audit rows (`event_reads.served_labels`); the statement binds
+the hashes of the served ones (`ledger_labels`, 64 bits of SipHash that ClickHouse computes
+in both reads, `event_source.label_hash_sql`), and a row is read when its `row_labels` is
+empty or hashes to one of them. A label can run to hundreds of bytes, so the labels
+themselves would outgrow the one HTTP field a parameter takes at a few hundred; 2,000
+hashes take 44 KB. A request with no caller is served none, and a row whose labels appear
+after the judgement is served to nobody until the next read. The readers that do not read
+through `MASKED_EVENTS` judge the rows the same way: `session.receipt` over the session's
+rows, which takes no namespace from a row that carries labels; `policy.check` over the
+window of the rule (`policy_rules.CallContext.served_labels`); the admin route's alert
+counts; and `policy.decisions`, over the newest rows a page can reach, whose decision rows
+carry the same labels as the first key of their detail (`policy_gate._record`) less a
+per-item decision's key, which a table with no erasure step does not keep, so the decision
+row of a per-item call is listed to nobody, as is one whose detail was cut. The gate's
+verdict counts every row under the collection, and the values its decision shows, in a
+refusal and in the decision row, count the rows that carry no labels.
+
+Each reader that tests rows for labels holds the request's store figures back
+(`event_reads.judging`, `request_work.withhold_store_parts`) before its first read,
+whatever its window holds: its statements read `row_labels` of each row of the window, so
+the rows and bytes they read grow with a row its caller is not served, and
+`Server-Timing` and the request's own ledger row would tell that row from none. A judged
+read does it, as does a read that binds no label (`event_reads.none_served`), a policy
+leaf and a session receipt, and `erasure.export`'s ledger section.
+
+The bound counts distinct label sets, and a per-item entry holds the decision's key and
+its item's keyed hash, so every per-item decision read by id in a reader's window is a
+set of its own: a collection passes 2,000 once that many distinct decisions were read
+through it in the window (each decision and item read in it once or more counts once). A
+reader that finds more counts no labelled call, served or not, and its answer notes in
+`degraded` that it left them out (`ledger: labelled_calls_left_out`), so no served call
+drops out unseen. The note tells its caller that the window holds more than 2,000 label
+sets, some of which it may not be served, and nothing of which. `erasure.export` has no
+such bound: each page reads the first 2,000 labelled rows past its cursor with those that
+tie with the last, judges their labels, and reads no row past the last of them (its
+reach); a page that ends before its reach takes the reach as its cursor, so the next
+page goes on past it. A page holds fewer rows than asked only while more than 2,000
+labelled rows lie within it, and every row its caller is served is listed.
+
+Measured on clickhouse-local (8 threads, median of 5 runs after a warm-up): in a window
+of 2.4M ledger rows of an org, 18,750 of them labelled under 2,000 distinct per-item
+entries, all in one collection (78k rows), the label read of the collection took 27 ms
+and 21 MB of memory, reading 1.7 MB compressed; of the org, 29 ms; `erasure.export`'s
+reach read of the collection 28 ms. A `MASKED_EVENTS` count by agent over the collection
+took 30 ms and 27 MB with the 2,000 hashes bound (22 ms and 11 MB with none, 18 ms and
+4 MB for the statement without the label term). At 24M rows of the org, 187,500 labelled:
+the label read of the org took 53 ms and 68 MB; the reach read 106 ms and 121 MB; the count
+by agent over the org 100 ms with the hashes bound, against 87 ms without the label term.
+`audit_label.served` over the 2,000 entries took 22 ms in Python, beside the decision
+checks it runs, one per collection and mirror.
 
 `cost.summary` reads the same statement whatever its window holds. The daily roll-up folds
 no row that carries labels (`agent_cost_rollup_refresh` counts them apart, in
 `labelled_ops_state`, which no read serves), and the roll-up statement's tail leg reads,
 with the rows past the roll-up's marks that carry none, the window's rows whose labels the
-request is served; a summary read from the events binds the same labels. Every read tests each row
-of its window, so the rows and bytes it reads grow with a row its caller is not served: a
-summary holds its store figures back (`request_work.withhold_store_parts`). The analyst
-views that `insights.query` reads, and the SQL surface's `sql_v1_agent_events` and
-`sql_v1_usage_daily`, leave out every row that carries labels, since a view cannot judge a
-caller's label scope or item lists. Workers, and the mentor's profile, which runs on past
-its caller, serve none of them.
+request is served; a summary read from the events binds the same labels. With any label
+served, the tail leg reads `ts`, `ingested_at` and `row_labels` of every event in the
+window, as a scan of those columns: 79 MB compressed and 124 ms for an org's 24M events in
+the measurement above, where with none served it reads the roll-up and the rows past its
+marks. The analyst views that `insights.query` reads, and the SQL surface's
+`sql_v1_agent_events` and `sql_v1_usage_daily`, leave out every row that carries labels,
+since a view cannot judge a caller's label scope or item lists. Workers, and the mentor's
+profile, which runs on past its caller, serve none of them.
 
 A user erasure rewrites the labels of the rows its user's columns select, and of another
 caller's rows whose labels name the user in any spelling of theirs, to an entry no reader
 is served, of the row's namespace (`audit_label.unread_labels_sql`); a person erasure
 rewrites those of the rows it selects the same way. An empty value would serve the row to
-every reader.
+every reader. Each also takes the rows an erasure of a build that knows no labels scrubbed
+and left labels on, those with `<erased>` in `user_id`, `subject`, `audience` or
+`impersonated_by` and labels that are neither empty nor that entry, in the org or in the
+person erasure's namespaces, and rewrites their labels alone (`steps_memory._LABELS_LEFT`;
+[rolling upgrades](rolling-upgrades.md)).
+
+The lookup of an id learns that a target's head carries a removal entry from the column
+it reads for a caller whose org-wide scope leaves a row out (`LabelScope.reads_labels`).
+For a caller that holds every removal entry of the org it reads no label column, so a
+read by id of such a row that fails before it noted the row's label files its ledger row
+unlabelled.
 
 A call that names the target itself, a write or a search, carries no entry: its row is
 listed as the section above says.

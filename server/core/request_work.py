@@ -612,10 +612,11 @@ def note_row_namespace(org: str, namespace: str) -> None:
 
 def note_row_in_shadow(org: str, namespace: str) -> None:
     """Note that the row of (org, namespace), the pair `note_row_namespace` keeps, is held in
-    the namespace's derived shadow alone (`id_namespace.namespace_for_id`): until the read
-    that serves the row notes its label (`audit_label.note`), the rows the call leaves
-    there carry an entry no reader is served (`audit_label.held_fields`), so a call that
-    fails in between leaves none to every reader."""
+    the namespace's derived shadow alone, or by the namespace with a removal entry
+    (`id_namespace.namespace_for_id`): until the read that serves the row notes its label
+    (`audit_label.note`), the rows the call leaves there carry an entry no reader is
+    served (`audit_label.held_fields`), so a call that fails in between leaves none to
+    every reader."""
     bag = _current.get()
     if bag is not None:
         bag.row_in_shadow = (org, namespace)

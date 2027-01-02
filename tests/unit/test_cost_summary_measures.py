@@ -27,6 +27,7 @@ from server.insights.domain.usage_measures import GIB
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
 from server.observability.budget_shape import current_budget_shape
+from server.observability.store import event_reads
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.nesting_transports import wire
@@ -67,7 +68,10 @@ class _Reads:
         monkeypatch.setattr(cost_store, "served_labels", self.served_labels)
 
     async def served_labels(self, *_: Any, **__: Any) -> dict[str, list[str]]:
-        return {"ledger_labels": []}  # no ledger row of the window carries labels
+        # No ledger row of the window carries labels; the judgement holds the request's
+        # store figures back whatever it finds (`event_reads.judging`).
+        event_reads.judging()
+        return {"ledger_labels": []}
 
     async def summary_rows(self, where: str, params: dict[str, Any], **kw: Any) -> list[Any]:
         self.calls.append(("rows", kw["dims"]))

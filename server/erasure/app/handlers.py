@@ -836,10 +836,13 @@ async def _export_agent_events(
     after: Sequence[Any] | None = None,
     as_of: datetime | None = None,
 ) -> _KeyPage:
-    rows = await erasure_exports.export_agent_events(
+    rows, reach = await erasure_exports.export_agent_events(
         org, scope_type, scope_value, limit=limit + 1, shown=shown, after=after, as_of=as_of
     )
-    return _page(rows, limit, erasure_exports.LEDGER_KEY)
+    kept, last = _page(rows, limit, erasure_exports.LEDGER_KEY)
+    # A page that ends before its reach read every row it is served up to the reach: the
+    # next page goes on past it.
+    return kept, (reach if last is None else last)
 
 
 def _recorded_scope(org: str, scope_type: str, scope_value: str) -> str:

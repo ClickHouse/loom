@@ -2061,7 +2061,7 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.still_in_session(ch, ORG, "s1", [(NS, "r1")])
     await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
     await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
-    served = {"ledger_labels": ["l1"]}
+    served = {"ledger_labels": [1]}
     await session_cost.shared_connections(rows, ["c1"], served, ch=ch)
     await session_cost.ledger_cost(rows, connections, [], served, ch=ch)
     await session_cost.turn_cost(rows, ch=ch)

@@ -51,6 +51,7 @@ from server.memory.domain.session_memory import Serving
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 from server.observability.otel import set_session_attributes
+from server.observability.store import event_reads
 from server.settings import settings
 from server.tasks.app.coding_sessions import runs_of_session, states_of_runs
 from server.tasks.app.run import run_sessions
@@ -139,7 +140,10 @@ async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOu
 async def _whole(
     input: SessionReceiptInput, until: datetime, started: float
 ) -> SessionReceiptOutput:
-    """The receipt with every read, for the caller as it stands now."""
+    """The receipt with every read, for the caller as it stands now. Its ledger reads test
+    each row of the session's window for labels, so the request's store figures are held
+    back before any read (`event_reads.judging`)."""
+    event_reads.judging()
     org = input.org
     sid = input.session_id or await _session_of(org, input.run_id)
     if not sid:
@@ -184,7 +188,7 @@ async def _whole(
         since,
         until,
         *sorted(set(input.include)),
-        *labels[SERVED_PARAM],
+        names_digest(map(str, labels[SERVED_PARAM])),
     )
     if (hit := _RECEIPTS.get(key)) is not None:
         return SessionReceiptOutput.model_validate_json(hit)
@@ -237,7 +241,7 @@ async def _session_of(org: str, run_id: str) -> str:
 async def _receipt(
     input: SessionReceiptInput,
     rows: SessionRows,
-    labels: Mapping[str, list[str]],
+    labels: Mapping[str, list[int]],
     runs: Sequence[SessionRun],
     connections: Sequence[str],
     *,
@@ -311,7 +315,7 @@ async def _receipt(
 
 async def _halves(
     rows: SessionRows,
-    labels: Mapping[str, list[str]],
+    labels: Mapping[str, list[int]],
     runs: Sequence[SessionRun],
     connections: Sequence[str],
     *,
@@ -349,7 +353,7 @@ async def _tried[T](read: Awaitable[T], effect: str) -> T | Exception:
 
 
 async def _cost(
-    rows: SessionRows, labels: Mapping[str, list[str]], connections: Sequence[str]
+    rows: SessionRows, labels: Mapping[str, list[int]], connections: Sequence[str]
 ) -> _Cost:
     async def ledger() -> list[receipt.LedgerSum]:
         shared = await store.shared_connections(rows, connections, labels) if connections else []
@@ -359,7 +363,7 @@ async def _cost(
     return _Cost(*await gather_or_cancel(*parts))
 
 
-async def _reads(rows: SessionRows, labels: Mapping[str, list[str]], *, steps: bool) -> _Reads:
+async def _reads(rows: SessionRows, labels: Mapping[str, list[int]], *, steps: bool) -> _Reads:
     served, cut = await session_memory.servings(rows)
     if not steps:
         return _Reads(served, cut, None)

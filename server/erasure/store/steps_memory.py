@@ -329,22 +329,32 @@ _LABELS_NAME_USER = (
     f"row_labels != '' AND row_labels != {_UNREAD_LABELS} AND arrayExists(f -> "
     f"position(lowerUTF8(row_labels), concat('\"', f, '\"')) > 0, {EVENT_USER_FORMS})"
 )
+# A row an erasure of a build that knows no labels scrubbed: a column it rewrote to
+# `<erased>` beside labels it left, a decision's key or an entry that can name the person
+# (a rolling upgrade's older build). Every user or person erasure takes such rows again
+# and rewrites their labels alone; the rest of each was scrubbed then.
+_LABELS_LEFT = (
+    f"row_labels != '' AND row_labels != {_UNREAD_LABELS} AND (user_id = '{ERASED}' "
+    f"OR subject = '{ERASED}' OR audience = '{ERASED}' OR impersonated_by = '{ERASED}')"
+)
 # The user's own call (by `user_id`, as the end user `user:<user_id>`, or by a subject
 # that names them), a call answered to them, or a call their token carried.
 _USER_BY_COLUMN = (
     f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {EVENT_AUDIENCE_USER} "
     f"OR {EVENT_SUBJECT_USER} OR {EVENT_CARRIED_BY_USER})"
 )
-# A user erasure's ledger rows: those, and a call of another caller with an entry or labels
-# that name the user.
+# A user erasure's ledger rows: those, a call of another caller with an entry or labels
+# that name the user, and the rows of the org an older build's erasure left labels on.
 _USER_EVENTS = (
     f"org = {{org:String}} AND ({_USER_BY_COLUMN} "
-    f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args) OR {_LABELS_NAME_USER})"
+    f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args) OR {_LABELS_NAME_USER} "
+    f"OR {_LABELS_LEFT})"
 )
 # The user erasure's. A row a column selects loses what it pointed at, its labels too; a
 # row selected by an entry or its labels alone loses the entries that name the user, the
 # digest of its arguments and labels that name the user, and keeps its caller's `user_id`
-# and `subject`, its `memory_key` and every other entry.
+# and `subject`, its `memory_key` and every other entry. A row an older build's erasure
+# left labels on loses them, and the digest it lost then.
 _USER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
     f"'{ERASED}', user_id), "
@@ -354,8 +364,8 @@ _USER_EVENTS_SCRUB = (
     f"subject = if(subject = {{p:String}} OR {EVENT_SUBJECT_USER}, '{ERASED}', subject), "
     f"impersonated_by = if({EVENT_CARRIED_BY_USER}, '{ERASED}', impersonated_by), "
     f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience), "
-    f"row_labels = if(row_labels != '' AND ({_USER_BY_COLUMN} OR {_LABELS_NAME_USER}), "
-    f"{_UNREAD_LABELS}, row_labels)"
+    f"row_labels = if(row_labels != '' AND ({_USER_BY_COLUMN} OR {_LABELS_NAME_USER} "
+    f"OR {_LABELS_LEFT}), {_UNREAD_LABELS}, row_labels)"
 )
 
 
@@ -425,6 +435,9 @@ async def scrub_events_by_user(
 # mirrors, and name no other Loom user (`SPEAKER_EVENT_SQL`). The rows stay for cost, as
 # a user's do.
 SPEAKER_EVENTS = f"org = {{org:String}} AND {NS_IN} AND {SPEAKER_EVENT_SQL}"
+# The rows the person erasure scrubs: those, and the rows in the same namespaces an older
+# build's erasure left labels on, whose columns and entries that scrub already rewrote.
+_SPEAKER_SCRUBBED = f"org = {{org:String}} AND {NS_IN} AND ({SPEAKER_EVENT_SQL} OR {_LABELS_LEFT})"
 # The person's rows of the hourly spend rollup in those namespaces.
 SPEAKER_SPEND = f"org = {{org:String}} AND {NS_IN} AND scope = 'u' AND {spelled('user_id', 'sp')}"
 # Each identity column that names the person, and what the row pointed at. A column that
@@ -447,9 +460,10 @@ async def scrub_speaker_events(
     ch: _CHClient | None = None,
 ) -> int:
     """`scrub_events_by_user`'s scrub over the rows `SPEAKER_EVENTS` takes: the `user_id`,
-    `subject` and `audience` that name the person and what each row pointed at, then the
-    person's rows of the hourly spend rollup in `namespaces`. No spelling or no namespace:
-    no statement."""
+    `subject` and `audience` that name the person and what each row pointed at, with the
+    labels an older build's erasure left in those namespaces (`_SPEAKER_SCRUBBED`), then
+    the person's rows of the hourly spend rollup in `namespaces`. No spelling or no
+    namespace: no statement."""
     if not spellings or not namespaces:
         return 0
     ch = ch or _default_client()
@@ -458,9 +472,9 @@ async def scrub_speaker_events(
     for table in EVENT_TABLES:
         total += await count_then_mutate(
             table,
-            count_where=SPEAKER_EVENTS,
+            count_where=_SPEAKER_SCRUBBED,
             mutation=_SPEAKER_EVENTS_SCRUB,
-            mutation_where=SPEAKER_EVENTS,
+            mutation_where=_SPEAKER_SCRUBBED,
             params=params,
             final=False,
             ch=ch,

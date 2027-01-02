@@ -3,11 +3,13 @@ row that carries labels (`event_source.ROW_LABELS`) only for a caller those labe
 on clickhouse-local over the production table definitions.
 
 Each case files one call every reader is served and one whose labels the caller is served
-or not (`event_reads.judge`, faked here: `audit_label.served` has its own tests), and reads
-it back: `cost.summary` on the roll-up and on the events, `session.receipt`'s ledger reads,
-`erasure.export`'s ledger section, `policy.decisions`, a policy leaf for the gate and for
-`policy.check`, and the admin route's alert counts. A reader serves the same shape whether
-or not its window holds such a row.
+or not (`event_reads.judge`, over a fake of `audit_label.served`, which has its own
+tests), and reads it back: `cost.summary` on the roll-up and on the events,
+`session.receipt`'s ledger reads, `erasure.export`'s ledger section, `policy.decisions`, a
+policy leaf for the gate and for `policy.check`, and the admin route's alert counts. A
+reader serves the same shape whether or not its window holds such a row, and reports the
+same store figures. Past the label sets it judges, a reader counts no labelled call and
+says so, and an export's page reads no further than the labelled calls it judged.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import request_work
-from server.core.event_source import ROW_LABELS
+from server.core.event_source import ROW_LABELS, label_hash_sql
 from server.core.sql_literal import sql_string
 from server.observability.store import event_reads
 from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, LocalCH, RecordedCH, ddl
@@ -41,16 +43,27 @@ EVENTS = (ddl("agent_events"), ddl("agent_events_private"))
 
 @pytest.fixture
 def served(monkeypatch: pytest.MonkeyPatch) -> Iterator[set[str]]:
-    """The labels the request is served, judged as `event_reads.judge` would, inside a bound
-    request (a read outside one serves no label)."""
+    """The labels the request is served, judged as `audit_label.served` would, inside a
+    bound request (a read outside one serves no label)."""
+    from server.core import audit_label
+
     shown: set[str] = set()
 
-    async def judge(org: str, labels: list[str]) -> list[str]:
-        return [label for label in labels if label in shown]
+    async def judge(org: str, labels: list[str]) -> list[bool]:
+        return [label in shown for label in labels]
 
-    monkeypatch.setattr(event_reads, "judge", judge)
+    monkeypatch.setattr(audit_label, "served", judge)
     with request_work.bind(request_work.RequestWork()):
         yield shown
+
+
+def _hashed(labels: str) -> int:
+    """The hash a statement binds `labels` by (`event_source.label_hash_sql`), as ClickHouse
+    computes it."""
+    from tests.unit import clickhouse_local
+
+    (row,) = clickhouse_local.run([], f"SELECT {label_hash_sql('{l:String}')} AS h", {"l": labels})
+    return int(row["h"])
 
 
 def _call(agent: str, labels: str = "", *, cost: float = 1.0, at: str = AT, **columns: Any) -> str:
@@ -199,18 +212,51 @@ def test_an_erasure_export_lists_a_labelled_call_only_to_a_caller_it_serves(
 
     ch = RecordedCH(*EVENTS, _call("a"), _call("b", LABEL), _call("c", OTHER))
     served.add(LABEL)
-    rows = asyncio.run(exports.export_agent_events(ORG, "namespace", NS, limit=10, ch=ch))
-    assert [r["agent"] for r in rows] == ["a", "b"]
+    rows, reach = asyncio.run(exports.export_agent_events(ORG, "namespace", NS, limit=10, ch=ch))
+    assert [r["agent"] for r in rows] == ["a", "b"] and reach is None
     assert all(ROW_LABELS not in r and ROW_LABELS not in r["args"] for r in rows)
     after = exports.LEDGER_KEY.of(rows[0])
-    page = asyncio.run(
+    page, _ = asyncio.run(
         exports.export_agent_events(ORG, "namespace", NS, limit=10, after=after, ch=ch)
     )
     assert [r["agent"] for r in page] == ["b"]
-    (read, params, _) = [a for a in ch.answers if "DISTINCT row_labels" in a[0]][-1]
+    (read, params, _) = [a for a in ch.answers if f"request_id, {ROW_LABELS}, " in a[0]][-1]
     assert exports.LEDGER_KEY.after(after)[0] in read and set(params) >= set(
         exports.LEDGER_KEY.after(after)[1]
     )
+
+
+def test_an_erasure_export_loses_no_served_call_past_the_labels_a_page_judges(
+    served: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `erasure.export`'s ledger section, with more labelled calls ahead than a
+    page judges, leaves out a call it is served or moves its cursor past one it has not
+    judged, or lists one it is not served: each page reads no row past the last labelled
+    one it judged (its reach), and a page that ends before its reach takes the reach as
+    its cursor."""
+    from server.erasure.app import handlers
+    from server.erasure.store import exports
+
+    third = json.dumps({"row_labels": [{"namespace": "n~derived", "label_set_id": 9}]})
+    monkeypatch.setattr(exports, "LABELS_MAX", 2)
+    monkeypatch.setattr(event_reads, "LABELS_MAX", 2)
+    calls = [("a", ""), ("b", LABEL), ("c", OTHER), ("d", LABEL), ("e", ""), ("f", third)]
+    ch = RecordedCH(*EVENTS, *(_call(agent, labels) for agent, labels in calls), _call("g", LABEL))
+    served.add(LABEL)
+    monkeypatch.setattr(exports, "_default_client", lambda: ch)
+
+    async def walk() -> list[tuple[list[str], Any]]:
+        pages: list[tuple[list[str], Any]] = []
+        after = None
+        while True:
+            rows, after = await handlers._export_agent_events(
+                ORG, "namespace", NS, limit=10, shown=exports._EVERY, after=after
+            )
+            pages.append(([r["agent"] for r in rows], after and after[1]))
+            if after is None:
+                return pages
+
+    assert asyncio.run(walk()) == [(["a", "b"], "c"), (["d", "e"], "f"), (["g"], None)]
 
 
 def _decision(agent: str, detail: dict[str, Any]) -> str:
@@ -222,22 +268,69 @@ def _decision(agent: str, detail: dict[str, Any]) -> str:
     )
 
 
+def _recorded(agent: str, held: dict[str, Any], monkeypatch: pytest.MonkeyPatch, **kw: Any) -> str:
+    """The insert of the decision row the gate files (`policy_gate._record`) for a call of
+    `agent` whose other rows carry `held` (`audit_label.held_fields`), with `kw` in the
+    decision; the row's detail checked to start with its labels, less the key."""
+    from server.core import audit_label
+    from server.identity.app import policy_gate
+    from server.identity.domain import policy_rules
+    from server.identity.store import policy
+    from tests.fixtures.ledger_rows import insert_sql
+
+    rows: list[dict[str, Any]] = []
+
+    async def insert(row: dict[str, Any], *, ch: Any = None) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(policy, "insert_decision", insert)
+    monkeypatch.setattr(audit_label, "held_fields", lambda org, namespace: held)
+    ctx = policy_rules.CallContext(
+        org=ORG, namespace=NS, agent=agent, user_id="-", session_id="-", operation="memory.get"
+    )
+    decision = policy_rules.PolicyDecision(
+        decision="allow", determining_rules=[], errors=[], verdicts=[], **kw
+    )
+
+    async def record() -> None:
+        policy_gate._record(
+            ctx=ctx, request_id=f"r-{agent}", mode="shadow", decision=decision, enforced=False
+        )
+        await policy_gate.drain()
+
+    asyncio.run(record())
+    (row,) = rows
+    labels = {k: v for k, v in held.items() if k != "memory_key"}
+    assert row["detail"].startswith(f'{{"{ROW_LABELS}": ')
+    assert "memory_key" not in row["detail"]
+    if len(row["detail"]) < 8000:
+        assert json.loads(row["detail"])[ROW_LABELS] == json.dumps(labels, sort_keys=True)
+    return insert_sql("loom.policy_decisions", [row])
+
+
 def test_policy_decisions_lists_a_labelled_decision_only_to_a_caller_it_serves(
-    served: set[str],
+    served: set[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when `policy.decisions` lists a decision filed with labels its caller is not
-    served, or hides one whose detail names the key deeper than its first one."""
+    """Fails when the gate files a decision without the labels of the row the call reached,
+    first in its detail, or with a per-item decision's key, which the table keeps past
+    every erasure; when `policy.decisions` lists such a decision to a caller those labels
+    do not serve, or lists a decision whose detail was cut to any caller; or when it hides
+    one whose detail names the key deeper than its first one."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.identity.store import policy
 
+    held = {"memory_key": "decisions/one", **json.loads(LABEL)}
     nested = {"rules": {ROW_LABELS: "x"}}
+    long = ["x" * 390] * 30
     ch = LocalCH(
         ddl("policy_decisions"),
         _decision("a", {"rules": []}),
-        _decision("b", {ROW_LABELS: LABEL, "rules": []}),
+        _recorded("b", held, monkeypatch),
         _decision("c", nested),
+        _recorded("d", held, monkeypatch, enforcing_rules=long),
     )
-    for shown, agents in ((set(), ["a", "c"]), ({LABEL}, ["a", "b", "c"])):
+    stored = json.dumps(json.loads(LABEL), sort_keys=True)
+    for shown, agents in ((set(), ["a", "c"]), ({stored}, ["a", "b", "c"])):
         served.clear()
         served.update(shown)
         rows = asyncio.run(policy.list_decisions(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch))
@@ -268,7 +361,7 @@ def test_a_policy_leaf_shows_and_counts_a_labelled_call_as_its_caller_is_served(
         user_id="-",
         session_id="-",
         operation="memory.get_by_id",
-        served_labels=served_labels,
+        served_labels=None if served_labels is None else tuple(map(_hashed, served_labels)),
     )
     compiled = policy_rules.compile_leaf(leaf, ctx)
     assert compiled is not None
@@ -300,3 +393,147 @@ def test_the_org_alerts_count_a_labelled_call_only_for_a_caller_it_serves(
         served.update(shown)
         rows = asyncio.run(request_health.org_alerts(ORG, "", {}, ch=ch))
         assert [r["alert_namespace"] for r in rows] == alerts
+
+
+@pytest.mark.parametrize("by_user", [False, True], ids=["rollup", "events"])
+def test_a_reader_past_the_labels_it_judges_counts_no_labelled_call_and_says_so(
+    served: set[str], by_user: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader that finds more label sets in its window than it judges counts a
+    labelled call, served or not, or leaves them out with no note in `degraded`: past the
+    bound whether a served call counts would turn on calls its caller cannot read, so none
+    counts and the answer says so. Under the bound, the served call counts and no note is
+    made."""
+    from server.observability import degradations
+
+    setup = [
+        *EVENTS,
+        ddl("agent_cost_rollup_daily"),
+        _call("a"),
+        _call("b", LABEL, cost=2.0),
+        _call("c", OTHER, cost=4.0),
+    ]
+    kw: dict[str, Any] = {"user_id": "u"} if by_user else {}
+    served.add(LABEL)
+    for bound, ops, usd, notes in ((2, 2, 3.0, []), (1, 1, 1.0, ["ledger"])):
+        monkeypatch.setattr(event_reads, "LABELS_MAX", bound)
+        with degradations.scoped():
+            out = _summary(_CostCH(*setup, _fold()), **kw)
+            noted = degradations.current()
+        assert (out.total_ops, float(out.total_cost_usd)) == (ops, usd)
+        assert [note.split(":")[0] for note in noted] == notes
+        assert all("labelled_calls_left_out" in note for note in noted)
+
+
+def test_the_labels_a_reader_serves_bind_within_one_form_field() -> None:
+    """Fails when the labels a statement binds as served (`SERVED_PARAM`), as many as a
+    reader judges, take more than one HTTP form field carries (`ch_params.FIELD_BYTES`,
+    half of ClickHouse's default): a per-item label runs to hundreds of bytes, a decision's
+    key and its item's keyed hash among them, so the values would fill the field at a few
+    hundred and the statement would fail; their hashes take 20 digits at most."""
+    from server.core.ch_params import FIELD_BYTES, rendered_width
+
+    worst = [2**64 - 1] * event_reads.LABELS_MAX
+    assert sum(map(rendered_width, worst)) + 2 <= FIELD_BYTES
+
+
+class _FoldedCH(LocalCH):
+    """A `LocalCH` that folds each statement's rows and bytes read into the request, as the
+    server's client folds a response summary."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        from tests.unit.clickhouse_local import summarized
+
+        rows, summary = summarized(self.setup, sql, params)
+        request_work.note_ch_summary({**summary, "elapsed_ns": 1_000_000})
+        return rows
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await self.query_all(sql, params, **kw)
+        return rows[0] if rows else None
+
+
+async def _alerts(ch: LocalCH) -> Any:
+    from server.observability.store import request_health
+
+    return await request_health.org_alerts(ORG, "", {}, ch=ch)
+
+
+async def _export(ch: LocalCH) -> Any:
+    from server.erasure.store import exports
+
+    return await exports.export_agent_events(ORG, "namespace", NS, limit=10, ch=ch)
+
+
+async def _session_spend(ch: LocalCH) -> Any:
+    from server.core.session_sql import SessionRows
+    from server.insights.store import session_cost
+
+    since, until = datetime.now(UTC) - timedelta(days=3), datetime.now(UTC)
+    rows = SessionRows(ORG, "s", (), (NS,), (NS,), ("x",), since, until)
+    labels = await session_cost.served_labels(rows, ch=ch)
+    return await session_cost.ledger_cost(rows, [], [], labels, ch=ch)
+
+
+async def _gate_leaf(ch: LocalCH) -> Any:
+    from server.identity.app import history_policy
+    from server.identity.domain import policy_rules
+
+    leaf = policy_rules.CountWithin(
+        op="count_within", within="1h", operation=["memory.get_by_id"], cmp="gte", value=1
+    )
+    ctx = policy_rules.CallContext(
+        org=ORG,
+        namespace=NS,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        operation="memory.get_by_id",
+    )
+    return await history_policy._eval_leaf(leaf, ctx, ch, [])
+
+
+async def _unjudged(ch: LocalCH) -> Any:
+    return await ch.query_all(
+        f"SELECT count() AS n FROM {event_reads.MASKED_EVENTS} WHERE org = {{org:String}}",
+        {"org": ORG, **event_reads.none_served()},
+    )
+
+
+@pytest.mark.parametrize(
+    "read",
+    [_alerts, _export, _session_spend, _gate_leaf, _unjudged],
+    ids=["org-alerts", "erasure-export", "session-receipt", "policy-gate", "none-served"],
+)
+def test_a_judging_reader_reports_the_same_figures_with_a_call_its_caller_is_not_served(
+    read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader that tests its window's rows for labels reports, in the `ch`
+    part of `Server-Timing` or in the figures of its own ledger row, store figures that
+    tell a window holding a labelled call its caller is not served from one that holds
+    none: the rows and bytes its statements read grow with that call, so every such reader
+    holds its figures back, decided by the read alone."""
+    from server.core import audit_label
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    async def judge(org: str, labels: list[str]) -> list[bool]:
+        return [label == LABEL for label in labels]
+
+    monkeypatch.setattr(audit_label, "served", judge)
+    recent = "now64(3) - INTERVAL 1 MINUTE"
+    plain = [*EVENTS, _call("a", at=recent, status_class="server")]
+    hidden = _call("b", OTHER, at=recent, status_class="server")
+    reported = []
+    for setup in (plain, [*plain, hidden]):
+
+        async def answer(setup: list[str] = setup) -> tuple[str, dict[str, str]]:
+            work = request_work.begin()
+            await read(_FoldedCH(*setup))
+            return server_timing_header(1, narrowed=False), request_work_columns(work)
+
+        with request_work.http_owner({}):
+            reported.append(asyncio.run(answer()))
+    assert reported[0] == reported[1]
+    assert "ch;" not in reported[0][0]
+    assert not any(key.startswith("out_ch_") for key in reported[0][1])

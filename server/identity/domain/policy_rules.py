@@ -337,11 +337,12 @@ class CallContext:
     # three as `-` (`compile_breadth`), and reads the marked calls recorded under the
     # label it counts and under the three above.
     exposed_as: tuple[str, str, str] | None = None
-    # The labels of the ledger rows a dry run lists to its caller (`policy.check`), which
-    # its reads take alone of the rows that carry labels (`event_source.served_sql`): a row
-    # filed through a row the caller may not read changes no count, time or protected-
-    # history mark the check answers. None for the gate, whose verdict counts every row.
-    served_labels: tuple[str, ...] | None = None
+    # The hashes of the labels of the ledger rows a dry run lists to its caller
+    # (`policy.check`), which its reads take alone of the rows that carry labels
+    # (`event_source.served_sql`): a row filed through a row the caller may not read
+    # changes no count, time or protected-history mark the check answers. None for the
+    # gate, whose verdict counts every row.
+    served_labels: tuple[int, ...] | None = None
 
     def key_clause(self, key: KeyKind) -> tuple[str, dict[str, Any]]:
         """The pin: which slice of the trace this leaf may see."""

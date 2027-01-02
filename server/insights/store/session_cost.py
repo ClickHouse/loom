@@ -14,8 +14,10 @@ from typing import Any
 
 from server.core.datetimes import as_aware_utc
 from server.core.event_source import (
+    LABEL_HASH,
     ROW_LABELS,
     SERVED_PARAM,
+    label_hash_sql,
     labelled_sql,
     served_sql,
     unlabelled_sql,
@@ -105,14 +107,15 @@ async def ledger_namespaces(
     ]
 
 
-async def served_labels(rows: SessionRows, *, ch: _CHClient | None = None) -> dict[str, list[str]]:
-    """`{SERVED_PARAM: labels}` for the reads below: the distinct labels the session's
-    ledger rows carry, at most `LABELS_MAX`, those the request is served
+async def served_labels(rows: SessionRows, *, ch: _CHClient | None = None) -> dict[str, list[int]]:
+    """`{SERVED_PARAM: hashes}` for the reads below: of the distinct labels the session's
+    ledger rows carry, at most `LABELS_MAX`, the hashes of those the request is served
     (`event_reads.judged`). A row with labels it is not served counts in no sum, time or
     fact these reads answer."""
     inner = labelled(ROW_LABELS, "loom.agent_events", labelled_sql())
     sql = (
-        f"SELECT DISTINCT {ROW_LABELS} FROM ({inner}) ORDER BY {ROW_LABELS} LIMIT {LABELS_MAX + 1}"
+        f"SELECT DISTINCT {ROW_LABELS}, {label_hash_sql()} AS {LABEL_HASH} FROM ({inner}) "
+        f"ORDER BY {ROW_LABELS} LIMIT {LABELS_MAX + 1}"
     )
     return {SERVED_PARAM: await judged(rows.org, sql, rows.params(), ch=ch)}
 
@@ -120,7 +123,7 @@ async def served_labels(rows: SessionRows, *, ch: _CHClient | None = None) -> di
 async def shared_connections(
     rows: SessionRows,
     connections: Sequence[str],
-    served: Mapping[str, list[str]],
+    served: Mapping[str, list[int]],
     *,
     ch: _CHClient | None = None,
 ) -> list[str]:
@@ -150,7 +153,7 @@ async def ledger_cost(
     rows: SessionRows,
     connections: Sequence[str],
     shared: Sequence[str],
-    served: Mapping[str, list[str]],
+    served: Mapping[str, list[int]],
     *,
     ch: _CHClient | None = None,
 ) -> list[LedgerSum]:
@@ -246,7 +249,7 @@ async def turn_cost(rows: SessionRows, *, ch: _CHClient | None = None) -> list[T
 async def call_facts(
     rows: SessionRows,
     request_ids: Sequence[str],
-    served: Mapping[str, list[str]],
+    served: Mapping[str, list[int]],
     *,
     ch: _CHClient | None = None,
 ) -> dict[str, CallFacts]:

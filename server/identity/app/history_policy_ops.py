@@ -223,12 +223,12 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
     )
 
 
-async def _served_labels(org: str, namespace: str) -> tuple[str, ...]:
-    """The labels of the namespace's ledger rows within the longest window a rule may
-    read that the caller is served (`event_reads.served_labels`): a dry run lists counts,
-    times and the protected-history mark, so it reads a row filed there through a row the
-    caller may not read only for a caller that row is served to. The gate's own verdict
-    counts every row."""
+async def _served_labels(org: str, namespace: str) -> tuple[int, ...]:
+    """The hashes of the labels of the namespace's ledger rows within the longest window a
+    rule may read that the caller is served (`event_reads.served_labels`): a dry run lists
+    counts, times and the protected-history mark, so it reads a row filed there through a
+    row the caller may not read only for a caller that row is served to. The gate's own
+    verdict counts every row."""
     from server.core.event_source import SERVED_PARAM
     from server.observability.store.event_reads import served_labels
     from server.settings import settings
