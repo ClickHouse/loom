@@ -2147,3 +2147,127 @@ async def test_a_helper_alongside_the_entry_can_delegate_back_to_the_job(
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await place_factory_handlers(state, rows, query, [])
     assert (order is not rows) is (table == "handlers")
+
+
+@pytest.mark.parametrize("helper", [True, False])
+@pytest.mark.parametrize(
+    ("dispatch", "handlers", "callback"),
+    [
+        ("self.handlers['round'](self, data)", True, True),
+        ("self.handlers['round'](self.child, data)", True, False),
+        ("self._handlers['round'](self, data)", False, False),
+        ("self.handlers['other'](self, data)", False, False),
+    ],
+)
+async def test_a_handler_can_delegate_nested_dispatch_back_to_the_job(
+    helper: bool, dispatch: str, handlers: bool, callback: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = (
+        "    def apply_rules(self, data): "
+        "return self.handlers['bundle'](self, self.data['bundle'])\n"
+    )
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers):\n"
+        "        self.data = data; self.meter = meter; self.handlers = handlers\n"
+        "        self.child = Child(); self._handlers = {'round': fixed_round}",
+        6,
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, n): return 0", 3)
+    if helper:
+        rows[9].body = "def bundle(job, parts): return dispatch(job, parts)\n"
+        rows.append(
+            _unit(
+                "ops",
+                "dispatch",
+                "def dispatch(job, parts): run = job.process; return run(parts)",
+                12,
+            )
+        )
+    rows.append(_unit("api", "Job::process", f"    def process(self, data): return {dispatch}", 14))
+    order = await _order(state, rows, _CALLBACK)
+    assert ("round_off" in state.body_group) is handlers
+    assert ("Meter::add_fee" in state.body_group) is callback
+    if not handlers:
+        assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize("receiver", ["job", "job.child"])
+@pytest.mark.parametrize("helper", [True, False])
+async def test_a_direct_handler_call_can_pass_a_child_job(receiver: str, helper: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = (
+        "    def apply_rules(self, data): "
+        "return self.handlers['bundle'](self, self.data['bundle'])\n"
+    )
+    call = f"run = round_off; return run({receiver}, data['round'])"
+    if helper:
+        rows.append(_unit("ops", "dispatch", f"def dispatch(job, data): {call}", 14))
+        call = "return dispatch(job, data)"
+    rows[9].body = f"def bundle(job, data): {call}\n"
+    order = await _order(state, rows, _CALLBACK)
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is (receiver == "job")
+
+
+def _inherited_entry(module: str, field: str) -> tuple[_SearchState, list[CodeUnit]]:
+    state, rows = _case(callback=True)
+    rows[0].symbol = "cart.api::Base::apply_rules"
+    rows[0].unit_id = "Base::apply_rules"
+    rows[0].body = "    def apply_rules(self, data): return self.handlers['round'](self, data)\n"
+    rows[2] = _unit(
+        module,
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers):\n"
+        "        self.meter = meter; self.handlers = handlers\n"
+        f"        self.{field} = replacement",
+        15,
+    )
+    rows.append(
+        _unit(
+            module,
+            "Job",
+            "class Job(Base):\n    def __init__(self, data, meter, handlers):\n    # … body elided …",
+            14,
+            "class_skeleton",
+        )
+    )
+    return state, rows
+
+
+@pytest.mark.parametrize("module", ["api", "orders"])
+@pytest.mark.parametrize("field", ["meter", "meter.add_fee", "unrelated"])
+async def test_an_inherited_entry_uses_the_concrete_initializer(module: str, field: str) -> None:
+    state, rows = _inherited_entry(module, field)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[2].unit_id == "round_off"
+    assert ("Meter::add_fee" in state.body_group) is (field == "unrelated")
+
+
+@pytest.mark.parametrize("table", ["handlers", "_handlers"])
+async def test_a_subclass_delegate_uses_helpers_in_its_own_module(table: str) -> None:
+    state, rows = _inherited_entry("orders", "unrelated")
+    rows[0].body = "    def apply_rules(self, data): return self.handlers['bundle'](self, data)\n"
+    rows.append(
+        _unit(
+            "orders", "Job::process", "    def process(self, data): return dispatch(self, data)", 19
+        )
+    )
+    rows.append(
+        _unit(
+            "orders",
+            "dispatch",
+            "def dispatch(job, data):\n"
+            "    if data: return job.apply_rules(data[1:])\n"
+            f"    return job.{table}['round'](job, data)",
+            22,
+        )
+    )
+    other = _unit(
+        "api", "dispatch", "def dispatch(job, data): return OTHER['round'](job, data)", 22
+    )
+    order = await place_factory_handlers(state, rows, _CALLBACK, [other])
+    assert (order is not rows) is (table == "handlers")
