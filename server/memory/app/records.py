@@ -2029,25 +2029,25 @@ async def records_held(
     org: str, namespace: str, memory_key: str, record_ids: Collection[str]
 ) -> set[str]:
     """The records of `record_ids` the extractor's decision key `memory_key` of `namespace`
-    holds in the stores a purge of records deletes first (`redaction.purge_kind_records`):
-    under the Postgres authority its heads, which go first, and in ClickHouse
-    `loom.memory_records`, which goes before the version mirror. A record one of them lacks
-    may be one a purge stopped partway through, so it is not held. Reads nothing for no
-    ids."""
+    holds in the store a purge of records deletes first (`redaction.purge_kind_records`).
+    Under the Postgres authority that is its heads, which one transaction deletes before
+    any ClickHouse row, so a head that stands is one no purge began, whether or not a send
+    has delivered its row yet. Otherwise it is `loom.memory_records`, which goes before the
+    version mirror, so a record only the mirror holds may be one a purge stopped partway
+    through, and is not held. Reads nothing for no ids."""
     if not record_ids:
         return set()
     schema = decision_schema.SCHEMA_NAME
+    if pg.enabled():
+        heads = await pg_records.writer_heads(
+            org, namespace, [memory_key], [schema], EXTRACTOR_WRITER
+        )
+        return {h.record_id for h in heads} & set(record_ids)
     with decision_reads(), own_write_reads():
-        there, _active = await record_rewrites.versions(
+        there = await record_rewrites.record_versions(
             org, namespace, schema, memory_key, record_ids
         )
-        held = set(there)
-        if held and pg.enabled():
-            heads = await pg_records.writer_heads(
-                org, namespace, [memory_key], [schema], EXTRACTOR_WRITER
-            )
-            held &= {h.record_id for h in heads}
-    return held
+    return set(there)
 
 
 async def _copy_read(

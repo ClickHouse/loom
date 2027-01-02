@@ -1537,6 +1537,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_moves:chunk_rows",
             "server.memory.store.decision_moves:embedding_rows",
             "server.memory.store.decision_moves:memory_versions",
+            "server.memory.store.record_rewrites:record_versions",
             "server.memory.store.record_rewrites:versions",
             "server.memory.store.records:writer_record_ids",
         ),

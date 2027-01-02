@@ -3208,28 +3208,32 @@ what an earlier one left.
   is copied. A record with no version of its own, a history record, may have been written
   at any time: one the namespace's versions pair with none, as for another text than
   theirs, no redaction there takes, and it is copied. A record the namespace still holds
-  where a purge of records deletes first, in its records table and under the Postgres
-  authority as the authority's head, is one no redaction there began to take, so it is
-  never left out: the mirror's later state of it, such as an erasure's rewrite, is copied
-  over it. One a purge that stopped partway left only in the version mirror goes as the
-  pairing names it, so one the redaction took is still left out. A record an erasure
-  scrubbed states no text, so one the namespace no longer holds is paired by its stamp, at
-  the newest version up to the namespace's newest of the mirror's that holds the text of
-  the version its own stamp falls on (the newest the namespace holds at or before it): it
-  goes with that version or a later one repeating its text, such as a pin. A redaction
-  that runs after that read, while the move copies, is not seen: the rows it deletes may
-  be written again. Nor does the pairing count a version written in the namespace while a
-  copy ran, between its versions and its records; a version written there after its
-  redaction ran, which, repeating a taken record's text after another text, pairs that
-  record with a version no redaction scrubbed, so it is written again; or a record's own
-  copy stamp once a later repeat copied versions the mirror wrote since that copy: the
-  record is paired at the newest of those, so one a redaction took with an earlier version
-  of a text a later version repeats may be written again. Nor can it tell a record an
-  erasure scrubbed that has no version of its own from a version's record: a history
-  record the earlier copy never wrote, as where that copy stopped before its records or
-  the mirror wrote it since with no version after it, is paired as a version's record, so
-  it may be left out, and the mirror's purge then deletes its one copy, which states no
-  text. Everything else the mirror wrote is copied, whenever it wrote it.
+  where a purge of records deletes first, under the Postgres authority as the authority's
+  head, whether or not its row has reached ClickHouse yet, and otherwise in its records
+  table, is one no redaction there began to take, so it is never left out: the mirror's
+  later state of it, such as an erasure's rewrite, is copied over it. One a purge that
+  stopped partway left only in the stores it deletes later goes as the pairing names it,
+  so one the redaction took is still left out. A record an erasure scrubbed states no
+  text, so one the namespace no longer holds is paired by its stamp, at the newest version
+  up to the namespace's newest of the mirror's that holds the text of the version its own
+  stamp falls on (the newest the namespace holds at or before it): it goes with that
+  version or a later one repeating its text, such as a pin. A redaction that runs after
+  that read, while the move copies, is not seen: the rows it deletes may be written again.
+  Nor does the pairing count a version written in the namespace while a copy ran, between
+  its versions and its records; a version written there after its redaction ran, which,
+  repeating a taken record's text after another text, pairs that record with a version no
+  redaction scrubbed, so it is written again; or a record's own copy stamp once a later
+  repeat copied versions the mirror wrote since that copy: the record is paired at the
+  newest of those, so one a redaction took with an earlier version of a text a later
+  version repeats may be written again. Nor can it tell a record an erasure scrubbed that
+  has no version of its own from a version's record: a history record the earlier copy
+  never wrote, as where that copy stopped before its records or the mirror wrote it since,
+  before any version it wrote since that copy, is paired as a version's record, so it may
+  be left out, and the mirror's purge then deletes its one copy, which states no text.
+  Here the move deletes what no writer asked it to, by choice: no text tells such a stub
+  from a version's erased record a redaction in the namespace took, and writing that one
+  back would restore a record the redaction removed, while leaving the stub out loses only
+  a record with no text. Everything else the mirror wrote is copied, whenever it wrote it.
   The change requests alone count from a stamp (above): a redaction deletes every one, on
   any version, so no version tells them apart. Only a key whose mirror row is gone is
   recognised by its edges, copied after every row in one statement, and its records,

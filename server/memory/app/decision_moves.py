@@ -302,7 +302,10 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
         "rederived",
         "clusters the chunk ivf build fills from the copied chunk vectors",
     ),
-    "loom.memory_records": ("copied", "every record of the key, by copy_records"),
+    "loom.memory_records": (
+        "copied",
+        "every record of the key, by copy_records, but those a redaction in the target took",
+    ),
     "loom.memory_record_versions": (
         "copied",
         "by memory_record_versions_mv, from copy_records' inserts",
@@ -344,7 +347,11 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
         "category links to the source namespace's categories, as entity_type_rows",
     ),
     "loom.derived_facts": ("dropped", "facts derived from the value, as entity_type_rows"),
-    "loom.memory_code_links": ("copied", "code links, by memory id"),
+    "loom.memory_code_links": (
+        "copied",
+        "code links, by memory id; where a redaction in the target scrubbed a version, a"
+        " suggestion not made from a value the target's links hold one from is blanked",
+    ),
     "loom.memory_event_refs": ("copied", "event references, by memory id"),
     "loom.memory_change_requests": (
         "copied",
@@ -361,7 +368,8 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     ),
     "loom.decision_proposals": (
         "copied",
-        "every proposal, its record JSON's scope keys set as the records'",
+        "every proposal, its record JSON's scope keys set as the records', but those built on"
+        " a record a redaction in the target took",
     ),
     "loom.decision_rederivations": (
         "copied",
@@ -1377,9 +1385,12 @@ def _records_gone(
     repeat copied versions the source wrote since that copy, where the record is paired at
     the newest of those; and whether a record an erasure scrubbed has a version of its own:
     a history record the earlier copy never wrote, as where that copy stopped before its
-    records or the source wrote it since with no version after it, is paired as a version's
-    record, so it may be named, and the source's purge then deletes its one copy, which
-    states no text. Empty where the target holds no version of the source's."""
+    records or the source wrote it since, before any version it wrote since that copy, is
+    paired as a version's record, so it may be named, and the source's purge then deletes
+    its one copy, which states no text. No text tells such a stub from a version's erased
+    record a redaction there took, and writing that one back would restore a record the
+    redaction removed, so both are named. Empty where the target holds no version of the
+    source's."""
     upto = _upto(held, source)
     if upto is None:
         return {}

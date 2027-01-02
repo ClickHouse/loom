@@ -305,7 +305,10 @@ class _World:
     # it deletes the key or a redaction scrubbed it; the source's records, as a redaction
     # pairs them with their versions, and the collection's, as a read of both its record
     # tables finds them, the version mirror's included; the values the collection's code
-    # links hold a suggestion from; and the chunks of the source head's value.
+    # links hold a suggestion from; and the chunks of the source head's value. No move reads
+    # the collection's records that way (`records.records_held` reads the stores a purge
+    # deletes first): they are there so a move that went back to reading them, the version
+    # mirror with them, fails the tests of a purge stopped partway.
     target_history: list[Version] = field(default_factory=list)
     source_stamps: list[RecordStamp] = field(default_factory=list)
     target_stamps: list[RecordStamp] = field(default_factory=list)
@@ -686,6 +689,8 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
         return list(w.target_history)
 
     async def kind_records(key: Any, schemas: Any) -> list[RecordStamp]:
+        # The collection's key is read by no move; it answers so that one that read it
+        # again would find the records a purge stopped partway left (`target_stamps`).
         assert key[:2] in ((ORG, MIRROR), (ORG, COLLECTION)) and list(schemas) == [SCHEMA_NAME]
         return list(w.source_stamps if key[1] == MIRROR else w.target_stamps)
 
@@ -2508,6 +2513,7 @@ def test_a_copy_whose_source_holds_no_record_landed_when_a_redaction_took_each_t
         ),
     ],
 )
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 def test_a_record_the_target_still_holds_is_never_left_out(
     world: _World,
     held: _Records,
@@ -2515,17 +2521,24 @@ def test_a_record_the_target_still_holds_is_never_left_out(
     history: list[Version],
     stamps: list[RecordStamp],
     kept: list[RecordStamp],
+    authority: str,
 ) -> None:
     """The collection holds a copy's record that a redaction there kept, and a person
-    erasure at the source scrubbed the record since, so it states no text. Fails when the
-    move leaves the record out as one a redaction took, which keeps the collection's
-    unerased copy over the erasure's rewrite: a redaction's purge deletes a record's row
-    first, so one whose row the collection holds no redaction began to take."""
+    erasure at the source scrubbed the record since, so it states no text. Under Postgres
+    the authority holds the record's head and its send has not delivered the row to
+    ClickHouse yet. Fails when the move leaves the record out as one a redaction took,
+    which keeps the collection's unerased copy over the erasure's rewrite: a redaction's
+    purge deletes a record's row first, under Postgres the authority's head, so one the
+    collection holds there no redaction began to take."""
     monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
     world.target_history = list(history)
     world.target_stamps = list(stamps)
     world.source_stamps = list(kept)
-    held.there = {s.record_id: s.first_version for s in stamps}
+    if authority == "postgres":
+        world.pg = held.pg = True
+        held.pg_heads_there = [s.record_id for s in stamps]
+    else:
+        held.there = {s.record_id: s.first_version for s in stamps}
     found = _target_redacted(world)
     assert found.scrubbed and found.records == frozenset()
 
@@ -4739,6 +4752,12 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         state.keys_read.append(key)
         return {r: v for r, v in state.there.items() if r in wanted}, set(state.active_there)
 
+    async def record_versions(
+        org: str, namespace: str, schema: str, key: str, wanted: Any
+    ) -> dict[str, int]:
+        assert namespace == COLLECTION
+        return {r: v for r, v in state.there.items() if r in wanted}
+
     async def stored(org: str, namespace: str, schema: str, key: str, wanted: Any, names: Any):
         assert namespace == MIRROR
         out = {
@@ -4786,6 +4805,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
     monkeypatch.setattr(records.record_store, "writer_record_ids", ids)
     monkeypatch.setattr(records, "_active_schema", schema)
     monkeypatch.setattr(records.record_rewrites, "versions", versions)
+    monkeypatch.setattr(records.record_rewrites, "record_versions", record_versions)
     monkeypatch.setattr(records.record_rewrites, "stored", stored)
     monkeypatch.setattr(records.record_store, "insert_copies", insert)
     monkeypatch.setattr(records.pg, "enabled", lambda: state.pg)
