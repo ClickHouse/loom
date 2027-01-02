@@ -9,9 +9,12 @@ caller's own rows alone (`seen`)."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
+
+from server.core.principals import COLLECTION_PREFIX
 
 # The window a session is read in.
 WINDOW: Final = "ts >= {since:DateTime} AND ts < {until:DateTime}"
@@ -45,6 +48,22 @@ class SessionRows:
             "since": self.since,
             "until": self.until,
         }
+
+
+def among_term(among: Sequence[str] | None) -> str:
+    """The term that bounds a read of where a session's rows lie to `among`, the namespaces
+    the caller's token lists, and to the collections, which a grant opens whatever a token
+    lists; none where it lists none (`among_params` binds it)."""
+    if among is None:
+        return ""
+    return (
+        " AND (namespace IN {among:Array(String)} OR startsWith(namespace, {collections:String}))"
+    )
+
+
+def among_params(among: Sequence[str] | None) -> dict[str, Any]:
+    """What `among_term` binds."""
+    return {} if among is None else {"among": list(among), "collections": COLLECTION_PREFIX}
 
 
 def own(column: str) -> str:

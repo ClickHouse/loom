@@ -56,12 +56,13 @@ async def served_namespaces(
     since: datetime,
     until: datetime,
     after: str = "",
+    among: Sequence[str] | None = None,
 ) -> list[str]:
     """The namespaces the session was served memories from whose names sort after `after`,
-    unchecked and unjudged, in name order, at most NAMESPACES_MAX + 1: one past the bound
-    says the next page starts after the last."""
+    in `among` where it is given, unchecked and unjudged, in name order, at most
+    NAMESPACES_MAX + 1: one past the bound says the next page starts after the last."""
     return await receipt_reads.receipt_namespaces(
-        org, session_id, runs, since=since, until=until, after=after
+        org, session_id, runs, since=since, until=until, after=after, among=among
     )
 
 

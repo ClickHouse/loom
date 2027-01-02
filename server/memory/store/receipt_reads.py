@@ -36,7 +36,17 @@ from server.core.hashing import hash_text
 from server.core.label_scope import LabelScope
 from server.core.naming import ANONYMOUS_IDS, SENTINEL
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.core.session_sql import BY_RUN, BY_SESSION, WINDOW, SessionRows, labelled, own, seen
+from server.core.session_sql import (
+    BY_RUN,
+    BY_SESSION,
+    WINDOW,
+    SessionRows,
+    among_params,
+    among_term,
+    labelled,
+    own,
+    seen,
+)
 from server.memory.domain.copy_rules import MAX_SERVED_READERS
 from server.memory.domain.read_receipts import (
     MEMORY,
@@ -1020,16 +1030,17 @@ async def receipt_namespaces(
     since: datetime,
     until: datetime,
     after: str = "",
+    among: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The namespaces a memory was served from in the session whose names sort after
     `after`, in name order, at most NAMESPACES_MAX + 1: one past the bound says the next
-    page starts after the last. In every namespace of the org, since where a session read
-    is the question: the caller checks each."""
+    page starts after the last. In every namespace of the org, or of `among` where it is
+    given, since where a session read is the question: the caller checks each."""
     head = (
         "SELECT DISTINCT namespace AS ns FROM loom.read_receipts"
-        f" WHERE org = {{org:String}} AND namespace > {{after:String}} AND {WINDOW}"
-        " AND kind = 'memory'"
+        " WHERE org = {org:String} AND namespace > {after:String}"
+        f"{among_term(among)} AND {WINDOW} AND kind = 'memory'"
     )
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT ns FROM ({head} AND {BY_SESSION} UNION ALL {head} AND {BY_RUN})"
@@ -1041,6 +1052,7 @@ async def receipt_namespaces(
             "since": since,
             "until": until,
             "after": after,
+            **among_params(among),
         },
     )
     return [str(r["ns"]) for r in rows]

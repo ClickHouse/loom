@@ -17,7 +17,7 @@ receipt it is served."""
 from __future__ import annotations
 
 import asyncio
-import math
+import time
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -28,14 +28,14 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.auth import namespace_labels
-from server.code.app import coding_session_reach, memory_sessions
+from server.code.app import coding_session_reach, memory_sessions, session_walk
 from server.code.app.call_identity import OwnPrincipals
 from server.code.app.coding_session_reach import SessionReach
 from server.code.domain.agent_use import Window
 from server.core import diagnostics, label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.session_sql import SessionRows
-from server.insights.app import session_receipt
+from server.insights.app import session_pages
 from server.memory.app import session_memory
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
@@ -583,10 +583,11 @@ def test_a_postgres_failure_of_the_label_set_check_withholds_the_namespace(
     assert len(notes) == 1 and notes[0].startswith("session: servings_unpublished")
 
 
-# A session served from more namespaces than one read lists: the first page's, each with
-# one plain key, and three sorting past them, each with one key, `c_entry`'s under a removal
-# entry and `c_set`'s also in its shadow under a set. The receipts are bob's.
-FIRST = tuple(f"a{i:03d}" for i in range(513))
+# A session served from more namespaces than one receipt reads: those within the bound,
+# each with one plain key, and three sorting past them, each with one key, `c_entry`'s
+# under a removal entry and `c_set`'s also in its shadow under a set. The receipts are
+# bob's.
+FIRST = tuple(f"a{i:03d}" for i in range(512))
 PAST = ("c_entry", "c_plain", "c_set")
 CUT_SHADOW = naming.shadow_of("c_set")
 CUT_SETS = {CUT_SHADOW: frozenset({SET_A})}
@@ -603,7 +604,7 @@ CUT_NO_SET = LabelScope(targets=FIRST + PAST, loaded=CUT_SETS)
 
 
 async def _cut_world(tmp_path: Path) -> Counted:
-    ch = Counted(tmp_path, ddl("memory"), ddl("read_receipts"))
+    ch = Counted(tmp_path, ddl("memory"), ddl("read_receipts"), ddl("agent_events"))
     keys = [(ns, f"k{i}") for i, ns in enumerate(FIRST)] + [(ns, "k") for ns in PAST]
     rows = [(ns, key, ns == "c_entry", 0) for ns, key in keys]
     rows.append((CUT_SHADOW, "k", False, SET_A))
@@ -630,8 +631,8 @@ def _cut_wired(
     admin: Collection[str],
 ) -> None:
     """The caller's label loader answers `scope`, in an org that may hold a labelled row,
-    where only `c_set`'s shadow holds a live set; of the namespaces past the first page it
-    reads `readable` and administers `admin`."""
+    where only `c_set`'s shadow holds a live set; it administers every namespace within
+    the bound, and of those past it reads `readable` and administers `admin`."""
     import server.core.ch as _ch
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -644,7 +645,7 @@ def _cut_wired(
         return {shadow: CUT_SETS.get(shadow, frozenset()) for shadow in shadows}
 
     async def row_reach(org: str, ns: str, role: Role) -> bool:
-        return ns in (readable if role is Role.VIEWER else admin)
+        return ns in FIRST or ns in (readable if role is Role.VIEWER else admin)
 
     async def others_places(org: str, asked: Any) -> frozenset[str]:
         return frozenset()
@@ -657,24 +658,22 @@ def _cut_wired(
     monkeypatch.setattr(_ch, "get_client", lambda: ch)
 
 
-def _served_first(first: Sequence[str]) -> session_receipt._Firsts:
-    """The first pages of a session served from `first`, one whose calls were made in
-    none."""
-    return session_receipt._Firsts(served=list(first))
-
-
-def _first_rows(own: str) -> SessionRows:
-    """The rows of the session the servings read: those of the first page, administered."""
-    return SessionRows(
+async def _walked(own: str) -> session_walk.Walked[str]:
+    """The walk of the namespaces the session was served from, for a caller whose own
+    subject is `own`."""
+    base = SessionRows(
         org=ORG,
         session_id=SID,
         runs=(),
-        namespaces=FIRST,
-        admin=FIRST,
+        namespaces=(),
+        admin=(),
         own_subjects=(own,),
         since=NOW - timedelta(hours=1),
         until=NOW + timedelta(seconds=1),
     )
+    reach = session_walk.Reach(ORG)
+    until = time.monotonic() + 60
+    return (await session_pages.namespaces_walks(reach, base, None, until, cut=False))[1]
 
 
 @pytest.mark.parametrize(
@@ -698,7 +697,7 @@ def _first_rows(own: str) -> SessionRows:
         "shadow_set_read",
     ],
 )
-def test_the_cut_past_the_first_page_follows_only_receipts_the_caller_is_served(
+def test_the_cut_past_the_bound_follows_only_receipts_the_caller_is_served(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     scope: LabelScope,
@@ -707,13 +706,14 @@ def test_the_cut_past_the_first_page_follows_only_receipts_the_caller_is_served(
     own: str,
     cut: bool,
 ) -> None:
-    """Fails when a namespace past the first page of those a session was served from marks
-    the receipt truncated while the caller does not read it, sees only another person's
+    """Fails when a namespace past the bound of those a session was served from marks the
+    receipt truncated while the caller does not read it, sees only another person's
     receipt there where it only views, or sees only the receipt of a key whose row carries
     an entry it does not hold or whose shadow row is of a set it does not read; or when one
-    where it is served a receipt marks no cut. The first page is read by the servings and
-    checked by none of it. The page past it, and the check of the namespaces of it the
-    caller reads, one statement, run as private work."""
+    where it is served a receipt marks no cut. The namespaces within the bound are kept
+    for the servings and checked by none of it. The first pages are the request's own
+    reads; the page past them, and the check of the namespaces of it the caller reads, one
+    statement, run as private work."""
     ch = asyncio.run(_cut_world(tmp_path))
     _cut_wired(monkeypatch, ch, scope, readable, admin)
     sent: list[tuple[str, dict[str, Any]]] = []
@@ -724,25 +724,21 @@ def test_the_cut_past_the_first_page_follows_only_receipts_the_caller_is_served(
         return await real(sql, *a, **kw)
 
     monkeypatch.setattr(ch, "query_all", query_all)
-    rows = _first_rows(own)
-    assert asyncio.run(session_receipt._past_cap(rows, _served_first(FIRST), math.inf)) is cut
-    assert ch.sent == 0
-    assert [p["after"] for sql, p in sent if "ORDER BY ns" in sql] == [FIRST[-1]]
+    walked = asyncio.run(_walked(own))
+    assert (walked.kept, walked.cut, walked.failed) == (list(FIRST), cut, None)
+    # The first page of the calls and of the servings, and nothing past them.
+    assert ch.sent == 2
+    pages = [p["after"] for sql, p in sent if "SELECT DISTINCT ns FROM" in sql]
+    assert pages == ["", "c_entry"]
     checks = [p["ns"] for sql, p in sent if "SELECT 1 AS served" in sql]
     assert checks == ([sorted(readable)] if readable else [])
-    # A first page with no namespace past it reads nothing more.
-    sent.clear()
-    assert (
-        asyncio.run(session_receipt._past_cap(rows, _served_first(FIRST[:-1]), math.inf)) is False
-    )
-    assert sent == []
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["published", "behind"])
 def test_under_postgres_the_cut_waits_for_the_namespaces_judged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
-    """Fails when the judged check of the namespaces past the first page reads before
+    """Fails when the judged check of the namespaces past the bound reads before
     ClickHouse holds every memory row Postgres committed in them, whoever reads it, or
     marks a cut when that wait fails: it answers no and notes why. The caller lacks an
     entry no row carries, so `c_plain` is judged, and its receipt is served once the wait
@@ -759,8 +755,8 @@ def test_under_postgres_the_cut_waits_for_the_namespaces_judged(
 
     async def one() -> tuple[bool, list[str]]:
         degradations.begin()
-        cut = await session_receipt._past_cap(_first_rows("ana"), _served_first(FIRST), math.inf)
-        return cut, degradations.current()
+        walked = await _walked("ana")
+        return walked.cut, degradations.current()
 
     answer, notes = asyncio.run(one())
     assert admitted.waited == [(naming.every_key_name(["c_plain"]), None)]

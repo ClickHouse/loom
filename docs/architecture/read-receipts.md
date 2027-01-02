@@ -1788,18 +1788,19 @@ The handler is `server/insights/app/session_receipt.py`.
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
   caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
-  `branch` are empty and `client` is the one the turns name. The namespaces the session's
-  calls were made in, and those it was served from, are each read in name order, 513 to a
-  page, and the halves read those of each first page the caller reads. When a first page is
-  full, the check of the namespaces past it (`_past_cap`) is read beside the halves too, under
-  the same statement timeout, one page at a time as private work: it marks the receipt
-  `truncated` where the caller reads one of them and is shown a call there (any call of a
-  namespace it administers, a request of its own elsewhere, `holds_own_call`) or is served a
-  receipt there (`serves_any`). A namespace it does not read, or where it is shown nothing,
-  marks no cut however many there are. When the check fails, or a page is not started within
-  the seconds the halves are given, it marks no cut and `degraded` notes
-  `session: cut_unread`. The whole receipt is cached for 30 seconds per caller, reach, label
-  scope, session and window; a later page checks the reach again.
+  `branch` are empty and `client` is the one the turns name. Before them, the session's runs,
+  the namespaces its calls were made in and those it was served from are each walked in key
+  order (`session_pages`), past those the caller does not read, keeping at most 256 runs and
+  512 namespaces of each kind that it reads; the halves read what the walks kept. Past a
+  bound, a further run the caller reaches, or a namespace it reads where it is shown a call
+  (any call of a namespace it administers, a request of its own elsewhere,
+  `holds_own_call`) or served a receipt (`serves_any`), marks the receipt `truncated`; one it
+  does not read, or where it is shown nothing, marks no cut however many there are. A page
+  past the first runs as private work within the op's budget; when one fails or runs out of
+  time, the walk marks no cut and `degraded` notes `session: cut_unread`
+  ([labels](labels.md#what-a-coding-session-was-served)). The whole receipt is cached for 30
+  seconds per caller, the namespaces the walks kept and their reach, label scope, session,
+  window and cut; a later page walks and checks the reach again.
 
 `session.list` counts a page's servings with `served_counts`, by the session's id alone, and
 counts again, as private work, each namespace where the caller's labels may hide a row, a

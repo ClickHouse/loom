@@ -789,27 +789,40 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
 SESSION_RUNS = 256  # not a setting: a session begins a few
 
 
-async def session_runs(ch: Any, org: str, session_id: str) -> list[RunLedgerRow]:
-    """The runs begun in the session, at most SESSION_RUNS + 1, each with the newest row
-    that names the session; an MCP connection's implicit run is none of them. In every
-    namespace of the org, since where a session worked is the question: the caller checks
-    each. A run a later `run.begin` moved to another session is still among them
-    (`still_in_session`)."""
+async def session_runs(
+    ch: Any,
+    org: str,
+    session_id: str,
+    *,
+    after: tuple[str, str] = ("", ""),
+    among: Sequence[str] | None = None,
+) -> list[RunLedgerRow]:
+    """The runs begun in the session whose `(namespace, run_id)` sorts after `after`, in
+    that order, at most SESSION_RUNS + 1: one past the bound says the next page starts
+    after the last. Each with the newest row that names the session; an MCP connection's
+    implicit run is none of them. In every namespace of the org, or of `among` where it is
+    given, since where a session worked is the question: the caller checks each. A run a
+    later `run.begin` moved to another session is still among them (`still_in_session`)."""
     rows: list[RunLedgerRow] = await ch.query_all(
-        """
+        f"""
         SELECT namespace, run_id, started_at, completed_at, metadata
         FROM loom.agent_runs
-        WHERE org = {org:String} AND session_id = {sid:String}
-          AND NOT match(run_id, {session_form:String})
-        ORDER BY version DESC
+        WHERE org = {{org:String}} AND session_id = {{sid:String}}
+          AND (namespace, run_id) > ({{after_ns:String}}, {{after_run:String}})
+          {session_sql.among_term(among)}
+          AND NOT match(run_id, {{session_form:String}})
+        ORDER BY namespace, run_id, version DESC
         LIMIT 1 BY namespace, run_id
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
         params={
             "org": org,
             "sid": session_id,
+            "after_ns": after[0],
+            "after_run": after[1],
             "session_form": SESSION_RUN_ID_SQL,
             "lim": SESSION_RUNS + 1,
+            **session_sql.among_params(among),
         },
     )
     return rows

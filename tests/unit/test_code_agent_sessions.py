@@ -23,7 +23,7 @@ from server.code.api.models_agent_use import (
     CodeAgentUseOutput,
 )
 from server.code.app import agent_use as app
-from server.code.app import memory_sessions
+from server.code.app import memory_sessions, session_walk
 from server.code.app.call_identity import OwnPrincipals
 from server.code.app.coding_session_reach import SessionReach
 from server.code.app.reach import CodeReach
@@ -105,26 +105,36 @@ class _Repo:
 
 class Memory:
     """The runs of `sessions` and the memories they were `served`, at `served_at` when it
-    names one, for a caller who reads `team`, the first of more namespaces when `cut`; every
-    read of the runs is kept."""
+    names one, for a caller who reads every namespace the runs lie in, `names`, but those
+    `hidden`; every read of the runs, and of their namespaces, is kept."""
+
+    REPO_NAMESPACES = 512
 
     def __init__(self) -> None:
         self.sessions: list[RecentSession] = []
         self.served: dict[str, int] = {}
         self.served_at: dict[str, datetime] = {}
-        self.cut = False
+        self.names = ["team"]
+        self.hidden: set[str] = set()
         self.asked: list[dict[str, Any]] = []
+        self.pages: list[tuple[int, str] | None] = []
 
-    async def repo_run_namespaces(self, *a: Any) -> tuple[list[str], bool]:
-        return ["team"], self.cut
+    async def repo_run_namespaces(
+        self, *a: Any, after: tuple[int, str] | None, among: Any
+    ) -> tuple[list[tuple[int, str]], list[str]]:
+        self.pages.append(after)
+        names = [ns for ns in sorted(self.names) if after is None or ns > after[1]]
+        page = names[: self.REPO_NAMESPACES + 1]
+        return [(0, ns) for ns in page], page
 
-    async def session_reach(self, org: str, names: list[str]) -> SessionReach:
+    async def session_reach(self, org: str, names: Any) -> SessionReach:
+        readable = tuple(sorted(set(names) - self.hidden))
         return SessionReach(
-            readable=tuple(names), admin=(), viewer_unverified=False, admin_unverified=False
+            readable=readable, admin=(), viewer_unverified=False, admin_unverified=False
         )
 
     async def recent_sessions(self, org: str, ns: Any, **kw: Any) -> list[RecentSession]:
-        self.asked.append(kw)
+        self.asked.append({**kw, "namespaces": ns})
         after, before = kw["after"], kw["before"]
         rows = sorted(self.sessions, key=lambda s: (s.last_ts, s.session_id), reverse=True)
         return [
@@ -146,6 +156,7 @@ def memory(monkeypatch: pytest.MonkeyPatch) -> Memory:
     held = Memory()
     monkeypatch.setattr(memory_sessions, "coding_sessions", held)
     monkeypatch.setattr(memory_sessions, "session_reach", held.session_reach)
+    monkeypatch.setattr(session_walk, "session_reach", held.session_reach)
     monkeypatch.setattr(memory_sessions, "memories_served", held.memories_served)
     return held
 

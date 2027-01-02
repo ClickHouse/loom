@@ -12,7 +12,7 @@ import pytest
 
 from server.code.api.models_agent_use import CodeAgentSessionsInput, CodeAgentSessionsOutput
 from server.code.app import agent_use as app
-from server.code.app import memory_sessions
+from server.code.app import memory_sessions, session_walk
 from server.code.app.run_links import repo_id_of_entry
 from server.code.domain import agent_use as au
 from server.core import request_work
@@ -156,10 +156,28 @@ def test_a_session_with_code_counts_a_recall_long_before_its_first_code_row(
 
 def test_a_scope_in_too_many_namespaces_says_so(wired: Any, memory: Memory) -> None:
     wired(_Code([_row("s1", T0)]), admin=set(READABLE), own=["bob"])
-    memory.sessions, memory.served, memory.cut = [_run("m1", T0)], {"m1": 1}, True
+    memory.sessions, memory.served = [_run("m1", T0)], {"m1": 1}
+    memory.names = [f"n{i:03d}" for i in range(513)]
     out, notes = _asked()
     assert [s.session_id for s in out.sessions] == ["s1", "m1"]
     assert notes == ["code_index: memory_sessions_capped"]
+    (read,) = memory.asked
+    assert len(read["namespaces"]) == 512
+
+
+def test_namespaces_the_caller_does_not_read_fill_no_bound(wired: Any, memory: Memory) -> None:
+    """Fails when namespaces the caller does not read fill the bound of those the scope's
+    runs lie in and note `memory_sessions_capped`, or push out one it reads: the walk reads
+    past them and keeps every one it reads, with no note."""
+    wired(_Code([_row("s1", T0)]), admin=set(READABLE), own=["bob"])
+    memory.sessions, memory.served = [_run("m1", T0)], {"m1": 1}
+    memory.names = [f"h{i:03d}" for i in range(600)] + ["team", "zz"]
+    memory.hidden = {ns for ns in memory.names if ns.startswith("h")}
+    out, notes = _asked()
+    assert [s.session_id for s in out.sessions] == ["s1", "m1"] and notes == []
+    (read,) = memory.asked
+    assert read["namespaces"] == ("team", "zz")
+    assert memory.pages == [None, (0, "h512")]
 
 
 @pytest.mark.parametrize("fails", ["session_reach", "memories_served"])
@@ -172,7 +190,8 @@ def test_a_failed_memory_half_leaves_the_list(
     async def down(*a: Any, **kw: Any) -> Any:
         raise RuntimeError("receipts down")
 
-    monkeypatch.setattr(memory_sessions, fails, down)
+    # The grants of the namespaces the scope's runs lie in are checked as the walk reads them.
+    monkeypatch.setattr(session_walk if fails == "session_reach" else memory_sessions, fails, down)
     out, notes = _asked(limit=1)
     assert [(s.session_id, s.memories_served) for s in out.sessions] == [("s2", 0)]
     assert out.next_cursor and any("memory_sessions_unread" in note for note in notes)

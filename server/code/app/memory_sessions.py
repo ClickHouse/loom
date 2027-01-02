@@ -5,7 +5,8 @@ The code index knows a session by its code rows. One with none is found by its r
 names the repository it worked in, and which `loom.run_state` keeps for 30 days. It lies in
 memory namespaces, whose readers and administrators are others than the code namespaces'
 (`session_reach`), so the two lists are read apart and merged into one order: a statement
-over both would mix two access rules."""
+over both would mix two access rules. The namespaces of the scope's runs are read page by
+page past those the caller does not read (`session_walk`), so they fill no bound."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
+from server.code.app import session_walk
 from server.code.app.call_identity import OwnPrincipals
 from server.code.app.coding_session_reach import SessionReach, memories_served, session_reach
 from server.code.domain.agent_use import (
@@ -29,6 +31,7 @@ from server.observability import degradations
 from server.tasks.app import coding_sessions
 from server.tasks.app.coding_sessions import RecentSession
 
+OP = "code.agent_sessions"
 # The reads of the runs one page takes at most: where most sessions also read code, a read
 # can hold none that used only memory.
 _ROUNDS = 4  # not a setting: bounds what one page reads
@@ -60,12 +63,7 @@ async def with_memory(
 ) -> SessionPage:
     """The page after `before` of both kinds of session, with what each was served. `code` is
     the code half's page, one session longer when more follow."""
-    names: list[str] = []
-    if q.repo_ids:
-        names, cut = await coding_sessions.repo_run_namespaces(q.org, q.repo_ids, q.own.actors)
-        if cut:
-            degradations.partial("code_index", "memory_sessions_capped")
-    reach = await session_reach(q.org, names)
+    reach = await _repo_reach(q) if q.repo_ids else await session_reach(q.org, [])
     # A memory session past the last code session is not on this page.
     floor = position(code[-1]) if len(code) > limit else None
     memory, served, read_to = await _memory_only(q, reach, before, floor, limit + 1)
@@ -80,6 +78,35 @@ async def with_memory(
         since=q.window.since,
     )
     return SessionPage(page, served, next_at)
+
+
+async def _repo_reach(q: MemoryQuery) -> SessionReach:
+    """The caller's reach over the namespaces the scope's sessions ran in, those it reads, at
+    most REPO_NAMESPACES of them, those of its own runs first. A further one it reads, or a
+    page past the first that could not be read, notes `memory_sessions_capped`."""
+    reach = session_walk.Reach(q.org)
+    among = await session_walk.listed_reach(q.org)
+
+    async def page(after: tuple[int, str] | None) -> tuple[list[tuple[int, str]], list[str]]:
+        return await coding_sessions.repo_run_namespaces(
+            q.org, q.repo_ids, q.own.actors, after=after, among=among
+        )
+
+    async def any_namespace(past: Sequence[str]) -> bool:
+        return True
+
+    walked = await session_walk.walk(
+        reach,
+        await page(None),
+        page,
+        str,
+        coding_sessions.REPO_NAMESPACES,
+        any_namespace,
+        session_walk.deadline(OP),
+    )
+    if walked.cut or walked.failed is not None:
+        degradations.partial("code_index", "memory_sessions_capped", walked.failed or "")
+    return reach.of(walked.kept)
 
 
 async def _memory_only(

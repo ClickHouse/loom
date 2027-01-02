@@ -33,16 +33,25 @@ class RecentSession:
     last_ts: datetime
 
 
-async def runs_of_session(org: str, session_id: str) -> tuple[list[SessionRun], bool]:
-    """The runs that name the session now, in any namespace of the org, and whether there
-    are more than the 256 answered."""
+# The runs one page of `runs_of_session` lists; one past it says there are more.
+SESSION_RUNS = runs_store.SESSION_RUNS
+
+
+async def runs_of_session(
+    org: str,
+    session_id: str,
+    *,
+    after: tuple[str, str] = ("", ""),
+    among: Sequence[str] | None = None,
+) -> tuple[list[tuple[str, str]], list[SessionRun]]:
+    """A page of the runs begun in the session, in any namespace of the org or of `among`
+    where it is given, those whose `(namespace, run_id)` sorts after `after`, in that
+    order: the pairs it lists, at most SESSION_RUNS + 1, one past the bound saying the
+    next page starts after the last, and the runs among them that name the session now."""
     ch = get_client()
-    rows = await runs_store.session_runs(ch, org, session_id)
-    cut = len(rows) > runs_store.SESSION_RUNS
-    rows = rows[: runs_store.SESSION_RUNS]
-    kept = await runs_store.still_in_session(
-        ch, org, session_id, [(r["namespace"], r["run_id"]) for r in rows]
-    )
+    rows = await runs_store.session_runs(ch, org, session_id, after=after, among=among)
+    listed = [(str(r["namespace"]), str(r["run_id"])) for r in rows]
+    kept = await runs_store.still_in_session(ch, org, session_id, listed)
     runs = [
         SessionRun(
             namespace=r["namespace"],
@@ -54,7 +63,7 @@ async def runs_of_session(org: str, session_id: str) -> tuple[list[SessionRun], 
         for r in rows
         if (r["namespace"], r["run_id"]) in kept
     ]
-    return runs, cut
+    return listed, runs
 
 
 async def states_of_runs(org: str, runs: Sequence[SessionRun]) -> list[RunStateRow]:
@@ -68,14 +77,26 @@ async def own_run_namespaces(org: str, actors: Sequence[str]) -> list[str]:
     return await state_store.own_namespaces(get_client(), org, actors) if actors else []
 
 
+# The namespaces one page of `repo_run_namespaces` lists; one past it says there are more.
+REPO_NAMESPACES = state_store.REPO_NAMESPACES
+
+
 async def repo_run_namespaces(
-    org: str, repo_ids: Sequence[str], own_actors: Sequence[str]
-) -> tuple[list[str], bool]:
-    """The namespaces sessions in `repo_ids` ran in lately, those of `own_actors` first, and
-    whether there are more than the 512 answered."""
-    names = await state_store.repo_namespaces(get_client(), org, repo_ids, own_actors)
-    most = state_store.REPO_NAMESPACES
-    return names[:most], len(names) > most
+    org: str,
+    repo_ids: Sequence[str],
+    own_actors: Sequence[str],
+    *,
+    after: tuple[int, str] | None = None,
+    among: Sequence[str] | None = None,
+) -> tuple[list[tuple[int, str]], list[str]]:
+    """A page of the namespaces sessions in `repo_ids` ran in lately, those of `own_actors`
+    first, in any namespace of the org or of `among` where it is given, past `after`: the
+    keys it lists, at most REPO_NAMESPACES + 1, one past the bound saying the next page
+    starts after the last, and their namespaces."""
+    keys = await state_store.repo_namespaces(
+        get_client(), org, repo_ids, own_actors, after=after, among=among
+    )
+    return keys, [ns for _own, ns in keys]
 
 
 async def recent_sessions(

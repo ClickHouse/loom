@@ -12,7 +12,17 @@ from typing import Any
 
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.core.session_sql import BY_RUN, BY_SESSION, WINDOW, SessionRows, labelled, own, seen
+from server.core.session_sql import (
+    BY_RUN,
+    BY_SESSION,
+    WINDOW,
+    SessionRows,
+    among_params,
+    among_term,
+    labelled,
+    own,
+    seen,
+)
 from server.insights.domain.session_receipt import CallFacts, LedgerSum, TurnSum
 from server.observability.run_context import RUN_ID_NAMES_RUN_READ
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
@@ -59,16 +69,17 @@ async def ledger_namespaces(
     since: datetime,
     until: datetime,
     after: str = "",
+    among: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[LedgerNamespace]:
     """The namespaces the session's calls were made in whose names sort after `after`, in
     name order, at most NAMESPACES_MAX + 1: one past the bound says the next page starts
-    after the last. In every namespace of the org, since where a session worked is the
-    question: the caller checks each."""
+    after the last. In every namespace of the org, or of `among` where it is given, since
+    where a session worked is the question: the caller checks each."""
     head = (
         "SELECT namespace AS ns, run_id AS run, lowerUTF8(subject) AS caller"
         " FROM loom.agent_events WHERE org = {org:String} AND namespace > {after:String}"
-        f" AND {WINDOW} AND {_NOT_A_LOOK}"
+        f"{among_term(among)} AND {WINDOW} AND {_NOT_A_LOOK}"
     )
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -87,6 +98,7 @@ async def ledger_namespaces(
             "until": until,
             "after": after,
             "session_form": SESSION_RUN_ID_SQL,
+            **among_params(among),
         },
     )
     return [

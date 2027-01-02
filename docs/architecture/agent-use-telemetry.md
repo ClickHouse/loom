@@ -256,7 +256,9 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   goes on from the last run read, and the code rows past it wait for the next page:
   otherwise a later page could find a session that belongs before them. That page notes
   `code_index/memory_sessions_capped`, as does a scope whose runs lie in more than 512
-  namespaces, of which those the caller ran in are kept first. The memory half as a whole
+  namespaces the caller reads, of which those it ran in are kept first. The namespaces are
+  read page by page past those it does not read (`session_walk`), which count toward no
+  bound; a page past the first that cannot be read notes the same. The memory half as a whole
   gets what is left of the op's budget. Past it, or when it fails, the answer notes
   `code_index/memory_sessions_unread` and is the code half with every count at 0.
 - Its cursor holds a position, the end of page 1's window and a SHA-256 of the filters,

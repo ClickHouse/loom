@@ -4,8 +4,10 @@ one failed read leaves, and what a later page checks again."""
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -15,13 +17,14 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from server.auth import fail_closed
-from server.code.app import coding_session_reach
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
+from server.code.app import coding_session_reach, session_walk
 from server.code.app.call_identity import OwnPrincipals
 from server.core import label_scope, pg, request_work
 from server.core.ch import statement_timeout_var
 from server.core.errors import BackendTimeoutError, ValidationError
 from server.core.label_scope import LabelScope
-from server.core.session_sql import SessionRows
 from server.insights.api.models_session import (
     SessionListInput,
     SessionListOutput,
@@ -128,7 +131,7 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     def namespaces(rows: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
         return [{"ns": ns, **kw} for ns in sorted({r["ns"] for r in rows})]
 
-    ch.on("FROM loom.agent_runs", lambda *_: s.runs)
+    ch.on("FROM loom.agent_runs", lambda sql, p: _runs_read(s.runs, p))
     ch.on(LEDGER_NAMES, lambda *_: namespaces(s.ledger, conn_of=[(CONN, "ana")]))
     ch.on(LEDGER_COST, lambda *_: s.ledger)
     ch.on(SHARED, [])
@@ -160,6 +163,24 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     monkeypatch.setattr(app, "utc_now", lambda: NOW)
     app._RECEIPTS.clear()
     return s
+
+
+def _runs_read(runs: list[dict[str, Any]], params: Any) -> list[dict[str, Any]]:
+    """A read of `loom.agent_runs` as the store makes it: a page of the session's runs in
+    `(namespace, run_id)` order past the cursor, among the names it is bounded to; the
+    pairs still in the session; or the rows of a run."""
+
+    def pair(r: dict[str, Any]) -> tuple[str, str]:
+        return r["namespace"], r["run_id"]
+
+    if "after_ns" in params:
+        among = params.get("among")
+        after = (params["after_ns"], params["after_run"])
+        found = [r for r in runs if pair(r) > after and (among is None or r["namespace"] in among)]
+        return sorted(found, key=pair)[: params["lim"]]
+    if "pairs" in params:
+        return [r for r in runs if pair(r) in {tuple(p) for p in params["pairs"]}]
+    return runs
 
 
 def ask(**kw: Any) -> tuple[SessionReceiptOutput, list[str]]:
@@ -610,89 +631,13 @@ def test_an_administered_namespace_reached_only_by_hidden_receipts_shows_no_sess
 
 def _paged(names: list[str]) -> Any:
     """The namespaces a session was served from, as the read of them lists them: in name
-    order past `after`, one past the bound. A read that names no `after` gets the first
-    page, which a read with no order may list too."""
+    order past `after`, one past the bound."""
 
     def page(sql: str, params: Any) -> list[dict[str, Any]]:
         after = params.get("after", "")
         return [{"ns": ns} for ns in sorted(names) if ns > after][:513]
 
     return page
-
-
-def test_a_namespace_past_the_first_page_it_is_served_from_marks_the_cut(
-    session: Session,
-) -> None:
-    """Fails when namespaces the caller does not read fill the first page of the namespaces
-    a session was served from and a memory it is served from a namespace past them is left
-    out with no cut marked. A namespace past the page that it does not read, or where it
-    sees no receipt it is served, marks none, however many lie there."""
-    hidden = [f"h{i:03d}" for i in range(513)]
-    session.answers(RECEIPT_NAMES, _paged([*hidden, "zz"]))
-    session.answers(SERVINGS, lambda sql, p: [r for r in session.served if r["ns"] in p["ns"]])
-    served_in: set[str] = {"zz"}
-    session.ch.on(
-        SERVED_ANY, lambda sql, p: [{"served": 1}] if served_in.intersection(p["ns"]) else []
-    )
-    session.ledger = [ledger_row("team", "request", "1")]
-    session.served = [served_row("team", "k", 1), served_row("zz", "z", 2)]
-    session.readable = {"team", "zz"}
-
-    def truncated() -> bool:
-        app._RECEIPTS.clear()
-        out, noted = ask()
-        assert out.coverage is not None and noted == []
-        assert [r.request_id for r in out.reads or []] == ["r1"]
-        return out.coverage.truncated
-
-    assert truncated() is True
-    served_in.clear()
-    assert truncated() is False
-    session.readable = {"team"}
-    assert truncated() is False
-
-
-def test_the_cut_reads_each_page_past_the_first_and_judges_as_the_servings_do(
-    session: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the namespaces of the first page, which the servings read, are checked for
-    the cut, or when a page past it is not read after the last name of the one before: the
-    cut follows the namespaces past the first page the caller reads, one check for each
-    page that holds one, judged where its labels may hide a row, as its servings are."""
-    first = [f"n{i:03d}" for i in range(513)]
-    past = [f"p{i:03d}" for i in range(513)]
-    session.answers(RECEIPT_NAMES, _paged([*first, *past, "zz"]))
-    served_in: set[str] = set(past)
-    session.ch.on(
-        SERVED_ANY, lambda sql, p: [{"served": 1}] if served_in.intersection(p["ns"]) else []
-    )
-    session.ledger = [ledger_row("team", "request", "1")]
-    session.readable = session.admin = {"team", *first}
-
-    def truncated() -> bool:
-        app._RECEIPTS.clear()
-        session.ch.calls.clear()
-        coverage = ask()[0].coverage
-        assert coverage is not None
-        return coverage.truncated
-
-    def checks() -> list[tuple[list[str], list[str] | None]]:
-        """The namespaces each check of the cut read, and those it judged."""
-        return [(s.params["ns"], s.params.get("judged")) for s in session.ch.statements(SERVED_ANY)]
-
-    def pages() -> list[str]:
-        return [s.params["after"] for s in session.ch.statements(RECEIPT_NAMES)]
-
-    assert truncated() is False and checks() == [] and pages() == ["", "n512", "p512"]
-    session.readable = {"team", *first, "p001", "zz"}
-    assert truncated() is True and checks() == [(["p001"], None)] and pages() == ["", "n512"]
-    served_in.clear()
-    assert truncated() is False and checks() == [(["p001"], None), (["zz"], None)]
-    # Where the labels may hide a row, the namespaces it reads past the page are judged.
-    monkeypatch.setattr(label_scope, "_labels_possible", AsyncMock(return_value=True))
-    monkeypatch.setattr(key_holders, "reads_every_memory_set_in", AsyncMock(return_value=set()))
-    served_in.add("zz")
-    assert truncated() is True and checks()[-1] == (["zz"], ["zz"])
 
 
 def _paged_calls(names: list[str]) -> Any:
@@ -706,16 +651,110 @@ def _paged_calls(names: list[str]) -> Any:
     return page
 
 
-def test_calls_past_the_first_page_mark_the_cut_only_where_the_caller_is_shown_one(
+def _run(ns: str, run_id: str, started: datetime = NOW - timedelta(hours=1)) -> dict[str, Any]:
+    begun = {"namespace": ns, "run_id": run_id, "started_at": started}
+    return {**begun, "completed_at": None, "metadata": "{}"}
+
+
+def test_a_namespace_past_a_first_page_the_caller_does_not_read_is_read(
+    session: Session,
+) -> None:
+    """Fails when namespaces the caller does not read fill the first page of those a
+    session's calls were made in, or it was served from, and one past them that it reads
+    is left out: the first page then decides what the receipt reads. The walk reads past
+    them, keeps the one it reads, and marks no cut."""
+    hidden = [f"h{i:03d}" for i in range(513)]
+    session.answers(LEDGER_NAMES, _paged_calls([*hidden, "zc"]))
+    session.answers(RECEIPT_NAMES, _paged([*hidden, "zs"]))
+    session.answers(SERVINGS, lambda sql, p: [r for r in session.served if r["ns"] in p["ns"]])
+    session.answers(LEDGER_COST, lambda sql, p: [r for r in session.ledger if r["ns"] in p["ns"]])
+    session.ledger = [ledger_row("zc", "request", "1")]
+    session.served = [served_row("zs", "z", 2)]
+    session.readable = {"zc", "zs"}
+    out, noted = ask()
+    assert out.empty_reason == "" and out.cost is not None and noted == []
+    assert [r.request_id for r in out.reads or []] == ["r2"]
+    assert out.coverage is not None and out.coverage.truncated is False
+    (cost,) = session.ch.statements(LEDGER_COST)
+    assert cost.params["ns"] == ["zc", "zs"]
+    for needle in (LEDGER_NAMES, RECEIPT_NAMES):
+        assert [s.params["after"] for s in session.ch.statements(needle)] == ["", "h512"]
+
+
+def test_namespaces_the_caller_reads_past_the_bound_answer_truncated_not_missing(
+    session: Session,
+) -> None:
+    """Fails when a session whose calls lie in more namespaces the caller reads than one
+    receipt reads, with nothing shown in those it reads and a request of its own past
+    them, answers as one that does not exist: the cut shows the session."""
+    names = [f"a{i:03d}" for i in range(520)]
+    session.answers(LEDGER_NAMES, _paged_calls(names))
+    session.ch.on(OWN_CALL, lambda sql, p: [{"own_call": 1}] if "a519" in p["ns"] else [])
+    session.readable = set(names)
+    out, noted = ask()
+    assert out.empty_reason == "" and noted == []
+    assert out.coverage is not None and out.coverage.truncated is True
+    assert [s.params["ns"] for s in session.ch.statements(OWN_CALL)] == [
+        names[512:513],
+        names[513:520],
+    ]
+
+
+def test_a_namespace_past_the_bound_it_is_served_from_marks_the_cut(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the cut follows how many namespaces a session was served from rather than
+    where past the bound the caller is served a memory: one past the bound that it reads
+    marks the cut where it is served from it, judged where labels may hide a row, as its
+    servings are. A namespace it does not read, however many, marks none, and each page is
+    read after the last name of the one before."""
+    first = [f"n{i:03d}" for i in range(512)]
+    hidden = [f"p{i:03d}" for i in range(513)]
+    session.answers(RECEIPT_NAMES, _paged([*first, *hidden, "zz"]))
+    served_in: set[str] = set(hidden)
+    session.ch.on(
+        SERVED_ANY, lambda sql, p: [{"served": 1}] if served_in.intersection(p["ns"]) else []
+    )
+    session.ledger = [ledger_row("team", "request", "1")]
+    session.readable = session.admin = {"team", *first}
+
+    def truncated() -> bool:
+        app._RECEIPTS.clear()
+        session.ch.calls.clear()
+        out, noted = ask()
+        assert out.coverage is not None and noted == []
+        return out.coverage.truncated
+
+    def checks() -> list[tuple[list[str], list[str] | None]]:
+        """The namespaces each check of the cut read, and those it judged."""
+        return [(s.params["ns"], s.params.get("judged")) for s in session.ch.statements(SERVED_ANY)]
+
+    def pages() -> list[str]:
+        return [s.params["after"] for s in session.ch.statements(RECEIPT_NAMES)]
+
+    assert truncated() is False and checks() == [] and pages() == ["", "p000", "zz"]
+    session.readable = {"team", *first, "p001"}
+    assert truncated() is True and checks() == [(["p001"], None)] and pages() == ["", "p000"]
+    served_in.clear()
+    assert truncated() is False and checks() == [(["p001"], None)]
+    assert pages() == ["", "p000", "zz"]
+    # Where the labels may hide a row, the namespaces it reads past the bound are judged.
+    monkeypatch.setattr(label_scope, "_labels_possible", AsyncMock(return_value=True))
+    monkeypatch.setattr(key_holders, "reads_every_memory_set_in", AsyncMock(return_value=set()))
+    served_in.add("p001")
+    assert truncated() is True and checks()[-1] == (["p001"], ["p001"])
+
+
+def test_calls_past_the_bound_mark_the_cut_only_where_the_caller_is_shown_one(
     session: Session,
 ) -> None:
     """Fails when the namespaces a session's calls were made in mark the cut by how many
-    there are: more than one read lists, those past the first page all hidden from the
-    caller, must answer not truncated, and the calls of the first page are all read. A
-    namespace past the page that it reads marks the cut where it is shown a call there: a
-    request of its own, or any call of one it administers, with no statement. Another
-    person's request where it only views marks none."""
-    first = [f"a{i:03d}" for i in range(513)]
+    there are: more than one read lists, those past the bound all hidden from the caller,
+    must answer not truncated, and the calls of every namespace it reads within the bound
+    are read. A namespace past the bound that it reads marks the cut where it is shown a
+    call there: a request of its own, or any call of one it administers, with no
+    statement. Another person's request where it only views marks none."""
+    first = [f"a{i:03d}" for i in range(512)]
     hidden = [f"h{i:03d}" for i in range(600)]
     session.answers(LEDGER_NAMES, _paged_calls([*first, *hidden, "zz"]))
     own_in: set[str] = set()
@@ -746,8 +785,7 @@ def test_calls_past_the_first_page_mark_the_cut_only_where_the_caller_is_shown_o
     def checks() -> list[list[str]]:
         return [s.params["ns"] for s in session.ch.statements(OWN_CALL)]
 
-    assert truncated() is False and pages() == ["", "a512", "h512"] and checks() == []
-    # The cost half reads every namespace of the first page the caller reads.
+    assert truncated() is False and pages() == ["", "h000", "h513"] and checks() == []
     assert costed == [first]
     session.readable = {*first, "zz"}
     assert truncated() is False and checks() == [["zz"]]
@@ -758,29 +796,109 @@ def test_calls_past_the_first_page_mark_the_cut_only_where_the_caller_is_shown_o
     assert truncated() is True and checks() == []
 
 
-def test_a_cut_that_cannot_be_read_leaves_the_receipt_degraded(
+def test_runs_past_the_bound_mark_the_cut_only_where_the_caller_reaches_one(
+    session: Session,
+) -> None:
+    """Fails when the runs of a session mark the cut by how many there are: more than one
+    read lists, those past the bound in namespaces the caller does not read, must answer
+    not truncated. A run past the bound in a namespace it reads marks the cut, one in
+    another person's own place none."""
+    session.runs = [_run("team", f"r{i:03d}") for i in range(256)]
+    session.runs += [_run("x-hidden", f"r{i:03d}") for i in range(100)]
+    session.ledger = [ledger_row("team", "request", "1")]
+
+    def truncated() -> bool:
+        app._RECEIPTS.clear()
+        session.ch.calls.clear()
+        out, noted = ask()
+        assert out.coverage is not None and noted == []
+        return out.coverage.truncated
+
+    def pages() -> list[tuple[str, str]]:
+        page = "LIMIT 1 BY namespace, run_id"
+        return [(s.params["after_ns"], s.params["after_run"]) for s in session.ch.statements(page)]
+
+    assert truncated() is False and pages() == [("", ""), ("x-hidden", "r000")]
+    session.runs.append(_run("zz", "r000"))
+    session.readable = {"team", "zz"}
+    session.places = {"zz"}
+    assert truncated() is False
+    session.places = set()
+    assert truncated() is True
+
+
+def test_a_run_the_caller_does_not_reach_widens_no_read(session: Session) -> None:
+    """Fails when the id or the start of a run in a namespace the caller does not read
+    decides what its reads match: a run it does not reach gives no run id to match and
+    no earlier start to read from."""
+    session.runs = [
+        _run("hidden", "H", started=NOW - timedelta(hours=100)),
+        _run("team", "R", started=NOW - timedelta(hours=3)),
+    ]
+    session.ledger = [ledger_row("team", "request", "1")]
+    ask(since_hours=24)
+    for needle in (LEDGER_NAMES, RECEIPT_NAMES, LEDGER_COST):
+        statement = session.ch.statements(needle)[0]
+        assert statement.params["runs"] == ["R"]
+        assert statement.params["since"] == NOW + timedelta(seconds=1) - timedelta(hours=24)
+
+
+def test_the_pages_of_a_listed_reach_are_read_among_its_names(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token that lists the namespaces it reads walks every namespace of the
+    org: each page of runs and namespaces is read among the names it lists, its
+    repositories and the collections. A token whose gate admits past its list reads
+    every namespace."""
+    scoped = AuthInfo(
+        subject="ana",
+        org="o",
+        namespaces=("team",),
+        roles=(Role.VIEWER,),
+        ns_roles=(("team", "viewer"),),
+        is_service_account=False,
+    )
+    repositories = AsyncMock(return_value=frozenset({"repo"}))
+    monkeypatch.setattr(
+        session_walk, "directory", lambda: SimpleNamespace(repositories=repositories)
+    )
+    session.ledger = [ledger_row("team", "request", "1")]
+    needles = (LEDGER_NAMES, RECEIPT_NAMES, "LIMIT 1 BY namespace, run_id")
+    token = current_auth_var.set(scoped)
+    try:
+        ask()
+    finally:
+        current_auth_var.reset(token)
+    for needle in needles:
+        (statement,) = session.ch.statements(needle)
+        assert "namespace IN {among:Array(String)}" in statement.sql
+        assert "startsWith(namespace, {collections:String})" in statement.sql
+        assert statement.params["among"] == ["repo", "team"]
+    app._RECEIPTS.clear()
+    session.ch.calls.clear()
+    ask()
+    for needle in needles:
+        (statement,) = session.ch.statements(needle)
+        assert "among" not in statement.params and "{among:" not in statement.sql
+
+
+def test_a_page_past_the_first_that_fails_leaves_the_receipt_degraded(
     session: Session, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a failed check of the namespaces past the first page fails the receipt,
-    or runs outside the halves' latency budget: the check is read beside the halves, under
-    the same statement timeout, and when it fails the receipt answers with no cut marked
-    and notes `cut_unread`. A program's own error there is logged with its traceback, a
-    store's is not. Where the runs are already cut, no page past the first is read."""
+    """Fails when a failed read past the first page fails the receipt, or runs outside the
+    walk's seconds: the receipt answers with no cut marked and notes `cut_unread`. A
+    program's own error there is logged with its traceback, a store's is not. Where the
+    runs are cut already, no check past the bound is read."""
     found = [f"n{i:03d}" for i in range(513)]
-    bounds: dict[str, float] = {}
+    bounds: list[float] = []
     failure: list[Exception] = [BackendTimeoutError("late")]
 
     def served(sql: str, params: Any) -> list[dict[str, Any]]:
-        bounds["check"] = statement_timeout_var.get()
+        bounds.append(statement_timeout_var.get())
         raise failure[0]
-
-    def cost(sql: str, params: Any) -> list[dict[str, Any]]:
-        bounds["cost"] = statement_timeout_var.get()
-        return session.ledger
 
     session.answers(RECEIPT_NAMES, _paged([*found, "zz"]))
     session.ch.on(SERVED_ANY, served)
-    session.answers(LEDGER_COST, cost)
     session.ledger = [ledger_row("team", "request", "1")]
     session.served = [served_row("team", "k", 1)]
     session.readable, session.admin = {"team", *found, "zz"}, {"team", *found}
@@ -790,8 +908,8 @@ def test_a_cut_that_cannot_be_read_leaves_the_receipt_degraded(
     assert out.coverage is not None and out.coverage.truncated is False
     assert any(note.startswith("session: cut_unread") for note in noted)
     assert not caplog.records
-    # The check and the cost half ran under one statement timeout; none is 0.
-    assert bounds["check"] == bounds["cost"] > 0
+    # The check ran inside the walk's seconds; none is 0.
+    assert bounds and 0 < bounds[0] <= 60
 
     failure[0] = TypeError("a program's own error")
     app._RECEIPTS.clear()
@@ -802,32 +920,67 @@ def test_a_cut_that_cannot_be_read_leaves_the_receipt_degraded(
     [logged] = caplog.records
     assert logged.exc_info is not None and logged.exc_info[0] is TypeError
 
-    # More runs than one read lists: cut, and no page past the first is read.
-    session.answers(LEDGER_NAMES, _paged_calls([*found, "zz"]))
-    monkeypatch.setattr(app, "runs_of_session", AsyncMock(return_value=([], True)))
+    # More runs the caller reaches than one read lists: cut, with no check past the bound.
+    session.runs = [_run("team", f"r{i:03d}") for i in range(257)]
     app._RECEIPTS.clear()
     session.ch.calls.clear()
     out, noted = ask()
     assert out.coverage is not None and out.coverage.truncated is True
-    assert [s.params["after"] for s in session.ch.statements(RECEIPT_NAMES)] == [""]
-    assert [s.params["after"] for s in session.ch.statements(LEDGER_NAMES)] == [""]
     assert session.ch.statements(SERVED_ANY) == session.ch.statements(OWN_CALL) == []
     assert not noted
 
 
-def test_pages_past_the_halves_budget_fail_the_cut(
+def test_a_walk_past_its_seconds_reads_no_further(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the pages past the first are read on past the seconds the halves are
-    given: a page not started in time fails the check, which the receipt answers with no
-    cut marked and `cut_unread` noted."""
-    monkeypatch.setattr(app, "_MIN_HALF_S", -1.0)
-    rows = SessionRows("o", "s", (), ("team",), (), ("ana",), NOW, NOW)
-    found = [f"n{i:03d}" for i in range(513)]
-    for firsts in (app._Firsts(called=found), app._Firsts(served=found)):
-        with pytest.raises(BackendTimeoutError):
-            asyncio.run(app._past_cap(rows, firsts, -1.0))
-    assert session.ch.calls == []
+    """Fails when the pages past the first are read on past the walk's seconds: a page not
+    started in time is not read, and the receipt answers with no cut marked and
+    `cut_unread` noted."""
+    monkeypatch.setattr(session_walk, "deadline", lambda op: time.monotonic() - 1)
+    hidden = [f"h{i:03d}" for i in range(513)]
+    session.answers(RECEIPT_NAMES, _paged([*hidden, "zz"]))
+    session.ledger = [ledger_row("team", "request", "1")]
+    session.readable = {"team", "zz"}
+    out, noted = ask()
+    assert out.empty_reason == "" and out.coverage is not None
+    assert out.coverage.truncated is False
+    assert any(note.startswith("session: cut_unread") for note in noted)
+    assert [s.params["after"] for s in session.ch.statements(RECEIPT_NAMES)] == [""]
+    # With nothing shown, the walk's error answers, not a missing session.
+    session.ledger = []
+    app._RECEIPTS.clear()
+    with pytest.raises(BackendTimeoutError):
+        ask()
+
+
+def test_a_grant_check_past_the_first_page_notes_nothing(session: Session) -> None:
+    """Fails when a grant check of a namespace past the first page that could not be
+    verified notes `session_reach_unverified` or marks the request: whether there is
+    such a page follows namespaces the caller may not read. The walk ends there with no
+    cut, noted `cut_unread`."""
+    hidden = [f"h{i:03d}" for i in range(513)]
+    session.answers(RECEIPT_NAMES, _paged([*hidden, "zz"]))
+    session.ledger = [ledger_row("team", "request", "1")]
+    session.unverified = {"zz"}
+    out, noted, marked = ask_marked()
+    assert out.empty_reason == "" and out.coverage is not None
+    assert out.coverage.truncated is False and not marked
+    assert any(note.startswith("session: cut_unread") for note in noted)
+    assert not any("session_reach_unverified" in note for note in noted)
+
+
+def test_the_cache_follows_the_namespaces_the_walk_kept(session: Session) -> None:
+    """Fails when a receipt cached from one set of namespaces answers a request whose
+    walk kept another: a namespace past the first page that the caller now reads is read
+    within the cache's seconds."""
+    hidden = [f"h{i:03d}" for i in range(513)]
+    session.answers(RECEIPT_NAMES, _paged([*hidden, "zz"]))
+    session.answers(SERVINGS, lambda sql, p: [r for r in session.served if r["ns"] in p["ns"]])
+    session.ledger = [ledger_row("team", "request", "1")]
+    session.served = [served_row("team", "k", 1), served_row("zz", "z", 2)]
+    assert [r.request_id for r in ask()[0].reads or []] == ["r1"]
+    session.readable = {"team", "zz"}
+    assert [r.request_id for r in ask()[0].reads or []] == ["r1", "r2"]
 
 
 def test_servings_a_failed_wait_withheld_answer_its_error_where_nothing_else_shows(

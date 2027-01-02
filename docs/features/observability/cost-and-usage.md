@@ -820,12 +820,13 @@ What a receipt leaves out:
   left out and `degraded` names `session: servings_unpublished`; when that leaves the
   receipt nothing to show, the request answers 503 so you can retry, not
   `no_such_session`.
-- Calls made in namespaces past the first 513 by name, when the session's calls were made
-  in more, and memories served in namespaces past the first 513 by name, when it was served
-  from more: `coverage.truncated` is set when you read one of those namespaces and are shown
-  a call there (any call where you administer the namespace, your own elsewhere) or served a
-  memory there, and never for one you do not read or where you are shown none; when that
-  check cannot be read, it is not set and `degraded` names `session: cut_unread`.
+- Runs past the first 256, and calls and memories in namespaces past the first 512, of
+  those you can read; runs and namespaces you cannot read count toward neither bound.
+  `coverage.truncated` is set when a further run you can read lies past them, or a further
+  namespace you read where you are shown a call (any call where you administer the
+  namespace, your own elsewhere) or served a memory, and never for one you do not read or
+  where you are shown none. When a page past the first cannot be read in time, it is not
+  set and `degraded` names `session: cut_unread`.
 
 `session.list` lists a session for 30 days after its last run, and only one whose client
 began a run; `session.receipt` answers any session by its id. Its `memories_served` counts
