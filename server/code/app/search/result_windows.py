@@ -64,6 +64,12 @@ def fit_result_windows(
 ) -> tuple[list[CodeUnit], int] | None:
     """Try the supplied ranges in order, keeping later bodies whole whenever they fit."""
     positions = {u.unit_id: i for i, u in enumerate(page)}
+    # An option declaration can sit beyond the page containing its reader.
+    windows = {
+        key: window
+        for key, window in windows.items()
+        if key in positions or not isinstance(window, FieldWindow)
+    }
     if not windows.keys() <= positions.keys():
         return None
     trial = page.copy()

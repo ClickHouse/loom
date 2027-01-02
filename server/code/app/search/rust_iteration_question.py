@@ -27,7 +27,10 @@ _ITERATED_PATHS = re.compile(
     re.I,
 )
 _SOURCE_LOCATION = re.compile(
-    r"\b(?:paths?|(?:file|path)names?|(?:source|code) (?:files?|lines?)|line numbers?|"
+    r"\b(?:(?:file|path) ?names?|file *: *line|(?:file|source|code) paths?|"
+    r"(?:source|code) (?:files?|lines?)|line numbers?|"
+    r"(?:with|include|show|list|need|want|like|give|provide|which|what) (?:the )?"
+    r"(?:(?:relative|absolute|full) )?paths?|paths? (?:only|please|would help)|"
     r"locations?|references?|citations?|call sites?|callers?|definitions?|"
     r"declarations?|signatures?)\b",
     re.I,

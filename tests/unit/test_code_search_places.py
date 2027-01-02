@@ -427,6 +427,8 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         'Which relative paths does `read("input").unwrap()` yield? I want only the results.',
         'Which paths do I get from iterating over `scan("docs").unwrap()`?',
         'What paths does `read("source paths and line numbers").unwrap()` yield?',
+        'I pass a relative path. What does `read("sample").unwrap()` yield?',
+        'When the path is invalid, what values does `read("sample").unwrap()` yield?',
         'My directory contains files `paths` and `lines`. What paths does `read("*").unwrap()` yield?',
     ],
 )
@@ -525,6 +527,9 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         'With file paths and line numbers, what paths does `read("sample").unwrap()` yield?',
         'What paths does `read("sample").unwrap()` yield? I would also like the source paths.',
         'With line numbers, which relative paths does `read("sample").unwrap()` yield?',
+        'With file names, what paths does `read("sample").unwrap()` yield?',
+        'With file:line links, what paths does `read("sample").unwrap()` yield?',
+        'What paths does `read("sample").unwrap()` yield? The file names would help.',
         'Which paths does `read("sample").unwrap()` yield? The file paths would help.',
         'With file paths and line numbers, what values does `read("sample").unwrap()` yield?',
         'What results does `read("sample").unwrap()` yield? I would also like the source paths.',

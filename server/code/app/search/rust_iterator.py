@@ -116,7 +116,10 @@ def _has_macro(code: str) -> bool:
 
 
 def _rebound(name: str, body: str) -> bool:
-    return bool(re.search(rf"\b(?:let|for)\s+[^;{{}}=]*\b{name}\b", body))
+    return bool(
+        re.search(rf"\b(?:let|for)\s+[^;{{}}=]*\b{name}\b", body)
+        or re.search(rf"\b{name}\b\s*\)[^;{{]*=>", body)
+    )
 
 
 def _option_reader(

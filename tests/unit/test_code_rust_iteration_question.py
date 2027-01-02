@@ -89,11 +89,12 @@ def _window(unit: CodeUnit, start: int, end: int) -> CodeUnit:
     )
 
 
-@pytest.mark.parametrize("default", [True, False])
-async def test_a_tight_page_keeps_the_physical_source_lines(default: bool) -> None:
+@pytest.mark.parametrize(("default", "k"), [(True, 3), (False, 4), (False, 3)])
+async def test_a_tight_page_keeps_the_physical_source_lines(default: bool, k: int) -> None:
     rows, st = _hits(default=default), _state()
     query = _DEFAULT if default else _CONFIGURED
-    k = 3 if default else 4
+    if not default and k == 3:
+        rows[1], rows[4] = rows[4], rows[1]
     order = await _order(st, rows, query, k=k)
     if default:
         wrapper, method, builder = order[:k]
@@ -103,11 +104,10 @@ async def test_a_tight_page_keeps_the_physical_source_lines(default: bool) -> No
             _window(builder, _line("    let pending = bytes(text);"), builder.end_line),
         ]
     else:
-        builder, rules, helper, method = order[:k]
+        builder, helper, method = order[0], order[k - 2], order[k - 1]
         field = _line("    pub keep_empty: bool,")
         expected = [
             _window(builder, _line("    Ok(Rows {"), builder.end_line),
-            _window(rules, field, field),
             helper,
             _window(
                 method,
@@ -115,6 +115,8 @@ async def test_a_tight_page_keeps_the_physical_source_lines(default: bool) -> No
                 _line("            return Some(Ok(item));") + 1,
             ),
         ]
+        if k == 4:
+            expected.insert(1, _window(order[1], field, field))
     cap = sum(map(estimate_unit_tokens, expected))
     assert cap < sum(map(estimate_unit_tokens, order[:k]))
     await _serve_page(
@@ -192,6 +194,9 @@ async def test_incomplete_or_reserved_results_keep_their_order(case: str) -> Non
         _DEFAULT + " I would also like the source paths.",
         "With line numbers, " + _DEFAULT,
         _DEFAULT + " The file paths would help.",
+        _DEFAULT + " The file names would help.",
+        "With file names, " + _DEFAULT,
+        "With file:line links, " + _DEFAULT,
         "With line numbers, " + _DEFAULT.replace("What paths", "what values"),
     ],
 )

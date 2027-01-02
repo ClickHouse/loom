@@ -170,6 +170,12 @@ def test_direct_factory_without_explicit_options_needs_only_the_iterator() -> No
         (6, "items: &mut Vec<u8>", "items: Vec<u8>"),
         (6, "items: &mut Vec<u8>", "items: &mutVec<u8>"),
         (6, "if policy.keep_empty", "let (policy, _) = defaults(); if policy.keep_empty"),
+        (
+            6,
+            "if policy.keep_empty",
+            "match choose() { Some(policy) => { if policy.keep_empty { items.push(0); } }, "
+            "None => () } if false",
+        ),
         (6, "if policy.keep_empty", "trace!(if policy.keep_empty {}); if false"),
         (6, "if policy.keep_empty", "if other.keep_empty"),
         (6, "if policy.keep_empty", "let policy = other; if policy.keep_empty"),
