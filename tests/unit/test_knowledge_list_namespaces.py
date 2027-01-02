@@ -56,7 +56,7 @@ def test_no_list_cursor_decodes_to_the_row_it_continues_after(
         back: Any = document_reads._stale_position(cursor, "acme", namespaces, "")
         assert back == (True, AT, "payroll", uri)
     else:
-        row = {"ingested_at": AT, "dated_at": AT, "namespace": "payroll", "source_uri": uri}
+        row: Any = {"ingested_at": AT, "dated_at": AT, "namespace": "payroll", "source_uri": uri}
         cursor = document_reads._list_cursor(row, "acme", namespaces, order, repo_id)
         back = document_reads._list_position(cursor, "acme", namespaces, order, repo_id)
         assert back == (AT, "payroll", uri)
