@@ -3527,6 +3527,9 @@ async def test_a_class_assignment_can_replace_the_entry(binding: str, promoted: 
         ("dispatch", "items", False),
         ("items", "dispatch", False),
         ("stub", "dispatch", True),
+        ("dispatch", "stub", False),
+        ("dispatch", "empty", False),
+        ("dispatch", "docstring", False),
         ("dispatch", "inherited", True),
     ],
 )
@@ -3537,6 +3540,8 @@ async def test_a_delegated_method_needs_one_implementation(
         "dispatch": "return self.RULES['round'](self, self.data['round'])",
         "items": "return self.data.get('round')",
         "stub": "...",
+        "empty": "pass",
+        "docstring": "'Handled by the caller.'",
     }
     state, rows = _case(callback=True)
     rows[0].body = "    def apply_rules(self, data): return self.run(data)\n"

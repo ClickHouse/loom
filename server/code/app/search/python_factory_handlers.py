@@ -489,7 +489,7 @@ def _neighbors(
 
 
 def _dispatch_methods(
-    sources: _DispatchSources, current: _Dispatch
+    sources: _DispatchSources, current: _Dispatch, owner: ast.ClassDef | None
 ) -> list[ast.FunctionDef] | None:
     key = (current.scope, current.name)
     if pieces := sources.delegates.pop(key, []):
@@ -506,6 +506,9 @@ def _dispatch_methods(
     methods = []
     for method in sources.definitions.get(key, []):
         if not isinstance(method, ast.FunctionDef) or method.decorator_list:
+            return None
+        # Even an empty method on the returned class overrides the base.
+        if owner and method in owner.body and not _concrete(method):
             return None
         methods.append(method)
     # A receiver can have a protocol declaration alongside the implementation.
@@ -699,7 +702,7 @@ def _callback_sources(
             reached.add(current.name)
             if current.owns_job is False:
                 complete = False
-        matches = _dispatch_methods(sources, current)
+        matches = _dispatch_methods(sources, current, factory.owner)
         if matches is None:
             return None, False
         for method in matches:
