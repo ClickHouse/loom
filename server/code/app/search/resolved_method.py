@@ -82,6 +82,18 @@ def _field_lines(body: str) -> str:
     return "\n".join(lines)
 
 
+def _properties(subject: str) -> str:
+    # "What value does it yield?" asks for a result, even when there
+    # is an unrelated field named _value. Only expand a property request.
+    clauses = re.split(r"[?!]|\.\s+|\band\b", subject.casefold())
+    return " ".join(
+        part
+        for part in clauses
+        if re.search(r"\b(?:defaults?|initial\w*|start\w*|construct\w*)\b", part)
+        or re.match(r"\s*(?:what(?:'s| is| are| about)|is|are|which of)\b", part)
+    )
+
+
 def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     # The object of a return question can also be a member's name.
     subject = re.sub(
@@ -91,6 +103,8 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
         flags=re.I,
     )
     fields = _field_lines(outline.body)
+    properties = _properties(subject)
+    parameters: set[str] = set()
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
     methods = set(re.findall(r"\b(?:def|fn)\s+(\w+)", outline.body))
     if outline.path.endswith(".py"):
@@ -101,16 +115,11 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
         members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*:", fields))
         # A constructor parameter is not necessarily a field. It matters
         # for defaults or a separate question about the instance.
-        if subject.count("?") > 1 or re.search(
-            r"\b(?:defaults?|parameters?|arguments?|initial\w*|start\w*|construct\w*)\b"
-            r"|\band (?:what|which|how)\b",
-            subject,
-            re.I,
-        ):
+        if properties:
             parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
             for method, args in zip(parts[1::2], parts[2::2], strict=True):
                 if method in {"__init__", "__new__"} and method not in targets:
-                    members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
+                    parameters.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
     elif outline.path.endswith(".rs"):
         # The field scan sees both public visibility forms as pub.
         members.update(
@@ -120,15 +129,9 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     # constants in a request for a property or its default. An empty
     # collection can have "no items" without asking for its _items field.
     exact = set(re.findall(r"\w+", subject))
-    properties = []
-    for clause in re.split(r"[?!.]|\band\b", subject.casefold()):
-        if re.search(r"\bdefaults?\b", clause) or (
-            re.search(r"\b(?:what|which|how|is|are)\b", clause)
-            and not re.search(r"\b(?:return\w*|get|when|if|given)\b", clause)
-        ):
-            properties.append(re.findall(r"\w+", clause))
-    for name in members - targets - {bare_name(outline.symbol)}:
-        if name in exact:
+    words = " " + " ".join(re.findall(r"\w+", properties)) + " "
+    for name in (members | parameters) - targets - {bare_name(outline.symbol)}:
+        if (name in members and name in exact) or f" {name.casefold()} " in words:
             return True
         # Match methods by spelling. Neither "call" nor "is empty"
         # asks for a method named __call__ or is_empty.
@@ -137,7 +140,7 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
         parts = [part.casefold() for part in _subtokens(name)]
         if len(parts) > 1 and parts[0] == "default":
             parts = parts[1:]
-        if parts and any(f" {' '.join(parts)} " in f" {' '.join(words)} " for words in properties):
+        if parts and f" {' '.join(parts)} " in words:
             return True
     return False
 
@@ -169,10 +172,16 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
         return False
     # In a result question, 'do I get' does not refer to a method called get.
     subject = re.sub(r"\b(?:do|did|will|would) (?:I|we|you) get\b(?!\s*\()", "", query, flags=re.I)
+    # Preserve exact member lookups for a single method. Only a separate
+    # request for a property needs the wider field and parameter scan.
+    members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", page[0].body))
+    members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", page[0].body))
+    others = members - {target, bare_name(page[0].symbol)}
     return (
         all(p[-1] == target for p in parts)
         and called_names(query) <= {target}
-        and not _other_member(subject, page[0], {target})
+        and not others.intersection(re.findall(r"\b\w+\b", subject))
+        and not _other_member(_properties(subject), page[0], {target})
         and group_subject(_requests(subject), page, (method.unit_id,))
     )
 

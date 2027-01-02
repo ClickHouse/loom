@@ -287,6 +287,10 @@ async def test_an_unrelated_parameter_can_be_a_word_in_the_question(
     ("parameter", "query"),
     [
         ("items=()", "What does Queue.take_one return when there are no items?"),
+        (
+            "items=()",
+            "What does Queue.take_one return when there are no items? Does it raise an error?",
+        ),
         ("value=None", "I use Queue.take_one. What value do I get if it is empty?"),
     ],
 )
@@ -327,6 +331,14 @@ async def test_an_ordinary_verb_does_not_request_a_special_method() -> None:
     query = "I call Queue.take_one. What does it return?"
     assert (await _reply(st, page, cap, query))[1] == page[1]
     assert await _reply(st, page, cap, query + " What about __call__?") == before
+
+
+@pytest.mark.parametrize("verb", ["yield", "produce"])
+async def test_a_value_question_does_not_ask_for_a_private_field(verb: str) -> None:
+    st, page, cap = _example(True)
+    page[0].body = page[0].body.replace("# An unrelated entry in the outline.", "_value = 7", 1)
+    query = f"What value does Queue.take_one {verb}?"
+    assert (await _reply(st, page, cap, query))[1] == page[1]
 
 
 @pytest.mark.parametrize("field", ["_items", "ITEMS", "DEFAULT_ITEMS"])
