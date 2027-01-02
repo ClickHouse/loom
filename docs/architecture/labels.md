@@ -1242,6 +1242,20 @@ read the experiment its status names, and the write answers only the status of r
 caller may read. The recompute reads the target alone, and `memory.chain` counts the same
 experiments for a row of the target: one under the derived shadow counts for none.
 
+`memory.proposal_decide` decides only a proposal its caller may read. It locates the
+pending rows (rejected ones for a reopen) of its keys under the condition over the
+namespace's own name (`reads.pending_heads_by_keys`; `admits` on the Postgres authority's
+heads, whose read takes no bound), before the scan cap counts them and before a key's
+rows are matched to the hash it was sent, and reads whole only the rows it located
+(`whole_rows`). A key with no row left, or whose row was rewritten under a label the
+caller may not read before the whole read, is read again under the condition
+(`get_many_by_keys`), so a key whose pending rows the caller may not read answers as the
+same key without those rows (`not_found` when nothing the caller reads holds it),
+whatever hash, decider or number of rows, and none of those rows is decided. Server
+passes (an internal `Decider`: the owner's rules below, the team maintenance rule and
+capture expiry) and the team publication read with no label condition (`every_row`,
+`Decider.reads_every_row`).
+
 The owner's proposal rules decide for the namespace too: `proposals.apply_policy` reads the
 pending rows of the graded keys and their groups with no label condition, so what a grader
 may read changes no rejection or publication. `run.grade` takes any writer, so the rules

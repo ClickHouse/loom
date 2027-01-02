@@ -24002,7 +24002,7 @@ class InboxPolicySetOutput(TypedDict, total=False):
 
 
 class InboxPrincipalsInput(TypedDict, total=False):
-    "The identities loom already knows in the org \u2014 the poster picker's"
+    "Identities on the namespaces a grant, claim or inbox names that the caller reads."
 
     org: Required[str]
     namespace: Required[str]
@@ -24013,7 +24013,7 @@ class InboxPrincipalsInput(TypedDict, total=False):
 
 
 class InboxPrincipalsBody(TypedDict, total=False):
-    "The identities loom already knows in the org \u2014 the poster picker's"
+    "Identities on the namespaces a grant, claim or inbox names that the caller reads."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

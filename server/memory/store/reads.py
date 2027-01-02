@@ -2568,38 +2568,52 @@ async def pending_heads_by_keys(
     cap: int,
     status: str = "proposed",
     unambiguous_only: bool = False,
+    every_row: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every live row in `status` (pending proposals by default; `rejected` for a reopen)
-    under `memory_keys`, of every identity of the namespace: the key columns, the stored
-    `content_sha256`, the writer's `actor` and the row's `source_class`, with no value. At
-    most `cap + 1` rows, so the caller can tell that the keys hold more than `cap`.
-    Sequentially consistent, since a decision is written from the answer; under Postgres,
-    the authority's heads, which are whole rows. Publication excludes ambiguous
-    keys before applying the cap so their identities cannot displace other keys. The rows
-    are read whatever the request's label scope admits, so in an org that may hold one its
-    caller is not served the request holds its store figures back
-    (`request_work.withhold_store_parts_in`)."""
+    under `memory_keys`, of every identity of the namespace's own name, that the request's
+    label scope admits: the key columns, the stored `content_sha256`, the writer's `actor`
+    and the row's `source_class`, with no value. The condition applies before the cap and
+    before a key's rows are counted, so a row the caller may not read takes no place in
+    either and the caller's answer is that of a key without it. At most `cap + 1` rows, so
+    the caller can tell that the keys hold more than `cap`. Sequentially consistent, since
+    a decision is written from the answer; under Postgres, the authority's heads, which
+    are whole rows, judged by `admits` (the read holds no bound). Publication excludes
+    ambiguous keys before applying the cap so their identities cannot displace other keys.
+    `every_row` reads every row of the namespace whatever its caller may read, for server
+    passes (an internal `Decider`: the owner's rules, the team maintenance rule, capture
+    expiry) and the team publication, which decide for the namespace. The read holds the
+    request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
-    await request_work.withhold_store_parts_in(org)
+    label = (
+        label_scope.every_row(namespace) if every_row else await label_scope.scope(org, [namespace])
+    )
+    await request_work.withhold_store_parts_under(org, label)
+    # The namespace's own rows: a decision writes over no row of its derived shadow.
+    label = label_scope.without_shadows(label)
     if pg.enabled():
         rows = await pg_memory.live_key_heads(
             org, namespace, keys, scope=WHOLE_NAMESPACE, status=status
         )
+        rows = [r for r in rows if label_scope.admits(r, label)]
         if unambiguous_only:
             counts = Counter(r["memory_key"] for r in rows)
             rows = [r for r in rows if counts[r["memory_key"]] == 1][: cap + 1]
     else:
         ch = ch or _default_client()
         unique = "QUALIFY count() OVER (PARTITION BY memory_key) = 1" if unambiguous_only else ""
+        params: dict[str, Any] = {"org": org, "keys": keys, "status": status, "cap": cap + 1}
+        in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
         rows = await ch.query_all(
             f"""
             SELECT {_LOCATE_COLUMNS}, content_sha256, actor, source_class
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
+              AND {in_label}
               AND memory_key IN {{keys:Array(String)}}
               AND tombstoned_at IS NULL
               AND status = {{status:String}}
@@ -2607,7 +2621,7 @@ async def pending_heads_by_keys(
             LIMIT {{cap:UInt32}}
             {_SEQUENTIAL if read_your_writes_enabled() else ""}
             """,
-            params={"org": org, "ns": namespace, "keys": keys, "status": status, "cap": cap + 1},
+            params=params,
         )
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
