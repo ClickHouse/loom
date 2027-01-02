@@ -4,7 +4,7 @@ import { type MineRows, type MyNamespaceEntry, ownsToken, signedOut, storedToken
 import { openedOrg } from "./openedOrg";
 import { isReferenceKind, referenceKinds } from "./namespace";
 import { keepRoleLimits, roleLimits } from "./namespaceRole";
-import { checkingRoles, hasOwnReach, readsOrg } from "./role";
+import { checkingRoles, readsEveryNamespaceOf, readsOrgOf } from "./role";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
 import { currentMine, pauseMemberships, sharedMine } from "./sharedReads";
@@ -102,7 +102,9 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   let reached: MyNamespaceEntry | null = null;
   let denied = false;
   let standard: "claim" | "grant" | undefined;
-  if (linked && readsOrg(now)) {
+  // The reach is the token's own org's: never in an org a platform admin opened.
+  const reaches = readsOrgOf(now, org);
+  if (linked && reaches) {
     try {
       const reach = await import("./ownReach");
       if (!pending()) return;
@@ -151,7 +153,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   const current = () => s().whoami === now && sameOrg() && !s().sessionExpired;
   if (!denied) {
     try {
-      if (limited.has(linked) && !readsOrg(now)) {
+      if (limited.has(linked) && !reaches) {
         // A named token can hold a higher direct grant on standard memory.
         const { recoverMemberships } = await import("./recoverMemberships");
         if (current() && storedToken() === token && s().myNamespaces === pendingRows) await recoverMemberships(org);
@@ -169,7 +171,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   }
   if (!current()) return;
   if (storedToken() !== token) return restart();
-  if (hasOwnReach(now)) {
+  if (readsEveryNamespaceOf(now, org)) {
     const reach = await import("./ownReach").catch(() => null);
     if (!reach || !current()) return;
     if (storedToken() !== token) return restart();

@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.erasure.domain.scopes import ERASED
+from server.erasure.store.census import CONTENT_MOVED
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_replay as replay
 from server.knowledge.domain.access_groups import GROUP_ZERO
@@ -105,6 +106,29 @@ def test_a_closing_rows_withdrawn_heads_are_inserted() -> None:
     found = replay.batches([_log(1, 1), closing])
     assert len(found) == 1 and found[0].rows["heads"][0]["state"] == cb.WITHDRAWN
     assert found[0].size == len(closing.payload)
+
+
+def test_a_closing_rows_heads_are_read_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a closing row's payload is read whole: its heads are read alone
+    (`content_batch.heads_of`), and a table after them is not replayed."""
+    hv = cb.head_version(1, 1)
+    withdrawn = [_head(DOC_A, hv, hv, cb.WITHDRAWN)]
+    rows = {"heads": withdrawn, "segments": [_segment(DOC_A, hv)]}
+    closing = _log(1, 1, replay.CLOSING, prev_landed=False, rows=rows)
+    read: list[str] = []
+    heads_of = cb.heads_of
+
+    def whole(payload: str) -> dict[str, list[dict[str, Any]]]:
+        raise AssertionError("a closing row's payload was read whole")
+
+    def heads(payload: str) -> list[dict[str, Any]]:
+        read.append(payload)
+        return heads_of(payload)
+
+    monkeypatch.setattr(cb, "heads_of", heads)
+    monkeypatch.setattr(cb, "rows_of", whole)
+    assert [b.rows for b in replay.Reader().feed([closing])] == [{"heads": withdrawn}]
+    assert read == [closing.payload]
 
 
 def test_a_dead_writers_last_batch_is_replayed_with_its_outcome_unknown() -> None:
@@ -251,6 +275,55 @@ def test_every_table_a_batch_logs_is_replayed_or_named() -> None:
     assert logged == set(replay.TABLES) | replay.NOT_REPLAYED
 
 
+def test_every_per_document_table_a_shard_holds_is_carried_and_replayed() -> None:
+    """Each cell table whose rows of a content document move to its shard is one a batch
+    carries, with the version columns the writer fills in, and replays by its key."""
+    assert set(cb.PER_DOCUMENT) == set(CONTENT_MOVED)
+    for table in cb.PER_DOCUMENT:
+        assert cb.CARRIED[table] == ("doc_key", "content_version"), table
+        assert table in replay.TABLES and table in cb.BEFORE_HEADS, table
+
+
+def test_a_per_document_tables_sealed_columns_hold_the_text_a_seal_gives() -> None:
+    """The writer seals each `*_enc` column of a per-document row into the text
+    `content_seal.seal` gives, so each such column of the schema is a String."""
+    text = (ROOT / "schemas/content_schema.sql").read_text()
+    for m in re.finditer(r"CREATE TABLE (\w+)\n\((.*?)\n\)\nENGINE", text, re.S):
+        if m[1] in cb.PER_DOCUMENT:
+            for column in re.findall(r"`(\w+)`", m[2]):
+                sealed = column.endswith(cb.SEALED_SUFFIX)
+                assert not sealed or re.search(rf"`{column}` String", m[2]), column
+
+
+def test_a_per_document_table_replaced_by_version_gets_every_logged_row() -> None:
+    """The table keeps each key's row of the highest `version`, whatever the order the rows
+    arrive in: a later batch's lower version goes in beside the higher one, which stays."""
+    table = replay.TABLES["document_parses"]
+    higher = {"org_id": 7, "ns_id": 9, "doc_key": DOC_A, "version": 5, "parser": "new"}
+    lower = {**higher, "version": 3, "parser": "old"}
+    batches = [
+        replay.Batch(1, {"document_parses": [higher]}),
+        replay.Batch(2, {table.name: [lower]}),
+    ]
+    rows = replay.candidates(table, batches)
+    assert rows == [higher, lower]
+    assert replay.missing(table, rows, set()) == [higher, lower]
+
+
+def test_a_mark_events_row_is_found_by_its_day() -> None:
+    table = replay.TABLES["document_mark_events"]
+    row = {
+        "org_id": 7,
+        "ns_id": 9,
+        "repo_id": "r",
+        "day": date(2026, 1, 2),
+        "doc_key": DOC_A,
+        "mark_id": uuid.UUID(int=1),
+    }
+    assert replay.present_key(table, row).split(",")[3] == b"2026-01-02".hex().upper()
+    assert replay.missing(table, [row], {replay.present_key(table, row)}) == []
+
+
 def test_a_merge_tree_row_is_inserted_only_when_its_key_is_missing() -> None:
     table = replay.TABLES["segments"]
     held, missing = _segment(DOC_A, 5), _segment(DOC_B, 5)
@@ -314,6 +387,27 @@ def test_queue_rows_go_in_whole_with_the_time_the_writer_queued_them() -> None:
     assert replay.missing(table, rows, set()) == rows
 
 
+def test_a_presence_reads_leads_are_sorted_a_slice_a_call_each_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when one `sorted` call takes more than a slice of the leads, or when the merged
+    leads are out of order or repeat one."""
+    table = replay.TABLES["postings"]
+    terms = [5, 3, 9, 1, 3, 8, 2, 7, 5, 6, 4]
+    rows = [{"term": t, "level": 0, "doc_key8": 1} for t in terms]
+    sizes: list[int] = []
+
+    def sorting(values: list[Any]) -> list[Any]:
+        sizes.append(len(values))
+        return sorted(values)
+
+    monkeypatch.setattr(replay, "_SORT_SLICE", 3)
+    monkeypatch.setattr(replay, "sorted", sorting, raising=False)
+    assert replay.leads(table, rows) == [(t, 0, 1) for t in sorted(set(terms))]
+    assert sizes == [3, 3, 3]
+    assert replay.leads(table, []) == []
+
+
 @pytest.mark.parametrize(
     ("value", "text"),
     [
@@ -326,7 +420,7 @@ def test_queue_rows_go_in_whole_with_the_time_the_writer_queued_them() -> None:
 def test_a_key_reads_as_its_presence_read_returns_it(value: Any, text: str) -> None:
     # `hex(toString(column))`: a FixedString's bytes, a number's or UUID's text.
     table = replay.Table("t", ("k",), replay.KEY, ("k",), "String")
-    assert replay.present_key(table, {"k": value}) == (text,)
+    assert replay.present_key(table, {"k": value}) == text
 
 
 # -- code rows and epochs -----------------------------------------------------------------

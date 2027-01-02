@@ -49,6 +49,7 @@ async def test_unit_budget_buys_one_body_per_cited_entity_first(
         agent="*",
         user_id="-",
         session_id="-",
+        session_ids=[],
     )
     returned, elided, _ = await h._expand_unit_bodies(hits, inp, prefer_entities=["eric", "zoey"])
     assert (returned, elided) == (2, 1)
@@ -102,6 +103,7 @@ async def test_anchor_first_places_the_oldest_run_memory_first(
         agent="*",
         user_id="-",
         session_id="-",
+        session_ids=[],
         run_id="r1",
         top_k=3,
     )
@@ -139,7 +141,15 @@ async def test_a_tier_read_whose_hard_tags_name_a_person_withholds_its_store_par
         return []
 
     monkeypatch.setattr(repo, "list_by_namespace", fake_list)
-    base = {"org": "o", "namespace": "ns", "agent": "*", "user_id": "-", "session_id": "-"}
+    base = {
+        "org": "o",
+        "namespace": "ns",
+        "agent": "*",
+        "user_id": "-",
+        "session_id": "-",
+        "session_ids": [],
+        "run_id": "",
+    }
     for rows, expected in ((2, withheld), (0, False)):
         bag = RequestWork()
         with bind(bag):

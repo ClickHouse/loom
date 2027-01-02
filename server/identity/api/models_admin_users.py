@@ -52,8 +52,9 @@ class UserSummary(BaseModel):
     # True for a subject of the service-account form (`sa:…`). False with evidence of a
     # person: a contact email or a password on a namespace it owns, the namespace Loom
     # provisions for a person's token (`personal-…`), or an audit row a person's token
-    # wrote. None without evidence either way, as for a person granted before their first
-    # call.
+    # wrote that the caller may read (as for `last_active`). None without evidence either
+    # way, as for a person granted before their first call, or where such a row was the
+    # only evidence and the last activity is withheld.
     is_service_account: bool | None = None
     # The person's email aliases, pending and verified, by address; listed on the row of
     # the person's login handle.
@@ -72,8 +73,9 @@ class AdminUsersOutput(BaseModel):
     truncated: bool = False
     # Grants on this page with an unapproved elevation request.
     total_pending_elevations: int = 0
-    # Users on this page with an audit row in the last 7 days.
-    total_active_last_7d: int = 0
+    # Users on this page whose last activity (`last_active`) is in the last 7 days; null
+    # where the page's last activity is withheld (`identity: last_active_unread`).
+    total_active_last_7d: int | None = 0
     # The configured platform-admin identities, sorted; empty unless the caller is a
     # platform admin (or auth is off).
     platform_admins_configured: list[str]

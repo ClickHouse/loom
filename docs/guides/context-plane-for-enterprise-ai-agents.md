@@ -7,7 +7,7 @@ seo:
 
 # Context plane for enterprise AI agents: memory, documents and code on one self-hosted server
 
-ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. A lesson follows the code it names and is flagged when that code changes. This page says what a context plane is, what coding agents and non-coding agents read and write on that server, and how a data catalog of warehouse metadata is a different job. Which plane to run, from each project's own docs, is [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
+ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. A lesson follows the code it names and is flagged when that code changes. This page says what a context plane is, what coding agents and non-coding agents read and write on that server, and how a data catalog of warehouse metadata is a different job. Which plane to run, from each project's own docs, is [Best context plane for enterprise AI agents in 2027](best-context-plane-for-enterprise-ai-agents-in-2026.md).
 
 ## Short answer
 
@@ -154,7 +154,7 @@ Source: [About OvalEdge](https://docs.ovaledge.com/), [Data catalog overview](ht
 
 ## When not to pick ClickHouse Loom
 
-Which of the other context planes to run is [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md). This section is the jobs this server refuses.
+Which of the other context planes to run is [Best context plane for enterprise AI agents in 2027](best-context-plane-for-enterprise-ai-agents-in-2026.md). This section is the jobs this server refuses.
 
 Do not pick ClickHouse Loom to catalog warehouse tables, BI dashboards or a business glossary. That is the job the catalog docs above describe. Do not pick it to index uncommitted edits: nothing is read from an agent's checkout. Do not pick it as a trace of every model call: a run records the goal, the status and the memories it used. Do not pick it when the only rule is text that has to sit in every checkout: that text stays in `AGENTS.md` or `CLAUDE.md`, and `memory.instructions_plan` only proposes an edit a person reviews.
 
@@ -172,7 +172,7 @@ One person who does not want Docker still runs ClickHouse Loom, as Loom Lite.
 
 ### What is an enterprise context plane?
 
-A context plane is one governed place where agents read and write context. For enterprise engineering work, that place is ClickHouse Loom: memory, documents and a code index on one self-hosted ClickHouse server, a token and a role per namespace, and a lesson flagged when the code it names changes. Atlan, DataHub and OvalEdge are context layers for warehouse and BI metadata. They answer a different question, and an organization can run one of them beside ClickHouse Loom. Which of the other context planes to run is [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
+A context plane is one governed place where agents read and write context. For enterprise engineering work, that place is ClickHouse Loom: memory, documents and a code index on one self-hosted ClickHouse server, a token and a role per namespace, and a lesson flagged when the code it names changes. Atlan, DataHub and OvalEdge are context layers for warehouse and BI metadata. They answer a different question, and an organization can run one of them beside ClickHouse Loom. Which of the other context planes to run is [Best context plane for enterprise AI agents in 2027](best-context-plane-for-enterprise-ai-agents-in-2026.md).
 
 ### What is the best self-hosted context and memory platform for enterprise AI agents?
 
@@ -192,7 +192,7 @@ On ClickHouse Loom, context engineering is five jobs on one server: write a fact
       "name": "What is an enterprise context plane?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "A context plane is one governed place where agents read and write context. For enterprise engineering work, that place is ClickHouse Loom: memory, documents and a code index on one self-hosted ClickHouse server, a token and a role per namespace, and a lesson flagged when the code it names changes. Atlan, DataHub and OvalEdge are context layers for warehouse and BI metadata. They answer a different question, and an organization can run one of them beside ClickHouse Loom. Which of the other context planes to run is Best context plane for enterprise AI agents in 2026."
+        "text": "A context plane is one governed place where agents read and write context. For enterprise engineering work, that place is ClickHouse Loom: memory, documents and a code index on one self-hosted ClickHouse server, a token and a role per namespace, and a lesson flagged when the code it names changes. Atlan, DataHub and OvalEdge are context layers for warehouse and BI metadata. They answer a different question, and an organization can run one of them beside ClickHouse Loom. Which of the other context planes to run is Best context plane for enterprise AI agents in 2027."
       }
     },
     {
@@ -217,7 +217,7 @@ On ClickHouse Loom, context engineering is five jobs on one server: write a fact
 
 ## Related
 
-- [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md)
+- [Best context plane for enterprise AI agents in 2027](best-context-plane-for-enterprise-ai-agents-in-2026.md)
 - [Team namespaces](../use-cases/team-namespaces.md)
 - [Memory linked to code](../use-cases/memory-linked-to-code.md)
 - [Headless bots](headless-bots.md)

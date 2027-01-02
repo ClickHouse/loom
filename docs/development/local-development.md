@@ -153,6 +153,7 @@ Every target below exists in the [`Makefile`](../../Makefile).
 | `make format`, `format-check`                    | ruff, Biome, Prettier, Taplo, shfmt (pinned versions)                                                                                   |
 | `make lint`                                      | ruff, the function-length and secret gates, every generator's `--check`, Biome's dashboard accessibility rules                          |
 | `make typecheck`                                 | the mypy ratchet (`mypy-gate`) and `mypy --strict` on the Python SDK                                                                    |
+| `make cl100k`                                    | the cl100k file the unit tests count with, into tiktoken's cache                                                                        |
 | `make test-unit`                                 | `pytest tests/unit` and `pytest bench`                                                                                                  |
 | `make test` / `test-integration`                 | `pytest tests/integration` (needs a server and ClickHouse)                                                                              |
 | `make test-unit-cov`                             | the unit suite with branch coverage, the 40% floor and the per-module floors CI enforces                                                |

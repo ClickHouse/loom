@@ -8,8 +8,10 @@ that outlived its worker keeps it. Also the name of a clone's temp tree,
 With both the fetch and the gc lock held, no fetch or gc the server runs on this host writes
 the mirror; a `loom code backfill` or `reconcile` fetch takes no fetch lock, and its command
 ends it at the fetch timeout. So a git lock file there older than that timeout is one a
-stopped fetch or gc left, and a fetch removes it (`fetching`). The fetch tries the gc lock
-without waiting, so only one of the two is ever waited for."""
+stopped fetch or gc left, and a fetch removes it (`fetching`). It removes the same way a
+`.keep` that git's fetch wrote beside the pack it received, once that old; the next gc then
+merges that pack. The fetch tries the gc lock without waiting, so only one of the two is
+ever waited for."""
 
 from __future__ import annotations
 
@@ -128,10 +130,10 @@ def hold_fds(fd: int) -> tuple[int, ...]:
 
 
 async def _remove_stale_locks(git_dir: str) -> None:
-    """With the mirror's gc lock also taken, without waiting, remove each git lock file in
-    `git_dir` at least `code_git_fetch_timeout_s` old (`git_locks.remove_stale`). The
-    caller holds the fetch lock. While a gc runs nothing is removed, nor on Windows,
-    which has no directory descriptors to walk by."""
+    """With the mirror's gc lock also taken, without waiting, remove each git lock file, and
+    each `.keep` a stopped fetch left, in `git_dir` at least `code_git_fetch_timeout_s` old
+    (`git_locks.remove_stale`). The caller holds the fetch lock. While a gc runs nothing is
+    removed, nor on Windows, which has no directory descriptors to walk by."""
     if os.name == "nt":
         return
     # On the loop, as lock_file opens: a try in a thread a cancellation abandons would leak

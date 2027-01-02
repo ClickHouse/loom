@@ -1611,9 +1611,13 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     # The cut's scan of the readable shadows and the label count both send that statement;
     # the label count reads the shadows' rows the audience withheld, under the scan's scope
     # and at its LIMIT, at full precision where a brute-force request's scans read so.
-    labelled = _function_source(cut.file, "_label_nearest")
-    assert "_common_where(q, withheld=True)" in labelled and "q = _with_cut(q)" in labelled
-    assert "_nearest_keys(q, ch, where, params, exact=q.brute_force)" in labelled
+    withheld = _function_source(cut.file, "_label_withheld")
+    assert "_common_where(q, withheld=True)" in withheld and "q = _with_cut(q)" in withheld
+    nearest = _function_source(cut.file, "_nearest_ranked")
+    assert "_nearest_keys(q, ch, where, params, exact=q.brute_force)" in nearest
+    ranked = _function_source(cut.file, "_ranked_by_vector")
+    assert "nearest = functools.partial(_nearest_ranked, ch)" in ranked
+    assert '_count_labelled(q, served, "semantic", run, nearest, _distances)' in ranked
     assert "_nearest_keys(q, ch, where, params, exact=exact)" in _function_source(
         cut.file, "_cut_scan"
     )

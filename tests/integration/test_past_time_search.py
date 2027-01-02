@@ -103,10 +103,12 @@ def _keys(out: dict[str, Any]) -> list[str]:
     return [h["memory_key"] for h in out["results"]]
 
 
-async def _set(client: httpx.AsyncClient, me: dict[str, str], key: str, text: str) -> int:
+async def _set(
+    client: httpx.AsyncClient, me: dict[str, str], key: str, text: str, **more: Any
+) -> int:
     body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
     # Waits for its search document, which the search that follows reads.
-    body |= {"memory_key": key, "value": text, "wait_for_verdict": True}
+    body |= {"memory_key": key, "value": text, "wait_for_verdict": True, **more}
     r = await _post(client, "memory.set", body)
     assert r.status_code == 200, r.text
     return int(r.json()["version"])
@@ -264,25 +266,35 @@ async def test_summary_rows_excluded(client, me, ch_client) -> None:
 
 async def test_refused_text_withheld(client, me) -> None:
     """A text its writer deleted is not returned by a search of the past of another key
-    that held it: the hit carries no text and says why."""
+    that held it: the hit carries no text and says why, and it carries no tag and no
+    `valid_at`, which the hit served with its text carries; its `valid_from` keeps the
+    stated start."""
     secret = f"the vault code is tangerine-{uuid.uuid4().hex[:8]}"
-    copy_version = await _set(client, me, "copy", secret)
+    stated = {"tags": ["team:support"], "valid_at": "2024-03-01T00:00:00+00:00"}
+    copy_version = await _set(client, me, "copy", secret, **stated)
     await _set(client, me, "copy", "replaced")
     await _set(client, me, "original", secret)
     k = _just_after(copy_version)
-    served = await _search(client, me, "vault code tangerine", known_as_of=k)
+    served = await _search(client, me, "vault code tangerine", known_as_of=k, include_tags=True)
     assert _keys(served) == ["copy"] and secret in served["results"][0]["content_excerpt"]
+    with_text = served["results"][0]
+    assert "team:support" in with_text["tags"] and with_text["valid_at"].startswith("2024-03-01")
     body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
     r = await _post(client, "memory.delete", {**body, "memory_key": "original"})
     assert r.status_code == 200 and r.json()["tombstoned"] is True, r.text
     for op in OPS:
-        r = await _call(client, me, op, "vault code tangerine", known_as_of=k)
+        asked = {"include_tags": True} if op == "memory.search" else {}
+        r = await _call(client, me, op, "vault code tangerine", known_as_of=k, **asked)
         assert r.status_code == 200, r.text
         out = r.json()
         assert secret not in str(out), op
         assert _hits(op, out), op
         for hit in _hits(op, out):
             assert (hit["withheld"], hit["content_excerpt"]) == ("refused", ""), (op, hit)
+            assert not hit.get("tags") and not hit.get("valid_at"), (op, hit)
+            assert hit["valid_from"].startswith("2024-03-01"), (op, hit)
+        if asked:
+            assert [h["tags"] for h in _hits(op, out)] == [[]], out
         if op == "memory.ask":
             # No hit has a text to answer from: an abstention, and no model is called.
             assert (out["source"], out["abstain"], out["answer"]) == ("abstained", True, "")
@@ -807,7 +819,7 @@ def _distance_read(ch: Any, sql: str, params: dict[str, Any]) -> list[str]:
     return steps
 
 
-async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
+async def test_vector_leg_keeps_its_distance_read(client, me, ch_client) -> None:
     """The plan of the vector leg keeps the read the fact leg of a search with no time
     field has for its distance order: a shortlist ordered on the stored codes, then the
     full vectors of the shortlist alone. Fails when the semi-join on the set searched,
@@ -815,6 +827,9 @@ async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
     from server.core.vectors import patch_parts
     from server.memory.app.retrieval import vector_search
     from server.memory.store import past_time_search as store
+
+    # The plan of a table that holds no part has no read to order: store one vector first.
+    await _set(client, me, "planned", "the staging cluster runs in Frankfurt")
 
     class _NoPatchParts(StubCH):
         async def query_all(self, sql: str, params: Any = None) -> Any:

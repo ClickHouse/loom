@@ -2006,11 +2006,13 @@ Consolidate registrations of one upstream tenant into one: `survivor` stays and 
 | `survivor` | `KnowledgeSourceRegistration` | The registration that stays. |
 | `dry_run` | `bool` | Whether this answers a dry run, which changed nothing. |
 | `retiring` | `list[ConsolidateRetiring]` | Each registration named to retire: what it holds against the survivor and what the confirm does with it, in the order sent. |
-| `losing_reach` | `list[str]` | A dry run: people who read a copy the confirm retires, not one it keeps or extends, through grants and would not read the survivor, each named only where you may list a grant that admits them, sorted, at most 200; `everyone` stands for the… |
+| `losing_reach` | `list[str]` | A dry run: people who read a copy the confirm retires, or may retire where its outcome is null, not one it keeps or extends, through grants and would not read the survivor, each named only where you may list a grant that admits them… |
 | `losing_reach_truncated` | `bool` | More lose reach than `losing_reach` names: past 200, or admitted only by a grant on a collection above a retiring one that you may not list. |
 | `losing_reach_count` | `int` | A dry run: how many people lose reach, named or not; with `everyone` in `losing_reach`, the org's people who would not read the survivor. |
 | `offers` | `list[ConsolidateGrantOffer]` | A dry run: the grants that keep `losing_reach` reading, at most 50. |
 | `preview_sha256` | `str` | A dry run: send it back to confirm. |
+| `counts_withheld` | `bool` | True when a registration the consolidation counts is read per item (read_per_item), or your labels may hide a copy in a namespace it counts, or the org's removal entries could not be read or number more than label_removals_max: each… |
+| `read_per_item` | `bool` | True when the counts are withheld because a registration the consolidation counts is read per item, whose copies each item's list admits: only a request with no principal and not narrowed to an audience is answered them or confirms it (422… |
 
 ## `knowledge.source.exclude`
 
@@ -2169,7 +2171,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `documents_on_hold` | `int \| None` |  |
 | `deferred_deletions` | `dict[str, int] \| None` |  |
 | `hold_counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, so `deferred_deletions`, which counts every document's records, is left out; absent otherwise. |
-| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, and for a mirrored source. |
+| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, for a source whose copies live in a mirror, and, with… |
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
@@ -2184,7 +2186,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `secret_policy` | `str` | What the source's document writes do with a credential-shaped value: redact, hold or refuse; '' for the deployment default (`knowledge_secret_policy_default`). |
 | `secret_allow_pattern_count` | `int` | How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. |
 | `exclude_authors` | `list[str] \| None` | Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. |
-| `bot_threads` | `KnowledgeSourceBotThreads \| None` | Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null for others. |
+| `bot_threads` | `KnowledgeSourceBotThreads \| None` | Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels, channel name prefixes and authors whose such threads it keeps; null for others. |
 | `disclosure` | `str` | Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role on the collection and is on every item's list) or off. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
@@ -2195,7 +2197,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes, their removed, excluded and unchecked null where counts_withheld is true; namespace admins only, null otherwise. |
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed, of those whose row you can read, a purged one by the label its purge recorded. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
-| `counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn maps make over every document are not answered: retention_pending and… |
+| `counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retirements, retention, store check, exclusion rules and turn maps make over every document are not… |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
 | `table_contract` | `KnowledgeSourceTableContract \| None` | The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its detail; null for any other source, and until a turn on the source's current… |
@@ -2212,9 +2214,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `last_good_pass` | `list[KnowledgeSourcePass]` | The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records. |
 | `unread` | `KnowledgeSourceUnread \| None` | What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or when it could not be read (`unread_failed` in `degraded`). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins only, [] for anyone else. |
-| `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
-| `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and left out when the count could not be read. |
-| `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. |
+| `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source assigned with namespace access where your labels may hide a document of the namespace, or… |
+| `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left out when the count could not be read and for a source assigned with namespace… |
+| `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source assigned with namespace access where your labels may hide a document of the namespace… |
 | `profile` | `SourceProfile \| None` | The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a source worker's own registration, and when a stored profile could not be read… |
 | `profile_version` | `int \| None` | The stored link profile's version, 0 while none is stored; absent with `profile`. |
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
@@ -2494,7 +2496,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | `name` | `str` | The source retired. |
 | `documents_pending` | `int \| None` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies; zero for a mirrored source that keeps its documents, a worker source… |
 | `documents_on_hold` | `int \| None` | With `delete_documents`: the source's live documents a legal hold preserves. |
-| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirrored source Loom syncs itself (shared, connected or crawl), whose copies are… |
+| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring` and… |
 | `documents_withheld` | `bool` | True when the answer counts no document: a removal for good of a mirrored source's documents, whose counts are withheld, or a caller whose labels may hide a document of the namespace, since the removal reaches every copy, those the caller… |
 | `change_id` | `str` | With `delete_documents`: the source's change that records the removal, with its reason, requester and the copies it found. '' without it. |
 
@@ -2614,7 +2616,7 @@ Record a request to sync one document source in its sync state.
 | `name` | `str` | The source the request was recorded for. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
 | `starts_after` | `str` | The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is not shared with the whole namespace, or one whose last sync pass did not end ok). |
-| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirrored source Loom syncs itself (shared, connected or crawl), whose copies are… |
+| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring` and… |
 | `requeued` | `dict[str, int] \| None` | With `retry`: the items of each class asked for that get one more try, counted when the request was recorded. |
 
 ## `knowledge.source.update`
@@ -2665,7 +2667,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `secret_policy` | `Literal['', 'redact', 'hold', 'refuse'] \| None` | `None` | Namespace admins only, sent with no other change but `secret_allow_patterns`, `exclude_authors` and `bot_threads`: what the source's document writes do with a credential-shaped value. redact masks it, hold keeps it out of search and fetch… |
 | `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`, `exclude_authors` and `bot_threads`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. []… |
 | `exclude_authors` | `list[str] \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but `secret_policy`, `secret_allow_patterns` and `bot_threads`: the member and bot ids whose messages the source leaves out of its copies, and `answer_app` for posts… |
-| `bot_threads` | `KnowledgeSourceBotThreads \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but `secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source leaves out the threads no person wrote in, and the channels and authors whose such… |
+| `bot_threads` | `KnowledgeSourceBotThreads \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but `secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source leaves out the threads no person wrote in, and the channels, channel name prefixes… |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null leaves it as stored. |
 | `profile` | `SourceProfile \| None` | `None` | Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the container rule bare references resolve in, trusted origins, facet rules that read… |
 | `reads_as` | `dict[str, list[str]] \| None` | `None` | Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name (user:&lt;email> or group:&lt;name>), so a bot that declares a label reads, on its… |
@@ -2710,9 +2712,10 @@ Add items to a registered document source or remove them, change a gdrive source
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; empty on a request narrowed to an audience for a mirrored recording source or tracker source with member access. |
-| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirrored source Loom syncs itself (shared, connected or crawl), whose copies are… |
+| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring` and… |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
+| `counts_withheld` | `bool` | True where your labels may hide a document of the namespace, or could not be read, so a count over every document was not made: with `copies` `expiring`, whether the paused source holds a copy you can read, and any copy it holds is… |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, as the caller may see it (docs/features/knowledge.md#channels-per-viewer), with `documents`, `listing_state` and, to a caller shown the channel in full, `acl_state`; [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel was added its threads are read, as in force after the call; None for other kinds. |
 | `read_floor_days` | `int \| None` | Slack only: the backfill window in days after the call, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |
@@ -3141,12 +3144,12 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `permission_lag_bound_max_s` | `int` |  |
 | `permission_lag_bound_default_s` | `int` |  |
 | `switch` | `Literal['', 'narrow', 'widen']` | How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is sent again with its list), `widen` (mirrored to namespace: every reader of the… |
-| `copies` | `int` | With a switch: the source's live copies now, where they live now. |
+| `copies` | `int` | With a switch: the source's live copies now, where they live now; in the namespace, those the caller's labels let it read. |
 | `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
 | `readers` | `int` | With a switch, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source: the people who read the copies now (narrow) or will (widen), through grants on the namespace and its ancestors, each group… |
 | `losing_reach` | `list[str]` | With a narrowing: every reader of the collection: the subjects of live grants on it and on each parent above it you can see. |
 | `losing_reach_truncated` | `bool` | More readers than listed: over 200, or a parent you cannot see grants someone not listed. |
-| `decisions` | `DecisionSwitchPreview \| None` | With a switch: the decisions mined from the source's copies that move and those that retire and, with a narrowing, the kept decisions with a version that moves or is stated again, as of this preview and outside `preview_sha256`; null… |
+| `decisions` | `DecisionSwitchPreview \| None` | With a switch: the decisions mined from the source's copies that move or retire and, with a narrowing, the kept decisions with a version that moves or is restated, outside `preview_sha256`; null otherwise or when your labels may hide a row. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. |
 | `mail_terms_line` | `str \| None` | Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it; clients print it unchanged. |
 | `external_senders_effective` | `Literal['include', 'omit_bodies', 'exclude'] \| None` | Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outside_bodies: allow`. |

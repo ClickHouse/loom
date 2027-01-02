@@ -50,7 +50,7 @@ from server.memory.domain.memory_kinds import served_by_its_head, served_whole
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.domain.search_sql import user_session_bounds
+from server.memory.domain.search_sql import agent_filter, run_bound, user_session_bounds
 from server.memory.domain.search_types import hit_row, is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
@@ -92,26 +92,33 @@ def _resolve_relative_words(hits: list[Any]) -> None:
 
 
 def _usage_scope(input: Any) -> dict[str, Any]:
-    """The user, the session and the session set the read is bounded to (None, None and
-    [] where it is not), as `_usage_rows` and `pg_memory.usage_rows` take them."""
-    user_id = getattr(input, "user_id", None)
-    session_id = getattr(input, "session_id", None)
+    """The agent, the user, the session, the session set and the run the read is bounded
+    to (None, and [] for the set, where it is not), as `_usage_rows` and
+    `pg_memory.usage_rows` take them. The agent is the one a private search names, as the
+    fact leg bounds it (`agent_filter`). Each is read off the input itself: an input that
+    holds no such field fails here instead of counting every agent's, user's, session's
+    or run's rows."""
+    agent = agent_filter(input.agent) if input.scope == "private" else ""
     return {
-        "user_id": None if user_id is None else str(user_id),
-        "session_id": None if session_id is None else str(session_id),
-        "session_ids": [str(s) for s in getattr(input, "session_ids", None) or []],
+        "agent": agent or None,
+        "user_id": None if input.user_id is None else str(input.user_id),
+        "session_id": None if input.session_id is None else str(input.session_id),
+        "session_ids": [str(s) for s in input.session_ids],
+        "run_id": None if input.run_id is None else str(input.run_id),
     }
 
 
 # `include_usage`: the served fact keys' newest live row per key (the row recall credit
 # lands on), its pin and write-time counters, and every live row id of the key so the
 # ledger sums cover the session copies too — the copies the read may see: a read bounded
-# to a user, a session or a session set sums only the rows inside those bounds (`bounds`,
-# the fact leg's terms from `user_session_bounds`), and `copies` holds the (agent,
-# user_id, memory id) of each, whose folded rows the key takes. Under Postgres the same
-# rows come from the heads (`pg_memory.usage_rows`). `names` is the namespace condition
-# the request reads the namespaces under (`label_scope.where`), with no version an open
-# publication request lets in: no search serves one.
+# to an agent, a user, a session, a session set or a run sums only the rows inside those
+# bounds (`bounds`: the named agent's own rows, since loom.memory holds no shared row,
+# and the fact leg's terms from `user_session_bounds` and `run_bound`), and `copies`
+# holds the (agent, user_id, memory id) of each, whose folded rows the key takes: the
+# fold stays one count per (agent, user, key), over every session and run. Under
+# Postgres the same rows come from the heads (`pg_memory.usage_rows`). `names` is the
+# namespace condition the request reads the namespaces under (`label_scope.where`), with
+# no version an open publication request lets in: no search serves one.
 def _usage_rows_sql(bounds: Sequence[str], names: str) -> str:
     scope = "".join(f" AND {bound}" for bound in bounds)
     return f"""
@@ -134,15 +141,23 @@ async def _usage_rows(
     nss: list[str],
     keys: list[str],
     *,
+    agent: str | None,
     user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
 ) -> list[dict[str, Any]]:
-    """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`, inside the read's user,
-    session and session set, none of them a version only an open publication request lets
-    the reader read (`label_scope.without_requested`)."""
+    """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`, inside the read's
+    agent, user, session, session set and run (each required; None, or an empty set,
+    names every one), none of them a version only an open publication request lets the
+    reader read (`label_scope.without_requested`)."""
     params: dict[str, Any] = {"org": org, "keys": keys}
-    bounds = user_session_bounds(user_id, session_id, session_ids, params, alias="")
+    bounds: list[str] = []
+    if agent is not None:
+        bounds.append("agent = {agent:String}")
+        params["agent"] = agent
+    bounds += user_session_bounds(user_id, session_id, session_ids, params, alias="")
+    bounds += run_bound(run_id, params, alias="")
     names = await label_scope.where(
         params, org=org, targets=nss, table="loom.memory", requested=False
     )
@@ -492,27 +507,34 @@ async def _read_bodies(
     checked_page: bool = False,
     max_value_chars: int | None = None,
 ) -> _Bodied:
-    """Read each fact's value under its writer's identity, or its own shared copy."""
+    """Read each fact's value under its writer's identity, or its own shared copy. A hit
+    that names no row and no session is read under the read's own session, or under no
+    session (`-`) for a read bounded to none; under a session set alone no one session
+    is the read's, so such a hit is not read and keeps its clip."""
     from server.memory.store import Identity, get_many_by_keys
     from server.memory.store import shared as shared_repo
 
-    read_sid = str(getattr(input, "session_id", None) or "-")
+    # The session of a hit that names none; None under a session set alone.
+    read_sid = str(input.session_id or "") or (None if input.session_ids else "-")
 
     def _ns(h: Any) -> str:
         return str(getattr(h, "namespace", "") or input.namespace)
 
-    def _sid(h: Any) -> str:
+    def _sid(h: Any) -> str | None:
         # The body lives under the session the row was WRITTEN in (the hit carries it). Search
         # fans out across sessions, so a point read under the caller's session misses every row
         # another session wrote — and silently: no body returned, no flag.
         return str(getattr(h, "session_id", "") or "") or read_sid
 
-    def _writer(h: Any) -> tuple[str, str, str, str]:
+    def _writer(h: Any) -> tuple[str, str, str, str] | None:
         # Read under the row the hit names; a hit whose leg named none, under the caller's.
         who = getattr(h, "_row_identity", None)
         if who is not None:
             return (_ns(h), *who)
-        return (_ns(h), str(getattr(input, "agent", "*") or "*"), _reader_user_id(input), _sid(h))
+        sid = _sid(h)
+        if sid is None:
+            return None
+        return (_ns(h), str(input.agent or "*"), _reader_user_id(input), sid)
 
     valued = [h for h in hits if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory")]
     by_writer: dict[tuple[str, str, str, str], list[Any]] = {}
@@ -522,8 +544,8 @@ async def _read_bodies(
             continue  # the term leg read its whole value
         if is_shared_row(h):
             copies_by_ns.setdefault(_ns(h), set()).add(str(h.memory_key))
-        else:
-            by_writer.setdefault(_writer(h), []).append(h)
+        elif (writer := _writer(h)) is not None:
+            by_writer.setdefault(writer, []).append(h)
 
     # Concurrent reads share one allowance. Check the stored JSON before
     # decoding or hashing it, including the copies in shared namespaces.
@@ -596,7 +618,8 @@ async def _read_bodies(
         if is_shared_row(h):
             copy = copies.get((_ns(h), str(h.memory_key)))
             return (None, None) if copy is None else (copy.text, copy)
-        row = stored.get((*_writer(h), str(h.memory_key)))
+        writer = _writer(h)
+        row = None if writer is None else stored.get((*writer, str(h.memory_key)))
         return (None, None) if row is None else (_value_text(row.value), row)
 
     # When the query names entities, the budget buys one whole

@@ -81,11 +81,13 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: when its worker subject last read it without an error. */
   verified_at?: string;
   /** Only on an assigned source: when its copies were last removed because its connection
-   *  had not been verified within the deployment's bound; "" = never. */
+   *  had not been verified within the deployment's bound; "" = never, and where its turn
+   *  counts are withheld (a mirrored assignment, and `syncCountsWithheld`). */
   copies_expired_at?: string;
   /** When a sync pass that lists every document last completed its listing; "" when none
-   *  has, and for an assigned source while one has started and not completed. Absent
-   *  from an older server, which answers it for an assigned source alone. */
+   *  has, and for an assigned source while one has started and not completed and where its
+   *  turn counts are withheld; a shared source answers it either way. Absent from an older
+   *  server, which answers it for an assigned source alone. */
   last_full_at?: string;
   /** When the source's first complete listing ended, set once; "" until then, and absent
    *  from an older server. */
@@ -909,8 +911,12 @@ export interface KnowledgeSource {
   /** True when the caller's labels may hide a document of the namespace, or could not be
    *  read: the counts the source's retention, rules, store check and turn maps make over
    *  every document were not made, so `retention_pending`, `retention_unknown_time`,
-   *  `excluded_items` and `time_precision_counts` read 0 or {} and the others null.
-   *  Absent otherwise and from an older server. */
+   *  `excluded_items` and `time_precision_counts` read 0 or {} and the others null. Of a
+   *  source assigned with namespace access, its sync block's turn counts and held files
+   *  then read 0 or empty, its access and unread counts are left out and its progress
+   *  names no figure; of a shared source, its sync block keeps only its times, status,
+   *  holds and health (`syncCountsWithheld`). Inspect's `retirements` and the mining
+   *  view's counts and spend are withheld too. Absent otherwise and from an older server. */
   counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
@@ -1740,8 +1746,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  older server. */
   time_precision_counts?: Record<string, number>;
   /** How its documents were retired and removed over the days it names, answered to an
-   *  admin of the namespace (never for a mirrored source); absent for
-   *  anyone else and from an older server. */
+   *  admin of the namespace (never for a source whose copies live in a mirror); absent for
+   *  anyone else, from an older server, and with `counts_withheld`, as they count every
+   *  document the source's turns retired or listed. */
   retirements?: SourceRetirements | null;
   /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
    *  `group:<name>`) a bot declaring it reads the copies as. Answered to the namespace's
@@ -1956,6 +1963,7 @@ export const NO_SOURCE_SWITCHES: SourceSwitches = {
 };
 
 export interface CopyCounts {
+  /** Of the sources whose `copies_expired_at` the list shows. */
   expired_sources_week: number;
   silent_sources: number;
   /** Absent from an older server. */
@@ -3345,9 +3353,10 @@ export function previewSentences(
 /** Why a preview gives no count (`counts_withheld`). */
 export const PREVIEW_COUNTS_WITHHELD = "Your labels may hide documents of this namespace, so no count is shown.";
 
-/** Why a source's retention counts are not shown (its `counts_withheld`). */
+/** Why a source's document counts are not shown (its `counts_withheld`): its retention
+ *  counts, and what a shared source's turns counted. */
 export const SOURCE_COUNTS_WITHHELD =
-  "Your labels may hide documents of this namespace, so the counts of its documents past retention or with no date are not shown.";
+  "Your labels may hide documents of this namespace, so this source's document counts are not shown.";
 
 /** Whether a preview asks for the typed confirm: it deletes at least one document, or
  *  older messages of a chat thread, held ones included, or its counts are withheld, which
@@ -3719,6 +3728,30 @@ export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held"
   );
 }
 
+/** The badge of a source that synced but whose sync counts the server withheld. */
+export const SYNC_COUNTS_WITHHELD_BADGE = "Counts withheld";
+/** Why: the caller's labels may hide a document of the namespace, or could not be read. */
+export const SYNC_COUNTS_WITHHELD =
+  "The last sync ended. Your labels may hide a document of this namespace, or could not be read, so this source's counts are not shown, nor whether it holds a retirement.";
+
+/** Why, for a shared source, whose turn's note and cut are withheld with its counts. */
+export const SHARED_SYNC_COUNTS_WITHHELD =
+  "The last sync ended. Your labels may hide a document of this namespace, or could not be read, so what it counted, and any note it left, is not shown.";
+
+/** Whether the server withheld what a source's turns counted from the caller: a source
+ *  whose turns count every document of the namespace, a shared one's or one assigned with
+ *  namespace access (`takesRetention`), whose entry says `counts_withheld`. Its turn counts
+ *  and `absent_held` then read 0, which is no count. */
+export function syncCountsWithheld(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by"> &
+    Partial<Pick<KnowledgeSource, "access" | "credential_mode" | "counts_withheld">>,
+): boolean {
+  return (
+    s.counts_withheld === true &&
+    takesRetention({ ...s, access: s.access ?? "", credential_mode: s.credential_mode ?? "" })
+  );
+}
+
 /** What an assigned source's row says while a retirement is held: how many documents its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
@@ -3878,7 +3911,11 @@ export function syncBadge(
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
-  { now = Date.now(), tierCheck = null }: { now?: number; tierCheck?: TierCheck | null } = {},
+  {
+    now = Date.now(),
+    tierCheck = null,
+    countsWithheld = false,
+  }: { now?: number; tierCheck?: TierCheck | null; countsWithheld?: boolean } = {},
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -3914,6 +3951,13 @@ export function syncBadge(
       if (limits.length) return { text: "Synced with a note", tone: "warn", tip: limits.join(" ") };
       if (cut) return { text: "Incomplete", tone: "warn", tip: cut };
       if (sync.error) return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
+      // The server withheld the turn's counts (`syncCountsWithheld`): its 0 held is no
+      // count, and a held retirement may keep copies in search. A shared source holds no
+      // retirement, and the note or cut its turn left is withheld with its counts.
+      if (countsWithheld) {
+        const tip = credentialMode === "shared" ? SHARED_SYNC_COUNTS_WITHHELD : SYNC_COUNTS_WITHHELD;
+        return { text: SYNC_COUNTS_WITHHELD_BADGE, tone: "muted", tip };
+      }
       // The turn ended ok and wrote no error, and copies of documents the source no
       // longer lists stay in search: the row must not read "Synced".
       const held = absentHeldLine(sync);
@@ -7122,7 +7166,9 @@ export function acceptAbsentOnly(managedBy: string): string {
  *    admin. While it holds a retirement (`sync.absent_held` above 0), Accept the loss
  *    after Sync now, to every caller, a reader included: usable by that subject and an
  *    org admin, unless the source is paused or its access withdrawn, and listed with
- *    who can accept for anyone else. A server that sends no count offers none.
+ *    who can accept for anyone else. A server that sends no count offers none. Where the
+ *    server withheld the counts (`syncCountsWithheld`), that subject and an org admin are
+ *    offered Accept the loss whatever the count reads: a retirement may be held.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
  *    worker row the server reads as neither kind carries none, and is only removed.
@@ -7136,7 +7182,8 @@ export function sourceActions(
   s: Pick<
     KnowledgeSource,
     "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync" | "access_rule"
-  >,
+  > &
+    Partial<Pick<KnowledgeSource, "access" | "credential_mode" | "counts_withheld">>,
   caller: SourceCaller,
 ): SourceAction[] {
   const kind = workerKind(s);
@@ -7160,7 +7207,10 @@ export function sourceActions(
   const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
   const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
   const reason = syncRefusal(s, kind);
-  const held = kind === "assigned" && (s.sync.absent_held ?? 0) > 0;
+  // A withheld count may hide a held retirement: those who may accept it are offered to.
+  const held =
+    kind === "assigned" &&
+    ((s.sync.absent_held ?? 0) > 0 || (syncCountsWithheld(s) && (registrant || caller.orgAdmin)));
   // The acceptance asks no role of the browser: the server admits who may retire the source.
   const acceptReason = registrant || caller.orgAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
   return [
@@ -7186,7 +7236,8 @@ export const ACCEPT_ABSENT_IGNORED =
   "This server is a release behind: it requested a full sync and did not accept the loss. Try again after the upgrade.";
 
 /** The title of the dialog that accepts the loss: how many copies go. */
-export function acceptAbsentTitle(sync: Pick<KnowledgeSourceSync, "absent_held">): string {
+export function acceptAbsentTitle(sync: Pick<KnowledgeSourceSync, "absent_held">, countsWithheld = false): string {
+  if (countsWithheld) return "Accept the loss of the documents the source no longer lists?";
   return `Accept the loss of ${documentsWord(sync.absent_held ?? 0)}?`;
 }
 
@@ -7195,7 +7246,10 @@ export function acceptAbsentTitle(sync: Pick<KnowledgeSourceSync, "absent_held">
 export function acceptAbsentDescription(
   name: string,
   sync: Pick<KnowledgeSourceSync, "absent_held" | "copies">,
+  countsWithheld = false,
 ): string {
+  if (countsWithheld)
+    return `Your labels may hide a document of this namespace, or could not be read, so how many copies the last full listing of ${name} no longer names is not shown. Accepting lets the next full sync retire every copy its listing no longer names, past the share guard, whether or not a retirement is held now. Retired copies leave search. If the source lists a document again, a later sync imports it again.`;
   const held = sync.absent_held ?? 0;
   const copies = sync.copies ?? 0;
   const lost = copies > 0 ? `${held} of its ${copies} documents` : documentsWord(held);
@@ -7226,7 +7280,7 @@ const COPIES_WORDS = new Map([
   ["retiring", "Its stored copies will be removed."],
   // A removed rolling source's: its terms keep no copy once it is removed.
   ["purging", "Its copies are being deleted for good."],
-  ["none", "Nothing is stored for this source."],
+  ["none", "No copy you can read is stored for this source."],
 ]);
 
 /** What a call did to a worker source's stored copies, from the server's word alone:

@@ -182,7 +182,10 @@ class _Registry:
             if uri.startswith(prefix) and uri > after and actor == domain.SYNC_WORKER_ACTOR
         )[:limit]
 
-    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
+    async def count_assigned_copies(
+        self, org: str, namespace: str, source_id: str, *, labels: Any = None
+    ) -> int:
+        # No copy here carries a removal entry: a caller's scope leaves none out.
         return len(await self.assigned_copies(org, namespace, source_id, "", 10**6))
 
     async def count_mailbox_threads(
@@ -1261,6 +1264,8 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
         "mechanism": "source_removed",
         "profile_digest": DIGEST,
         "address_hmacs": [address_hmac(ORG, HOME, uri) for uri in page],
+        # The namespace lists no lapsed removal entry.
+        "label_hmacs": [],
     }
 
 

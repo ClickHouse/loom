@@ -24,6 +24,7 @@ from server.memory.app import after_write
 from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
 from server.memory.app.search.hit_labels import label_memory_hits
+from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row
 from server.observability import degradations
 
@@ -770,7 +771,7 @@ def _precedents_namespace_allowed(namespace: str, globs: str) -> bool:
 # shape is every other non-default field: search mode, top_k, scope,
 # depth, budgets, gates... Two asks with the same text and the same shape
 # read the same window, which is what a precedent needs.
-_ASK_SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "run_id", "precedents"})
+_ASK_SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "precedents"})
 # A request field left unset takes its setting, so the settings that shape retrieval
 # and synthesis are part of the shape too: a live change (world knowledge allow ->
 # forbid) misses every precedent written under the old value. Like the request
@@ -839,17 +840,18 @@ async def ask_shape_sha256(
     held_out: bool,
 ) -> str:
     """sha256 over the ask's non-default, non-identity fields and what its search may read
-    (`_label_shape` of `scopes`, read here when not given). A `user_id` or `session_id` the
-    read filters on is part of the shape, whatever the read scope: a namespace-scoped ask
-    that names no user shares its precedent with the namespace's readers, and one filtered
-    to a user (by the body or by the token) never shares it with another user. The identity
-    hashed is the one the read runs under: the token's read filters are pinned first, so a
-    token bound to one end user never shares a precedent with another user's token whatever
-    the body names. The agent whose promoted rules the knowledge passages serve is part of
-    the shape when it is not the body's agent ('-' when the body sends none), so a bot's
-    token never reuses an answer drawn from another bot's rule. `held_out` is the probation
-    hold as the ask read it, the value its legs take: the shape reads the live setting for
-    it nowhere, since that can change while the ask runs."""
+    (`_label_shape` of `scopes`, read here when not given). A `user_id`, `session_id` or
+    `run_id` the read filters on is part of the shape, whatever the read scope: a
+    namespace-scoped ask that names no user shares its precedent with the namespace's
+    readers, one filtered to a user (by the body or by the token) never shares it with
+    another user, and one filtered to a run never takes the answer stored for another run
+    or for every run. The identity hashed is the one the read runs under: the token's read
+    filters are pinned first, so a token bound to one end user never shares a precedent
+    with another user's token whatever the body names. The agent whose promoted rules the
+    knowledge passages serve is part of the shape when it is not the body's agent ('-' when
+    the body sends none), so a bot's token never reuses an answer drawn from another bot's
+    rule. `held_out` is the probation hold as the ask read it, the value its legs take: the
+    shape reads the live setting for it nowhere, since that can change while the ask runs."""
     import hashlib
     import json
 
@@ -862,6 +864,9 @@ async def ask_shape_sha256(
     exclude = set(_ASK_SHAPE_EXCLUDE)
     # Only a user or session the read filters on is part of the shape.
     exclude |= {f for f in ("user_id", "session_id") if getattr(input, f) in (None, "-")}
+    # And only a run it filters on: an ask that names none ("" or "-") reads every run.
+    if named(input.run_id) is None:
+        exclude.add("run_id")
     shape = input.model_dump(exclude=exclude, exclude_defaults=True)
     # An empty body agent is served as '-', so only a pin that changes the agent adds the key.
     if rule_agent != (input.agent or "-"):
@@ -889,12 +894,36 @@ async def ask_shape_sha256(
     # one from a row this ask does not read, and a stored answer names no row it read.
     shape["side_reads_in_bounds"] = True
     # Always set, so no precedent keyed by a shape without it matches: a build that
+    # dated a chunk from a digest of another agent or user than the read's, or read
+    # the rows an ask adds beside its searches in every run and keyed the answer of an
+    # ask filtered to a run as that of the ask with no run, may have written one from
+    # a row this ask does not read.
+    shape["side_reads_in_every_bound"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
     # reads the rows of a window alone against the scopes of the key may have stored one
     # for an ask that ranked, outside its window, a row those scopes leave out, and a
     # precedent lists such a row by namespace and key, with no label.
     shape["ranked_rows_in_scope"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _credit_reach(input: MemoryAskInput) -> dict[str, Any]:
+    """Where a credit of the ask may land (`usage.record_usage_for_keys`): inside the
+    request's read scope and the agent, user, session and run the ask's search was
+    bounded to (`_ask_search_input`, a private search), the rows the ask could serve. An
+    ask names no session set. Read inside the credit's task, which keeps the request's
+    context; a scope that does not resolve raises, and the task writes no credit."""
+    from server.identity.app.request_scope import request_scope
+
+    return {
+        "scope": request_scope(),
+        "read_agent": agent_filter(input.agent) or None,
+        "user_id": named(input.user_id),
+        "session_id": named(input.session_id),
+        "session_ids": [],
+        "run_id": named(input.run_id),
+    }
 
 
 def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
@@ -939,12 +968,14 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
             from server.memory.store import usage as memory_repo_usage
 
             # The ask's own credit is `used_cited`, not `used` — `used` is what an agent
-            # reports (memory.outcome / run.complete). On a copy the reader's labels admit.
+            # reports (memory.outcome / run.complete). On a copy the reader's labels admit,
+            # among the rows the ask could serve.
             await memory_repo_usage.record_usage_for_keys(
                 input.org,
                 ns_keys,
                 event_type=memory_repo_usage.USED_CITED_EVENT,
                 agent=input.agent,
+                **_credit_reach(input),
                 label=await reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — credit never fails an answer
@@ -1060,6 +1091,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
                 ns_keys,
                 event_type="contradicted",
                 agent=input.agent,
+                **_credit_reach(input),
                 label=await reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — a dropped mark never fails an answer

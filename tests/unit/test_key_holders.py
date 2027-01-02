@@ -524,7 +524,8 @@ def _postgres_owes_another_set(
     it reads, after a wait that passed (`published_reads`): ClickHouse holds no row of
     another set, and Postgres answers whether the shadow still owes one (`owed`, or what
     it answers for the values bound to the statement) to the statement asking
-    (`pg_memory.other_sets_unpublished`). Returns the Postgres statements sent."""
+    (`pg_memory.shadows_with_other_sets_unpublished`, naming the shadow where it does).
+    Returns the Postgres statements sent."""
     from server.auth import namespace_labels
     from server.core import pg
     from server.memory.store import ReadChunk, WriterKey
@@ -545,16 +546,16 @@ def _postgres_owes_another_set(
     async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
         return frozenset({7})
 
-    async def fetchval(sql: str, *args: Any) -> bool:
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))
-        return owed(args) if callable(owed) else owed
+        return [{"namespace": _SH}] if (owed(args) if callable(owed) else owed) else []
 
     chunk = ReadChunk("s1", 3, WriterKey("a", "-", ""), NS, True)
     _judged_by_name(monkeypatch, {(NS, "k"): True}, [chunk], {(NS, "alice"): True})
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
-    monkeypatch.setattr(pg, "fetchval", fetchval)
+    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg_validation, "published_reads", published)
     monkeypatch.setattr(memory_repo, "rows_read", rows_read)
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
@@ -616,7 +617,8 @@ def test_no_stored_key_is_served_while_postgres_holds_a_row_of_a_set_no_longer_s
     memory rows."""
     sent = _postgres_owes_another_set(monkeypatch, owed)
     assert asyncio.run(key_holders.names_served(ORG, NS)) is not owed
-    assert len(sent) == 1 and sent[0][1][:2] == (ORG, _SH) and ["memory"] in sent[0][1]
+    assert len(sent) == 1 and sent[0][1][0] == ORG
+    assert [_SH] in sent[0][1] and ["memory"] in sent[0][1]
 
 
 def test_a_judgment_of_entity_summaries_alone_asks_postgres_nothing(
@@ -664,12 +666,13 @@ def test_postgres_is_asked_for_a_row_of_another_set_whatever_it_holds(
     ClickHouse for a stored one, or what is sent, follows what either holds rather than the
     hits, the scope and the live sets: one statement each, the same in both worlds, the
     Postgres one first, with the shadow, its live sets, and for a key's hit the memory
-    rows' markers alone."""
+    rows' markers alone, its live sets as the array literal bound beside it."""
     order, sent = _asked(monkeypatch, owed=False)
     order_owed, sent_owed = _asked(monkeypatch, owed=True)
     assert order == order_owed == ["postgres", "clickhouse"]
     assert sent == sent_owed and len(sent) == 1
-    assert sent[0][1][:2] == (ORG, _SH) and [7] in sent[0][1] and ["memory"] in sent[0][1]
+    assert sent[0][1][0] == ORG and [_SH] in sent[0][1]
+    assert ["{7}"] in sent[0][1] and ["memory"] in sent[0][1]
 
 
 @pytest.mark.parametrize(

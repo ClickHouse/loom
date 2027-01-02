@@ -18644,7 +18644,7 @@
     "audit": {
      "prog": "loom audit",
      "usage": null,
-     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
+     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, when the server refused the call or does not check documents yet, or\nwhen it found none and left out deletion rows that name the namespace's documents, which\nit does for a caller whose labels may hide one of its documents. A Zoom link, which no row\nnames, exits 1 then too, with a note of the rows left out after the hint.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -18700,7 +18700,7 @@
         "document": {
          "prog": "loom audit document",
          "usage": null,
-         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
+         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, when the server refused the call or does not check documents yet, or\nwhen it found none and left out deletion rows that name the namespace's documents, which\nit does for a caller whose labels may hide one of its documents. A Zoom link, which no row\nnames, exits 1 then too, with a note of the rows left out after the hint.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -67702,7 +67702,7 @@
             },
             {
              "dest": "remove",
-             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live. Removing a rolling Drive source deletes every copy it wrote for good, whatever --delete-documents says (knowledge.source.remove).",
+             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live, or is null with documents_withheld where your labels may hide a document of the namespace. Removing a rolling Drive source deletes every copy it wrote for good, whatever --delete-documents says (knowledge.source.remove).",
              "metavar": "remove"
             },
             {
@@ -83805,7 +83805,7 @@
             "set": {
              "prog": "loom content warehouse set",
              "usage": null,
-             "description": "Record how many replicas warehouse --warehouse's writer service runs: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
+             "description": "Record the least replicas warehouse --warehouse's writer service keeps: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. Under autoscaling, record its minimum replicas; for a single-service warehouse, the least of its search replicas. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -83886,7 +83886,7 @@
                "nargs": null,
                "type": "builtins:int",
                "required": true,
-               "help": "the replicas the warehouse's writer service runs, 1 or more",
+               "help": "the least replicas the warehouse's writer service keeps, 1 or more",
                "metavar": null
               },
               {
@@ -83901,7 +83901,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "record the writer service's replicas (default: dry run)",
+               "help": "record the least replicas the writer service keeps (default: dry run)",
                "metavar": null
               },
               {
@@ -83928,7 +83928,7 @@
            "choices_help": [
             {
              "dest": "set",
-             "help": "Record how many replicas warehouse --warehouse's writer service runs: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
+             "help": "Record the least replicas warehouse --warehouse's writer service keeps: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. Under autoscaling, record its minimum replicas; for a single-service warehouse, the least of its search replicas. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
              "metavar": "set"
             }
            ]
@@ -90352,7 +90352,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "write the labels (default: dry run)",
+       "help": "write the labels and retire the embedding rows and chunks of each live high row that still has a live embedding row (default: dry run)",
        "metavar": null
       },
       {
@@ -93647,7 +93647,7 @@
     },
     {
      "dest": "sensitivity-sweep",
-     "help": "Label live rows the sensitivity detector would have labelled on write but a path skipped. Dry run by default: counts by level, probe shape and namespace. --apply writes one new version per row, tombstones a high row's embedding rows and tags a medium row's. The closing line is the high-sensitivity invariant (high rows with a live embedding).",
+     "help": "Label live rows the sensitivity detector would have labelled on write but a path skipped. Dry run by default: counts by level, probe shape and namespace. --apply writes one new version per row, tombstones a high row's embedding rows and tags a medium row's, then retires the embedding rows and chunks of each live high row that still has a live embedding row. The closing line is the high-sensitivity invariant (high rows with a live embedding).",
      "metavar": "sensitivity-sweep"
     },
     {

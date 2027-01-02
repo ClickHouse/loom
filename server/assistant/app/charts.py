@@ -191,9 +191,11 @@ def check(
     """The chart `decl` declares over `receipt`, the one its reference names
     (`receipts.find_receipt`, None for none), when the answer already holds `taken`
     charts, or the first reason it is refused, in this order: the answer holds its most
-    charts; no receipt is named; the receipt's rows were cut; a named column is not the
-    receipt's; the y column holds no number, or a value that is not one (an arc's, one
-    below zero); more rows than one chart plots; more series than one chart draws."""
+    charts; no receipt is named; the receipt's rows were cut; a set its query tests for a
+    label was cut (`QueryReceipt.misassigned`); a named column is not the receipt's; a
+    read was cut and the y column is no count (`QueryReceipt.counts`); the y column holds
+    no number, or a value that is not one (an arc's, one below zero); more rows than one
+    chart plots; more series than one chart draws."""
 
     def drop(reason: DropReason) -> ChartDropped:
         return ChartDropped(title=decl.title, reason=reason)
@@ -205,10 +207,17 @@ def check(
     if receipt.rows_cut:
         # A chart missing groups misleads: the model aggregates further instead.
         return drop("rows_cut")
+    if receipt.misassigned:
+        # A count can be too high as well as too low, so no chart and no lower bound.
+        return drop("counts_misassigned")
     named = [decl.x, decl.y] if decl.color is None else [decl.x, decl.y, decl.color]
     if not set(named) <= set(receipt.columns):
         return drop("missing_column")
     y_at = receipt.columns.index(decl.y)
+    if receipt.read_cut and not receipt.counts[y_at]:
+        # Over a cut read only a count is a lower bound; an average, a sum or a column whose
+        # measure is not known is neither.
+        return drop("partial_values")
     if not _plottable([row[y_at] for row in receipt.rows], arc=decl.mark == "arc"):
         return drop("non_numeric")
     if len(receipt.rows) > limits.max_points:
@@ -218,7 +227,8 @@ def check(
         at = receipt.columns.index(split)
         if len({canonical_json(row[at]) for row in receipt.rows}) > limits.max_series:
             return drop("too_many_series")
-    title = decl.title + (LOWER_BOUND_NOTE if receipt.lower_bound else "")
+    # Past the checks above, a cut read's y is a count, which the cut can only lower.
+    title = decl.title + (LOWER_BOUND_NOTE if receipt.read_cut else "")
     return AssistantChart(
         title=title,
         mark=decl.mark,
@@ -227,7 +237,7 @@ def check(
         color=decl.color,
         receipt=receipt.digest,
         points=len(receipt.rows),
-        lower_bound=receipt.lower_bound,
+        lower_bound=receipt.read_cut,
         spec=vega_lite(receipt, decl, title),
     )
 
@@ -404,6 +414,17 @@ REFUSALS: Final[Mapping[DropReason | None, str]] = {
     "rows_cut": (
         "The query result was cut, so a chart would miss rows. Aggregate further so every "
         "row is returned."
+    ),
+    "counts_misassigned": (
+        "A set the query tests for a label was cut, so a document it lost is counted under "
+        "a later label and a count can be too high. Give each tested set the filters of the "
+        "set after FROM so that it is not cut, or chart a result that tests no cut set."
+    ),
+    "partial_values": (
+        "The result rests on a read that was cut (a document set or dataset, or a live call "
+        "that answered partial) and the y column is not known to be a count, so its values "
+        "cover only the rows read and are no bound. Chart a count, or narrow the read so "
+        "that it is not cut."
     ),
     None: "The declaration does not match the loom_chart schema.",
 }

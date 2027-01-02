@@ -2,7 +2,7 @@
 (docs/architecture/content-shards.md#the-cutover-copy): the source a document is sealed
 under, the version its head serves and the state of each version main keeps, its segments
 from its chunks, its vectors of record from the provider's vectors, its head's plain
-columns and sealed metadata, and the checksum the verify compares.
+columns, sealed metadata and access group, and the checksum the verify compares.
 
 The copy reads the head's text whole, and every retained version's chunks. A head serves
 the chunks of the last commit that wrote any (`served`): a delete, a metadata edit or a
@@ -18,7 +18,7 @@ which then covers its whole window, so the copy never shows more than main showe
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -27,6 +27,8 @@ from uuid import UUID
 from server.core.hashing import sha256_document_text
 from server.core.vectors.prefix import project
 from server.knowledge.domain import segments as seg
+from server.knowledge.domain.access_groups import Group, list_group, namespace_group
+from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.content_seal import DIRECT
 from server.knowledge.domain.content_vectors import Int8Vector, int8_of
 from server.knowledge.domain.document_heads import TEXT_KEYS
@@ -111,6 +113,22 @@ def source_of(tags: Iterable[object], source_uri: str, sources: Sources) -> tupl
             if found := sources.by_name.get(tag.removeprefix(SOURCE_TAG_PREFIX)):
                 return found
     return DIRECT, False
+
+
+def document_group(ns_id: int, source_id: UUID, row: Mapping[str, Any], classified: bool) -> Group:
+    """The access group of a document whose main row is `row`: its source's list's for a
+    mirrored copy, else its source's namespace-wide group. `classified`: the source's writer
+    classes its lists."""
+    access = str(row.get("access_json") or "")
+    if not access:
+        return namespace_group(ns_id, source_id)
+    return list_group(ns_id, source_id, from_json(access), classified=classified)
+
+
+def checked_at(group: Group, row: Mapping[str, Any]) -> str:
+    """When the list of `group`, the access group of a document whose main row is `row`, was
+    read, which its head keeps beside the group: '' for a namespace-wide group."""
+    return from_json(str(row.get("access_json") or "")).checked_at if group.access_json else ""
 
 
 @dataclass(frozen=True)
@@ -327,3 +345,102 @@ def checksum(rows: Iterable[tuple[bytes, int, str, str]]) -> int:
         digest = hashlib.sha256(doc_key + f"\x1f{version}\x1f{state}\x1f{sha}".encode()).digest()
         total += int.from_bytes(digest[:8], "little")
     return total % 2**64
+
+
+# -- the per-document tables ---------------------------------------------------------------
+
+# The cell columns of a per-document table that hold a document's text or a participant,
+# which its shard table keeps sealed under the column's name with `_enc`
+# (tests/unit/test_content_cutover.py checks them against both schemas).
+SEALED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
+    "discussion_turns": (
+        "recording_link",
+        "topic",
+        "participants",
+        "participant_emails",
+        "turn_speaker",
+        "turn_permalink",
+    ),
+    "document_anchors": ("section_path", "declared", "cited_names"),
+    "document_facet_items": ("value", "explain"),
+    "document_facets": ("value", "explain"),
+    "document_marks": ("section_path", "parts"),
+    "document_open_marks": ("section_path", "parts"),
+    "document_parses": (
+        "scope_ref",
+        "sections",
+        "properties",
+        "properties_skipped",
+        "fm_links",
+        "anchor_warnings",
+        "link_warnings",
+        "md_links",
+    ),
+    "knowledge_held_items": ("preview",),
+}
+# The cell columns a shard's table leaves out: the label columns of the tables that carry
+# removals on the cell, whose rows a shard serves through their head, which carries the label
+# (docs/architecture/content-shards.md#the-tables).
+_LABEL: Final = frozenset({"label_set_id", "reach_removed"})
+UNKEPT_COLUMNS: Final[Mapping[str, frozenset[str]]] = {
+    "document_facets": _LABEL,
+    "document_marks": _LABEL | {"withheld"},
+    "item_derivations": _LABEL,
+}
+# The facet types whose `value` a shard keeps as it is; any other value is text, which its
+# `value` keeps as a keyed HMAC and its `value_enc` sealed.
+TYPED_FACETS: Final = frozenset({"number", "version", "datetime", "duration", "boolean"})
+_FACETS: Final = frozenset({"document_facets", "document_facet_items"})
+
+
+def _json_safe(value: Any) -> Any:
+    """`value` as a sealed column's JSON holds it: tuples as lists, times as ISO text."""
+    if isinstance(value, tuple | list):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, UUID):
+        return str(value)
+    return value
+
+
+def carried_row(
+    table: str, row: Mapping[str, Any], hmacs: Callable[[Sequence[str]], list[str]]
+) -> dict[str, Any]:
+    """The cell row `row` of per-document table `table` as a carry hands it to its shard,
+    less its namespace's ids and names and its version's columns: each sealed column plain
+    under its `_enc` name (`content_batch.seal_carried` seals it), a turn's speaker keys and
+    a text facet's value as keyed HMACs (`hmacs`, under the org's speaker key), and the
+    columns its shard table leaves out (`UNKEPT_COLUMNS`) dropped."""
+    unkept = UNKEPT_COLUMNS.get(table, frozenset()) | {"org", "namespace"}
+    out = {c: v for c, v in row.items() if c not in unkept}
+    for c in SEALED_COLUMNS.get(table, ()):
+        out[f"{c}_enc"] = _json_safe(out.pop(c))
+    if table in _FACETS:
+        value = str(row["value"])
+        text = str(row.get("value_type") or "") not in TYPED_FACETS
+        out["value"] = hmacs([value])[0] if text else value
+    if table == "discussion_turns":
+        out["speaker_keys"] = hmacs([str(k) for k in row.get("speaker_keys") or ()])
+    return out
+
+
+def carried_version(row: Mapping[str, Any], heads: Sequence[tuple[int, int]]) -> int | None:
+    """The version a cell row of a per-document table is carried under, of its document's
+    copied heads `heads`, each (content_version, revision): the version it names
+    (`doc_version`) where that was copied, else the newest version at its `revision`, else
+    the newest. None for a document with no copied head, whose rows are left out."""
+    if not heads:
+        return None
+    versions = {v for v, _ in heads}
+    named = row.get("doc_version")
+    if named is not None and int(named) in versions:
+        return int(named)
+    revision = row.get("revision")
+    if revision is not None:
+        at = [v for v, r in heads if r == int(revision)]
+        if at:
+            return max(at)
+    return max(versions)

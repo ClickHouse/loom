@@ -11,7 +11,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { useStore, useIdentity } from "../../lib/state";
 import { Credentials } from "./Credentials";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
+import { administersOrg, administersOrgOf, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
@@ -61,8 +61,9 @@ const USERS_TABS = {
 } as const;
 type UsersTab = keyof typeof USERS_TABS;
 const USERS_TAB_IDS = Object.keys(USERS_TABS) as UsersTab[];
-// A platform admin who administers no org keeps the deployment's tabs alone: the registered
-// bots and the deployment's credentials (`/v1/admin/bots.list`, `/v1/admin/credentials.list`).
+// A platform admin who administers no org, or who opened another org, keeps the
+// deployment's tabs alone: the registered bots and the deployment's credentials
+// (`/v1/admin/bots.list`, `/v1/admin/credentials.list`).
 const PLATFORM_TAB_IDS: UsersTab[] = ["credentials", "bots"];
 const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
   people:
@@ -75,13 +76,13 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
 };
 
 /**
- * Users — org-admin view; a platform admin who administers no org sees its Credentials and
- * Bots tabs alone. People aggregates every subject with a grant or an owned
- * namespace outside the restricted namespaces the caller cannot read, with those
- * namespaces, the role on each and the last activity. Service accounts hidden by
- * default; toggle to surface. Credentials lists the stored credentials (`Credentials`)
- * and Bots the registered bots (`Bots`), each mounted only while its tab is open, so
- * People makes the calls it makes alone.
+ * Users — org-admin view; a platform admin who administers no org, or who opened another
+ * org from Admin → Orgs, sees its Credentials and Bots tabs alone. People aggregates every
+ * subject with a grant or an owned namespace outside the restricted namespaces the caller
+ * cannot read, with those namespaces, the role on each and the last activity. Service
+ * accounts hidden by default; toggle to surface. Credentials lists the stored credentials
+ * (`Credentials`) and Bots the registered bots (`Bots`), each mounted only while its tab is
+ * open, so People makes the calls it makes alone.
  *
  * Gated server-side via Role.ORG_ADMIN on the admin.users op. The
  * Sidebar gates the visibility client-side as a UX hint, but the
@@ -91,8 +92,9 @@ export function Users() {
   const identity = useStore((s) => s.identity);
   const whoami = useStore((s) => s.whoami);
   const phone = useMedia(PHONE_QUERY);
-  // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
-  const operator = administersOrg(whoami);
+  // admin.users takes ORG_ADMIN on a token of this org (`authz.org_admin_of`); without it
+  // the page says so and reads nothing.
+  const operator = administersOrgOf(whoami, identity?.org ?? "");
   const platformOnly = !operator && hasPlatformAdminClaim(whoami);
   const signInOff = whoami?.authenticated === false;
   const [tab, pickTab] = usePageTab(operator ? USERS_TAB_IDS : PLATFORM_TAB_IDS, operator ? "people" : "credentials");
@@ -186,9 +188,11 @@ export function Users() {
           icon="secure"
           title="Org admins only"
           description={
-            hasOrgAdminClaim(whoami)
-              ? "A token of org * administers no org: sign in, or use a token, of the org you administer."
-              : "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to the org's admins, and your token doesn't carry that role."
+            !hasOrgAdminClaim(whoami)
+              ? "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to the org's admins, and your token doesn't carry that role."
+              : administersOrg(whoami)
+                ? `A token of org ${whoami?.org} administers that org alone: sign in, or use a token, of ${identity.org}.`
+                : "A token of org * administers no org: sign in, or use a token, of the org you administer."
           }
         />
       </PageContainer>
@@ -212,7 +216,7 @@ export function Users() {
   const options = data
     ? [
         // Each counts the accounts loaded, as its filter lists them (the toolbar says when
-        // they are the first of more).
+        // they are the first of more). Where the last activity is withheld, Active shows none.
         { value: "all", label: "All", count: data.users.length },
         {
           value: "pending",
@@ -220,7 +224,11 @@ export function Users() {
           count: filtered(data, "pending").length,
           icon: "clock" as const,
         },
-        { value: "active7d", label: "Active last 7d", count: filtered(data, "active7d").length },
+        {
+          value: "active7d",
+          label: "Active last 7d",
+          count: activityUnread(data) ? null : filtered(data, "active7d").length,
+        },
       ]
     : [];
   const serviceAccounts = (
@@ -322,7 +330,7 @@ export function Users() {
                 >
                   {options.map((o) => (
                     <Select.Item key={o.value} value={o.value}>
-                      {dataCurrent ? `${o.label} ${o.count.toLocaleString()}` : o.label}
+                      {dataCurrent && o.count !== null ? `${o.label} ${o.count.toLocaleString()}` : o.label}
                     </Select.Item>
                   ))}
                 </Select>
@@ -384,6 +392,7 @@ export function Users() {
                 orgAdminCount={data?.org_admin_count ?? null}
                 onUsersChanged={() => setReads((n) => n + 1)}
                 aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
+                activityUnread={activityUnread(data)}
               />
               <ListPager
                 label="Users pages"
@@ -441,6 +450,14 @@ const UNREAD_MORE = "Loom couldn't check which namespaces you can read just now.
 
 /** Whether the answer says the listing could not be read. */
 const listingUnread = (d: AdminUsersResult): boolean => (d.degraded ?? []).some((n) => n.startsWith(UNREAD_NOTE));
+
+/** The note of an answer whose last activity Loom could not judge by the audit rows the
+ *  caller may read: every `last_active` is null, so none of them means "never". */
+const ACTIVITY_UNREAD_NOTE = "identity: last_active_unread";
+
+/** Whether the answer withholds every account's last activity. */
+const activityUnread = (d: AdminUsersResult): boolean =>
+  (d.degraded ?? []).some((n) => n.startsWith(ACTIVITY_UNREAD_NOTE));
 
 /** The loaded accounts the filter keeps; the pages are cut here. */
 function filtered(data: AdminUsersResult | null, filter: Filter): AdminUserRow[] {
@@ -619,6 +636,7 @@ function UserListTable({
   orgAdminCount,
   onUsersChanged,
   aliasesOf,
+  activityUnread,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
@@ -630,6 +648,8 @@ function UserListTable({
   onUsersChanged: () => void;
   /** The org whose people's email aliases the reader may enter and remove, or null. */
   aliasesOf: string | null;
+  /** The answer withholds every last activity: a missing one is unknown, not "never". */
+  activityUnread: boolean;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
@@ -649,7 +669,9 @@ function UserListTable({
         filter === "pending"
           ? "No pending elevation requests."
           : filter === "active7d"
-            ? "No users active in the last 7 days."
+            ? activityUnread
+              ? "Loom couldn't judge when these users were last active just now."
+              : "No users active in the last 7 days."
             : "No users to show."
       }
       headers={[...USER_HEADERS, ...(adminsOf ? [ACTIONS_HEADER] : [])]}
@@ -708,7 +730,7 @@ function UserListTable({
           {
             label: (
               <span className="text-xs text-text-muted">
-                {u.last_active ? <ListTime time={u.last_active} quiet /> : "never"}
+                {u.last_active ? <ListTime time={u.last_active} quiet /> : activityUnread ? "unknown" : "never"}
               </span>
             ),
           },

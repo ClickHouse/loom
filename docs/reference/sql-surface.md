@@ -29,23 +29,25 @@ that both sides carry.
 ### `sql_v1_memories`
 
 One row per memory (identity and key): its current version. A deleted or erased memory is
-absent, and so is a rejected one. Other statuses are listed with their `status`:
-`memory.list` hides `duplicate`, `superseded` and `proposed` rows unless asked, so filter
-on `status = 'active'` for what a default listing shows. A memory past its `expires_at` is
-listed with its value until the expiry sweep acts on it, as `memory.list` lists it; add
-`(expires_at IS NULL OR expires_at > now())` for what `memory.search` serves.
+absent, and so are a rejected one and one whose current version carries a label removal
+([what the views never show](#what-the-views-never-show)). Other statuses are listed with
+their `status`: `memory.list` hides `duplicate`, `superseded` and `proposed` rows unless
+asked, so filter on `status = 'active'` for what a default listing shows. A memory past
+its `expires_at` is listed with its value until the expiry sweep acts on it, as
+`memory.list` lists it; add `(expires_at IS NULL OR expires_at > now())` for what
+`memory.search` serves.
 
-| Column                                                             | Meaning                                                                                            |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`     | who the memory belongs to and the run that wrote it (`-` for none)                                 |
-| `memory_key`, `memory_id`, `memory_type`                           | the key, the memory's id (one version with `version`), its type (`fact`, `decision`, ...)          |
-| `value`                                                            | the value as `memory.get` serves it, or NULL when withheld                                         |
-| `value_withheld`                                                   | `''` when `value` is served, `sensitive` for a `high` row, `redacted` for a redacted version       |
-| `content_sha256`                                                   | the SHA-256 of the value, NULL whenever `value` is: a short secret's hash can be guessed           |
-| `version`, `status`, `confidence`, `pinned`                        | as on `memory.get`                                                                                 |
-| `tags`                                                             | as on `memory.get`; of a `high` row, without the tags that name its owner and decision maker       |
-| `sensitivity`, `source_class`, `actor`                             | the label, the provenance class, the token subject that wrote it                                   |
-| `created_at`, `updated_at`, `expires_at`, `valid_at`, `invalid_at` | when it was written and last changed, when it expires, when the fact became and stopped being true |
+| Column                                                             | Meaning                                                                                                                                                                         |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`     | who the memory belongs to and the run that wrote it (`-` for none)                                                                                                              |
+| `memory_key`, `memory_id`, `memory_type`                           | the key, the memory's id (one version with `version`), its type (`fact`, `decision`, ...)                                                                                       |
+| `value`                                                            | the value as `memory.get` serves it, or NULL when withheld                                                                                                                      |
+| `value_withheld`                                                   | `''` when `value` is served, `sensitive` for a `high` row, `redacted` for a redacted version and, in the history, for each version of a key at or below an `anonymize` expiry's |
+| `content_sha256`                                                   | the SHA-256 of the value, NULL whenever `value` is: a short secret's hash can be guessed                                                                                        |
+| `version`, `status`, `confidence`, `pinned`                        | as on `memory.get`                                                                                                                                                              |
+| `tags`                                                             | as on `memory.get`; of a `high` row, without the tags that name its owner and decision maker; where `value` is NULL, without [those about its text](#what-the-views-never-show) |
+| `sensitivity`, `source_class`, `actor`                             | the label, the provenance class, the token subject that wrote it                                                                                                                |
+| `created_at`, `updated_at`, `expires_at`, `valid_at`, `invalid_at` | when it was written and last changed, when it expires, when the fact became and stopped being true                                                                              |
 
 `value` is the row's JSON column for a value that is an object and its stored text for any
 other. The column of a row stored with ClickHouse's date inference on holds a string that
@@ -65,9 +67,18 @@ One row per version of every memory, the version of a deletion included (`status
 `value` and `content_sha256` are NULL for a redacted version and for every version of a key
 that was ever labelled `high`: the version before the sensitivity sweep labelled a row holds
 the same value unlabelled. `tags` holds no people tag on any version of such a key
-([what the views never show](#what-the-views-never-show)). A key whose current version is
-stored in its namespace's derived shadow, with no live version left in the namespace, shows
-none of its versions
+([what the views never show](#what-the-views-never-show)). `value` and `content_sha256` are
+NULL too, with `value_withheld` `redacted`, for every version of a key at or below the
+newest version an `anonymize` expiry wrote, as
+[`memory.history`](../features/memory/history-and-provenance.md#versions-memoryhistory)
+lists such a version. A version written after the expiry is served as any other. On a
+version whose `value` is NULL, `tags` holds no set-aside note and no `sensitivity:` or
+`attribute:` label. A version that carries a label removal is absent, and so is every
+version of a key whose newest version carries one
+([what the views never show](#what-the-views-never-show)). An absent version still counts
+for its key: one labelled `high`, or written by an `anonymize` expiry, withholds the values
+of the listed versions as above. A key whose current version is stored in its namespace's
+derived shadow, with no live version left in the namespace, shows none of its versions
 ([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
 
 ### `sql_v1_conversations`
@@ -75,9 +86,9 @@ none of its versions
 One row per stored conversation turn of each user: `org`, `namespace`, `agent`, `user_id`,
 `thread_id`, `msg_id`, `role`, `content`, `tokens`, `run_id` and `ts` (the turn's latest
 write). A turn deleted or compacted away (`tombstoned_at` set) is absent, and an erased one
-is gone with its row. A turn carries no sensitivity label, so `content` is served as written,
-as `conversation.get` serves a thread's turns; the cross-thread listings' check for text that
-reads as `high` runs in Loom, not in SQL.
+is gone with its row. A turn carries no sensitivity label and is stored with no label
+removal, so `content` is served as written, as `conversation.get` serves a thread's turns;
+the cross-thread listings' check for text that reads as `high` runs in Loom, not in SQL.
 
 ### `sql_v1_agent_events`
 
@@ -167,7 +178,25 @@ turn as `conversation.get` does, above. None of them shows:
   name a decision's owner and decision maker by their person keys), in the current view and
   in every version of its key in the history; its other tags are shown;
 - a redacted version's value and its hash;
+- in the history, the value and the hash of every version of a key at or below the newest
+  version an `anonymize` expiry wrote in the namespace, each with `value_withheld`
+  `redacted`;
+- the tags about the text of a row or a version whose value is withheld, in the current
+  view and in the history: its set-aside note (a `set-aside-note:` tag, the words a person
+  gave when setting the memory aside) and the labels a write set from the text (its
+  `sensitivity:` and `attribute:` tags). A tag that holds one of these three prefixes, in
+  any case, is left out: a write takes a caller's tag for the label it would set whatever
+  its case and the whitespace around it. The row's other tags are shown, and a version
+  served with its value keeps them all. The `sensitivity` column still names the row's
+  level;
 - a rejected memory, a deleted or erased memory, and a deleted conversation turn;
+- a memory or a version whose row carries a label removal (`reach_removed`, the namespaces
+  a write read that its label left out): once the grant or the setting a removal rests on
+  no longer holds, Loom's reads hide the row from a reader who does not hold the removed
+  namespace ([lapsed removals](../architecture/labels.md#lapsed-removals)). A view cannot
+  check its user against a namespace, or tell whether a removal lapsed, so the memory views
+  show no row that carries one, and the history shows no version of a key whose newest
+  version carries one. A conversation turn is stored with none;
 - any row of a namespace classified `restricted` in `loom.namespaces` or `loom.code_repos`,
   whatever the grant, from the moment it is classified: Loom audits each read of a
   [restricted namespace](../architecture/security.md#restricted-namespaces), which a view
@@ -231,6 +260,10 @@ user, so the surface shows nothing of such a row:
   holds as the projections of the committed revisions. It also leaves out the earlier
   versions of a key whose current version went to the shadow for a label of namespaces
   alone.
+- The history reads a key's newest `anonymize` expiry from the versions stored in the
+  namespace alone. An expiry's version stored in the shadow is outside the view, as every
+  row of the shadow is; `memory.history` counts it only for a caller who may read the
+  key's current version in the shadow.
 - `sql_v1_agent_events` shows the request that wrote or was served such a row with an
   empty `memory_key`, as it shows every request that touched a labelled row
   ([the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
@@ -239,8 +272,9 @@ user, so the surface shows nothing of such a row:
 
 A [disclosure](../architecture/labels.md#disclosure) publishes such a row to every reader of
 its namespace: once its label names no namespace, a labelled row moves there and a kept row
-is copied there. From then on the views show it and the key's versions in the namespace,
-and the namespace's webhooks send its event, as for any write there.
+is copied there. From then on the namespace's webhooks send its event, as for any write
+there, and the views show it and the key's versions in the namespace, unless the published
+row carries a label removal ([what the views never show](#what-the-views-never-show)).
 
 ## Document sets
 
@@ -302,7 +336,12 @@ string labels a document no tested set holds, and the field takes an `AS` alias.
 the counts sum to the documents of `docs_incidents`. When a tested set is cut
 (`truncated`), each document of `docs_incidents` that the tested set lost is counted
 under a later label, so each tested set here repeats the filters of `docs_incidents` and
-spends its cap (below) on those documents.
+spends its cap (below) on those documents. A cut tested set can leave a later label's
+count too high, so no count of that answer is a lower bound; a cut `docs_incidents`, or
+a cut set of a comparison, makes each count a lower bound. A count is a column the
+answer's `columns` mark `counts: true`: `count()`, `countDistinct` or `uniqExact`
+outermost, or a comparison's count. Any other value over a cut set, such as a sum, an
+average, a minimum or a maximum, covers only the documents the set kept and is no bound.
 
 A set's titles and tags, and those of `loom.documents`, are served as stored. So where
 the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
@@ -327,7 +366,8 @@ are checked against the fields the namespace's sources declare, those its `sourc
 the word `ui`.
 
 The answer's `doc_sets` reports each set: `documents`, its rows; `from_mirrors`, the
-members only a mirror holds; `form` (below); and `resolve_ms`. A set holds at most
+members only a mirror holds; `form` (below); `tested`, true for a set a categorisation
+tests other than the one after `FROM`; and `resolve_ms`. A set holds at most
 `insights_doc_set_max_documents` documents (10,000 by default) and an equal share of
 64 MiB across the call's sets; a set cut there answers `truncated: true` and
 `cut.reason: "cap"`. The sets resolve within `insights_doc_set_resolve_timeout_s`
