@@ -5,8 +5,9 @@ and the check at `(kind, hash of the ends)`, so no erasure has a stored name to 
 window that stops inside the rows of one version reads on from the hash, each row once.
 Each position is read on its own, so a bad check position costs a lap of the check and no
 window, and a position an earlier build stored with an address or key in its place reads
-as hash 0, so the window reads that version again rather than skip a row. The windows run
-on clickhouse-local over the production tables."""
+as hash 0, so the window reads that version again rather than skip a row; the pass writes
+such a row again on its next window, though nothing moved. The windows run on
+clickhouse-local over the production tables."""
 
 from __future__ import annotations
 
@@ -98,7 +99,7 @@ async def test_the_records_window_reads_on_past_a_hash_inside_one_version(
     read: list[tuple[str, str]] = []
     at: tuple[int, str, int] = (5, "", 0)
     for _ in range(5):
-        page = await records_store.changed_since(ORG, "eng", at, upto=UPTO, limit=3, ch=ch)  # type: ignore[arg-type]
+        page = await records_store.changed_since(ORG, "eng", at, upto=UPTO, limit=3, ch=ch)
         if not page:
             break
         positions = [(r.version, r.kind, h) for r, h in page]
@@ -126,12 +127,48 @@ async def test_the_watermark_a_pass_writes_names_no_entity(
     assert mark.recheck != ("", 0) and mark.links[0] == 5 and mark.records[0] == 11
 
     ch = KeptCH(tmp_path, ddl("code_index_state"))
-    await WRITE(ORG, "eng", mark, ch=ch)  # type: ignore[arg-type]
+    await WRITE(ORG, "eng", mark, ch=ch)
     [row] = await ch.query_all("SELECT detail FROM loom.code_index_state FINAL")
     stored = str(row["detail"])
     names = {"ada", "lovelace", "entity:"}
     assert not [n for n in names if n in stored.lower()], stored
-    assert await READ(ORG, "eng", ch=ch) == mark  # type: ignore[arg-type]
+    assert await READ(ORG, "eng", ch=ch) == mark
+
+
+# Fails when the pass writes its row only where a position moved: in a namespace with no
+# later mention, record or open suggestion, the row an earlier build wrote would keep the
+# address and key it names after a person erasure deleted the rows they belong to.
+async def test_a_row_an_earlier_build_wrote_is_written_again_with_no_name_though_nothing_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    World(monkeypatch)  # no mention, no record and no open suggestion left
+    ch = KeptCH(tmp_path, ddl("code_index_state"))
+
+    async def read(org: str, ns: str, **kw: Any) -> pairs_store.Watermark:
+        return await READ(org, ns, ch=ch)
+
+    async def write(org: str, ns: str, w: pairs_store.Watermark, **kw: Any) -> None:
+        await WRITE(org, ns, w, ch=ch)
+
+    monkeypatch.setattr(pairs_store, "read_watermark", read)
+    monkeypatch.setattr(pairs_store, "write_watermark", write)
+    earlier = {"links": [5, "entity:service/ada lovelace"], "records": [11, "service", "lovelace"]}
+    state = {"org": ORG, "namespace": "eng", "state_key": pairs_store.STATE_KEY}
+    await ch.insert(
+        pairs_store.STATE_TABLE, [{**state, "state_value": "", "detail": json.dumps(earlier)}]
+    )
+
+    for _ in range(2):
+        assert (await sp.namespace_pass(None, ORG, "eng")).opened == 0  # type: ignore[arg-type]
+    rows = await ch.query_all("SELECT detail FROM loom.code_index_state")
+    assert len(rows) == 2  # the earlier row and one rewrite; the second window wrote none
+    [row] = await ch.query_all("SELECT detail FROM loom.code_index_state FINAL")
+    assert json.loads(str(row["detail"])) == {
+        "links": [5, 0],
+        "records": [11, "service", 0],
+        "recheck": ["", 0],
+    }
+    assert await READ(ORG, "eng", ch=ch) == pairs_store.Watermark((5, 0), (11, "service", 0))
 
 
 async def _read(detail: str) -> pairs_store.Watermark:
@@ -143,11 +180,15 @@ async def test_a_row_an_earlier_build_wrote_reads_each_version_again_and_a_check
     None
 ):
     """An earlier build stored the last address and key and no check position: the windows
-    read the rows of those versions again, and the check starts a lap."""
+    read the rows of those versions again, the check starts a lap, and the row is marked
+    to be written again."""
     detail = json.dumps(
         {"links": [5, "entity:service/billing api"], "records": [11, "service", "billing-v2"]}
     )
-    assert await _read(detail) == pairs_store.Watermark((5, 0), (11, "service", 0), ("", 0))
+    want = pairs_store.Watermark((5, 0), (11, "service", 0), ("", 0), rewrite=True)
+    assert await _read(detail) == want
+    detail = json.dumps({"links": [5, 123], "records": [11, "service", "billing-v2"]})
+    assert await _read(detail) == want._replace(links=(5, 123))
 
 
 @pytest.mark.parametrize("recheck", ["garbage", [1], ["service", "x", 3], ["service", -1], None])
@@ -155,9 +196,17 @@ async def test_a_check_position_this_build_cannot_read_restarts_the_check_alone(
     recheck: Any,
 ) -> None:
     detail = json.dumps({"links": [5, 123], "records": [11, "service", 456], "recheck": recheck})
-    assert await _read(detail) == pairs_store.Watermark((5, 123), (11, "service", 456), ("", 0))
+    want = pairs_store.Watermark((5, 123), (11, "service", 456), ("", 0), rewrite=True)
+    assert await _read(detail) == want
 
 
-async def test_a_row_this_build_cannot_read_at_all_reads_as_zeros() -> None:
-    assert await _read("not json") == pairs_store.Watermark()
-    assert await _read("[1, 2]") == pairs_store.Watermark()
+async def test_a_row_this_build_cannot_read_at_all_reads_as_zeros_written_again() -> None:
+    assert await _read("not json") == pairs_store.Watermark(rewrite=True)
+    assert await _read("[1, 2]") == pairs_store.Watermark(rewrite=True)
+
+
+async def test_a_row_this_build_wrote_is_not_marked_to_be_written_again() -> None:
+    detail = json.dumps({"links": [5, 123], "records": [11, "service", 456]})
+    assert await _read(detail) == pairs_store.Watermark((5, 123), (11, "service", 456))
+    ch = RecordingCH().on(pairs_store.READ_WATERMARK, [])
+    assert await pairs_store.read_watermark(ORG, "eng", ch=ch) == pairs_store.Watermark()  # type: ignore[arg-type]

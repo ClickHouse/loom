@@ -343,11 +343,15 @@ class Watermark(NamedTuple):
     read, zeros before its first pass; and the `(kind, hash of the ends)` of the last open
     suggestion it checked again, empty before its first check and after a check reached
     the last. A hash stands in for each address or key, so the row names no entity an
-    erasure would have to reach."""
+    erasure would have to reach. `rewrite` is whether the stored row holds a position
+    other than the one read, an address or key an earlier build stored or a position this
+    build cannot read, which the pass writes again on its window though nothing moved; it
+    is not stored."""
 
     links: tuple[int, int] = (0, 0)
     records: tuple[int, str, int] = (0, "", 0)
     recheck: tuple[str, int] = ("", 0)
+    rewrite: bool = False
 
 
 def pair_row(
@@ -962,31 +966,40 @@ async def read_watermark(org: str, namespace: str, *, ch: _CHClient | None = Non
     this build cannot read, is its zero, so a bad check position costs a lap of the check
     and no window. A position whose last part is text, an address or key an earlier build
     stored, reads as hash 0, before every row of its version, so the window reads that
-    version's rows again rather than skip one."""
+    version's rows again rather than skip one. Either marks the row `rewrite`."""
     row = await (ch or _default_client()).query_one(
         READ_WATERMARK, params={"org": org, "ns": namespace, "key": STATE_KEY}
     )
     try:
         doc = json.loads(str(row["detail"])) if row else {}
     except ValueError:
-        doc = {}
+        doc = None
+    rewrite = not isinstance(doc, dict)
     if not isinstance(doc, dict):
         doc = {}
     zero = Watermark()
 
     def read(name: str, parse: Callable[..., Any], default: Any) -> Any:
+        nonlocal rewrite
+        if name not in doc:
+            return default
+        parts = doc[name]
         try:
-            parts = doc[name]
             if not isinstance(parts, list):
                 raise TypeError(name)
-            return parse(*parts)
-        except (KeyError, ValueError, TypeError):
+            position = parse(*parts)
+        except (ValueError, TypeError):
+            rewrite = True
             return default
+        # an address or key in the hash's place reads as hash 0 and differs
+        rewrite = rewrite or list(position) != parts
+        return position
 
     return Watermark(
         read("links", lambda v, h: (int(v), _hash(h)), zero.links),
         read("records", lambda v, kind, h: (int(v), str(kind), _hash(h)), zero.records),
         read("recheck", lambda kind, h: (str(kind), _hash(h)), zero.recheck),
+        rewrite,
     )
 
 

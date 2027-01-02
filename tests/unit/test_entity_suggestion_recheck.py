@@ -24,6 +24,7 @@ from server.memory.app import entity_suggest_pass as sp
 from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.entity_suggest import ACTOR, PairEvidence
 from server.memory.store import entity_pairs as pairs_store
+from server.memory.store import entity_records as records_store
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import KeptCH, ddl
@@ -41,6 +42,7 @@ PAYROLL = "entity:service/payroll"
 NAMED = "entity:service/billing api"  # a plain item and a removal-carrying one name it
 HIDDEN = "entity:service/payroll api"  # a removal-carrying item alone names it
 DECIDED = "entity:service/payroll app"  # the same, on a pair a decision holds
+UNNAMED = "entity:service/ledger api"  # no item names it, withheld or served
 REMOVAL = ("ops#1:everyone",)
 # past every record the world holds, so a window plans none of them
 PAST_RECORDS = pairs_store.Watermark((0, 0), (10**18, "", 0))
@@ -210,7 +212,8 @@ async def test_the_check_deletes_inside_its_housekeeping_path(
         .on("FROM loom.item_link_ends FINAL", [])
     )
     census_guard(ch)
-    monkeypatch.setattr(sp.records, "by_keys", lambda *a, **k: _none())  # neither end is a record
+    # neither end is a record
+    monkeypatch.setattr(records_store, "by_keys", lambda *a, **k: _none())
     nxt, recounted, deleted = await sp._recheck(
         ch,  # type: ignore[arg-type]
         ORG,
@@ -246,7 +249,7 @@ def _pair(left: str, right: str, **kw: Any) -> dict[str, Any]:
     return {**row, **kw}
 
 
-async def test_the_page_read_takes_the_open_suggestions_no_decision_holds_in_key_order(
+async def test_the_page_read_takes_the_open_suggestions_no_decision_holds_in_hash_order(
     tmp_path: Path,
 ) -> None:
     kept = KeptCH(tmp_path, ddl("entity_pairs"))
@@ -312,22 +315,30 @@ async def test_the_page_read_takes_the_open_suggestions_no_decision_holds_in_key
     assert all(r.state == "open" and r.co_mentions == 1 for r, _ in got)
 
 
+def _withheld_world(
+    monkeypatch: pytest.MonkeyPatch, withheld: list[copy_freshness.Withheld]
+) -> World:
+    """A world whose namespace withholds `withheld[0]` when the pass reads it."""
+    world = World(monkeypatch)
+    world.records.append(_record("billing", "Billing API"))
+    world.marks["eng"] = PAST_RECORDS
+    monkeypatch.setattr(entity_link_reads, "co_mentions_many", CO_MENTIONS)
+
+    async def now(org: str, namespaces: list[str], **_: Any) -> copy_freshness.Withheld:
+        return withheld[0]
+
+    monkeypatch.setattr(copy_freshness, "withheld", now)
+    return world
+
+
 # Fails when the check deletes a suggestion whose mention only copies withheld for now
 # name: nothing opens it again once they are served, as the mentions window has passed
 # their links.
 async def test_a_suggestion_only_a_withheld_copy_names_is_kept_and_counted_without_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world = World(monkeypatch)
-    world.records.append(_record("billing", "Billing API"))
-    world.marks["eng"] = PAST_RECORDS
-    monkeypatch.setattr(entity_link_reads, "co_mentions_many", CO_MENTIONS)
     withheld = [HELD]
-
-    async def now(org: str, namespaces: list[str], **_: Any) -> copy_freshness.Withheld:
-        return withheld[0]
-
-    monkeypatch.setattr(copy_freshness, "withheld", now)
+    world = _withheld_world(monkeypatch, withheld)
     ch = await _withholding(tmp_path)
     _stored(world, WITHHELD_NAME, BILLING, 2)
 
@@ -340,3 +351,23 @@ async def test_a_suggestion_only_a_withheld_copy_names_is_kept_and_counted_witho
     await sp.namespace_pass(ch, ORG, "eng")
     row = world.suggestions()[pair_ends(WITHHELD_NAME, BILLING)]
     assert (row.state, row.co_mentions, row.opened_at) == ("open", 2, T0)
+
+
+# Fails when the check keeps every suggestion while any copy is withheld: one whose mention
+# no item names at all would be served for as long as the withhold lasts.
+async def test_a_suggestion_no_item_names_is_deleted_while_a_copy_is_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _withheld_world(monkeypatch, [HELD])
+    ch = await _withholding(tmp_path)
+    _stored(world, WITHHELD_NAME, BILLING, 2)
+    _stored(world, UNNAMED, BILLING, 1)
+
+    done = await sp.namespace_pass(ch, ORG, "eng")
+
+    got = world.suggestions()
+    assert {ends: (r.state, r.co_mentions) for ends, r in got.items()} == {
+        pair_ends(WITHHELD_NAME, BILLING): ("open", 0)
+    }
+    assert not [v for v in world.versions if UNNAMED in (v["left_address"], v["right_address"])]
+    assert (done.recounted, done.unmentioned) == (1, 1)

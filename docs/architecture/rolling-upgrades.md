@@ -39947,66 +39947,66 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_source_profile_extractors.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1477. **The entity suggestion pass leaves out the copies a read of the namespace withholds,
-      checks its open suggestions again, and keeps no entity in its watermark** (no
-      migration, no setting, no wire field; a stored form: the pass's watermark row;
-      `copy_freshness.withheld`, `entity_suggest_pass._recheck`, `entity_pairs.OPEN_AFTER`,
-      `entity_pairs.read_watermark`, `item_links.MENTION_FORMS_SINCE`,
-      `entity_records._CHANGED_SINCE`, the journal path `entity.suggestion_recheck`). N
-      reads what a read of the namespace withholds once a window and leaves those copies
-      out of its mention and co-mention reads, and a window that cannot read it plans
-      nothing and is noted as failed, its watermark kept. N-1 reads every such copy. Each N
-      window then checks 250 of the open suggestions no decision holds, by kind and hash of
-      the ends from the position its watermark keeps: a `mention_record` suggestion whose
-      mention no item every reader reads names is deleted, every version up to the one
-      checked, unless a copy withheld for now names it, and one whose count moved takes a
-      new version; N-1 checks none. N writes the watermark's JSON as `links`
-      `[version, hash]`, `records` `[version, kind, hash]` and `recheck` `[kind, hash]`,
-      each hash a `cityHash64` of the address, key or pair of ends the position would
-      otherwise name, and orders the two windows by it; N-1 writes `links`
-      `[version, address]` and `records` `[version, kind, key]` and no `recheck`. N reads an address or key in a
-      position as hash 0, so it reads that version's rows again from the first, and starts
-      a lap of the check for a row with no `recheck`; each position is read on its own, so
-      one it cannot read starts only its own window or lap again. N-1 reads N's hashes as
-      an address and a key: at the version a window stopped in, it reads the mentions of
-      that version again, and may pass over a record of that version and kind whose key
-      sorts before the hash's digits, which then opens no suggestion until the record is
-      written again. One leader runs the worker, so a window is planned by whichever build
-      holds the lease, and both move one watermark. While both serve, N-1 may open a
-      suggestion from a withheld copy's mention, or count such a copy, and a suggestion N
-      deleted may be opened again by N-1 when it reads the mention in a later window; each
-      is served on either build until N's check reaches it. Versions of the watermark row
-      N-1 wrote keep the address and key they name until N writes the row again and the
-      table merges them away. With nothing withheld the co-mention read is the statement
-      N-1 sends. On clickhouse-local 26.12.4 at `max_threads` 8, over 1.6 million links of
-      a namespace (3.4 million in all), a tenth of the items a worker source's copies and a
-      tenth a native source's documents, 200,000 records of a namespace (400,000 in all),
-      written 2,000 to a version, and 40,300 suggestion rows of a namespace: the mention
-      window ordered by the hash read what the address order read, 1.6 million rows and
-      75 MB (12.7 MB compressed) for a first window, in 51 to 63 ms where 55 to 62 ms, and
-      855 thousand rows, 40 MB, in 46 to 49 ms where 49 to 52 ms, for a later one; with the
-      worker source withheld 116 MB (14.6 MB compressed), in 61 to 72 ms, and with the
-      native source withheld too 1.8 million rows, 122 MB (16.5 to 16.8 MB compressed), in
-      101 to 106 ms, the namespace's documents read once; none took more memory than the
-      plain read's 102 MB. The records window read 400 thousand rows, 30 MB (6.2 MB
-      compressed), as before, in 32 to 38 ms where 30 to 32 ms, with 16 to 23 MB of memory
-      where 13 to 20 MB. A count of 500 pairs read 169 thousand rows, 7.0 MB, the same with
-      the worker source withheld, and 349 thousand rows, 12.7 MB (3.0 to 4.0 MB
-      compressed), in 65 to 72 ms where 48 to 55 ms, with the native source withheld. The
-      check's page read 91 thousand rows, 5.1 MB (0.76 MB compressed), in 28 to 30 ms with
-      7 MB of memory, where the key order read 82 thousand, 4.0 MB; its count of 250 pairs
-      and 250 mentions 84 thousand rows, 3.5 MB (0.69 MB compressed), in 42 to 53 ms, and
-      its count again of 250 mentions without the withheld copies 43 thousand rows, 1.8 MB
-      (0.52 MB compressed), in 28 to 31 ms. The withhold state is read from the process's
-      cache, from the store at most once per 30 seconds a namespace; the check adds a page
-      read, a record read per kind of its mention suggestions, an alias read and a count a
-      window, with a withhold one more of each for the mentions the count found unnamed,
-      an insert and a delete when it changes a suggestion, and a watermark write when its
-      position moved. A rollback needs no step: N-1 reads the hashes as above and ignores
-      `recheck`. `tests/unit/test_entity_suggestion_recheck.py`,
-      `tests/unit/test_entity_pass_positions.py` and
-      `tests/unit/test_entity_pairs_served_items.py` check N's side; the mixed-version gate
-      does not check this rule.
+1477. **The entity suggestion pass leaves out the copies a read of the namespace withholds, checks
+      its open suggestions again, and keeps no entity in its watermark** (no migration, no setting,
+      no wire field; a stored form: the pass's watermark row; `copy_freshness.withheld`,
+      `entity_suggest_pass._recheck`, `entity_pairs.OPEN_AFTER`, `entity_pairs.read_watermark`,
+      `item_links.MENTION_FORMS_SINCE`, `entity_records._CHANGED_SINCE`, the journal path
+      `entity.suggestion_recheck`). N reads what a read of the namespace withholds once a window and
+      leaves those copies out of its mention and co-mention reads, and a window that cannot read it
+      plans nothing and is noted as failed, its watermark kept. N-1 reads every such copy. Each N
+      window then checks 250 of the open suggestions no decision holds, by kind and hash of the ends
+      from the position its watermark keeps: a `mention_record` suggestion whose mention no item
+      every reader reads names is deleted, every version up to the one checked, unless a copy
+      withheld for now names it, and one whose count moved takes a new version; N-1 checks none. N
+      writes the watermark's JSON as `links` `[version, hash]`, `records` `[version, kind, hash]`
+      and `recheck` `[kind, hash]`, each hash a `cityHash64` of the address, key or pair of ends the
+      position would otherwise name, and orders the two windows by it; N-1 writes `links`
+      `[version, address]` and `records` `[version, kind, key]` and no `recheck`. N reads an address
+      or key in a position as hash 0, so it reads that version's rows again from the first, and
+      starts a lap of the check for a row with no `recheck`; each position is read on its own, so
+      one it cannot read starts only its own window or lap again. N writes a row holding either
+      again on its next window of the namespace, whether or not a position moved. N-1 reads N's
+      hashes as an address and a key: at the version a window stopped in, it reads the mentions of
+      that version again, and may pass over a record of that version and kind whose key sorts before
+      the hash's digits, which then opens no suggestion until the record is written again. One
+      leader runs the worker, so a window is planned by whichever build holds the lease, and both
+      move one watermark. While both serve, N-1 may count a withheld copy, and may open again a
+      suggestion N deleted when it reads the mention in a later window; each is served on either
+      build until N's check reaches it. N-1 may also open a suggestion from a mention only a
+      withheld copy names: N's check keeps it, counted without the copy, for as long as the copy is
+      withheld, so it is served on either build until then. The versions of the watermark row N-1
+      wrote keep the address and key they name until N's next window of the namespace writes the row
+      again and the table merges them away; a namespace that no longer holds an entity kind is not
+      walked, so the row N-1 last wrote there keeps them until the namespace holds a kind again or
+      is erased. With nothing withheld the co-mention read is the statement N-1 sends. On
+      clickhouse-local 26.12.4 at `max_threads` 8, over 1.6 million links of a namespace (3.4
+      million in all), a tenth of the items a worker source's copies and a tenth a native source's
+      documents, 200,000 records of a namespace (400,000 in all), written 2,000 to a version, and
+      40,300 suggestion rows of a namespace: the mention window ordered by the hash read what the
+      address order read, 1.6 million rows and 75 MB (12.7 MB compressed) for a first window, in 51
+      to 63 ms where 55 to 62 ms, and 855 thousand rows, 40 MB, in 46 to 49 ms where 49 to 52 ms,
+      for a later one; with the worker source withheld 116 MB (14.6 MB compressed), in 61 to 72 ms,
+      and with the native source withheld too 1.8 million rows, 122 MB (16.5 to 16.8 MB compressed),
+      in 101 to 106 ms, the namespace's documents read once; none took more memory than the plain
+      read's 102 MB. The records window read 400 thousand rows, 30 MB (6.2 MB compressed), as
+      before, in 32 to 38 ms where 30 to 32 ms, with 16 to 23 MB of memory where 13 to 20 MB. A
+      count of 500 pairs read 169 thousand rows, 7.0 MB, in 48 to 55 ms, the same rows in 43 to 49
+      ms with the worker source withheld, and 349 thousand rows, 12.7 MB (3.0 to 4.0 MB compressed),
+      in 65 to 72 ms with the native source withheld too. The check's page read 91 thousand rows,
+      5.1 MB (0.76 MB compressed), in 28 to 30 ms with 7 MB of memory, where the key order read 82
+      thousand, 4.0 MB; its count of 250 pairs and 250 mentions 84 thousand rows, 3.5 MB (0.69 MB
+      compressed), in 42 to 53 ms, and its count again of 250 mentions without the withheld copies
+      43 thousand rows, 1.8 MB (0.52 MB compressed), in 28 to 31 ms. The withhold state is read from
+      the process's cache, from the store at most once per 30 seconds a namespace; the check adds a
+      page read, a record read per kind of its mention suggestions, an alias read and a count a
+      window (two of each when a page's pairs and mentions come to more than 500), with a withhold
+      one more of each for the mentions the count found unnamed, an insert and a delete when it
+      changes a suggestion, and a watermark write when its position moved or the row holds an
+      address or key. A rollback needs no step: N-1 reads the hashes as above and ignores `recheck`.
+      `tests/unit/test_entity_suggestion_recheck.py`, `tests/unit/test_entity_pass_positions.py` and
+      `tests/unit/test_entity_pairs_served_items.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

@@ -24,7 +24,8 @@ window also checks a page of the open suggestions again from the position its wa
 keeps (`_recheck`), so a suggestion or a count those items no longer bear out is served
 for at most one lap of them; a suggestion whose mention only a withheld copy names is kept
 for when the copy is served again. The watermark names no entity: each position ends in a
-hash.
+hash, and a row an earlier build wrote with an address or key in a position is written
+again on the namespace's next window.
 """
 
 from __future__ import annotations
@@ -307,7 +308,9 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
             (read[-1][0].version, read[-1][0].kind, read[-1][1]) if read else w.records,
             checked,
         )
-        if moved != w:
+        # A row an earlier build wrote names the address and key it last read: it is
+        # written again though nothing moved, or a quiet namespace would keep the name.
+        if w.rewrite or moved != w:
             await entity_pairs.write_watermark(org, namespace, moved, ch=ch)
     metrics.record_entity_suggestions("open", out.opened)
     metrics.record_entity_suggestions("dropped", out.outranked + out.dropped_over_cap)
@@ -691,10 +694,11 @@ async def _recheck(
     served whole again once they are. A `mention_record` pair's mention is its end no
     record of the namespace answers; with both ends answered neither is, and with none
     either may be. One read of the page under sequential consistency, so it holds this
-    window's writes, one record read per kind, then one alias read and one count, and with
-    `exclude` one more of each for the mentions it left unnamed: the position the next
-    window starts from (empty past the last suggestion), and how many were given a new
-    count and how many deleted."""
+    window's writes, one record read per kind, then an alias read and a count per
+    CO_MENTION_PAIRS_MAX of its pairs and mentions, mostly one, two when pairs with neither
+    end answered bring it past that (750 at most), and with `exclude` one more of each for
+    the mentions it left unnamed: the position the next window starts from (empty past the
+    last suggestion), and how many were given a new count and how many deleted."""
     with sequential_reads():
         read = await entity_pairs.open_after(org, namespace, after, RECHECK_PAGE, ch=ch)
     if not read:
