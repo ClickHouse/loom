@@ -385,6 +385,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:served_key_rows",
             "server.memory.store.reads:versions_above",
             "server.memory.store.reads:whole_rows",
+            "server.memory.store.record_conflicts:dangling",
             "server.memory.store.record_rewrites:delete_below",
             "server.memory.store.record_rewrites:restamp",
             "server.memory.store.record_rewrites:stored",

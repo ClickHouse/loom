@@ -479,7 +479,12 @@ instead of replacing:
   first single sign-on sign-in is asked to sign in again, and no personal namespace is
   made, so a private save answers 503 too and whoami's `private_notes` says `absorb`
   (`server/core/absorbs_here.py`). No [security canary](security.md#security-canary) round
-  starts there until then. Every call that names no org acts in the org
+  starts there until then, and the `orphan_vector_reconcile` worker deletes no conflict row
+  of such an org until then: the copy attaches `memory_record_conflicts` before the record
+  tables and a later pass replaces the units it copied, so a conflict row there can name a
+  record whose row is not attached yet
+  ([decision purge](decision-lineage.md#the-decision-purge)). Every call that names no org
+  acts in the org
   `LOOM_SELF_SIGNUP_ORG` names: with auth off each call without a token, with auth on a `*`
   token's off an org host. So every pass refuses that org until the absorb lands or its
   Postgres copy commits (`instance_absorb._refuse_default_org`, which reads the pass's own

@@ -908,11 +908,18 @@ async def test_an_explicit_version_override_is_kept() -> None:
 
 
 class _SiteCH(_RMTCH):
-    """FINAL fake that also answers the status-divergence scan and leaves every
-    other loom.memory read empty."""
+    """FINAL fake that also answers the status-divergence scan, leaves every
+    other loom.memory read empty, and answers the reads of the reconcile pass's step
+    over the conflict rows with none (a record table's engine: not replicated)."""
 
-    async def query_all(self, sql, params=None):
+    async def query_one(self, sql, params=None):
+        assert "FROM system.tables" in sql
+        return None
+
+    async def query_all(self, sql, params=None, **_):
         if "FROM loom.conflict_allowlist" in sql or "AS peer_hash" in sql:
+            return []
+        if "move_partitions" in sql or "FROM loom.memory_record_conflicts" in sql:
             return []
         if "embeddings_status" in sql:
             return [{**_LIVE, "status": "superseded", "invalid_at": None}]

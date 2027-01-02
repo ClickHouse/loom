@@ -1766,7 +1766,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
         "or a marker still needs"
     ),
-    "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
+    "orphan_vector_reconcile": (
+        "tombstones vectors whose memory is gone and deletes conflict rows naming a record "
+        "that is gone: a deletion"
+    ),
     "delete_version_check": "finishes deletes their writers asked for",
     "redacted_operand_sweep": (
         "deletes the operands stated beside redacted text, which its redaction asked for: "

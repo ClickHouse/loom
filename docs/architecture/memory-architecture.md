@@ -2444,6 +2444,7 @@ that drives them are in [entity identity](entity-identity.md).
 | `entity_extractor`        | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                               | Yes |
 | `projection_repair`       | `memory_projection_failures` (Postgres: its jobs)            | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
 | `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
+| `orphan_vector_reconcile` | Conflict rows naming a record no record table holds          | A lightweight delete on `memory_record_conflicts`                                                             | No  |
 | `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
 | `sensitivity_sweep`       | Recent rows that skipped detection; `high` rows' leftovers   | A labelled version; `high` rows' embedding rows tombstoned, and the chunks a `high` row still has             | No  |
 | `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |

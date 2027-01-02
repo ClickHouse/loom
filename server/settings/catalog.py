@@ -6080,20 +6080,24 @@ class MemorySettings(BaseModel):
     graph_relink_interval_s: int = Field(default=3600, ge=60)
 
     # Re-emit, with a tombstone, vector rows still live after their loom.memory
-    # row was tombstoned or erased, so search stops offering them. Bounded per
-    # pass; loom.integrity.orphan_vectors should read 0 between passes.
+    # row was tombstoned or erased, so search stops offering them, and delete the
+    # loom.memory_record_conflicts rows that name a record no record table holds.
+    # Bounded per pass; loom.integrity.orphan_vectors should read 0 between passes.
     orphan_vector_reconcile_enabled: bool = True
     # Seconds between orphan vector reconcile passes.
     orphan_vector_reconcile_interval_seconds: int = 600
-    # Orphaned keys one pass re-emits tombstones for (at least 1).
+    # Keys one pass takes of each kind: orphaned keys it re-emits tombstones for, and
+    # keys whose conflict rows name a record no record table holds (at least 1).
     orphan_vector_reconcile_max_keys_per_pass: int = Field(default=500, ge=1)
     # Seconds a write's memory row and embedding row may land apart before a repair takes
     # one without the other for broken. Two workers read it: the orphan vector reconcile
-    # leaves a younger unmatched embedding alone (not a deletion), and the embedding
-    # worker's orphan scan leaves alone a younger memory whose key holds no embedding row,
-    # or one of other text (not a failed write). A `memory.set` answered `pending` over a
-    # key's live value holds its search document's stub from the embedding worker for as
-    # long, so after its step fails or is cancelled no search serves the key until then.
+    # leaves alone a younger unmatched embedding (not a deletion) and a younger conflict
+    # row naming a record no record table holds (that record's row may not have reached
+    # the replica yet), and the embedding worker's orphan scan leaves alone a younger
+    # memory whose key holds no embedding row, or one of other text (not a failed write).
+    # A `memory.set` answered `pending` over a key's live value holds its search
+    # document's stub from the embedding worker for as long, so after its step fails or is
+    # cancelled no search serves the key until then.
     orphan_vector_reconcile_grace_seconds: int = 600
 
     # ---- procedures ----
