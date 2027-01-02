@@ -236,6 +236,29 @@ async def test_a_question_about_a_class_default_preserves_it(request_text: str) 
     assert await _reply(st, page, cap, query) == previous
 
 
+@pytest.mark.parametrize(
+    ("python", "declaration", "question"),
+    [
+        (True, "def __init__(self, capacity=7):", "What is the default capacity?"),
+        (True, "max_size: int = 7", "What is the max size?"),
+        (False, "pub(crate) capacity: usize,", "Is capacity a usize?"),
+    ],
+)
+async def test_one_call_keeps_a_requested_member(
+    python: bool, declaration: str, question: str
+) -> None:
+    st, page, _ = _example(python)
+    page[0].body = page[0].body.replace(page[0].body.splitlines()[1], "    " + declaration, 1)
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [page[0], cards[1], page[2], cards[3]]))
+    before, _ = budget_units(page, cap)
+    assert declaration in before[0].body and before[1].elided
+    method = "Queue.take_one" if python else "Queue::take_one"
+    query = f"I use {method}. What does it return?"
+    assert (await _reply(st, page, cap, query))[0].elided
+    assert await _reply(st, page, cap, f"{query} {question}") == before
+
+
 async def test_a_method_that_cannot_fit_does_not_trade_away_other_bodies() -> None:
     st, page, cap = _example()
     page[1].body = "    // source\n" * 200 + page[1].body
@@ -456,7 +479,9 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
     "declaration",
     [
         "capacity = 7",
+        "limit = capacity = 7",
         "CAPACITY = 7\n    def __init__(self, limit=CAPACITY):",
+        "DEFAULT_CAPACITY = 7\n    def __init__(self, limit=DEFAULT_CAPACITY):",
         "def __init__(self, capacity: int = 7):",
         "def __init__(self, items=(), capacity=7):",
         "def __init__(self, items=make(items=()), capacity=7):",
@@ -548,6 +573,28 @@ async def test_a_method_parameter_is_not_a_python_class_field() -> None:
     assert before[0].body and before[1].elided
     after = await _reply(st, page, cap, query)
     assert after[0].elided and after[1] == page[1]
+
+
+@pytest.mark.parametrize("python", [True, False])
+async def test_a_pair_can_name_a_parameter_in_the_method_bodies(python: bool) -> None:
+    st, page, _ = _siblings(python)
+    if python:
+        signature = "def take_one(self,\n                 limit: int = 5):"
+        original = "def take_one(self):"
+        query = "I use q = Queue(). What do q.get() and q.take_one(3) return when limit is 3?"
+    else:
+        signature = "fn take_one(&mut self, limit: usize)"
+        original = "fn take_one(&mut self)"
+        query = "I use q = Queue::new(). What do q.get() and q.take_one(3) return when limit is 3?"
+    page[1].body = page[1].body.replace(page[1].body.splitlines()[1], "    " + signature, 1)
+    page[-1].body = page[-1].body.replace(original, signature)
+    page[-1].end_line += signature.count("\n")
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*page[:3], cards[-1]]))
+    before, _ = budget_units(page, cap)
+    assert signature in before[1].body and before[-1].elided
+    after = await _reply(st, page, cap, query)
+    assert after[1].elided and signature in after[-1].body
 
 
 @pytest.mark.parametrize(
@@ -673,13 +720,22 @@ async def test_an_unverified_swap_keeps_the_page_out_of_the_memo(reason: str) ->
         assert st.work["called_helpers_deadline"] == 1
 
 
-async def test_argument_labels_do_not_request_a_namesake_method() -> None:
+@pytest.mark.parametrize(
+    ("declaration", "question"),
+    [
+        ("def copy(self): ...", "What do q.get(copy=True) and q.take_one(copy=False) return?"),
+        (
+            "DEFAULT_CAPACITY = 7\n    def reverse(self): ...",
+            "What do q.get(reverse=True) and q.take_one(reverse=True) return by default?",
+        ),
+    ],
+)
+async def test_argument_labels_do_not_request_a_namesake_method(
+    declaration: str, question: str
+) -> None:
     st, page, cap = _siblings()
-    page[1].body = page[1].body.replace(
-        "# An unrelated entry in the outline.", "def copy(self): ...", 1
-    )
-    query = "I use q = Queue(). What do q.get(copy=True) and q.take_one(copy=False) return?"
+    page[1].body = page[1].body.replace("# An unrelated entry in the outline.", declaration, 1)
     before, _ = budget_units(page, cap)
     assert before[1].body and before[-1].elided
-    after = await _reply(st, page, cap, query)
+    after = await _reply(st, page, cap, f"I use q = Queue(). {question}")
     assert after[1].elided and after[-1] == page[-1]

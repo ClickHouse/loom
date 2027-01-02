@@ -18,6 +18,7 @@ from server.code.app.search.rust_evidence import _scope_matches
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.tokenize import _subtokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.state import IndexState
 from server.code.domain.index.test_conventions import is_test_unit_path
@@ -59,31 +60,31 @@ def _requests(query: str) -> str:
 
 
 def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
-    # The outline may be the only source of another member or its default.
+    # A typed parameter can look like a field, even at the start of a line.
+    fields = _without_arguments(outline.body)
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
-    members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", outline.body))
-    if len(targets) == 2 and outline.path.endswith(".py"):
+    if outline.path.endswith(".py"):
+        members.update(re.findall(r"(?m)(?:^|=)[ \t]*(\w+)[ \t]*(?=:|=(?!=))", fields))
         # Defaults can include nested calls. Keep every other signature
         # up to the next declaration, including the constructor's.
         parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
         for method, args in zip(parts[1::2], parts[2::2], strict=True):
             if method not in targets:
                 members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
-    if len(targets) == 2 and outline.path.endswith(".rs"):
-        # Rust fields can start after a brace or a comma. In a Python
-        # signature the same punctuation introduces a parameter.
+    elif outline.path.endswith(".rs"):
+        # The field scan sees both public visibility forms as pub.
         members.update(
-            re.findall(
-                r"(?m)(?:^|[{,])[ \t]*(?:pub(?:\([^()\n]+\))?[ \t]+)?(\w+)[ \t]*:(?!:)",
-                outline.body,
-            )
+            re.findall(r"(?m)(?:^|[{,])[ \t]*(?:pub[ \t]+)?(\w+)[ \t]*(?::(?!:)|=(?!=|>))", fields)
         )
-    others = members - targets - {bare_name(outline.symbol)}
-    if len(targets) == 2:
-        # Prose can ask for the default capacity of a class with CAPACITY.
-        others = {name.casefold() for name in others}
-        subject = subject.casefold()
-    return not others.isdisjoint(re.findall(r"\b\w+\b", subject))
+    # "Default capacity" names DEFAULT_CAPACITY. "Default" alone can describe any argument.
+    prose = " " + " ".join(re.findall(r"\w+", subject.casefold())) + " "
+    for name in members - targets - {bare_name(outline.symbol)}:
+        if f" {name.casefold()} " in prose:
+            return True
+        parts = _subtokens(name)
+        if len(parts) > 1 and f" {' '.join(parts).casefold()} " in prose:
+            return True
+    return False
 
 
 def _subject(query: str, page: list[CodeUnit]) -> bool:
