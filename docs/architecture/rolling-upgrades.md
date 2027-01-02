@@ -40453,7 +40453,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_tier_problem.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1479. **A decision move writes back no record, proposal, search document, chunk or code
+1488. **A decision move writes back no record, proposal, search document, chunk or code
       link suggestion a redaction of a copy in its target removed before the move read
       it** (no migration, no setting, no wire field, no stored field). On N every move
       that finds a head in its target reads the versions it holds at the key, with the
