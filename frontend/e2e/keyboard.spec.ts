@@ -101,6 +101,34 @@ test("a confirm opened from a row's menu hands the focus back to the menu's butt
   await expect(tooltip).toHaveCount(0);
 });
 
+test("Escape cancels a confirmation as soon as Cancel takes focus", async ({ page }) => {
+  await open(page, "/profile");
+  await page.evaluate(() => {
+    function escapeOnFocus(event: FocusEvent) {
+      const button = event.target;
+      if (
+        !(button instanceof HTMLButtonElement) ||
+        button.textContent !== "Cancel" ||
+        !button.closest('[role="dialog"]')
+      ) {
+        return;
+      }
+      document.removeEventListener("focusin", escapeOnFocus);
+      document.documentElement.dataset.confirmEscapeSent = "true";
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    }
+    document.addEventListener("focusin", escapeOnFocus);
+  });
+
+  const trigger = page.getByRole("button", { name: /^Actions for / }).first();
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-confirm-escape-sent", "true");
+  await expect(page.getByRole("dialog", { name: /^Delete section / })).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
 test("Escape on the memory list is left alone while nothing is selected", async ({ page }) => {
   await open(page, "/memories");
   const prevented = await page.evaluate(() => {
