@@ -76,8 +76,9 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
     requests = {"".join(m[0].split()) for m in _CALLS.finditer(_request(text))}
     found = []
     for chain in _examples(query):
-        # A question about the setter's own return needs no field reader.
-        if not requests - {objects[0] + chain}:
+        # Another call in the same question can be setup for the setter.
+        # Require a question about a call separate from the setting.
+        if not requests or objects[0] + chain in requests:
             continue
         terminal = re.search(r"\.(([a-z]\w*)\([^()]*\))\Z", chain)
         if not terminal:

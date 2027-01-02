@@ -314,15 +314,17 @@ async def test_a_type_argument_must_not_hide_another_receiver(
 @pytest.mark.parametrize(
     "sentence",
     [
-        "What does decoder.rule(\"color\").whenEmpty().replaceWith('x') return, the same instance or a copy?",
-        "Does `decoder.rule(\"color\").whenEmpty().replaceWith( 'x' )` return a new object?",
+        "I call decoder.reset(). What does decoder.rule(\"color\").whenEmpty().replaceWith('x') return, the same instance or a copy?",
+        "I call decoder.reset(). Does `decoder.rule(\"color\").whenEmpty().replaceWith( 'x' )` return a new object?",
+        "After decoder.reset(), does decoder.rule(\"color\").whenEmpty().replaceWith('x') return the same instance or a copy?",
+        "Does decoder.rule(\"color\").whenEmpty().replaceWith('x') return a new object after decoder.reset()?",
     ],
 )
 async def test_only_a_request_for_another_call_needs_the_field_reader(
     monkeypatch: pytest.MonkeyPatch, sentence: str
 ) -> None:
     repo, st, rows = _case(monkeypatch)
-    order = await _order(repo, st, rows, "I call decoder.reset(). " + sentence, 5)
+    order = await _order(repo, st, rows, sentence, 5)
     assert not st.body_group and all(u.unit_id != "apply" for u in order)
     repo.file_rows_for_paths.assert_not_awaited()
 
