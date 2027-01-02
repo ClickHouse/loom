@@ -951,14 +951,17 @@ _STORED_MARKS = store.marked_keys
 
 def _marked_copy(*rows: MemoryRow) -> LocalCH:
     """ClickHouse's copy of `rows`, each still `active`, with Cy's mark on each, a second
-    after the one before."""
+    after the one before. The marks are stamped from `NOW`, not the clock: `LocalCH` runs
+    its setup again before each read, so a page's marks would move past the position the
+    page before named."""
+    start = f"toDateTime64('{NOW:%Y-%m-%d %H:%M:%S}', 3, 'UTC')"
     held = ", ".join(
         f"('o', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', '{r.memory_key}', 'decision',"
         f" 'Decided.', {r.version}, '{r.memory_id}', 'active')"
         for r in rows
     )
     marks = ", ".join(
-        f"('o', '{NS}', '{r.memory_id}', now64(3) + {n}, 'r-{n}', '{EXTRACTOR_AGENT}',"
+        f"('o', '{NS}', '{r.memory_id}', {start} + {n}, 'r-{n}', '{EXTRACTOR_AGENT}',"
         f" '{r.memory_key}', 'reject', 'decision.review', 'human:{CY}', {r.version})"
         for n, r in enumerate(rows, 1)
     )
