@@ -358,6 +358,25 @@ and `committed_lists_with_parts` with the same signatures. `loom authority migra
 a ClickHouse-authority deployment's documents onto shards through these batches once the
 switch routes the ops here.
 
+### Shard writes
+
+Each writer of a document or per-document table under the Postgres authority has a shard
+write its call site switches to, taking the inputs the call site has, or a reason it has
+none: the table it writes goes at step 9 of the [cutover](content-shards.md#the-cutover-copy)
+with nothing in its place. `tests/unit/test_content_shard_writers.py` holds the ledger,
+finds the writers by the statements that name those tables, and fails on one it does not
+list. No op, worker, boot step or CLI command calls a shard write yet.
+
+`content_documents.insert_many` and `insert_one` are `documents.insert_many` and
+`insert_one` on the rows' shard. Main's checks run first: a live row the suites' admission
+does not name refuses the call (503), and so does an unfinished erasure that may reach the
+namespace (`ErasureUnfinished`), before anything is sent; then `commit` sends the rows,
+refusing a held tombstone or an org past a limit by row. `content_ingest.publish` is an
+ingest run's publish, and a hidden-text recheck's: the document row, the run's cut with each
+chunk's mark (`ingest_run.chunk_marks`) and the originals the row serves (its upload or
+transcript and its artifact) as one write. A row's times are kept to the second, as main's
+head keeps them, so a shard write leaves the rows the cutover copies of main's result.
+
 ## Embedding
 
 The embedding drain ([content shards](content-shards.md#the-embedding-drain)) returns each

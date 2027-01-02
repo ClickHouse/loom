@@ -1,12 +1,15 @@
 """`content_documents`' pure parts: a row's text as segments, an original's sealed parts,
-the error each refusal answers and the refused rows a batch answers, and the commits it
-refuses before any read."""
+the error each refusal answers and the refused rows a batch answers, the commits it refuses
+before any read, and a row's times kept to the second. `insert_many`'s checks before the batch: a live text the suites'
+admission does not name and an unfinished erasure refuse the call before anything is sent,
+and the batch's refusals come back by row, the one of `insert_one` raised."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -14,6 +17,8 @@ import pytest
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import ShardRange
 from server.core.errors import (
+    BackendUnavailableError,
+    ErasureUnfinished,
     HoldsUnreadableError,
     LegalHoldError,
     QuotaExceededError,
@@ -21,17 +26,20 @@ from server.core.errors import (
 )
 from server.knowledge.app import content_documents, content_quotas, content_writer
 from server.knowledge.app.content_documents import Text
+from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal
 from server.knowledge.domain.content_seal import DIRECT, SourceKey
+from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.extract.artifact import Locator
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.hidden_text import REASONS, HiddenSpan, passage_sha256
 from server.knowledge.domain.legal_holds import PRESERVED, unreadable_message
 from server.knowledge.domain.segments import Segment
+from server.knowledge.store import erasure_hold
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
 DIRECTORY = Directory(
@@ -340,3 +348,106 @@ async def test_a_turn_with_no_document_row_sends_its_sync_entries_alone(
     assert (alone.op, alone.sync, alone.source_uri) == (Op.SYNC, turn, "sync:s-1")
     await content_documents.sync_turn("acme", "team", ())
     assert len(sent) == 1
+
+
+def test_a_rows_times_are_kept_to_the_second_as_mains_head_keeps_them() -> None:
+    """Fails when a shard head keeps the microseconds of a time main's head stores to the
+    second (`pg_documents.encode_row`), which the cutover copies."""
+    at = datetime(2026, 1, 2, 3, 4, 5, 678901)
+    stored = content_documents._as_stored(_doc("doc://a", ingested_at=at, hidden_visible_at=None))
+    assert stored == _doc("doc://a", ingested_at=at.replace(microsecond=0), hidden_visible_at=None)
+    assert cc.sealed_fields(stored)["ingested_at"] == "2026-01-02T03:04:05"
+
+
+def _doc(uri: str, sha: str = "sha-a", **fields: Any) -> dict[str, Any]:
+    row = {"org": "acme", "namespace": "team", "source_uri": uri, "content_sha256": sha}
+    return {"superseded_at": None, **row, **fields}
+
+
+ADMITTED = DocumentAdmission("acme", "team", frozenset({("doc://a", "sha-a")}))
+
+
+@pytest.fixture
+def _batch(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+    """What `insert_many` does past its checks, in order: the erasure read of the rows'
+    namespace and the commit it sends, answering `doc://b` refused as moved."""
+    done: list[tuple[str, Any]] = []
+
+    async def hold(org: str, namespace: str, *, what: str) -> None:
+        done.append(("hold", (org, namespace, what)))
+
+    async def commit(rows: list[dict[str, Any]], **kw: Any) -> dict[str, Exception]:
+        done.append(("commit", (rows, kw)))
+        return (
+            {"doc://b": HeadMoved("doc://b")}
+            if any(r["source_uri"] == "doc://b" for r in rows)
+            else {}
+        )
+
+    monkeypatch.setattr(erasure_hold, "hold", hold)
+    monkeypatch.setattr(content_documents, "commit", commit)
+    return done
+
+
+async def test_a_live_text_the_suites_did_not_admit_refuses_the_call_before_anything(
+    _batch: list[tuple[str, Any]],
+) -> None:
+    with pytest.raises(BackendUnavailableError):
+        await content_documents.insert_many(
+            [_doc("doc://a"), _doc("doc://c", "sha-c")], admission=ADMITTED, over={}
+        )
+    assert _batch == []
+
+
+async def test_an_unfinished_erasure_refuses_the_call_before_the_batch(
+    monkeypatch: pytest.MonkeyPatch, _batch: list[tuple[str, Any]]
+) -> None:
+    async def held(org: str, namespace: str, *, what: str) -> None:
+        raise erasure_hold.write_refused(whole_namespace=True)
+
+    monkeypatch.setattr(erasure_hold, "hold", held)
+    with pytest.raises(ErasureUnfinished):
+        await content_documents.insert_many([_doc("doc://a")], admission=ADMITTED, over={})
+    assert _batch == []
+
+
+async def test_insert_many_sends_one_commit_and_answers_its_refusals_by_row(
+    _batch: list[tuple[str, Any]],
+) -> None:
+    # A tombstone stores no text, so the suites name none.
+    gone = _doc("doc://b", "sha-b", superseded_at="2020-01-01 00:00:00")
+    text = Text([Chunk(idx=0, text="x", context="")])
+    refused = await content_documents.insert_many(
+        [_doc("doc://a"), gone],
+        admission=ADMITTED,
+        over={"doc://a": 0, "doc://b": 5},
+        texts={"doc://a": text},
+        built_from=[("doc://z", 3)],
+        originals={"doc://a": [b"file", b"artifact"]},
+    )
+    assert list(refused) == ["doc://b"] and isinstance(refused["doc://b"], HeadMoved)
+    [hold, (_, (rows, kw))] = _batch
+    assert hold == ("hold", ("acme", "team", erasure_hold.DOCUMENT_WRITE))
+    assert [r["source_uri"] for r in rows] == ["doc://a", "doc://b"]
+    assert kw == {
+        "over": {"doc://a": 0, "doc://b": 5},
+        "texts": {"doc://a": text},
+        "built_from": [("doc://z", 3)],
+        "carried": {},
+        "originals": {"doc://a": [b"file", b"artifact"]},
+    }
+
+
+async def test_insert_one_raises_its_rows_refusal_and_sends_nothing_for_no_row(
+    _batch: list[tuple[str, Any]],
+) -> None:
+    gone = _doc("doc://b", superseded_at="2020-01-01 00:00:00")
+    with pytest.raises(HeadMoved):
+        await content_documents.insert_one(gone, admission=NO_NEW_TEXT, over=5)
+    await content_documents.insert_one(_doc("doc://a"), admission=ADMITTED, over=0)
+    assert [sent[1]["over"] for step, sent in _batch if step == "commit"] == [
+        {"doc://b": 5},
+        {"doc://a": 0},
+    ]
+    assert await content_documents.insert_many([], admission=NO_NEW_TEXT, over={}) == {}
+    assert len(_batch) == 4
