@@ -200,6 +200,7 @@ def test_help_for_one_result_does_not_replace_the_page_for_another(
     [
         "A DifferentReader is configured. ",
         "I have a reader of type api.Parser. ",
+        "I'm using a Parser called reader. Here's my example. ",
         "Parser backup, reader; ",
         "I also call reset(). ",
         "Suppose that the field is defined by other.<String>init(). ",

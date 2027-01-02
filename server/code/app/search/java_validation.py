@@ -241,7 +241,7 @@ def select_java_validation(
         or not asks_for_behavior_source(query)
     ):
         return ()
-    text = _LITERAL.sub(_quote, query)
+    text = _LITERAL.sub(_quote, re.sub(r"(?<=\w)'(?=\w)", "’", query))
     request = " ".join(s for s in re.split(r"(?<=[.?!]) +", text) if s.endswith("?"))
     asked = _CALL.findall(request)
     if not asked or not _FAILURE.search(request) or len({a[:2] for a in asked}) != 1:
