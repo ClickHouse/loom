@@ -562,6 +562,23 @@ def test_a_helper_must_read_the_fields_from_its_input(setup: str, owner: str) ->
     assert _first_script_hit([table, reader, guard], query).body == expected.body
 
 
+def test_a_different_module_can_import_only_the_option_table() -> None:
+    table, writer = _script_chunks(
+        "export const options = { limit: 1, fast: false };\n"
+        "export function write(o) { if (o.limit && o.fast) throw Error(); }\n",
+        "web/options.js",
+    )
+    imported, reader = _script_chunks(
+        "import { options } from './options.js';\n"
+        "export function read(o) { return { ...options, ...o }; }\n",
+        "web/api.js",
+    )
+    table.score, writer.score, reader.score, imported.score = 0.030, 0.026, 0.017, 0.009
+    reader.via = imported.via = "lexical"
+    query = "What does api.read({limit: 3, fast: true}) return?"
+    assert _first_script_hit([table, writer, reader, imported], query).body == table.body
+
+
 def test_a_named_member_keeps_its_options_ahead_of_a_separate_writer() -> None:
     table, reader, owner, writer = _script_chunks(
         "export const options = { limit: 1, fast: false, size: 20 };\n"

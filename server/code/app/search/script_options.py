@@ -170,10 +170,14 @@ def _checks_named_call(
     """A sibling can use the same options for a different operation."""
     scope, _, check = unnumbered(unit.symbol).rpartition("::")
     named, exports = [], []
+    other_module = False
     for other, _ in scored:
-        if other.path != unit.path or other.kind != "function" or other is unit:
+        if other.kind != "function" or other is unit:
             continue
         owner, _, name = unnumbered(other.symbol).rpartition("::")
+        if other.path != unit.path:
+            other_module |= bare_name(unnumbered(other.symbol)) in requested
+            continue
         if owner != scope:
             if name in requested:
                 return False
@@ -186,7 +190,9 @@ def _checks_named_call(
         elif name == "default":
             exports.append(other)
     if not named:
-        return True
+        # A call in another file can import only the table. Its use of a
+        # sibling validator is unknown without the connecting call.
+        return not other_module
     # Bind a literal in the only or final argument to the same parameter.
     # Nested calls, multiple invocations and defaults can change that binding.
     targets = {bare_name(unnumbered(u.symbol)) for u in named}
