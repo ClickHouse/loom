@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from typing import NamedTuple
 
 from server.code.app.search.definitions import _MAX_NAMES
@@ -136,14 +137,14 @@ def _patched_keyword(kw: ast.keyword, targets: set[str]) -> bool:
 
 
 class _TestScope(NamedTuple):
-    bindings: set[str]
+    unresolved: set[str]
     nodes: list[ast.AST]
     patches: set[str]
 
     def changes(self, targets: set[str]) -> bool:
         # Imports, fixtures and setup hooks can be ranked in any order.
         # Check all of them against the same candidate before promoting it.
-        if self.bindings & targets:
+        if self.unresolved & targets:
             return True
         # Explicit setters name their target. Keep rejecting setters passed
         # around as values.
@@ -190,6 +191,50 @@ class _TestScope(NamedTuple):
         return writes_attribute(remaining, targets) or any(map(namespace_access, remaining))
 
 
+def _sibling_metadata(
+    nodes: list[ast.AST],
+    siblings: dict[int, ast.FunctionDef | ast.AsyncFunctionDef],
+    detached: dict[int, ast.expr],
+) -> set[ast.AST]:
+    """Recognize marks and scoped patches belonging to a distinct, uncalled test."""
+    if not siblings:
+        return set()
+    bound = binding_counts(nodes)
+    uses = Counter(n.id for n in nodes if isinstance(n, ast.Name))
+    uses.update(n.attr for n in nodes if isinstance(n, ast.Attribute))
+    uses.update(n.name.rpartition(".")[2] for n in nodes if isinstance(n, ast.alias))
+    plain: set[str] = set()
+    ignored: set[ast.AST] = set()
+    for line, fn in siblings.items():
+        if bound[fn.name] != 1:
+            continue
+        decorators = fn.decorator_list
+        if line in detached:
+            decorators = [detached[line], *decorators]
+        if not decorators:
+            plain.add(fn.name)
+        if uses[fn.name]:
+            continue
+        match decorators:
+            case [ast.Call(func=ast.Attribute(attr="dict") as helper)]:
+                ignored.add(helper)
+            case []:
+                for stmt in fn.body:
+                    for node in ast.walk(stmt):
+                        match node:
+                            case ast.Call(func=ast.Attribute(attr="stopall"), args=[], keywords=[]):
+                                ignored.add(node.func)
+                            case ast.Attribute(attr="sentinel", ctx=ast.Load()):
+                                ignored.add(node)
+    for node in nodes:
+        match node:
+            case ast.Attribute(value=ast.Name(id=receiver), attr="pytestmark", ctx=ast.Store()) if (
+                receiver in plain and uses[receiver] == 1
+            ):
+                ignored.add(node)
+    return ignored
+
+
 def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestScope | None:
     """Parse each visible test chunk once for both the call and its supporting method."""
     previous = max(
@@ -197,12 +242,17 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
         default=0,
     )
     bindings: set[str] = set()
+    unresolved: set[str] = set()
+    siblings: dict[int, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    detached: dict[int, ast.expr] = {}
     nodes: list[ast.AST] = []
     for unit in parts:
         if unit.kind == "function":
             if not (fn := python_function("".join(source_lines(unit)))):
                 return None
             bindings.add(unnumbered(unit.symbol).partition("::")[2])
+            if unit is not test and fn.name.startswith("test_") and unit.symbol.count("::") == 1:
+                siblings[unit.start_line] = fn
             nodes.extend(ast.walk(fn))
             continue
         if unit.kind == "class_skeleton":
@@ -215,7 +265,7 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
         if not module and unit.kind == "class_skeleton":
             # Elided method bodies can leave an incomplete class declaration.
             # A name in that outline cannot be ruled out as a replacement.
-            bindings.update(re.findall(r"\w+", unit.body))
+            unresolved.update(re.findall(r"\w+", unit.body))
             continue
         if not module and source.startswith("@"):
             # Apply the same undecorated-test requirement as plain_function
@@ -223,6 +273,12 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
             if previous < unit.end_line < test.start_line:
                 return None
             module = _module(source[1:], unit.path)
+            if (
+                module
+                and len(module[0].body) == 1
+                and isinstance(expr := module[0].body[0], ast.Expr)
+            ):
+                detached[unit.end_line + 1] = expr.value
         if not module:
             return None
         tree, _, scope = module
@@ -235,6 +291,9 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
         }
         bindings.update(binding_counts(n for n in scope if n not in direct))
         nodes.extend(ast.walk(tree))
+    # A local name does not shadow an attribute of the imported package.
+    if bindings & {package, "dict", "pytestmark"}:
+        return None
     patches = {"patch"}
     while aliases := _aliases(nodes, patches):
         patches.update(aliases)
@@ -245,7 +304,8 @@ def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestSco
     marked = {"pytestmark", bare_name(test.symbol)}
     if any(isinstance(node, ast.Name) and node.id in marked for node in nodes):
         return None
-    return _TestScope(bindings, nodes, patches)
+    ignored = _sibling_metadata(nodes, siblings, detached)
+    return _TestScope(unresolved, [n for n in nodes if n not in ignored], patches)
 
 
 def _inherited(cls: ast.ClassDef, package: str) -> set[tuple[str, str]]:
@@ -547,7 +607,8 @@ def select_input_example(
         and name in assertion
         and "==" in assertion
     ]
-    if len(candidates) > _FIRST_PAGE:
+    # Keep the same source budget when many short tests call this function.
+    if sum(len(rows[i].body) for i in candidates) > _FIRST_PAGE * MAX_BODY_CHARS:
         return None
     matches = [i for i in candidates if _asserts(rows[i], package, public, syntax)]
     if len(matches) != 1 or not _FIRST_PAGE <= matches[0] < len(ranked):
@@ -562,7 +623,7 @@ def select_input_example(
     if (
         sum(len(u.body) for u in parts) > _FIRST_PAGE * MAX_BODY_CHARS
         or not (scope := _test_scope(parts, package, test))
-        or scope.changes({package, name, "dict", "pytestmark"})
+        or scope.changes({package, name, "dict", "pytestmark", "__code__"})
     ):
         return None
     selected = (0, matches[0], *_companion(ranked, rows, test, package, public, parts, scope))

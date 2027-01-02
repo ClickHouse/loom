@@ -956,3 +956,71 @@ def substitute(monkeypatch):
         assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
         assert st.body_group == ("decode", "test_choice_order")
     assert st.supporting_ids == (("Reader::expand",) if target == "other" else ())
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        "from tools import decode",
+        "from alternative import decode",
+        "def decode(data):\n    return data",
+        "def test_other():\n    pass\n\n"
+        "test_other.pytestmark = [pytest.mark.xfail(reason='known bug')]",
+        "def test_other():\n    assert patch.sentinel",
+        "def test_other():\n    patch.stopall()",
+        "@patch.dict('os.environ', {'TEST_MODE': 'alternate'})\ndef test_other():\n    pass",
+    ],
+)
+async def test_separate_test_bindings_and_metadata_leave_the_qualified_call_intact(
+    sibling: str,
+) -> None:
+    rows, st = _rows()
+    source = (
+        f"import tools\nimport pytest\nfrom unittest.mock import patch\n\n{sibling}\n\n{_EXAMPLE}"
+    )
+    _extracted_module(rows, rows[-1], source)
+    assert all(any(line in u.body for u in rows) for line in sibling.splitlines() if line)
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert st.supporting_ids == ("Reader::expand",)
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        "from tools import decode\ntools.decode = replacement  # replace the exported name",
+        "from tools import decode\ndecode.__code__ = alternative.decode.__code__",
+        "def test_other():\n    pass\n\n"
+        "test_other = unknown\ntest_other.pytestmark = [pytest.mark.skip]",
+        "unknown.pytestmark = [pytest.mark.xfail(reason='known bug')]",
+        "@patch.dict('tools.__dict__', decode=alternative.decode)\n"
+        "def test_other():\n    pass\n\ndef setup_module():\n    test_other()",
+        "@patch.dict('tools.__dict__', decode=alternative.decode)\n"
+        "def test_other():\n    pass\n\ndef setup_module():\n    module.test_other()",
+        "def test_other():\n    tools.decode = alternative.decode",
+        "def setup_module():\n    patch.stopall()",
+        "patch.dict('tools.__dict__', decode=alternative.decode).start()",
+    ],
+)
+async def test_unknown_or_indirect_changes_still_disqualify_the_call(sibling: str) -> None:
+    rows, st = _rows()
+    source = (
+        f"import tools\nimport pytest\nfrom unittest.mock import patch\n\n{sibling}\n\n{_EXAMPLE}"
+    )
+    _extracted_module(rows, rows[-1], source)
+    assert all(any(line in u.body for u in rows) for line in sibling.splitlines() if line)
+    await _two_results(rows, st)
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("case", ["unique", "second_match", "over_budget"])
+async def test_many_short_assertions_must_still_have_one_match(case: str) -> None:
+    rows, st = _rows()
+    for i in range(12):
+        syntax = r"\x3d\x3e\x5b" if case == "second_match" and i == 11 else "a["
+        example = _EXAMPLE.replace("choice_order", f"case_{i}").replace("=>[", syntax)
+        if case == "over_budget":
+            example = example.replace("red", "x" * 1400)
+        rows.append(_unit(f"test_case_{i}", example, 30 + 3 * i, "tests/test_values.py"))
+    result = await _two_results(rows, st)
+    assert (result[1].unit_id == "test_choice_order") == (case == "unique")
