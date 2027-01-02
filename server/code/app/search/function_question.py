@@ -669,13 +669,13 @@ def _collection_result(query: str) -> str:
         or _EVIDENCE.search(inputs)
         or re.search(
             r"\b(?:call|dependency|reference|import)[ -](?:graph|tree|chain|hierarchy)s?\b"
-            r"|\b(?:need|want|require|give|show|include|find|trace|list|locate|provide)\b",
+            r"|\b(?:need|want|require|give|show|include|find|trace|locate|provide|enumerate)\b",
             prose,
             re.I,
         )
         or re.search(
             r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible|usages?|uses? of|"
-            r"occurrences?|matches? of)\b",
+            r"occurrences?|matches? of|calls? to|invocations? of)\b",
             prefix,
             re.I,
         )
@@ -699,6 +699,19 @@ def _collection_result(query: str) -> str:
     ):
         return ""
     setup = _QUOTED_INPUT.sub("it", example)
+    # Each sentence should describe the example. An independent request
+    # can otherwise disappear when its quoted call becomes a pronoun.
+    if any(
+        not re.match(
+            r"(?i)^(?:in [\w+#.-]+,? )?(?:(?:I|we) (?:use|run|call|have|create|make|set|"
+            r"try|invoke|pass|start|assign|define|build|construct|execute|send)\b|"
+            r"after it\b|(?:the|my|our) .{0,120}\bfields?\b)",
+            part.strip(),
+        )
+        for part in re.split(r"(?<=[.!?;])\s+|\n+", setup)
+        if part.strip()
+    ):
+        return ""
     if _LOCATION.search(prefix) or any(
         _REQUEST.match(s)
         or re.match(
