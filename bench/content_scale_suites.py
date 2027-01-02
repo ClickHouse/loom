@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import itertools
 import json
+import math
+import multiprocessing
 import os
 import secrets
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,6 +30,7 @@ from uuid import UUID, uuid4
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_main as cm
 from bench.content_scale_corpus import uri_of
 from server.auth.reader_identity import ReaderIdentity
 from server.clients import gdrive
@@ -38,14 +42,14 @@ from server.core import (
     pg,
     retention_stamps,
 )
-from server.core.hashing import sha256_document_text
 from server.core.naming import new_mirror_name
 from server.core.schema import content_migrate
-from server.core.vectors.index.domain import copy_set_id
 from server.core.vectors.prefix import parse_prefix_label
+from server.embedding import get_embedder
 from server.knowledge.app import (
     access_scope,
     content_cutover,
+    content_cutover_run,
     permission_feeds,
     source_access,
     source_sync,
@@ -57,8 +61,14 @@ from server.knowledge.domain.access_groups import MirroredCopy
 from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.permission_feeds import DriveReads
 from server.knowledge.domain.segments import Segment
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
-from server.knowledge.store import mirrors, pg_documents, shard_writes, sources
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    mirror_uri,
+    source_tag,
+)
+from server.knowledge.store import content_cutover as cutover_store
+from server.knowledge.store import mirrors, shard_writes, sources
 from server.knowledge.store import permission_feeds as feed_store
 from server.settings import settings
 
@@ -111,7 +121,7 @@ def refusal(args: argparse.Namespace) -> str | None:
     if args.name == "migration":
         if not args.texts:
             return "the migration suite writes the corpus the run loaded: --texts"
-        return migration_refusal(services)
+        return migration_refusal(services, args)
     if args.name == "leakage":
         return leakage_refusal(services)
     return None
@@ -151,11 +161,11 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-async def _connected(
-    measure: Callable[[Kept, argparse.Namespace], Awaitable[dict[str, Any]]],
+async def _connected[T](
+    measure: Callable[[Kept, argparse.Namespace], Awaitable[T]],
     services: Kept,
     args: argparse.Namespace,
-) -> dict[str, Any]:
+) -> T:
     await pg.open_pool()
     cell = ch.get_client()
     try:
@@ -517,6 +527,9 @@ async def permissions(services: Kept, args: argparse.Namespace) -> dict[str, Any
 
 # --- migration ----------------------------------------------------------------------------
 MIGRATION_WAREHOUSE = "ladder-migration"
+# The source whose documents one namespace holds, under the source hold: the smallest.
+MIGRATION_SOURCE = "ladder-source"
+SOURCE_NAMESPACE = load.NAMESPACES[-1]
 # The ladder's namespaces on the kept shard, by name: the permissions suite's mirror
 # namespace, placed in the same org, is not one.
 _PLACEMENT = (
@@ -533,48 +546,38 @@ _LANDED = (
     "AND ns_id = {ns_id:UInt64} AND doc_key IN {doc_keys:Array(FixedString(16))} "
     "ORDER BY doc_key, chunk LIMIT 1 BY doc_key, chunk) GROUP BY doc_key"
 )
-# The landed vectors of the documents asked for copied into main's vector copy as main
-# keeps a provider vector, all inside ClickHouse: the loaded vector, then normal noise of its
-# spread to the served width, under each document's address and version in main (`uris[i]`,
-# `main_versions[i]` for the document at `doc_keys[i]`), with the columns a chunk write's
-# copy row sets (`vector_copy.copy_rows`) and the namespace's retention stamps. Noise, not
+# Main's vector copy rows of some documents (`{rows}`, a table as `ch_params.bound_rows`
+# binds one), each as main's builder made it (`vector_copy.copy_rows`) beside the document
+# key and chunk of the vector the load landed that takes its placeholder's place, all inside
+# ClickHouse: that vector, then normal noise of its spread to the served width. Noise, not
 # zeros, so main's vectors take as many bytes to store and read as a provider's; `j` gives
 # each coordinate its own draw, as randNormal's own arguments must be constants.
-_MAIN_VECTORS = (
-    "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, source_uri, "
-    "chunk_idx, doc_version, agent, user_id, session_id, embedding, created_at, "
-    "retention_days, org_retention_days, warm_days) "
-    "SELECT {org:String}, {namespace:String}, {model:String}, {set_id:UInt64}, "
-    "{uris:Array(String)}[i], chunk, {main_versions:Array(UInt64)}[i], 'ladder', '-', '-', "
+_SHARD_VECTORS = (
+    "INSERT INTO loom.chunk_ivf ({names}, embedding) SELECT {names}, "
     "arrayConcat(head, arrayMap(j -> toFloat32(sd * randNormal(0, 1, j)), "
-    "range({pad:UInt32}))), now(), {retention_days:UInt16}, "
-    "{org_retention_days:UInt16}, {warm_days:UInt16} "
-    "FROM (SELECT indexOf({doc_keys:Array(FixedString(16))}, doc_key) AS i, chunk, "
-    "arrayMap(x -> toFloat32(x * scale), vector) AS head, arrayReduce('stddevPop', head) AS sd "
-    "FROM {database:Identifier}.vectors WHERE content_version IN {versions:Array(UInt64)} "
-    "AND org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    "AND doc_key IN {doc_keys:Array(FixedString(16))} "
-    "ORDER BY doc_key, chunk LIMIT 1 BY doc_key, chunk)"
+    "range({{pad:UInt32}}))) FROM ({rows}) AS r INNER JOIN ("
+    "SELECT doc_key, chunk, arrayMap(x -> toFloat32(x * scale), vector) AS head, "
+    "arrayReduce('stddevPop', head) AS sd FROM {{database:Identifier}}.vectors "
+    "WHERE content_version IN {{versions:Array(UInt64)}} AND org_id = {{org_id:UInt64}} "
+    "AND ns_id = {{ns_id:UInt64}} AND doc_key IN {{doc_keys:Array(FixedString(16))}} "
+    "ORDER BY doc_key, chunk LIMIT 1 BY doc_key, chunk) AS v USING (doc_key, chunk)"
+)
+_COPY_TYPES = (
+    "SELECT name, type FROM system.columns WHERE database = currentDatabase() "
+    "AND table = 'chunk_ivf'"
 )
 _TRAINED = (
     "SELECT uniqExact(ns_id) AS n FROM vector_centres WHERE org_id = {org_id:UInt64} "
     "AND complete = 1"
 )
 _CODES = "SELECT count() AS n FROM vector_codes WHERE org_id = {org_id:UInt64}"
-_HEADS = (
-    "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, revision, "
-    "deleted, user_id, row, chunks_revision, chunks_version) "
-    "VALUES ($1, $2, $3, $4, 1, false, '-', $5, 1, $4)"
+_HELD_KEYS = (
+    "SELECT count() AS n FROM held_keys WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
 )
-
-
-def pieces(text: str, n: int) -> list[str]:
-    """`text` cut into `n` pieces of about equal length that lie end to end: main's chunks
-    of a document whose load landed `n` vectors. The cut does not follow the content
-    writer's windows, which overlap and drop blank runs, and the copy reads main's chunks as
-    they are."""
-    cuts = [round(len(text) * k / n) for k in range(n + 1)]
-    return [text[a:b] for a, b in zip(cuts, cuts[1:], strict=False)]
+_WAITING = (
+    "SELECT count() AS n FROM loom.erasure_hold_waits FINAL "
+    "WHERE org = {org:String} AND state = 'waiting'"
+)
 
 
 @dataclass(frozen=True)
@@ -587,83 +590,16 @@ class Landed:
 
 
 @dataclass(frozen=True)
-class Copy:
-    """A landed document whose vectors are copied into main: its key on the kept shard,
-    its address and version in main, and what the load landed of it."""
-
-    doc_key: bytes
-    uri: str
-    version: int
-    landed: Landed
-
-
-@dataclass
 class Main:
-    """The org the suite writes into main's tables, the served model, the content width
-    its vectors are cut to and the served width, the version its documents' versions start
-    from, the kept shard's database, and what it took and wrote."""
+    """The org the suite writes into main's tables, the content width the served vectors
+    are cut to and the served width, the kept shard's database, and the documents it
+    writes."""
 
     org: str
-    model: str
     dims: int
     width: int
-    version: int
-    count: int
     database: str
-    taken: int = 0
-    documents: int = 0
-    chunks: int = 0
-
-
-def main_rows(
-    main: Main, namespace: str, uri: str, version: int, text: str, chunks: int
-) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-    """One document as main keeps it: its `loom.documents` row, its chunk rows, whose
-    vectors are in its copy rows alone, and its head row."""
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    who = {"agent": "ladder", "user_id": "-", "session_id": "-"}
-    rows, start = [], 0
-    for i, piece in enumerate(pieces(text, chunks)):
-        rows.append(
-            {
-                "org": main.org,
-                "namespace": namespace,
-                "source_uri": uri,
-                "chunk_idx": i,
-                "content": piece,
-                "chunk_metadata": json.dumps({"char_start": start, "revision": 1}),
-                "embedding_model": main.model,
-                "embedding_dim": main.width,
-                "embedding": [],
-                "doc_version": version,
-                "ingested_at": now,
-                "created_at": now,
-                **who,
-            }
-        )
-        start += len(piece)
-    document = {
-        "org": main.org,
-        "namespace": namespace,
-        "source_uri": uri,
-        "version": version,
-        "content": text,
-        "revision": 1,
-    }
-    head = {
-        "org": main.org,
-        "namespace": namespace,
-        "source_uri": uri,
-        "version": version,
-        "revision": 1,
-        "title": uri,
-        "tags": [],
-        "reach_removed": [],
-        "content_sha256": sha256_document_text(f"{uri}\n{text}"),
-        "metadata": "{}",
-        **who,
-    }
-    return document, rows, head
+    count: int
 
 
 async def landed(
@@ -695,122 +631,241 @@ async def landed(
     return out
 
 
-async def copy_vectors(
-    main: Main, namespace: str, ns: tuple[int, int], copies: Sequence[Copy]
-) -> None:
-    """The landed vectors of `copies` written into main's vector copy by statements on the
-    service that holds both, as many documents a statement as a parameter field holds the
-    keys of."""
-    cell = ch.get_client()
-    # The stamps a write of the namespace's rows takes (`ch.insert`), read once. The send-by
-    # deadline stamp_rows answers goes unchecked: it guards against a retention change after
-    # the read, and the bench org's retention does not change during a suite.
-    stamped: dict[str, Any] = {"org": main.org, "namespace": namespace}
-    await retention_stamps.stamp_rows(cell, "loom.chunk_ivf", [stamped])
-    stamps = {c: int(stamped.get(c) or 0) for c in retention_stamps.STAMP_COLUMNS}
-    by_key = {doc.doc_key: doc for doc in copies}
-    for keys in ch_params.chunks(sorted(by_key)):
-        part = [by_key[k] for k in keys]
-        params = {
-            "org": main.org,
-            "namespace": namespace,
-            "model": main.model,
-            "set_id": copy_set_id(namespace),
-            "pad": main.width - main.dims,
-            "database": main.database,
-            "org_id": ns[0],
-            "ns_id": ns[1],
-            "doc_keys": keys,
-            "uris": [doc.uri for doc in part],
-            "main_versions": [doc.version for doc in part],
-            "versions": sorted({doc.landed.version for doc in part}),
-            **stamps,
-        }
-        # No deduplication token: a retry selects every row again, and a reader of the copy
-        # takes one row a chunk (`vector_copy.keyed_copy_sql`).
-        await cell.execute(_MAIN_VECTORS, params, form_params=True, dedup=False)
+async def copy_types() -> dict[str, str]:
+    """The type of each column of main's vector copy."""
+    rows = await ch.get_client().query_all(_COPY_TYPES)
+    return {str(r["name"]): str(r["type"]) for r in rows}
 
 
-async def write_main(
-    main: Main,
-    c: ch.ContentShardClient,
-    namespaces: Mapping[str, tuple[int, int]],
-    batch: Sequence[tuple[int, str]],
-) -> None:
-    """A batch of the corpus written into main's tables, each document with the vectors
-    the load landed of it, up to the suite's count; a document the load did not land (a
-    held-out query) is skipped."""
-    found: list[tuple[str, int, str, Landed]] = []
-    for namespace in load.NAMESPACES:
-        docs = {
-            doc_address(uri_of(i)): (i, t) for i, t in batch if load.namespace_of(i) == namespace
-        }
-        if docs:
-            whole = await landed(c, namespaces[namespace], list(docs))
-            found += [(namespace, *docs[k], d) for k, d in whole.items()]
-    # Taken with no wait since the check, so batches in flight never pass the count.
-    found = sorted(found, key=lambda d: d[1])[: max(0, main.count - main.taken)]
-    main.taken += len(found)
-    if any(d.width != main.dims for *_, d in found):
-        # The cutover cuts the served vector to the content width: only a loaded vector of
-        # that width comes out of it as the load landed it.
-        raise RuntimeError(f"the load landed vectors other than {main.dims} wide")
-    if not found:
-        return
-    documents, chunks, heads = [], [], []
-    copied: dict[str, list[Copy]] = {}
-    for namespace, i, text, d in found:
-        uri, version = uri_of(i), main.version + i
-        document, rows, head = main_rows(main, namespace, uri, version, text, d.chunks)
-        documents.append(document)
-        chunks += rows
-        heads.append(head)
-        copied.setdefault(namespace, []).append(Copy(doc_address(uri), uri, version, d))
-    cell = ch.get_client()
-    await cell.insert("documents", documents)
-    # A chunk write takes its copy rows first.
-    for namespace, copies in copied.items():
-        await copy_vectors(main, namespace, namespaces[namespace], copies)
-    await cell.insert("chunks", chunks)
-    async with pg.transaction() as conn:
-        await conn.executemany(
-            _HEADS,
-            [
-                (
-                    h["org"],
-                    h["namespace"],
-                    h["source_uri"],
-                    h["version"],
-                    pg_documents.encode_row(h),
-                )
-                for h in heads
-            ],
-        )
-    main.documents += len(documents)
-    main.chunks += len(chunks)
+@dataclass(frozen=True)
+class ShardVectors:
+    """Main's vector copy rows of a batch with the vectors the load landed of its
+    documents (`found`, by address) on the kept shard: a chunk takes its loaded chunk's
+    vector, or the last one's past them, as main's chunker cuts windows of its own.
+    `types`: the copy's column types (`copy_types`)."""
+
+    main: Main
+    ns: tuple[int, int]
+    found: Mapping[str, tuple[bytes, Landed]]
+    types: Mapping[str, str]
+
+    async def write(self, copies: Sequence[Mapping[str, Any]]) -> None:
+        if not copies:
+            return
+        cell = ch.get_client()
+        rows = [{k: v for k, v in c.items() if k != "embedding"} for c in copies]
+        # The stamps a write of the namespace's rows takes (`ch.insert`), read as it reads them.
+        await retention_stamps.stamp_rows(cell, "loom.chunk_ivf", rows)
+        names = list(rows[0])
+        bound: dict[bytes, list[tuple[Any, ...]]] = {}
+        versions: dict[bytes, int] = {}
+        for r in rows:
+            key, d = self.found[str(r["source_uri"])]
+            chunk = min(int(r["chunk_idx"]), d.chunks - 1)
+            bound.setdefault(key, []).append((*(r[c] for c in names), key, chunk))
+            versions[key] = d.version
+        columns = [*names, "doc_key", "chunk"]
+        types = [*(self.types[c] for c in names), "FixedString(16)", "UInt32"]
+        # A statement for the documents whose keys and versions fit a parameter each.
+        for part in ch_params.chunks_multi(sorted(versions.items()), widths=ch_params.pair_widths):
+            params = {
+                "doc_keys": [key for key, _ in part],
+                "versions": sorted({v for _, v in part}),
+                "pad": self.main.width - self.main.dims,
+                "database": self.main.database,
+                "org_id": self.ns[0],
+                "ns_id": self.ns[1],
+            }
+            table = ch_params.bound_rows(
+                params, "r", columns, types, [t for key, _ in part for t in bound[key]]
+            )
+            sql = _SHARD_VECTORS.format(names=", ".join(f"`{c}`" for c in names), rows=table)
+            # No deduplication token: a retry selects every row again, and a reader of the
+            # copy takes one row a chunk (`vector_copy.keyed_copy_sql`).
+            await cell.execute(sql, params, form_params=True, dedup=False)
 
 
-async def load_main(
-    main: Main, c: ch.ContentShardClient, path: Path, batch: int, in_flight: int
-) -> None:
-    """The corpus's first `main.count` documents the load landed written into main's
-    tables, `batch` lines of the corpus a write and `in_flight` writes at once."""
-    rows = await c.query_all(_PLACEMENT, {"org": load.ORG, "namespaces": list(load.NAMESPACES)})
-    namespaces = {str(r["namespace"]): (int(r["org_id"]), int(r["ns_id"])) for r in rows}
-    if set(namespaces) != set(load.NAMESPACES):
-        raise RuntimeError(
-            f"the kept shard holds no load of the ladder's org: it places {sorted(namespaces)}"
-        )
-    lines = hosted.texts(path)
+def process_shares(documents: int, processes: int) -> list[Counter[str]]:
+    """Each of `processes` processes' documents of each namespace, of the corpus's first
+    `documents` as `load.namespace_of` deals them: process `p` writes document `i` when `i`
+    modulo `processes` is `p`, so each namespace's documents are dealt over all of them."""
+    n = max(1, processes)
+    cycle = math.lcm(len(load.DEAL), n)
+    full, rest = divmod(documents, cycle)
+    out: list[Counter[str]] = [Counter() for _ in range(n)]
+    for i in range(cycle):
+        out[i % n][load.namespace_of(i)] += full + (i < rest)
+    return out
 
-    def writes() -> Iterator[Awaitable[None]]:
-        while main.taken < main.count:
-            read = [(i, text) for i, text, _ in itertools.islice(lines, batch)]
-            if not read:
+
+async def write_part(
+    main: Main, services: Kept, args: argparse.Namespace, part: int, parts: int
+) -> cm.Written:
+    """Process `part` of `parts`' documents (`process_shares`) written into main's tables
+    as the fixture's documents (`content_scale_main`): of each namespace, the first of its
+    documents of the corpus the load landed, up to its share, `args.batch` of a namespace's
+    lines a write and `args.in_flight` writes at once. A document the load did not land (a
+    held-out query) is skipped. The corpus is read once, and only this process's lines of
+    it are parsed."""
+    wants = process_shares(main.count, parts)[part]
+    host, _, port = services.writer.rpartition(":")
+    c = ch.ContentShardClient(host, int(port), services.database)
+    await c.connect_once()
+    try:
+        rows = await c.query_all(_PLACEMENT, {"org": load.ORG, "namespaces": list(wants)})
+        placed = {str(r["namespace"]): (int(r["org_id"]), int(r["ns_id"])) for r in rows}
+        if set(placed) != set(wants):
+            raise RuntimeError(
+                f"the kept shard holds no load of the ladder's org: it places {sorted(placed)}"
+            )
+        types = await copy_types()
+        writer = cm.Writer(main.org, get_embedder())
+        out = cm.Written()
+        taken: Counter[str] = Counter()
+        lines = hosted.texts(Path(args.texts), keep=lambda i: i % parts == part)
+
+        async def write(namespace: str, read: list[tuple[int, str]]) -> None:
+            docs = {doc_address(uri_of(i)): (i, t) for i, t in read}
+            ns = placed[namespace]
+            whole = await landed(c, ns, list(docs))
+            # Taken with no wait since the check, so batches in flight never pass the share.
+            left = max(0, wants[namespace] - taken[namespace])
+            found = sorted((docs[k], k, d) for k, d in whole.items())[:left]
+            taken[namespace] += len(found)
+            if any(d.width != main.dims for *_, d in found):
+                # The cutover cuts the served vector to the content width: only a loaded
+                # vector of that width comes out of it as the load landed it.
+                raise RuntimeError(f"the load landed vectors other than {main.dims} wide")
+            if not found:
                 return
-            yield write_main(main, c, namespaces, read)
+            tags = (source_tag(MIGRATION_SOURCE),) if namespace == SOURCE_NAMESPACE else ()
+            batch = [cm.fixture_doc(i, namespace, uri_of(i), t, tags) for (i, t), _, _ in found]
+            vectors = ShardVectors(main, ns, {uri_of(i): (k, d) for (i, _), k, d in found}, types)
+            chunks = {uri_of(i): d.chunks for (i, _), _, d in found}
+            out.add(await writer.write(namespace, batch, chunks, vectors))
 
-    await load.bounded(writes(), in_flight)
+        def jobs() -> Iterator[Awaitable[None]]:
+            reading: dict[str, list[tuple[int, str]]] = {}
+            for i, text, _ in lines:
+                namespace = load.namespace_of(i)
+                if taken[namespace] >= wants[namespace]:
+                    if all(taken[n] >= want for n, want in wants.items()):
+                        return
+                    continue
+                read = reading.setdefault(namespace, [])
+                read.append((i, text))
+                if len(read) == args.batch:
+                    yield write(namespace, reading.pop(namespace))
+            for namespace, read in reading.items():
+                yield write(namespace, read)
+
+        async with cm.beating():
+            await load.bounded(jobs(), args.in_flight)
+        return out
+    finally:
+        await c.disconnect()
+
+
+def write_process(
+    main: Main, services: Kept, args: argparse.Namespace, part: int, parts: int
+) -> cm.Written:
+    """`write_part` in a process of its own, wired as the suite command wires its own
+    (`content_scale.suite`), with its own connections."""
+    from server.wiring import wire
+
+    wire()
+
+    async def measure(services: Kept, args: argparse.Namespace) -> cm.Written:
+        return await write_part(main, services, args, part, parts)
+
+    return asyncio.run(_connected(measure, services, args))
+
+
+async def run_all[T](
+    pool: ProcessPoolExecutor, calls: Sequence[tuple[Callable[..., T], tuple[Any, ...]]]
+) -> list[T]:
+    """Each call's result, each run in `pool`. The first to fail stops the others at
+    once, its processes terminated, and raises: the kept services bill until the suite
+    ends."""
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.gather(*(loop.run_in_executor(pool, f, *a) for f, a in calls))
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        # The suite process starts no other process of its own.
+        for child in multiprocessing.active_children():
+            child.terminate()
+            child.join()
+        raise
+
+
+async def write_main(main: Main, services: Kept, args: argparse.Namespace) -> cm.Written:
+    """The org's documents written into main's tables by `args.processes` processes
+    (`process_shares`); in this process for one."""
+    parts = max(1, args.processes)
+    if parts == 1:
+        return await write_part(main, services, args, 0, 1)
+    spawn = multiprocessing.get_context("spawn")
+    out = cm.Written()
+    with ProcessPoolExecutor(parts, mp_context=spawn) as pool:
+        calls = [(write_process, (main, services, args, p, parts)) for p in range(parts)]
+        for written in await run_all(pool, calls):
+            out.add(written)
+    return out
+
+
+async def hold_and_erase(org: str, written: cm.Written) -> int:
+    """The fixture's holds and erasures, through their ops: the held documents under
+    document holds, `SOURCE_NAMESPACE` under the source hold, then a user erasure of each
+    user a held document is filed under, which waits on its holds. The users erased."""
+    for namespace, uris in sorted(written.held.items()):
+        await cm.place_holds(org, namespace, sorted(uris))
+    await cm.place_source_hold(org, SOURCE_NAMESPACE, MIGRATION_SOURCE)
+    await cm.erase_users(org, list(load.NAMESPACES), sorted(written.users))
+    return len(written.users)
+
+
+async def timed_run() -> tuple[content_cutover_run.Report, dict[str, float]]:
+    """`content_cutover_run.run` with the seconds steps 8 and 9 took, as `backup_s` and
+    `drop_s`."""
+    took: dict[str, float] = {}
+
+    def timed(name: str, step: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def call(*a: Any, **kw: Any) -> Any:
+            started = time.monotonic()
+            try:
+                return await step(*a, **kw)
+            finally:
+                took[name] = round(time.monotonic() - started, 3)
+
+        return call
+
+    backup = timed("backup_s", content_cutover_run.back_up_all)
+    drop = timed("drop_s", content_cutover_run.finish)
+    with (
+        mock.patch.object(content_cutover_run, "back_up_all", backup),
+        mock.patch.object(content_cutover_run, "finish", drop),
+    ):
+        report = await content_cutover_run.run()
+    return report, took
+
+
+async def copied_rows(org: str, namespaces: Sequence[str]) -> dict[str, int]:
+    """What the copy wrote on the shards of the fixture's rows, by the step that copies
+    them (`gates.MIGRATION_COPIED`)."""
+    copied: Counter[str] = Counter()
+    for e in (await content_directory.resolve(org, list(namespaces))).placed.values():
+        c = await content_directory.writer_client(e.shard_ids()[0])
+        found = await cutover_store.counts(c, e.org_id, e.ns_id, content_cutover.CARRIED_TABLES)
+        held = await c.query_one(_HELD_KEYS, {"org_id": e.org_id, "ns_id": e.ns_id})
+        copied["documents"] += found["documents"]
+        copied["versions"] += sum(found["heads"].values())
+        copied["carried"] += sum(found["carried"].values())
+        copied["codes"] += sum(found["vector_codes"].values())
+        copied["held_keys"] += int((held or {"n": 0})["n"])
+        copied["originals"] += found["originals"][0]
+        copied["hold_waits"] += found["hold_waits"]
+    return dict(copied)
 
 
 async def fresh_directory() -> None:
@@ -823,9 +878,11 @@ async def fresh_directory() -> None:
         )
 
 
-def migration_refusal(services: Kept) -> str | None:
+def migration_refusal(services: Kept, args: argparse.Namespace) -> str | None:
     """Why the migration suite may not run on the kept services: main's tables elsewhere
-    than on the kept writer service, where their vectors are copied from the kept shard's."""
+    than on the kept writer service, where their vectors are copied from the kept shard's,
+    originals stored elsewhere than in a bucket, or no ClickHouse Cloud service and key
+    through which step 8 reads its backups."""
     target = f"{settings.ch_host}:{settings.ch_port}"
     if target != services.writer:
         return (
@@ -833,52 +890,83 @@ def migration_refusal(services: Kept) -> str | None:
             f"LOOM_CH_PORT name, {target}, beside the kept shard: name the kept writer "
             f"service, {services.writer}"
         )
+    if settings.document_object_store != "s3" or not settings.document_s3_bucket:
+        return (
+            "the fixture's uploads keep their originals in a bucket, as a hosted deployment "
+            "does: set LOOM_DOCUMENT_OBJECT_STORE=s3 and LOOM_DOCUMENT_S3_BUCKET"
+        )
+    if not args.cloud_service:
+        return "the cutover's step 8 waits for the kept writer service's backup: --cloud-service"
+    if not (settings.content_cloud_api_key and settings.content_cloud_organization):
+        return (
+            "the cutover's step 8 reads the writer service's backups: set "
+            "LOOM_CONTENT_CLOUD_API_KEY and LOOM_CONTENT_CLOUD_ORGANIZATION"
+        )
     return None
 
 
 async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
     """The migration section (`gates.migration`): the corpus the run loaded written into
-    main's tables as an org, then copied into a content database of its own on the kept
-    writer service by the cutover, timed."""
+    main's tables as an org with the fixture's shares (`content_scale_main`), every
+    publication its writes left owed delivered, then the cutover's run
+    (`content_cutover_run.run`) onto a content database of its own on the kept writer
+    service, whose warehouse names its ClickHouse Cloud service, timed."""
     await fresh_directory()
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None  # always a cut of the served model
-    dims, model = parsed
-    host, _, port = services.writer.rpartition(":")
-    ladder = ch.ContentShardClient(host, int(port), services.database)
-    await ladder.connect_once()
+    dims, _ = parsed
     count = args.documents or gates.RUNGS["H1"].documents
     org = f"{load.ORG}-migration-{secrets.token_hex(3)}"
-    main = Main(org, model, dims, settings.embedding_dim, time.time_ns(), count, services.database)
-    try:
-        await load_main(main, ladder, Path(args.texts), args.batch, args.in_flight)
-    finally:
-        await ladder.disconnect()
-    if main.documents < count:
-        raise RuntimeError(f"the kept shard holds {main.documents:,} documents of {count:,}")
+    main = Main(org, dims, settings.embedding_dim, services.database, count)
+    await cm.register_source(org, SOURCE_NAMESPACE, MIGRATION_SOURCE)
+    written = await write_main(main, services, args)
+    documents = sum(written.documents.values())
+    if documents < count:
+        raise RuntimeError(f"the kept shard holds {documents:,} documents of {count:,}")
+    erased = await hold_and_erase(org, written)
+    waiting = await ch.get_client().query_one(_WAITING, {"org": org}) or {"n": 0}
+    # Before the copy, which reads what main holds: no server runs on these stores.
+    delivering = time.monotonic()
+    await cm.deliver_owed(org)
+    delivery_s = round(time.monotonic() - delivering, 3)
     async with content_directory.writing() as w:
         await content_directory.register_warehouse(
-            w, MIGRATION_WAREHOUSE, services.writer, services.search
+            w,
+            MIGRATION_WAREHOUSE,
+            services.writer,
+            services.search,
+            cloud_service=args.cloud_service,
         )
         shard = await content_directory.register_shard(
             w, "pooled", "", MIGRATION_WAREHOUSE, args.database, 1 << 42
         )
     await content_migrate.apply_shard(shard)
-    started = time.monotonic()
-    copied = await content_cutover.cutover_org(main.org)
-    hours = (time.monotonic() - started) / 3600
-    entries = (await content_directory.resolve(main.org, copied)).placed
-    org_id = next(iter(entries.values())).org_id
+    started = datetime.now(UTC)
+    report, took = await timed_run()
+    assert report.copied_at is not None  # under the Postgres authority
     c = await content_directory.writer_client(shard)
+    entries = (await content_directory.resolve(org, list(load.NAMESPACES))).placed
+    org_id = next(iter(entries.values())).org_id
     trained = await c.query_one(_TRAINED, {"org_id": org_id}) or {"n": 0}
     codes = await c.query_one(_CODES, {"org_id": org_id}) or {"n": 0}
     return {
-        "hours": round(hours, 4),
+        "hours": round((report.copied_at - started).total_seconds() / 3600, 4),
+        **took,
+        "copied": await copied_rows(org, load.NAMESPACES),
+        "shares": {
+            **{k: written.kinds[k] for k in cm.SHARES},
+            "source_held": written.documents[SOURCE_NAMESPACE],
+            "erasures": erased,
+            "waiting": int(waiting["n"]),
+        },
+        "publication_pending": written.pending,
+        "delivery_s": delivery_s,
         "trained": int(trained["n"]),
         "codes_written": int(codes["n"]),
-        "documents": main.documents,
-        "chunks": main.chunks,
-        "namespaces": len(copied),
+        "documents": documents,
+        "chunks": written.chunks,
+        "live_chunks": written.live_chunks,
+        "namespaces": len(report.copied),
     }
 
 

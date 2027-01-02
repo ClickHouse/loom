@@ -1308,6 +1308,18 @@ def parser() -> argparse.ArgumentParser:
         action="append",
         help="another results file whose spend counts toward the cap, such as the answers'",
     )
+    s.add_argument(
+        "--processes",
+        type=int,
+        default=8,
+        help="migration: the processes that write main's tables, each namespace's documents "
+        "dealt over them by index",
+    )
+    s.add_argument(
+        "--cloud-service",
+        help="migration: the ClickHouse Cloud id of the kept writer service, whose backup "
+        "the cutover's step 8 waits for",
+    )
     s = sub.add_parser("growth")
     s.add_argument("--points", action="append", required=True)
     s.add_argument("--rig", help="the rig's results, whose generator check decides pooling")

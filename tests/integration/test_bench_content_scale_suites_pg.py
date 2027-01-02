@@ -6,15 +6,20 @@ written into a mirror namespace of the ladder's org, one in ten shared anew upst
 drained through the server's drain from the stub change list; an expired token and a new
 sequence each refusing the newly granted reader until a listing that started after them
 completed, and the feed resuming from that listing's cursor. The migration suite, after it on
-the same org: the load's documents written into main's tables, on a Postgres directory of its
-own, with the vectors the load landed copied inside ClickHouse, then copied by the cutover
-into a content database of its own, its slices trained and every vector coded."""
+the same org: the load's documents written into main's tables with every kind of the
+fixture and the writer's author kind, on a Postgres directory of its own, with the vectors
+the load landed copied inside ClickHouse, a batch whose publication failed after its commit
+counted and delivered before the copy, then the cutover's run: the copy into a content
+database of its own, its slices trained and every live vector coded, each step's rows
+copied, the writer service's backup and step 9; and with no hold, the steps that copy the
+holds' rows failing as not measured."""
 
 from __future__ import annotations
 
 import json
 from argparse import Namespace
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +29,14 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_main as cm
 from bench import content_scale_suites as suites
-from server.core import ch, content_directory, pg
+from server.clients import clickhouse_cloud
+from server.core import ch, content_directory, pg, shard_replaced_tables
 from server.core.vectors.prefix import parse_prefix_label
-from server.knowledge.app import access_scope
+from server.knowledge.app import access_scope, content_cutover_run
+from server.knowledge.store import content_cutover as cutover_store
+from server.knowledge.store import documents as documents_repo
 from server.settings import settings
 from tests.integration._content_shards import Shards, _org_ids_apart, writer_shards
 from tests.integration._pg_database import own_database
@@ -35,6 +44,17 @@ from tests.integration._resources import unique_org
 from tests.unit._content_scale import generator_batches
 
 pytestmark = pytest.mark.asyncio
+
+# The corpus's documents the migration suite writes: all but a few of the load's.
+DOCUMENTS = 4 * len(load.DEAL) - 3
+# The fixture's shares on an org this small, so each kind falls on documents apart.
+SHARES = {
+    "superseded": (10, 1),
+    "deleted": (10, 2),
+    "guarded": (10, 3),
+    "upload": (10, 4),
+    "held": (10, 5),
+}
 
 
 @pytest.fixture
@@ -102,19 +122,25 @@ async def _permissions(shards: Shards, monkeypatch: pytest.MonkeyPatch) -> None:
     assert _unmeasured(line) == []
 
 
-async def _migration(shards: Shards, monkeypatch: pytest.MonkeyPatch, texts: Path) -> None:
+async def _migration(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, texts: Path, *, held: bool = True
+) -> dict[str, Any]:
+    """The migration suite's section, on a Postgres directory and a content database of its
+    own; with `held` False, its fixture left without holds and erasures."""
     # The suite's Postgres directory of its own; the load's shard stays where it is.
     await pg.close_pool()
     content_directory.clear()
-    database = f"{shards.databases[0]}_migration"
-    documents = 4 * len(load.DEAL) - 3
-    args = Namespace(documents=documents, texts=str(texts), database=database)
-    args.batch, args.in_flight = 7, 2
-    async with own_database() as dsn:
+    database = f"{shards.databases[0]}_migration{'' if held else '_unheld'}"
+    args = Namespace(documents=DOCUMENTS, texts=str(texts), database=database)
+    args.batch, args.in_flight, args.processes, args.cloud_service = 7, 2, 1, "svc-writer"
+    # A migrated directory, whose boot steps passed, so the user erasures' steps run.
+    async with own_database(steps_passed=True) as dsn:
         await _org_ids_apart(dsn)
         try:
             with monkeypatch.context() as own:
                 own.setattr(settings, "pg_dsn", dsn)
+                if not held:
+                    own.setattr(suites, "hold_and_erase", _no_holds)
                 async with load.writing():
                     section = await suites.migration(_kept(shards), args)
         finally:
@@ -127,40 +153,108 @@ async def _migration(shards: Shards, monkeypatch: pytest.MonkeyPatch, texts: Pat
                 await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
             finally:
                 await admin.disconnect()
+    return section
 
-    assert section["documents"] == documents
+
+async def _no_holds(org: str, written: Any) -> int:
+    return 0
+
+
+async def _backups(service: str) -> list[clickhouse_cloud.Backup]:
+    """The writer service's backups: one done, started now, after the copy ended."""
+    assert service == "svc-writer"
+    return [clickhouse_cloud.Backup("b-1", "done", datetime.now(UTC))]
+
+
+async def _migrated(shards: Shards, monkeypatch: pytest.MonkeyPatch, texts: Path) -> None:
+    monkeypatch.setattr(clickhouse_cloud, "backups", _backups)
+    # Every fixture kind on a small org.
+    monkeypatch.setattr(cm, "SHARES", SHARES)
+    vectors: dict[str, Any] = {}
+    finish = content_cutover_run.finish
+
+    async def read_then_finish() -> None:
+        # Main's vector copy as the copy read it, before step 9 deletes it.
+        vectors.update(await _main_vectors(shards.databases[0]))
+        await finish()
+
+    monkeypatch.setattr(content_cutover_run, "finish", read_then_finish)
+    publish = documents_repo.publish
+    failed: list[int] = []
+
+    async def fail_once(rows: Any, **kw: Any) -> None:
+        # The writer's first publication fails after its commit, as one past its lease does.
+        if not failed:
+            failed.append(len(rows))
+            raise ConnectionError("the lease ended")
+        await publish(rows, **kw)
+
+    monkeypatch.setattr(documents_repo, "publish", fail_once)
+    truncated: list[str] = []
+
+    async def truncate(table: str) -> None:
+        # Step 9 empties main's guarded tables, which other tests share here.
+        truncated.append(table)
+
+    monkeypatch.setattr(cutover_store, "truncate", truncate)
+    section = await _migration(shards, monkeypatch, texts)
+
+    assert section["documents"] == DOCUMENTS
     assert section["namespaces"] == len(load.NAMESPACES)
-    assert section["chunks"] >= documents
+    assert section["chunks"] > section["live_chunks"] >= DOCUMENTS - section["shares"]["deleted"]
     assert 0 < section["hours"] < gates.MIGRATION_HOURS
+    assert section["backup_s"] >= 0 and section["drop_s"] > 0
+    assert section["publication_pending"] == failed[0] > 0
+    assert section["delivery_s"] > 0
     assert section["trained"] >= 1
-    assert section["codes_written"] == section["chunks"]
+    assert section["codes_written"] == section["live_chunks"]
+    shares = section["shares"]
+    assert all(shares[kind] > 0 for kind in SHARES), shares
+    assert shares["source_held"] > 0
+    assert shares["erasures"] > 0 and shares["waiting"] >= shares["erasures"]
+    copied = section["copied"]
+    assert tuple(copied) == gates.MIGRATION_COPIED
+    assert all(n > 0 for n in copied.values()), copied
+    assert copied["documents"] == DOCUMENTS
+    # Each document's head, a deleted one's included, and each retained superseded version.
+    assert copied["versions"] == DOCUMENTS + shares["superseded"]
+    assert copied["codes"] == section["live_chunks"]
+    assert copied["originals"] == shares["upload"]
     line = gates.migration({"migration": section}, gates.Model())
     assert line.verdict == "pass" and _unmeasured(line) == []
-    # Main holds each chunk's landed vector once, then noise of the vector's spread to the
+    # Main held each chunk's landed vector once, then noise of the vector's spread to the
     # served width: a draw of its own for each coordinate and each chunk.
-    vectors = await _main_vectors(shards.databases[0])
-    assert vectors["rows"] == vectors["chunks"] == vectors["tails"] == section["chunks"]
+    assert vectors["rows"] == vectors["tails"] == section["chunks"]
     assert vectors["width"] == settings.embedding_dim
     assert vectors["head_off"] < 1e-2
     assert vectors["flat_tails"] == 0
     assert 0.9 < vectors["spread_low"] <= vectors["spread_high"] < 1.1
+    # Every row of the fixture's documents as a served write stores it: the writer's kind.
+    assert vectors["author_kinds"] == ["agent"]
+    assert sorted(truncated) == sorted(shard_replaced_tables.GUARDED)
+
+    # With no hold, the steps that copy the holds' rows copy none: not measured.
+    section = await _migration(shards, monkeypatch, texts, held=False)
+    line = gates.migration({"migration": section}, gates.Model())
+    assert line.verdict == "fail"
+    assert _unmeasured(line) == ["held_keys copied", "hold_waits copied"]
 
 
 async def _main_vectors(database: str) -> dict[str, Any]:
-    """What main's vector copy holds of the migration's org: its rows, distinct chunks and
-    distinct tails past the leading coordinates, their width, the largest gap between a
-    row's leading coordinates and the vector the load landed of its chunk on the ladder's
-    shard `database`, the rows whose tail holds one value, and the lowest and highest ratio
-    of a row's tail's spread to its leading coordinates'."""
+    """What main's vector copy holds of the migration's org: its rows and distinct tails
+    past the leading coordinates, their width, the largest gap between a row's leading
+    coordinates and the vector the load landed of its chunk on the ladder's shard
+    `database` (its last chunk's for a chunk past them), the rows whose tail holds one
+    value, and the lowest and highest ratio of a row's tail's spread to its leading
+    coordinates'; and the author kinds main's document and chunk rows of the org store."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
     dims = parsed[0]
     params = {"org": f"{load.ORG}-migration-", "dims": dims, "database": database}
     found = await ch.get_client().query_one(
-        "SELECT count() AS rows, uniqExact(source_uri, chunk_idx) AS chunks, "
-        "uniqExact(tail) AS tails, max(length(embedding)) AS width, "
+        "SELECT count() AS rows, uniqExact(tail) AS tails, max(length(embedding)) AS width, "
         "countIf(arrayUniq(tail) = 1) AS flat_tails, min(spread) AS spread_low, "
-        "max(spread) AS spread_high FROM (SELECT source_uri, chunk_idx, embedding, "
+        "max(spread) AS spread_high FROM (SELECT embedding, "
         "arrayMap(x -> toFloat32(x), arraySlice(embedding, {dims:UInt32} + 1)) AS tail, "
         "arrayReduce('stddevPop', tail) / arrayReduce('stddevPop', "
         "arrayMap(x -> toFloat32(x), arraySlice(embedding, 1, {dims:UInt32}))) AS spread "
@@ -171,13 +265,22 @@ async def _main_vectors(database: str) -> dict[str, Any]:
         "SELECT max(arrayMax(arrayMap((a, b) -> abs(toFloat32(a) - b), "
         "arraySlice(m.embedding, 1, {dims:UInt32}), "
         "arrayMap(x -> toFloat32(x) * v.scale, v.vector)))) AS head_off "
-        "FROM loom.chunk_ivf AS m INNER JOIN {database:Identifier}.vectors AS v "
-        "ON v.doc_key = toFixedString(substring(SHA256(m.source_uri), 1, 16), 16) "
-        "AND v.chunk = m.chunk_idx WHERE startsWith(m.org, {org:String})",
+        "FROM (SELECT embedding, toFixedString(substring(SHA256(source_uri), 1, 16), 16) "
+        "AS doc_key, chunk_idx FROM loom.chunk_ivf WHERE startsWith(org, {org:String})) AS m "
+        "INNER JOIN (SELECT doc_key, max(chunk) AS last FROM {database:Identifier}.vectors "
+        "GROUP BY doc_key) AS l ON l.doc_key = m.doc_key "
+        "INNER JOIN {database:Identifier}.vectors AS v "
+        "ON v.doc_key = m.doc_key AND v.chunk = least(m.chunk_idx, l.last)",
         params,
     )
-    assert found is not None and off is not None
-    return {**found, **off}
+    kinds = await ch.get_client().query_one(
+        "SELECT arraySort(groupUniqArray(author_kind)) AS author_kinds FROM ("
+        "SELECT author_kind FROM loom.documents WHERE startsWith(org, {org:String}) "
+        "UNION ALL SELECT author_kind FROM loom.chunks WHERE startsWith(org, {org:String}))",
+        params,
+    )
+    assert found is not None and off is not None and kinds is not None
+    return {**found, **off, **kinds}
 
 
 async def test_the_suites_run_in_their_documented_order_on_one_load(
@@ -190,4 +293,4 @@ async def test_the_suites_run_in_their_documented_order_on_one_load(
     # The permissions suite places its mirror namespace in the ladder's org, beside the load
     # the migration suite reads next.
     await _permissions(shards, monkeypatch)
-    await _migration(shards, monkeypatch, texts)
+    await _migrated(shards, monkeypatch, texts)

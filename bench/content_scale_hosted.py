@@ -463,11 +463,13 @@ def generator_source(spec: corpus.Spec, count: int) -> Source:
     return Source(fits.GENERATOR, corpus.queries(spec, count), spec)
 
 
-def texts(path: Path) -> Iterator[tuple[int, str, str]]:
+def texts(path: Path, keep: Callable[[int], bool] | None = None) -> Iterator[tuple[int, str, str]]:
     """Each document of a JSONL file with its line's index and the directory of its path,
-    as `text_line` reads it."""
+    as `text_line` reads it, lines whose index `keep` refuses left unparsed."""
     with path.open("rb") as f:
         for i, line in enumerate(f):
+            if keep is not None and not keep(i):
+                continue
             if (found := text_line(path, i, line)) is not None:
                 yield found
 

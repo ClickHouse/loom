@@ -1,18 +1,24 @@
 """The suites rung H1 runs on its kept services (`bench/content_scale_suites.py`): the stub
 Drive change list the permissions suite drains, refusing an expired token and every token of
-an earlier sequence, its unchanged files sharing one list; main's chunks the migration suite
-writes, which lie end to end over the text and hold no vector; the leakage suite's run with
-its section's plugin and the left-out cases deselected; each suite refused without the kept
-services, the Postgres authority or what it needs itself, or when its estimated spend passes
-what the run's cap leaves; and the suite command naming a spend file not written yet and
+an earlier sequence, its unchanged files sharing one list; the migration suite's fixture
+shares in the org and in each namespace, its superseded versions, its guarded rows' keys,
+its writer processes' documents and a failed writer stopping the others; the leakage suite's
+run with its section's plugin and the left-out cases deselected; each suite refused without
+the kept services, the Postgres authority or what it needs itself, or when its estimated
+spend passes what the run's cap leaves; and the suite command naming a spend file not
+written yet and
 wiring the process before a suite runs."""
 
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
+import time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +27,9 @@ import pytest
 
 from bench import content_scale as cli
 from bench import content_scale_gates as gates
+from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_main as cm
 from bench import content_scale_suites as suites
 from server.clients import gdrive
 from server.core import pg, retention_stamps
@@ -74,42 +82,105 @@ def test_one_namespace_s_documents_at_h1_are_those_the_load_deals_its_second() -
     assert suites.PERMISSION_DOCUMENTS == dealt
 
 
-@pytest.mark.parametrize("n", [1, 3, 7])
-def test_main_s_chunks_lie_end_to_end_over_the_text(n: int) -> None:
-    text = "the minutes of the meeting, word by word"
-    found = suites.pieces(text, n)
-    assert len(found) == n and "".join(found) == text
-    assert max(map(len, found)) - min(map(len, found)) <= 1
+def test_the_fixture_s_kinds_take_their_shares_of_the_org_apart() -> None:
+    n = 100_000
+    kinds = [cm.kinds_of(i) for i in range(n)]
+    for kind, (every, _) in cm.SHARES.items():
+        assert sum(kind in k for k in kinds) == n // every
+    assert all(len(k) <= 1 for k in kinds)
 
 
-def test_main_s_rows_of_a_document_hold_its_text_and_leave_the_vectors_to_the_copy() -> None:
-    main = suites.Main("org-m", "served", 4, 12, 100, 1, "ladder")
-    text = "the minutes of the meeting, word by word"
-    document, chunks, head = suites.main_rows(main, "ns1", "ladder://doc/7", 107, text, 3)
-    assert (document["source_uri"], document["version"], document["content"]) == (
-        "ladder://doc/7",
-        107,
-        text,
+def test_each_namespace_holds_every_kind_at_its_share() -> None:
+    n = 100_000
+    found: dict[str, Counter[str]] = {ns: Counter() for ns in load.NAMESPACES}
+    for i in range(n):
+        found[load.namespace_of(i)].update(cm.kinds_of(i))
+    for namespace, documents in hosted.dealt(n).items():
+        shares = {kind: documents // every for kind, (every, _) in cm.SHARES.items()}
+        assert found[namespace] == shares, namespace
+
+
+def test_the_held_documents_fall_on_every_erased_user_and_no_other() -> None:
+    held = [cm.fixture_doc(i, "ns0", f"ladder://doc/{i}", "text") for i in range(200_000)]
+    held = [d for d in held if "held" in d.kinds]
+    assert {d.user_id for d in held} == {f"ladder-user-{u}" for u in range(cm.ERASED_USERS)}
+    assert cm.fixture_doc(1, "ns0", "ladder://doc/1", "text").user_id == "-"
+
+
+@pytest.mark.parametrize("chunks", [1, 2, 5])
+def test_a_superseded_version_is_its_text_without_the_last_window(chunks: int) -> None:
+    text = "the minutes of the meeting, word by word, " * 10
+    cut = cm.last_window_cut(text, chunks)
+    assert text.startswith(cut) and 0 < len(cut) < len(text)
+    if chunks > 1:
+        assert abs(len(text) - len(cut) - len(text) / chunks) <= 1
+
+
+@pytest.mark.parametrize("processes", [1, 3, 8, 10, 20])
+@pytest.mark.parametrize("documents", [1_000, 123_457])
+def test_each_namespace_s_documents_are_dealt_over_every_process(
+    processes: int, documents: int
+) -> None:
+    shares = suites.process_shares(documents, processes)
+    assert len(shares) == processes
+    assert sum(shares, Counter()) == hosted.dealt(documents)
+    # Each process writes as many documents as the next, within one, and the first
+    # namespace's 3 in 10 go through more than one of them.
+    totals = [sum(s.values()) for s in shares]
+    assert max(totals) - min(totals) <= 1
+    assert processes == 1 or sum(1 for s in shares if s["ns0"]) > 1
+
+
+def test_process_i_of_n_writes_the_documents_i_modulo_n() -> None:
+    shares = suites.process_shares(40, 4)
+    for p, share in enumerate(shares):
+        assert share == Counter(load.namespace_of(i) for i in range(p, 40, 4))
+
+
+def test_a_guarded_row_keys_its_document_apart_where_the_sort_key_names_no_address() -> None:
+    row = SimpleNamespace(
+        org="o", namespace="ns1", source_uri="ladder://doc/3", version=7, revision=2
     )
-    assert "".join(c["content"] for c in chunks) == text
-    assert [c["chunk_idx"] for c in chunks] == [0, 1, 2]
-    starts = [json.loads(c["chunk_metadata"])["char_start"] for c in chunks]
-    assert starts == [
-        0,
-        len(chunks[0]["content"]),
-        len(chunks[0]["content"] + chunks[1]["content"]),
-    ]
-    assert {(c["embedding_model"], c["embedding_dim"], len(c["embedding"])) for c in chunks} == {
-        ("served", 12, 0)
+    columns = frozenset({"org", "namespace", "source_uri", "dataset_id", "row_id"})
+    rows = cm.Guarded(columns, ("dataset_id",))
+    assert cm.guarded_row(rows, row) == {
+        "org": "o",
+        "namespace": "ns1",
+        "source_uri": "ladder://doc/3",
+        "dataset_id": "ladder://doc/3",
     }
-    assert (head["version"], head["title"]) == (107, "ladder://doc/7")
+    turns = cm.Guarded(frozenset({"org", "namespace", "source_uri", "revision"}))
+    assert cm.guarded_row(turns, row) == {
+        "org": "o",
+        "namespace": "ns1",
+        "source_uri": "ladder://doc/3",
+        "revision": 2,
+    }
+
+
+async def test_a_failed_writer_process_stops_the_others_at_once() -> None:
+    started = time.monotonic()
+    with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn")) as pool:
+        with pytest.raises(ValueError):
+            await suites.run_all(pool, [(int, ("not a number",)), (time.sleep, (120,))])
+    assert time.monotonic() - started < 60
+    assert multiprocessing.active_children() == []
+
+
+def test_the_corpus_s_lines_a_process_refuses_are_not_parsed(tmp_path: Path) -> None:
+    path = tmp_path / "corpus.jsonl"
+    path.write_text('{"text": "a", "path": "d/0"}\nnot json\n{"text": "c", "path": "d/2"}\n')
+    assert list(hosted.texts(path, keep=lambda i: i % 2 == 0)) == [(0, "a", "d"), (2, "c", "d")]
 
 
 def _args(tmp_path: Path, name: str, results: dict[str, Any], **extra: Any) -> Any:
     path = tmp_path / "h1.json"
     path.write_text(json.dumps(results))
     return SimpleNamespace(
-        name=name, results=str(path), texts="", **{"hours": 1.0, "spend_file": None, **extra}
+        name=name,
+        results=str(path),
+        texts="",
+        **{"hours": 1.0, "spend_file": None, "cloud_service": "", **extra},
     )
 
 
@@ -181,6 +252,16 @@ def test_the_migration_suite_writes_main_s_tables_on_the_kept_writer(
     assert "name the kept writer service, w.invalid:8443" in str(suites.refusal(args))
     monkeypatch.setattr(settings, "ch_host", "w.invalid")
     monkeypatch.setattr(settings, "ch_port", 8443)
+    monkeypatch.setattr(settings, "document_object_store", "clickhouse")
+    assert "LOOM_DOCUMENT_OBJECT_STORE=s3" in str(suites.refusal(args))
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(settings, "document_s3_bucket", "originals")
+    assert "--cloud-service" in str(suites.refusal(args))
+    args.cloud_service = "svc-w"
+    monkeypatch.setattr(settings, "content_cloud_api_key", "")
+    assert "LOOM_CONTENT_CLOUD_API_KEY" in str(suites.refusal(args))
+    monkeypatch.setattr(settings, "content_cloud_api_key", "key:secret")
+    monkeypatch.setattr(settings, "content_cloud_organization", "org-1")
     assert suites.refusal(args) is None
 
 
