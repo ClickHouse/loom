@@ -128,7 +128,7 @@ async def _entity_namespaces(mp: pytest.MonkeyPatch) -> None:
     from server.memory.app import entity_read
 
     auth = AuthInfo(subject="u", org=ORG, namespaces=("team",), roles=(), is_service_account=False)
-    caller = entity_read._Reach(ORG, ("", {}), authz.CachedGate(auth, ORG))
+    caller = entity_read._Reach(ORG, entity_read._Scope(("", {})), authz.CachedGate(auth, ORG))
     mp.setattr(entity_read, "current_auth", lambda: auth)
     mp.setattr(entity_read, "_caller_reach", AsyncMock(return_value=caller))
     mp.setattr(ontology_store, "entity_kind_namespaces", AsyncMock(return_value=[HIDDEN, "team"]))

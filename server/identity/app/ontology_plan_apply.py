@@ -1506,7 +1506,7 @@ async def apply(
             ]
             if written:
                 await store.insert_entries([w.row for w in written])
-                onto.forget(input.org, input.namespace)
+                onto.forget_rows(input.org, input.namespace, [w.row for w in written])
                 metrics.record_ontology_apply_terms_written(len(written))
         org_layer = input.namespace == ORG_LAYER
         # the org layer's terms are filed as the org ops' rows are: under no namespace

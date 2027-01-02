@@ -4,7 +4,8 @@ leaves it out, clears it on null, refuses it on another kind or with every refus
 spec checks, checks a live binding set or changed under the live sources' claim once every
 live replica keeps one, keeps a stored binding a spec leaves out, and the ontology snapshot
 serves it as the namespace's entity kinds. The namespaces of a kind and the person kinds of
-an org are read within a caller's scope at each call, a page past a full one only where the
+an org are read within a caller's scope, at each call for a listed scope and once per
+process until a register for an org-wide one, a page past a full one only where the
 caller's gate refused part of it, and the cap counts the ones the gate keeps."""
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import pytest
 
 from server.auth import context as auth_ctx
 from server.auth import machines
-from server.core import rmt_carry
+from server.core import ch, rmt_carry
 from server.core.ch_params import one_of
 from server.core.errors import OverloadedError, ValidationError
 from server.core.leases import LeaseUnavailable
@@ -529,6 +530,62 @@ async def test_the_person_kinds_cap_counts_the_readable_ones_alone(
         True,
     )
     assert gate.asked == [["eng", "ops"]]
+
+
+async def test_an_org_wide_scopes_pages_are_kept_per_process_until_a_register_of_the_kind(
+    table: EntityOntology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org-wide scope, which many requests share, keeps each page per process by its
+    filter and parameters, read with sequential consistency: another call sends no
+    statement and its gate still decides each namespace, another scope reads its own
+    pages, and a register of an entity type drops the org's pages of its kind and of its
+    person kinds. A listed scope is read at each call."""
+    sequential: list[bool] = []
+    stored = ontology_store.entity_kind_namespaces
+
+    async def recording(*args: Any, **kw: Any) -> list[str]:
+        sequential.append(ch.sequential_reads_active())
+        return await stored(*args, **kw)
+
+    monkeypatch.setattr(ontology_store, "entity_kind_namespaces", recording)
+    onto._kind_pages.clear()
+    onto._person_pages.clear()
+
+    def sent() -> list[Any]:
+        return table.ch.statements("AND name = {kind:String}")
+
+    def people() -> list[Any]:
+        return table.ch.statements("JSONExtractBool")
+
+    await _register(name="service", entity=SPEC)
+    await _register(name="employee", entity=PERSON)
+    reads, person_reads = len(sent()), len(people())
+
+    async def kind(scope: onto.Scope, gate: onto.Readable = _every) -> tuple[Any, bool]:
+        return await onto.readable_kind_namespaces("acme", "service", scope, gate, cached=True)
+
+    assert await kind(EVERY) == (("eng",), False)
+    assert await kind(EVERY, _Reads()) == ((), False)
+    assert len(sent()) == reads + 1 and sequential == [True]
+    hidden: onto.Scope = (" AND namespace NOT IN {ns_hidden:Array(String)}", {"ns_hidden": ["qa"]})
+    assert await kind(hidden) == (("eng",), False)
+    assert len(sent()) == reads + 2
+    await onto.readable_kind_namespaces("acme", "service", _scope("eng"), _every)
+    await onto.readable_kind_namespaces("acme", "service", _scope("eng"), _every)
+    assert len(sent()) == reads + 4 and sequential[-2:] == [False, False]
+    for _ in range(2):
+        assert await onto.readable_person_kinds("acme", EVERY, _every, cached=True) == (
+            (("eng", "employee"),),
+            False,
+        )
+    assert len(people()) == person_reads + 1
+    await _register(namespace="ops", name="service", entity=SPEC)
+    assert await kind(EVERY) == (("eng", "ops"), False)
+    await onto.readable_person_kinds("acme", EVERY, _every, cached=True)
+    assert len(people()) == person_reads + 2
 
 
 def test_the_audit_keeps_a_digest_of_the_spec_never_its_patterns() -> None:

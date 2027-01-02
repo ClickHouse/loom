@@ -40974,20 +40974,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `namespace_ontology.readable_person_kinds`, `entity_read.holders`). N reads the
       namespaces of an entity kind, and the org's person kinds, in one statement bounded to
       the namespaces the caller may read (those it lists, or the org's but those an org-wide
-      read hides from it), keeps at most 100 its gate admits, and notes
-      `identity: entity_namespaces_capped` only past 100 of them. N-1 keeps the first 100 of
-      the org, readable or not, before the reach, and notes `entity_namespaces_capped`
-      whenever the org holds more. So in an org with more than 100 namespaces of one kind,
+      read hides from it), keeps at most 100 its gate admits, and notes `identity:
+      entity_namespaces_capped` only past 100 of them. N-1 keeps the first 100 of the org,
+      readable or not, before the reach, and notes `entity_namespaces_capped` whenever the
+      org holds more. So in an org with more than 100 namespaces of one kind,
       `knowledge.get` of an entity address, a links read, a record's live call and joins,
       and a decision's person filter can answer a record as missing with the note on N-1 and
       serve it without the note on N, by the replica that serves the call. The link target
       check reads every namespace of the kind on N and the first 100 on N-1, so a link whose
       target's live record lies only past the first 100 is stored `unresolved` by an N-1
       replica and resolved again by the next check on N. Both builds read the same ontology
-      rows, and neither keeps state the other reads: N-1 caches the org's lists per process,
-      N caches none. A call is answered by the build of the replica it reaches, so the rule
-      holds for every call once every replica runs N, and a rollback needs no step.
-      `tests/unit/test_entity_read.py`, `tests/unit/test_person_addresses.py` and
+      rows, and neither keeps state the other reads: N-1 caches the org's lists per process
+      by org and kind, N caches the pages of an org-wide scope per process by scope, each
+      for `namespace_ontology_cardinality_ttl_s`. A call is answered by the build of the
+      replica it reaches, so the rule holds for every call once every replica runs N, and a
+      rollback needs no step. `tests/unit/test_entity_read.py`,
+      `tests/unit/test_person_addresses.py` and
       `tests/unit/test_namespace_ontology_entity.py` check N's side; the mixed-version gate
       does not check this rule.
 

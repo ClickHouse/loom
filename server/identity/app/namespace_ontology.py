@@ -563,7 +563,7 @@ async def _guarded_write(
         nullcontext() if binding is None else _live_binding_checked(org, ns, input.name, binding)
     ):
         await store.insert_entry(row)
-    forget(org, ns)
+    forget_rows(org, ns, [row])
     return _Write(input, stored, row, refs, live, written=True, org=org_row, types_accepted=types)
 
 
@@ -635,7 +635,7 @@ async def _org_term_write(
         else _live_binding_checked(input.org, input.namespace, input.name, binding)
     ):
         await store.insert_entry(row)
-    forget(input.org, input.namespace)
+    forget_rows(input.org, input.namespace, [row])
     return _Write(input, stored, row, refs, live, written=True, org=org_row)
 
 
@@ -862,6 +862,17 @@ def stated_row(
         rule = json.dumps(input.derived.model_dump(), sort_keys=True, separators=(",", ":"))
         candidate = RelationDef(input.name, derived=rule)
     return _row(input, status, None, candidate, refs, "")
+
+
+def forget_rows(org: str, namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
+    """Drop what the written `rows` of the scope change from this process's caches: an
+    entity type's drops the org-wide pages of its kind's namespaces and of the org's
+    person kinds."""
+    forget(org, namespace)
+    kinds = {str(r["name"]) for r in rows if r["kind"] == "entity_type"}
+    if kinds:
+        _kind_pages.pop_where(lambda key, _hit: key[0] == org and key[1] in kinds)
+        _person_pages.pop_where(lambda key, _hit: key[0] == org)
 
 
 def _layered(
@@ -3451,17 +3462,34 @@ KIND_NAMESPACES_MAX = 100
 type Scope = tuple[str, Mapping[str, Any]]
 # The namespaces among a list that the caller's gate lets it read.
 type Readable = Callable[[list[str]], Awaitable[Collection[str]]]
+# (org, kind, scope, its parameters, after) -> a page of the namespaces of an entity kind
+# within an org-wide scope, and (org, scope, its parameters, after) -> a page of the org's
+# person kinds within one (`cached`); a register of an entity type drops the org's pages
+# of its kind and of the person kinds (`forget_rows`).
+_kind_pages: TtlCache[tuple[Any, ...], tuple[str, ...]] = TtlCache(
+    lambda: settings.namespace_ontology_cardinality_ttl_s,
+    name="identity.entity_kind_namespaces",
+    maxsize=10_000,
+)
+_person_pages: TtlCache[tuple[Any, ...], tuple[tuple[str, str, str], ...]] = TtlCache(
+    lambda: settings.namespace_ontology_cardinality_ttl_s,
+    name="identity.person_kinds",
+    maxsize=10_000,
+)
 
 
 async def readable_kind_namespaces(
-    org: str, kind: str, scope: Scope, readable: Readable
+    org: str, kind: str, scope: Scope, readable: Readable, *, cached: bool = False
 ) -> tuple[tuple[str, ...], bool]:
     """The namespaces of the org with an accepted spec for entity kind `kind` within
     `scope` that `readable` keeps, by name, at most KIND_NAMESPACES_MAX, and whether more
     it keeps follow (`_readable_rows`): every alias row an address of the kind can hit,
-    of those the caller reads, lives in one of them. A failed read raises."""
+    of those the caller reads, lives in one of them. `cached`, for an org-wide scope,
+    which many requests share: each page is kept per process for
+    `namespace_ontology_cardinality_ttl_s` by scope (`_cached`), and `readable` still
+    decides each namespace at every call. A failed read raises."""
 
-    async def page(after: str | None) -> list[str]:
+    async def read(after: str | None) -> list[str]:
         return await store.entity_kind_namespaces(
             org,
             kind,
@@ -3471,19 +3499,25 @@ async def readable_kind_namespaces(
             scope_params=scope[1],
         )
 
+    async def page(after: str | None) -> list[str]:
+        if not cached:
+            return await read(after)
+        key = (org, kind, scope[0], _frozen(scope[1]), after or "")
+        return await _cached(_kind_pages, key, partial(read, after))
+
     return await _readable_rows(page, lambda ns: ns, readable)
 
 
 async def readable_person_kinds(
-    org: str, scope: Scope, readable: Readable
+    org: str, scope: Scope, readable: Readable, *, cached: bool = False
 ) -> tuple[tuple[tuple[str, str], ...], bool]:
     """(namespace, kind) of each accepted entity kind of the org whose records are people
     (`EntitySpec.person`) in a namespace within `scope` that `readable` keeps, by
     namespace and kind, at most KIND_NAMESPACES_MAX, and whether more it keeps follow
-    (`_readable_rows`): where a person's records the caller reads can live. A failed read
-    raises."""
+    (`_readable_rows`): where a person's records the caller reads can live. `cached` as
+    for `readable_kind_namespaces`. A failed read raises."""
 
-    async def page(after: tuple[str, str, str] | None) -> list[tuple[str, str, str]]:
+    async def read(after: tuple[str, str, str] | None) -> list[tuple[str, str, str]]:
         return await store.person_kind_specs(
             org,
             limit=KIND_NAMESPACES_MAX + 1,
@@ -3492,6 +3526,12 @@ async def readable_person_kinds(
             scope_params=scope[1],
         )
 
+    async def page(after: tuple[str, str, str] | None) -> list[tuple[str, str, str]]:
+        if not cached:
+            return await read(after)
+        key = (org, scope[0], _frozen(scope[1]), None if after is None else after[:2])
+        return await _cached(_person_pages, key, partial(read, after))
+
     rows, capped = await _readable_rows(page, lambda row: row[0], readable)
     kinds = tuple(
         (ns, kind)
@@ -3499,6 +3539,32 @@ async def readable_person_kinds(
         if (spec := stored_spec(raw)) is not None and spec.person
     )
     return kinds, capped
+
+
+async def _cached[R](
+    cache: TtlCache[tuple[Any, ...], tuple[R, ...]],
+    key: tuple[Any, ...],
+    read: Callable[[], Awaitable[list[R]]],
+) -> list[R]:
+    """The page `read` answers, from `cache` at `key` or read now with sequential
+    consistency and kept there; a failed read raises and is not kept."""
+    hit = cache.get(key)
+    if hit is None:
+        started, generation = time.monotonic(), cache.generation
+        with sequential_reads():
+            hit = tuple(await read())
+        cache.put(key, hit, started=started, generation=generation)
+    return list(hit)
+
+
+def _frozen(value: Any) -> Any:
+    """`value`, a statement's parameters, as a key: each mapping and list a tuple."""
+    if isinstance(value, Mapping):
+        return tuple(sorted((k, _frozen(v)) for k, v in value.items()))
+    if isinstance(value, list | tuple | set | frozenset):
+        items = [_frozen(v) for v in value]
+        return tuple(sorted(items) if isinstance(value, set | frozenset) else items)
+    return value
 
 
 async def _readable_rows[R](

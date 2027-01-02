@@ -19,6 +19,7 @@ import pytest
 
 from server.auth import authz, fail_closed
 from server.core import instances
+from server.identity.app import namespace_ontology
 from server.identity.store import ontology as ontology_store
 from server.memory.app import entity_read
 from server.memory.domain.entity_kinds import pair_ends
@@ -232,6 +233,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> People:
     async def readable_collections(org: str) -> list[str]:
         return []
 
+    async def inheriting_creator(org: str, subject: str, **kw: Any) -> str | None:
+        return None
+
     async def org_readable_code_namespaces(org: str) -> set[str]:
         return set()
 
@@ -251,7 +255,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> People:
     monkeypatch.setattr(authz.CachedGate, "grants", grants)
     monkeypatch.setattr(entity_read, "resolve_my_namespaces", resolve_my_namespaces)
     monkeypatch.setattr(entity_read, "readable_collections", readable_collections)
+    monkeypatch.setattr(entity_read, "inheriting_creator", inheriting_creator)
     monkeypatch.setattr(entity_read, "directory", lambda: directory)
+    # no org-wide page a test before read is kept
+    namespace_ontology._person_pages.clear()
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(entity_read, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(metrics, "_person_address", world.counter)
