@@ -21,6 +21,11 @@ SWEEP_REASON_PREFIX = "blacklist.sweep:"
 # The `redaction_reason` prefix the expiry sweep stamps on the shell an `anonymize` expiry
 # leaves; a new value clears it, and a redaction of the shell keeps it (`redacted_reason`).
 ANONYMIZED_REASON = "expired:anonymize"
+# The `redaction_reason` stored, bare, on each version below such a shell once the
+# `anonymized_history_scrub` worker has removed its text. It is not the shell's prefix, so
+# a copy of such a version withholds nothing above it, and no caller can store it:
+# `memory.redact` stores `reason|by`.
+ANONYMIZED_HISTORY_REASON = "expired:history"
 # The `expire_reason` of a private note retired behind the team's memory, its `duplicate_of`.
 MOVED_TO_TEAM = "moved_to_team"
 # The value an `anonymize` expiry writes in place of the row's text, and its content hash.

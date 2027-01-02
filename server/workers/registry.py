@@ -687,6 +687,18 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on under the ClickHouse authority: redacts in place the versions below the
+    # shell an `anonymize` expiry wrote and deletes the rows derived from their text, in
+    # laps an hour apart; a pass sends one stamp, and none while the rest of the last one
+    # runs.
+    _Worker(
+        "anonymized_history_scrub",
+        "server.memory.workers.anonymized_history",
+        None,
+        300,
+        max_pass_attr="MAX_PASS_SECONDS",
+        runs_under="clickhouse",
+    ),
     # Always on: pairs name-only entity mentions and records that share a name or a reused
     # key with candidate records, as suggestions for a namespace admin; it writes once
     # every live replica holds the suggestion table. A pass that left a namespace a full
@@ -1771,6 +1783,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "redacted_operand_sweep": (
         "deletes the operands stated beside redacted text, which its redaction asked for: "
         "a deletion"
+    ),
+    "anonymized_history_scrub": (
+        "removes the text below the version an `anonymize` expiry wrote, and the rows "
+        "derived from it: a deletion its writer asked for"
     ),
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",

@@ -205,6 +205,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.domain.pg_followers:delete_deliveries_sql": "decision.purge",
     "server.memory.domain.pg_followers:delete_followers_sql": "decision.purge",
     "server.memory.store.capture_inbox:delete": "store.settled",
+    "server.memory.store.change_requests:purge_below": "memory.expiry_sweep",
     "server.memory.store.change_requests:purge_keys": "memory.redact",
     "server.memory.store.code_links:_drop_unlinkable": "store.derived",
     "server.memory.store.code_links:insert": "erasure.fence",
@@ -260,6 +261,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_working_memory:_drop_other": "working_memory.write",
     "server.memory.store.pg_working_memory:write": "working_memory.delete",
     "server.memory.store.apart_turns:scrubs": "erasure.request",
+    "server.memory.store.redaction:code_answer_scrubs": "memory.expiry_sweep",
     "server.memory.store.redaction:delete_ask_precedents_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_quoting": "code.answer_cache",
@@ -270,6 +272,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.redaction:operand_page_scrubs": "memory.redact",
     "server.memory.store.redaction:run_scrubs": "memory.redact",
     "server.memory.store.redaction:scrub_shared_copies": "memory.redact",
+    "server.memory.store.redaction:set_chunk_scrub": "memory.expiry_sweep",
     "server.memory.store.refusals:_delete_old_shared": "memory.demote",
     "server.memory.store.refusals:_delete_old_vector": "erasure.fence",
     "server.memory.store.run_reads_pg:record": "pg.retention_sweep",
@@ -1047,3 +1050,27 @@ def test_the_outbox_reasons_bound_how_long_ids_stay_plain():
         PG_NO_MEMORY_CONTENT["loom.governance_outbox"],
     ):
         assert "ended 8 days ago and the journal holds each of its rows" in reason
+
+
+# The tables a redaction deletes from that the scrub below an anonymized version
+# (`memory.expiry_sweep`) does not, each with why.
+_SCRUB_LEAVES = {
+    "loom.memory_embeddings": "the expiry retires the key's vectors with tombstone rows",
+    "loom.memory_suggestions": "the scrub reads no link suggestion",
+    "loom.llm_response_cache": "the scrub reads no cached model response",
+    "loom.memory_ask_precedents": "the scrub reads no ask precedent",
+    "pg:loom.memory_redactions": "the scrub runs under the ClickHouse authority alone",
+    "pg:loom.memory_vector_stage": "the scrub runs under the ClickHouse authority alone",
+    "pg:loom.records": "the scrub runs under the ClickHouse authority alone",
+}
+
+
+def test_the_expiry_path_deletes_from_no_table_a_redaction_does_not():
+    redact = governance_journal.REMOVAL_PATHS["memory.redact"].tables
+    expiry = governance_journal.REMOVAL_PATHS["memory.expiry_sweep"].tables
+    # The expired rows themselves are the path's own two tables.
+    assert sorted(expiry - redact - {"loom.memory", "pg:loom.memory_current"}) == []
+    assert sorted(redact - expiry) == sorted(_SCRUB_LEAVES), (
+        "a table a redaction deletes from and the scrub does not is named in "
+        "_SCRUB_LEAVES with its reason, and one the scrub deletes from is removed from it"
+    )

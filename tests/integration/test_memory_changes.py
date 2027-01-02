@@ -661,7 +661,13 @@ async def test_history_period_page_withholds_what_get_by_version_withholds(
             assert row["value"] == exact.json().get("value"), (key, row, exact.text)
         if key == "anon":
             assert all(r["value"] is None for r in rows)
-            assert all(r["redaction_reason"] == "expired:anonymize" for r in rows)
+            # The anonymized revision names the expiry's marker, each one below it the
+            # history reason.
+            assert sorted(r["redaction_reason"] for r in rows) == [
+                "expired:anonymize",
+                "expired:history",
+                "expired:history",
+            ]
             # Each page holds one revision: the two below the anonymized one are on
             # continuation pages, and carry the time it was anonymized all the same.
             assert [r["redacted_at"] for r in rows] == [rows[0]["redacted_at"]] * 3, rows

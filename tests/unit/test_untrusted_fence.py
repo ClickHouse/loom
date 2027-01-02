@@ -3733,15 +3733,16 @@ def test_an_anonymized_copied_version_s_redaction_reason_is_fenced(source_class:
     assert fence_untrusted(ours, NONCE) == (ours, 0)
 
 
-def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() -> None:
-    """On `memory.history` a version that an anonymized one redacts is listed as the
-    marker. Its reason is `expired:anonymize` alone: the anonymized version's reason
+def test_an_earlier_version_names_the_history_reason_alone_on_its_history() -> None:
+    """On `memory.history` a version that an anonymized one redacts is listed without
+    its text. Its reason is `expired:history` alone: the anonymized version's reason
     repeats the expiry reason its write gave, fenced by that version's class, and an
     earlier version names its own. Fails when an earlier version written in Loom repeats
     that reason: a copied write's expiry reason is then served unfenced."""
     from server.memory.app import expiry
     from server.memory.app.curation import history_row
     from server.memory.app.past_time import HistoryGuard
+    from server.memory.domain.expire_reasons import ANONYMIZED_HISTORY_REASON
     from server.memory.store.history import HistoryVersion
     from server.memory.store.rows import build_memory_version_row
 
@@ -3762,7 +3763,7 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     reason = f"{expiry.ANONYMIZED_REASON}|{_SAID}"
     assert [(r["source_class"], r["value"], r["redaction_reason"]) for r in rows] == [
         ("imported", None, reason),
-        ("asserted", None, expiry.ANONYMIZED_REASON),
+        ("asserted", None, ANONYMIZED_HISTORY_REASON),
     ]
     fenced, count = fence_untrusted({"rows": rows}, NONCE)
     assert fenced["rows"][0]["redaction_reason"] == _fenced("redaction_reason", reason)

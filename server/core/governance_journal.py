@@ -918,13 +918,32 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # -- housekeeping: no reader is served the rows, or a recorded removal reaches them
+    # The expired rows, and below the shell an `anonymize` expiry wrote, the rows derived
+    # from the text of the versions the scrub redacts in place
+    # (`server/memory/app/anonymize_scrub.py`).
     "memory.expiry_sweep": PathRule(
         "housekeeping",
-        frozenset({"loom.memory", "pg:loom.memory_current"}),
-        "worker",
+        frozenset(
+            {
+                "loom.memory",
+                "pg:loom.memory_current",
+                "loom.derived_facts",
+                "loom.memory_chunks",
+                "loom.memory_records",
+                "loom.memory_record_versions",
+                "loom.memory_record_fields",
+                "loom.memory_record_conflicts",
+                "loom.decision_proposals",
+                "loom.code_answers",
+                "loom.memory_change_requests",
+            }
+        ),
+        ("worker", "op"),
         reason=(
-            "reads already skip an expired row; a restored one keeps its past expires_at "
-            "and the next pass expires it again"
+            "reads already skip an expired row and a restored one is expired again by the "
+            "next pass; the shell and the stamp on each version below it record the removal "
+            "in the memory tables, and the `anonymized_history_scrub` worker scrubs again "
+            "below every shell stamped since the lap its status row names"
         ),
     ),
     "authority.copy_forget": PathRule(

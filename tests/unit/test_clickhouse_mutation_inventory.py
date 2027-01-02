@@ -156,7 +156,10 @@ _EXPECTED_MUTATIONS = Counter(
         # memory.redact scrubs the named historical version and the profile
         # versions built from it in one statement per table, on loom.memory and
         # on the append-only mirror (ALTER UPDATE does not flow through
-        # memory_versions_mv).
+        # memory_versions_mv). The anonymized history scrub sends the same two
+        # statements, with its own condition and mark, over the versions below the
+        # one an `anonymize` expiry wrote: one stamp a pass, then a rest of nine
+        # times as long as it took (`history_stamps`).
         ("server/memory/store/redaction.py", "memory", "UPDATE"): 1,
         ("server/memory/store/redaction.py", "memory_versions", "UPDATE"): 1,
         # a deleted code link's suggestion, a rewrite of the redacted text

@@ -176,7 +176,7 @@ async def test_a_redaction_deletes_the_record_written_with_that_version(
     named, never the head's."""
     ch = _ch(monkeypatch)
 
-    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 1
+    assert await curation.purge_kind_records("acme", _target(), [10], _live()) == 1
 
     purges = ch.statements(kind="execute")
     assert [_table(s.sql) for s in purges] == list(_DECISION_TABLES)
@@ -231,7 +231,7 @@ async def test_a_version_stored_in_the_shadow_purges_its_records_under_the_targe
     ch = _ch(monkeypatch, stored="team~derived")
 
     target = _target(namespace="team~derived")
-    assert await curation._purge_kind_records("acme", target, [10], _live(name="team~derived")) == 1
+    assert await curation.purge_kind_records("acme", target, [10], _live(name="team~derived")) == 1
 
     (candidates,) = ch.statements("argMin(record_json, version)")
     assert candidates.params["ns"] == "team"
@@ -294,7 +294,7 @@ async def test_a_record_of_the_targets_version_in_a_shadow_versions_span_stays(
 
     monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
     target = _target(namespace="team~derived")
-    assert await curation._purge_kind_records("acme", target, [10, 25], _live(30)) == 1
+    assert await curation.purge_kind_records("acme", target, [10, 25], _live(30)) == 1
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
 
 
@@ -404,7 +404,7 @@ async def _count_purged(
     removed: Mapping[str, Sequence[str]] | None = None,
     writer_removed: Sequence[str] | None = None,
 ) -> tuple[int, list[str]]:
-    """`_purge_kind_records` of the `redacted` versions stored under `namespace` (the
+    """`purge_kind_records` of the `redacted` versions stored under `namespace` (the
     target `team`'s version 10 by default, the first named the target), the key's
     `versions` by name (version, outcome, tombstoned), of which an earlier redaction
     marked those `scrubbed`, and its decision `records` (id, stamp, outcome), each
@@ -472,7 +472,7 @@ async def _count_purged(
         _postgres_records(monkeypatch, ch)
     text = next((t for v, t, _ in versions.get(namespace, []) if v == redacted[0]), "old")
     target = _target(namespace=namespace, version=redacted[0], content_sha256=_sha(text))
-    count = await curation._purge_kind_records("acme", target, list(redacted), heads)
+    count = await curation.purge_kind_records("acme", target, list(redacted), heads)
     ids = {tuple(s.params["ids"]) for s in ch.statements(kind="execute")}
     assert len(ids) <= 1
     return count, [*next(iter(ids), ())]
@@ -925,7 +925,7 @@ async def test_a_plain_fact_reads_no_record_table(
     """A strict client fails the test on any statement: a redaction of a memory of no
     kind pays nothing for the record purge."""
     ch = RecordingCH().install(monkeypatch)
-    assert await curation._purge_kind_records("acme", target, [10], _live()) == 0
+    assert await curation.purge_kind_records("acme", target, [10], _live()) == 0
     assert ch.calls == []
 
 
@@ -938,7 +938,7 @@ async def test_a_row_tagged_as_a_decision_or_of_unknown_type_is_read(
     """A row tagged `decision` is one whatever its type, and a journal revision whose
     payload was cleared names neither type nor tags: both read the key's records."""
     ch = _ch(monkeypatch)
-    assert await curation._purge_kind_records("acme", target, [10], _live()) == 1
+    assert await curation.purge_kind_records("acme", target, [10], _live()) == 1
     assert [_table(s.sql) for s in ch.statements(kind="execute")] == list(_DECISION_TABLES)
 
 
@@ -963,7 +963,7 @@ async def test_a_redaction_of_a_hypothesis_deletes_its_record_under_its_schema(
         schema="hypothesis",
     )
     target = _target(memory_type="hypothesis", tags=[], content_sha256=_claim_sha("x"))
-    assert await curation._purge_kind_records("acme", target, [10], _live()) == 1
+    assert await curation.purge_kind_records("acme", target, [10], _live()) == 1
     (read,) = ch.statements("argMin(record_json, version)")
     assert read.params["schemas"] == ["hypothesis"]
     purges = ch.statements(kind="execute")
@@ -976,7 +976,7 @@ async def test_a_revision_of_no_type_reads_every_kind_schema(
 ) -> None:
     ch = _ch(monkeypatch)
     target = _target(memory_type=None, tags=[])
-    assert await curation._purge_kind_records("acme", target, [10], _live()) == 1
+    assert await curation.purge_kind_records("acme", target, [10], _live()) == 1
     (read,) = ch.statements("argMin(record_json, version)")
     assert read.params["schemas"] == sorted(spec.schema for spec in KINDS.values())
     purges = ch.statements(kind="execute")
@@ -1004,7 +1004,7 @@ async def test_a_decision_without_a_record_reads_nothing_more(
     """The record read is the guard: with no record of the writer under the key, the
     version history is not read and nothing is deleted."""
     ch = RecordingCH().on("argMin(record_json, version)", []).install(monkeypatch)
-    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 0
+    assert await curation.purge_kind_records("acme", _target(), [10], _live()) == 0
     assert len(ch.calls) == 1
 
 
@@ -1031,11 +1031,11 @@ async def test_a_repeat_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
         ],
     )
     ch.install(monkeypatch)
-    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 0
+    assert await curation.purge_kind_records("acme", _target(), [10], _live()) == 0
     assert ch.statements(kind="execute") == []
 
     empty = _ch(monkeypatch, rows_per_table=0)
-    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 1
+    assert await curation.purge_kind_records("acme", _target(), [10], _live()) == 1
     assert empty.statements(kind="execute") == []
     assert len(empty.statements("SELECT count() AS n")) == len(_DECISION_TABLES)
 
@@ -1118,9 +1118,7 @@ async def test_a_person_erasure_purges_only_the_records_stating_the_text(
     scrubbed included."""
     ch = _ch(monkeypatch, old=old)
     assert (
-        await curation._purge_kind_records(
-            "acme", _target(), [10], _live(), stated_only=stated_only
-        )
+        await curation.purge_kind_records("acme", _target(), [10], _live(), stated_only=stated_only)
         == purged
     )
     deletes = [_table(s.sql) for s in ch.statements(kind="execute")]
@@ -1143,9 +1141,7 @@ async def test_a_person_erasure_keeps_a_record_stamped_in_a_scrubbed_versions_sp
     beside = {"rid": _BESIDE, "schema": "decision", "first_version": 12}
     _ch(monkeypatch, old=_SCRUBBED, beside=[{**beside, "fields": json.dumps(_fields("other"))}])
     assert (
-        await curation._purge_kind_records(
-            "acme", _target(), [10], _live(), stated_only=stated_only
-        )
+        await curation.purge_kind_records("acme", _target(), [10], _live(), stated_only=stated_only)
         == purged
     )
 
@@ -1177,7 +1173,7 @@ async def test_a_record_an_erasure_scrubbed_goes_with_a_redaction_naming_its_ver
         old_red=1,
         others=[{"version": 15, "sha": _TEXTS[15], "tomb": 0, "red": 0}],
     )
-    await curation._purge_kind_records(
+    await curation.purge_kind_records(
         "acme",
         _target(version=redacted, content_sha256=_TEXTS[redacted]),
         [redacted],
@@ -1346,7 +1342,7 @@ async def test_under_postgres_the_journals_versions_bound_a_record(
     monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
     purged = _postgres_records(monkeypatch, ch)
 
-    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 1
+    assert await curation.purge_kind_records("acme", _target(), [10], _live()) == 1
     assert asked == [(_IDENTITY, [_MEMORY])]
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
     assert purged == [("acme", "team", _KEY, [_OLD], ["decision"], 0)]
@@ -1421,7 +1417,7 @@ async def test_under_postgres_a_record_whose_send_is_pending_is_purged_first(
     head = pg_records.Head("decision", _KEY, _NEW, None, 21, json.dumps(_fields("new")))
     purged = _postgres_records(monkeypatch, ch, heads=[head], pending=pending)
 
-    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 1
+    assert await curation.purge_kind_records("acme", _target(), [10], _live()) == 1
     assert purged == [("acme", "team", _KEY, [_OLD], ["decision"], 0)]
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
 
@@ -1461,7 +1457,7 @@ async def test_under_postgres_the_journal_is_read_for_the_target_heads_id_alone(
     shadow_head = SimpleNamespace(memory_id="00000000-0000-0000-0000-0000000000ee", version=30)
     heads = {**_live(), "team~derived": shadow_head}
 
-    assert await curation._purge_kind_records("acme", _target(), [10], heads) == 1
+    assert await curation.purge_kind_records("acme", _target(), [10], heads) == 1
     assert asked == [(_IDENTITY, [_MEMORY])]
 
 
@@ -1540,7 +1536,7 @@ async def test_under_postgres_the_count_takes_the_removals_of_every_copy_of_a_re
     monkeypatch.setattr(pg_records, "purge_records", purge)
     monkeypatch.setattr(label_scope, "scope", scope)
 
-    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == counted
+    assert await curation.purge_kind_records("acme", _target(), [10], _live()) == counted
     assert purged == [[_OLD]]
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
 
@@ -1633,7 +1629,7 @@ async def test_clickhouse_alone_reads_and_purges_no_postgres_record(
     for name in ("writer_heads", "pending_records", "purge_records"):
         monkeypatch.setattr(pg_records, name, refused)
     ch = _ch(monkeypatch)
-    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 1
+    assert await curation.purge_kind_records("acme", _target(), [10], _live()) == 1
     assert [_table(s.sql) for s in ch.statements(kind="execute")] == list(_DECISION_TABLES)
 
 

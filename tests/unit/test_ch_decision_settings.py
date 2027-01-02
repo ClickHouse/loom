@@ -4242,6 +4242,49 @@ async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
     assert not ch.sequential_reads_active()
 
 
+async def _anonymized_scrub_reads(client: _SettingsRecorder) -> None:
+    """The reads the scrub below an anonymized version decides its lap, its deletes and
+    its stamp by. A lap's reads under each of its two rules: the next namespace that
+    holds a candidate, where none ends the lap, and a page of a namespace's keys, where a
+    short one ends the namespace. Then a page's settlement: the versions of its keys,
+    which say what lies below a pin, their heads, which judge the operands and the locks,
+    the count each delete runs on, the chunk rows a key's agent and user hold with the
+    heads that still write them, and the count each table's stamp runs on."""
+    from server.memory.app import anonymize_scrub
+    from server.memory.domain.expire_reasons import ANONYMIZED_SHA
+    from server.memory.store import change_requests, reads, redaction
+
+    recorder: Any = client
+    for full in (False, True):
+        await redaction.anonymized_namespace(("", ""), since=0, full=full, ch=recorder)
+        await redaction.anonymized_candidates(
+            "acme", "ns", ("", "", "", ""), since=0, full=full, ch=recorder
+        )
+    lap = len(client.sent)
+    key = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k"}
+    version = {**key, "memory_id": "m", "memory_type": "fact", "tags": [], "pin": 2, "held": 0}
+    versions = [
+        {**version, "version": 1, "sha": "0" * 64, "stamped": 0},
+        {**version, "version": 2, "sha": ANONYMIZED_SHA, "stamped": 1},
+    ]
+    chunks = [{"agent": "a", "user_id": "-", "memory_key": "k", "n": 1}]
+    with pytest.MonkeyPatch.context() as patch:
+        for store in (redaction, reads, change_requests):
+            patch.setattr(store, "_default_client", lambda: recorder)
+        # The versions, no head, the chunk rows, no head that still writes them.
+        async with _reads_answer(client, versions, [], chunks, []):
+            paid = await anonymize_scrub.pay(
+                "acme", "ns", [("a", "-", "-", "k")], honour_locks=True, stamps=True
+            )
+    assert paid == anonymize_scrub.Paid(keys=1)
+    assert lap == 4
+    # The versions and the heads; the counts of the operands and of the change requests;
+    # the chunk rows, the heads that write them and the chunks' count; the cached
+    # answers' count; the stamp's count in each table.
+    assert len(client.sent) - lap == 10
+    assert not ch.sequential_reads_active()
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     # Which live `high` heads have a live embedding row, whose rows the sweep retires.
@@ -4254,6 +4297,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "duplicate preview": _duplicate_preview,
     "redacted operand sweep reads": _operand_sweep_reads,
+    "anonymized history scrub reads": _anonymized_scrub_reads,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
     "decision narrowing reads": _decision_narrowing_reads,

@@ -85,12 +85,16 @@ export const AMENDED_PERIOD = "Amended period";
 
 /** The stored reason of an expiry that anonymized the row; a reason may follow a bar. */
 const EXPIRY_MARKER = "expired:anonymize";
+/** The reason of a version below the one an expiry anonymized; nothing follows it. */
+const EXPIRY_HISTORY = "expired:history";
 
 /** Why a version was redacted, from the stored text: `<reason>|<actor>` for a redaction a
  *  caller asked for, the expiry marker (with or without `|<reason>`) for one an expiry
- *  made. The actor is not shown; null when no reason is left to show. */
+ *  made, the history reason for a version below it. The actor is not shown; null when no
+ *  reason is left to show. */
 export function redactionLine(reason: string | null | undefined): string | null {
   const stored = reason ?? "";
+  if (stored === EXPIRY_HISTORY) return "Redacted: removed when the memory expired";
   if (stored === EXPIRY_MARKER || stored.startsWith(`${EXPIRY_MARKER}|`)) {
     const why = stored.slice(EXPIRY_MARKER.length + 1);
     return `Redacted: removed when the memory expired${why ? ` (${why})` : ""}`;

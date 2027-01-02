@@ -790,7 +790,14 @@ async def test_history_op_withholds_what_get_by_version_withholds(client, me, ch
             exact = await _get(client, me, key, version=row["version"])
             assert row["value"] == exact.get("value"), (key, row, exact)
     anon = (await _post(client, "memory.history", {**body, "memory_key": "anon"})).json()["rows"]
-    assert all(r["value"] is None and r["redaction_reason"] == "expired:anonymize" for r in anon)
+    assert all(r["value"] is None for r in anon)
+    # The anonymized revision names the expiry's marker, each one below it the history
+    # reason.
+    assert sorted(r["redaction_reason"] for r in anon) == [
+        "expired:anonymize",
+        "expired:history",
+        "expired:history",
+    ]
     assert all(r["content_sha256"] == "" for r in anon)
 
 

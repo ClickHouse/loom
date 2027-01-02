@@ -162,6 +162,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "graph_relink": ("no_content", _GRAPH),
         "entity_redecide": ("no_content", _GRAPH),
         "redacted_operand_sweep": ("no_content", _SWEEP),
+        "anonymized_history_scrub": (
+            "carries",
+            "redacts versions in place, each keeping its label columns, and deletes the "
+            "rows derived from their text",
+        ),
         "orphan_vector_reconcile": (
             "carries",
             "tombstones vector rows of deleted memories, keeping their label columns",

@@ -14,7 +14,7 @@ import pytest
 from server.core.label_scope import LabelScope
 from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.memory.app import past_time
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import ANONYMIZED_HISTORY_REASON
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import Head, KeyBounds, Registration
 from server.memory.store.rows import MemoryRow, version_time
@@ -914,7 +914,7 @@ async def test_the_history_redacts_a_version_the_shadows_anonymize_covers(
     listed = [_listed(_V1, value="X")]
     guard, probed = await _guard_by_name(monkeypatch, listed, bounds, heads)
     assert guard.withholds(listed[0]) and probed == []
-    assert guard.redaction_reason(listed[0]) == ANONYMIZED_REASON
+    assert guard.redaction_reason(listed[0]) == ANONYMIZED_HISTORY_REASON
     life = (await past_time.served_lives("o", "ns", [KEY], 0))[KEY]
     assert (life.anonymized_through, life.high) == (_V3, True)
     guard, _ = await _guard_by_name(monkeypatch, listed, bounds, {"ns": heads["ns"]})

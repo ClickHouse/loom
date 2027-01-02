@@ -71,6 +71,9 @@ describe("the History section's words", () => {
     expect(redactionLine("expired:anonymize|retention policy")).toBe(
       "Redacted: removed when the memory expired (retention policy)",
     );
+    // A version below the anonymized one names the history reason alone.
+    expect(redactionLine("expired:history")).toBe("Redacted: removed when the memory expired");
+    expect(redactionLine("expired:history|human:ana")).toBe("Redacted: expired:history");
   });
 
   it("the redaction toast names only the counts above zero, each singular for one", () => {

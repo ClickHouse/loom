@@ -14,6 +14,8 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core import ch_params
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -321,6 +323,61 @@ async def texts(
     }
 
 
+# The requests and decisions on the memories at {keys} under each of {nss}.
+_AT_KEYS = (
+    "org = {org:String} AND namespace IN {nss:Array(String)}"
+    " AND (agent, user_id, session_id, memory_key)"
+    " IN {keys:Array(Tuple(String, String, String, String))}"
+)
+# Of those, the rows on what a key held below the version {below} names for it, the two
+# lists in one order: a request asked on a lower version, and a decision recorded before
+# that version was written. A memory's version and a row's here are each its writer's
+# clock at the write (`rows.next_version`), so a decision's compares with a memory's.
+_BELOW = (
+    f"{_AT_KEYS} AND if({_DECIDED}, version, base_version) < arrayElement("
+    "{below:Array(UInt64)}, indexOf({keys:Array(Tuple(String, String, String, String))},"
+    " (agent, user_id, session_id, memory_key)))"
+)
+
+
+async def purge_below(
+    org: str,
+    namespaces: tuple[str, ...],
+    below: Mapping[KeyInNamespace, int],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete, under each of `namespaces`, the requests asked on a version of each key of
+    `below` lower than the one it names, and the decisions recorded before that version
+    was written (`_BELOW`), waited for on every replica; returns how many rows the counts
+    found. A request on that version or a later one stays with its decision: it answers
+    what the key holds from there on. What a background pass sends: one count, a
+    sequential decision read, and the delete it finds a row for, for each run of keys
+    that fits one bound parameter, which a page of keys does as a rule."""
+    ch = ch or _default_client()
+    found = 0
+    for some in ch_params.chunks_multi(sorted(below.items()), widths=ch_params.pair_widths):
+        params = {
+            "org": org,
+            "nss": sorted(namespaces),
+            "keys": [key for key, _version in some],
+            "below": [version for _key, version in some],
+        }
+        with sequential_reads(), decision_reads():
+            row = await ch.query_one(
+                f"SELECT count() AS n FROM loom.memory_change_requests WHERE {_BELOW}",
+                params=params,
+            )
+        if n := int((row or {}).get("n") or 0):
+            await ch.execute(
+                f"DELETE FROM loom.memory_change_requests WHERE {_BELOW}"
+                " SETTINGS lightweight_deletes_sync = 2",
+                params=params,
+            )
+            found += n
+    return found
+
+
 async def purge_keys(
     org: str,
     namespaces: tuple[str, ...],
@@ -332,10 +389,7 @@ async def purge_keys(
     `namespaces`, waited for on every replica: a request may quote the text that was
     removed. By key and not by id: a key written again after a delete takes a new id."""
     await (ch or _default_client()).execute(
-        "DELETE FROM loom.memory_change_requests"
-        " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
-        " AND (agent, user_id, session_id, memory_key)"
-        " IN {keys:Array(Tuple(String, String, String, String))}"
+        f"DELETE FROM loom.memory_change_requests WHERE {_AT_KEYS}"
         " SETTINGS lightweight_deletes_sync = 2",
         params={"org": org, "nss": sorted(namespaces), "keys": sorted(keys)},
     )

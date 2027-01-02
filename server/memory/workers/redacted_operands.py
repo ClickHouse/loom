@@ -69,21 +69,21 @@ else.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any, Final
 
-from server.core import ch_errors, governance_journal, instances, org_move, org_registry, pg
+from server.core import governance_journal, instances, pg
 from server.core.ch import decision_reads, get_client, set_query_tag, statement_timeout
-from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.past_time import CLOCK_MARGIN_S
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app import key_walk
+from server.memory.app.key_walk import Cursor
 from server.memory.domain.redaction_lineage import OperandKey, operands_gone
-from server.memory.store import entity_repair, pg_memory, reads, records_copy, redaction
+from server.memory.store import pg_memory, reads, redaction
 from server.memory.store.rows import Identity
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -105,99 +105,22 @@ _PAGE_ROOM_S: Final = 120.0
 # place of a read's own, which a large namespace can pass.
 # not a setting: half of a page's room, the rest being its head reads and its delete
 _PAGE_READ_S: Final = _PAGE_ROOM_S / 2
-# The cursor of no walk: what a pass leaves when a process below the migration beat after
-# the walk began. A status row keeps a cursor only when it is not empty.
-_NO_WALK: Final = "{}"
-# Where a namespace's keys start: no version has an empty key.
-_FIRST_KEY: Final[OperandKey] = ("", "", "", "")
 _WAITING: Final = "a process that stores operands with no content hash may still write"
 _OWED: Final = (
     "a version redacted while a process that stores operands with no content hash could "
     "write still owes ClickHouse its row"
 )
-_MOVING: Final = "the org the walk reached is moving between cells"
 
 
-@dataclass(frozen=True)
-class Cursor:
-    """Where the walk stands. `since` is the store's clock in epoch milliseconds, read
-    before the walk began. `after` is empty before the first namespace, (org, namespace)
-    once every key of that namespace is read, and (org, namespace, agent, user_id,
-    session_id, memory_key) inside the namespace, past that key. `passed`: every
-    namespace is read, and `after` is empty again."""
-
-    since: int
-    after: tuple[str, ...] = ()
-    passed: bool = False
-
-    @classmethod
-    def parse(cls, text: str) -> Cursor | None:
-        """The cursor a status row stores, which inside a namespace stands before the
-        first key of the agent it names; None for none, for `_NO_WALK` and for a text
-        that is not one, each of which starts the walk again."""
-        try:
-            stored = json.loads(text or _NO_WALK)
-            after = tuple(str(part) for part in stored["after"])
-            if len(after) not in (0, 2, 3):
-                return None
-            if len(after) == 3:
-                after = (*after, "", "", "")
-            return cls(int(stored["since"]), after, stored["passed"] is True)
-        except (ValueError, TypeError, KeyError):
-            return None
-
-    def text(self) -> str:
-        """The cursor as the status row stores it. Inside a namespace it names the agent
-        and no more of the key: a status row names no user, session or memory key. One
-        too long to keep (`pass_context.MAX_CURSOR`) is written at the start
-        of its namespace. A pass that resumes from the text reads that agent's keys, or
-        that namespace's, again."""
-        text = self._text(self.after[:3])
-        if len(text) > pass_context.MAX_CURSOR:
-            text = self._text((*self.after[:2], ""))
-        return text
-
-    def _text(self, after: tuple[str, ...]) -> str:
-        stored = {"since": self.since, "after": list(after), "passed": self.passed}
-        return json.dumps(stored, ensure_ascii=False, separators=(",", ":"))
-
-    def place(self) -> tuple[str, str]:
-        """The (org, namespace) the walk reached, two empty strings before the first."""
-        return (self.after[0], self.after[1]) if self.after else ("", "")
-
-    def key(self) -> OperandKey:
-        """Inside a namespace, the key the walk is past."""
-        agent, user_id, session_id, memory_key = self.after[2:]
-        return (agent, user_id, session_id, memory_key)
-
-
-# The cursor this process left last, with the key it reached: the stored text names no
-# key, so a pass goes on from this one while the stored cursor is its text.
-_reached: Cursor | None = None
-
-
-def _resumed() -> Cursor | None:
-    """The cursor the pass goes on from: this process's own while the stored cursor is
-    the text it left, else the stored one."""
-    text = pass_context.resume_cursor()
-    if _reached is not None and _reached.text() == text:
-        return _reached
-    return Cursor.parse(text)
-
-
-def _leave(cursor: Cursor) -> Cursor:
-    """Leave `cursor` for the next pass and keep it as the place this process reached."""
-    global _reached
-    _reached = cursor
-    pass_context.set_cursor(cursor.text())
-    return cursor
+# The cursor this process left last, with the key it reached.
+_place: Final = key_walk.Place(Cursor)
 
 
 async def run_pass() -> dict[str, Any]:
     """One pass: the walk from the cursor the last pass left (`_pass`)."""
     set_query_tag(f"worker.{WORKER}")
     with record_pass(WORKER) as rec:
-        rec.outcome = await _pass(_resumed())
+        rec.outcome = await _pass(_place.resumed())
     return rec.outcome
 
 
@@ -208,7 +131,7 @@ async def _pass(cursor: Cursor | None) -> dict[str, Any]:
     the Postgres authority, no version such a process could have redacted still owes
     ClickHouse its row (`pg_memory.redacted_owed`); one that has passed reads no more."""
     if cursor is not None and await _beat_after(cursor.since):
-        pass_context.set_cursor(_NO_WALK)
+        pass_context.set_cursor(key_walk.NO_WALK)
         log.warning(
             "redacted operand sweep: a process below migration %d beat after the walk "
             "began; the walk starts again from the first namespace",
@@ -217,7 +140,7 @@ async def _pass(cursor: Cursor | None) -> dict[str, Any]:
         return {"restarted": 1}
     if cursor is None:
         # Before the beat is read: a beat between the two reads then counts as a later one.
-        since = await _clock_ms()
+        since = await key_walk.clock_ms()
         age_ms, live = await instances.read_below(get_client(), OPERAND_HASH_MIGRATION)
         margin_s = instances.older_build_margin_s()
         if live or age_ms / 1000 <= margin_s:
@@ -234,7 +157,7 @@ async def _pass(cursor: Cursor | None) -> dict[str, Any]:
                 *map(log_value, holder),
             )
             return {"waiting": _OWED}
-        cursor = _leave(Cursor(since))
+        cursor = _place.leave(Cursor(since))
     if cursor.passed:
         return {"passed": 1}
     return await _walk(cursor)
@@ -245,21 +168,7 @@ async def _beat_after(since: int) -> bool:
     store's clock. The beat is kept, so every later pass, on any process, finds it too."""
     age_ms, live = await instances.read_below(get_client(), OPERAND_HASH_MIGRATION)
     # The clock is read after the age, so the beat's time comes out late, never early.
-    return live or await _clock_ms() - age_ms > since
-
-
-async def _clock_ms() -> int:
-    """The present in epoch milliseconds on the clock the beats are judged on
-    (`instances.read_below`): Postgres's under its authority, else ClickHouse's."""
-    if pg.enabled():
-        return int((await records_copy.clock()).timestamp() * 1000)
-    return await entity_repair.clock_ns(get_client()) // 1_000_000
-
-
-def _move_state(org: str) -> str:
-    """The state a move between cells lists `org` in, `held` with none."""
-    listed = org_registry.listing(org)
-    return org_move.HELD if listed is None else listed.state
+    return live or await key_walk.clock_ms() - age_ms > since
 
 
 async def _walk(cursor: Cursor) -> dict[str, Any]:
@@ -271,48 +180,42 @@ async def _walk(cursor: Cursor) -> dict[str, Any]:
     done: Counter[str] = Counter()
     while pass_context.time_left() > _PAGE_ROOM_S:
         pass_context.check_stop()
-        if org_registry.gate_shut():
-            return {**done, "waiting": "cell_gate"}
+        if key_walk.gate_shut():
+            return {**done, "waiting": key_walk.GATE_SHUT}
         began = len(cursor.after) < 6
         if began:
             following = await _once_more(redaction.next_operand_namespace, cursor.place())
             if following is None:
-                _leave(replace(cursor, after=(), passed=True))
+                _place.leave(replace(cursor, after=(), passed=True))
                 log.info(
                     "redacted operand sweep: every namespace read; %d operands deleted this pass",
                     done["operands_deleted"],
                 )
                 return {**done, "passed": 1}
-            cursor = replace(cursor, after=(*following, *_FIRST_KEY))
+            cursor = replace(cursor, after=(*following, *key_walk.FIRST_KEY))
         org, namespace = cursor.place()
-        state = _move_state(org)
-        if state in org_move.FENCES_ANY:
+        standing = key_walk.standing(org)
+        if standing == key_walk.MOVING:
             # The stored cursor stays before this namespace: the next pass asks again.
-            return {**done, "waiting": _MOVING}
-        if state in org_move.REFUSES_WORK:
+            return {**done, "waiting": key_walk.MOVING}
+        if standing == key_walk.AWAY:
             # Moved away: the walk goes past what the org left here.
-            cursor = _leave(replace(cursor, after=(org, namespace)))
+            cursor = _place.leave(replace(cursor, after=(org, namespace)))
             continue
         found, deleted = await _once_more(_swept, org, namespace, cursor.key())
         done.update(namespaces=int(began), keys_checked=len(found), operands_deleted=deleted)
         # A full page may leave keys of the namespace behind it; a short one leaves none.
         full = len(found) >= redaction.OPERAND_PAGE
         after = (org, namespace, *found[-1].key) if full else (org, namespace)
-        cursor = _leave(replace(cursor, after=after))
+        cursor = _place.leave(replace(cursor, after=after))
     return dict(done)
 
 
 async def _once_more[T](step: Callable[..., Awaitable[T]], *args: Any) -> T:
     """`step(*args)`, a read or a whole page with its delete, sent once more after a
-    failure a retry may pass (`ch_errors.retry_may_pass`) while the pass has room for
-    another page. A page sent again counts what is left and deletes no more than that."""
-    try:
-        return await step(*args)
-    except Exception as e:  # raised again unless a retry may pass it
-        if not ch_errors.retry_may_pass(e) or pass_context.time_left() <= _PAGE_ROOM_S:
-            raise
-        log.warning("redacted operand sweep: a step failed, sent once more: %s", error_summary(e))
-    return await step(*args)
+    failure a retry may pass while the pass has room for another page
+    (`key_walk.once_more`)."""
+    return await key_walk.once_more(step, *args, room_s=_PAGE_ROOM_S, walk="redacted operand sweep")
 
 
 async def _swept(

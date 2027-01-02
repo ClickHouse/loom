@@ -88,7 +88,7 @@ from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.app import per_item_marks
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import ANONYMIZED_HISTORY_REASON
 from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.past_time import (
     CHANGE_KINDS,
@@ -2472,13 +2472,15 @@ class HistoryGuard:
         return r.redacted_at or (mark[1] if mark else None)
 
     def redaction_reason(self, r: HistoryVersion) -> str:
-        """`r`'s own reason, else the expiry's marker alone on a version an anonymized one
-        redacts. The reason a version an expiry stamped stores starts with the marker,
+        """`r`'s own reason, else the history reason (`ANONYMIZED_HISTORY_REASON`) on a
+        version an anonymized one redacts: the reason the `anonymized_history_scrub`
+        worker stores on that version, so the answer is the same before its stamp and
+        after. The reason a version an expiry stamped stores starts with the marker,
         `expired:anonymize`; what follows it is its write's `expire_reason`, which may be
         copied text, so only a version that stores that reason names it."""
         if r.redaction_reason:
             return str(r.redaction_reason)
-        return ANONYMIZED_REASON if self._marker(r) is not None else ""
+        return ANONYMIZED_HISTORY_REASON if self._marker(r) is not None else ""
 
 
 async def history_guard(

@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import sys
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -247,6 +247,21 @@ async def _stamp(ns: str, memory_id: str, version: int) -> tuple[str, str] | Non
     return None if row is None else (str(row["value"]), str(row["redaction_reason"]))
 
 
+async def _stamped_at(ns: str, memory_id: str, version: int) -> datetime | None:
+    """The `redacted_at` the history stores for a version, in UTC; None while no stamp
+    names the version."""
+    from server.core.ch import get_client
+
+    row = await get_client().query_one(
+        "SELECT toUnixTimestamp(max(redacted_at)) AS at FROM loom.memory_versions "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_id = {mid:UUID} AND version = {v:UInt64}",
+        params={"org": ORG, "ns": ns, "mid": memory_id, "v": version},
+    )
+    at = (row or {}).get("at")
+    return None if at is None else datetime.fromtimestamp(int(at), UTC).replace(tzinfo=None)
+
+
 def _to_the_second(at: str) -> datetime:
     """A time the wire serves, in UTC, as the store stamps a redaction: to the second."""
     return datetime.fromisoformat(at.replace("Z", "+00:00")).replace(tzinfo=None, microsecond=0)
@@ -260,8 +275,9 @@ async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_reas
     """An expiry anonymizes a key, and the key is written again. A redaction of the
     anonymized version scrubs it, and the history's row keeps the reason the expiry
     stamped, whole: `expired:anonymize` and the expiry reason its write gave.
-    `memory.history` then lists the version below it without its text, under the marker
-    alone and with the redaction's time."""
+    `memory.history` then lists the version below it without its text, under the history
+    reason, and with the time the history stores for it or, while it stores none, the
+    redaction's."""
     from loom import Agent
 
     ns = f"redact-expired-{uuid.uuid4().hex[:6]}"
@@ -309,20 +325,29 @@ async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_reas
         _, reason = await eventually(_scrubbed, description="the scrub visible in the history")
         assert reason == "expired:anonymize|retention"
 
-        async def _listed() -> dict[int, dict[str, Any]] | None:
-            listed = {int(r["version"]): r for r in await a.memory.history("k")}
-            return listed if int(written["version"]) in listed else None
+        first = int(written["version"])
 
-        listed = await eventually(_listed, description="the history lists the version below")
-        below, scrubbed = listed[int(written["version"])], listed[int(shell["version"])]
-        assert (below["value"], below["redaction_reason"]) == (None, "expired:anonymize")
+        async def _listed() -> tuple[dict[int, dict[str, Any]], datetime | None] | None:
+            # The history scrub stamps the version below at a time of its own: a listing
+            # counts when the history stores the same stamp before and after it.
+            stored = await _stamped_at(ns, written["memory_id"], first)
+            listed = {int(r["version"]): r for r in await a.memory.history("k")}
+            if first not in listed or await _stamped_at(ns, written["memory_id"], first) != stored:
+                return None
+            return listed, stored
+
+        listed, own = await eventually(_listed, description="the history lists the version below")
+        below, scrubbed = listed[first], listed[int(shell["version"])]
+        assert (below["value"], below["redaction_reason"]) == (None, "expired:history")
         assert (scrubbed["value"], scrubbed["redaction_reason"]) == (
             None,
             "expired:anonymize|retention",
         )
-        # The version below answers the time of the key's newest version under the marker,
-        # which the redaction stamped with its own, to the second.
-        assert below["redacted_at"] == scrubbed["redacted_at"]
+        # The version below answers its own time once the history scrub has redacted it,
+        # and until then the time of the key's newest version under the marker, which the
+        # redaction stamped with its own, to the second.
+        marker = _to_the_second(scrubbed["redacted_at"])
+        assert _to_the_second(below["redacted_at"]) == (own or marker)
         assert _to_the_second(scrubbed["redacted_at"]) == _to_the_second(result["redacted_at"])
 
 

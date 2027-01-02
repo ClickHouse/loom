@@ -333,6 +333,7 @@ adding its row.
 | Worker | What it does | Switched on by | Default | Cadence setting | Default (s) |
 | --- | --- | --- | --- | --- | --- |
 | `adoption_telemetry` | Send live domain snapshots and completed adoption reports to the event collector. | `LOOM_ADOPTION_TELEMETRY_ENABLED` | True | fixed | 300 |
+| `anonymized_history_scrub` | The anonymized history scrub: the recurrent worker that removes the text below every version an `anonymize` expiry wrote, under the ClickHouse authority. | always on under the ClickHouse memory authority |  | fixed | 300 |
 | `audit_verifier` | Audit tamper-detection worker. | `LOOM_AUDIT_VERIFIER_ENABLED` | True | `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` | 3600 |
 | `auth_pg_retention_sweep` | Postgres retention worker for the auth tables: deletes each `loom.auth_attempts` bucket once it has left the longest window its kind counts over (a day for `attempts.DAY_KINDS`, an hour for every… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `capture_sweep` | Capture sweep: land the captures left in loom.capture_inbox. | always on under the ClickHouse memory authority |  | `LOOM_CAPTURE_SWEEP_INTERVAL_SECONDS` | 15.0 |

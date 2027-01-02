@@ -232,6 +232,27 @@ After an `anonymize` expiry, `memory.history` and the SQL surface's
 version of the key below it
 ([what the views never show](../../reference/sql-surface.md#what-the-views-never-show)).
 
+Under the ClickHouse memory authority the `anonymized_history_scrub` worker then removes
+the text below the expiry's version. It deletes the rows derived from that text: the
+operands stated beside a text the key's live row does not hold, the typed records of the
+expiry's version and of the versions below it (a decision, requirement, hypothesis or
+experiment), the change requests filed on a version below the expiry's, the key's
+`memory.set` chunks that no live row of the same agent, user and key still writes, and
+the cached `code.ask` answers that quote the key. Then it redacts each version below the
+expiry's in place, as
+[`memory.redact`](history-and-provenance.md#scrubbing-history-memoryredact) redacts one,
+with the `redaction_reason` `expired:history`. A version written after the expiry starts
+a new history and keeps its text, and the rows derived from a text the key's live row
+holds again stay, as does a change request filed on the expiry's version or on a later
+one. The worker reads every namespace for such keys once an hour and sends one mutation
+a table in a pass, then none for nine times as long as that one took: a version below
+the expiry can hold its text for an hour after it, and longer where many keys expire
+together. A key whose live row a [lock](writing.md#changing-and-retiring-facts) holds
+against deletion keeps its earlier versions and their derived rows until it is unlocked;
+the worker finds it within a day. A namespace whose keys the worker could not read or
+settle is passed by and taken again within a day. Under the Postgres memory authority
+the worker does not run.
+
 In a ClickHouse namespace with its own `retention_days`, the table TTL handles
 rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both
