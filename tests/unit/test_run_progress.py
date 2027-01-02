@@ -524,7 +524,7 @@ async def test_run_get_counts_the_open_questions_the_caller_reads(
 async def test_run_get_reads_the_task_its_state_names_by_inbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    blocked = {"inbox": "triage", "tid": READABLE_TASK, "updated_at": START}
+    blocked = {"inbox": "triage", "tid": READABLE_TASK, "namespace": "n", "updated_at": START}
     stored = _state(task_id=READABLE_TASK, task_inbox="triage")
     view, ch = await _state_of_run(monkeypatch, _ledger(), [stored], questions=[], tasks=[blocked])
     assert (view.state, view.reason, view.state_since) == (
@@ -534,6 +534,34 @@ async def test_run_get_reads_the_task_its_state_names_by_inbox(
     )
     (read,) = ch.statements("(inbox, task_id) IN")
     assert [tuple(p) for p in read.params["pairs"]] == [("triage", READABLE_TASK)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("namespace", "state", "checked"),
+    [
+        ("n", ("waiting_on_person", "task_blocked"), []),
+        ("team", ("waiting_on_person", "task_blocked"), ["team"]),
+        ("secret", ("working", ""), ["secret"]),
+    ],
+)
+async def test_run_get_waits_on_a_blocked_task_only_where_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, namespace: str, state: tuple[str, str], checked: list[str]
+) -> None:
+    """The run's task counts when it lies in the run's own namespace, unchecked, or in
+    another the caller reads; one in a namespace the caller does not read is no wait."""
+    asked: list[str] = []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
+        asked.append(ns)
+        return ns != "secret"
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    blocked = {"inbox": "triage", "tid": READABLE_TASK, "namespace": namespace, "updated_at": START}
+    stored = _state(task_id=READABLE_TASK, task_inbox="triage")
+    view, _ = await _state_of_run(monkeypatch, _ledger(), [stored], questions=[], tasks=[blocked])
+    assert (view.state, view.reason) == state
+    assert asked == checked
 
 
 @pytest.mark.asyncio

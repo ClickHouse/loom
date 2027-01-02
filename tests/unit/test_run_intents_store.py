@@ -479,11 +479,26 @@ def _board_state(run_id: str, ns: str = NS, **over: Any) -> dict[str, Any]:
     return _state(run_id, ns, **{"repo_id": REPO, "presence": "off", **over})
 
 
+# Every other namespace's live run with presence on in `REPO`, as a caller with an
+# audience on it and no restricted namespace is shown them.
+_SHOWN = store.PresenceArm([REPO], [], [])
+
+
 async def _contested(
-    ch: KeptCH, nss: list[str] | None = None, *, presence_arm: bool = True
+    ch: KeptCH,
+    nss: list[str] | None = None,
+    *,
+    presence: store.PresenceArm | None = _SHOWN,
+    listed: list[tuple[str, str]] | None = None,
+    indexed: tuple[str, ...] = (REPO,),
 ) -> tuple[dict[str, set[tuple[str, ...]]], dict[str, set[tuple[str, ...]]], list[str]]:
+    """The contested keys, with every run the table holds listed unless `listed` names
+    the listed runs."""
+    if listed is None:
+        runs = await ch.query_all("SELECT namespace, run_id FROM loom.run_state")
+        listed = [(str(r["namespace"]), str(r["run_id"])) for r in runs]
     paths, symbols, causes = await store.contested(
-        ch, ORG, [REPO], nss or [NS], presence_arm=presence_arm
+        ch, ORG, [REPO], nss or [NS], listed=listed, indexed=list(indexed), presence=presence
     )
 
     def keyed(rows: list[dict[str, Any]]) -> dict[str, set[tuple[str, ...]]]:
@@ -492,7 +507,24 @@ async def _contested(
     return keyed(paths), keyed(symbols), causes
 
 
-_PARAMS = {"org": ORG, "repo_ids": [REPO], "nss": [NS], "live_s": 3600}
+_LISTED = [(NS, "r0")]
+_PARAMS = {
+    "org": ORG,
+    "repo_ids": [REPO],
+    "nss": [NS],
+    "indexed": [REPO],
+    "live_s": 3600,
+    "listed": _LISTED,
+    "unlisted": [],
+    "seen": [],
+    "arm_repos": [REPO],
+}
+
+
+def _sql(axis: str, arm: bool = True) -> str:
+    """The contested statement of `axis` as `_PARAMS` binds it."""
+    presence_arm, listed, _ = store._board_terms(_LISTED, _SHOWN if arm else None)
+    return store._contested_sql(axis, presence_arm, listed)
 
 
 async def _minmax_parts(ch: KeptCH, sql: str) -> tuple[int, int]:
@@ -511,7 +543,7 @@ def test_each_contested_statement_holds_the_live_set_itself() -> None:
     arm is only in those built with it."""
     for axis in ("path", "symbol"):
         for arm in (True, False):
-            sql = store._contested_sql(axis, arm)
+            sql = _sql(axis, arm)
             assert sql.count("FROM loom.run_state FINAL") == 2, "the pairs and their start"
             assert not re.search(r"\bWITH\b", sql) and "UNION" not in sql
             assert ("presence = 'on'" in sql) is arm
@@ -576,7 +608,7 @@ async def test_a_run_of_another_namespace_counts_while_it_shows_presence(
     await store.insert(
         ch, [_intent("mine", "src/a.py"), _intent("theirs", "src/a.py", namespace="other")]
     )
-    paths, _, _ = await _contested(ch, presence_arm=arm)
+    paths, _, _ = await _contested(ch, presence=_SHOWN if arm else None)
     assert ("src/a.py" in paths) is contested
 
 
@@ -623,7 +655,7 @@ async def test_a_large_board_reads_only_the_contested_keys(tmp_path: Path) -> No
     paths, symbols, causes = await _contested(ch)
     assert set(paths) == {"src/shared.py"} and len(paths["src/shared.py"]) == 2
     assert symbols == {} and causes == []
-    sql = store._contested_sql("path", True)
+    sql = _sql("path")
     # Today's part and the part of three days ago: the bound keeps today's alone.
     assert await _minmax_parts(ch, sql) == (1, 2)
     unbounded = sql.replace("AND last_seen >=", "AND toDateTime64('2000-01-01', 3) <")
@@ -656,7 +688,7 @@ async def test_a_run_begun_weeks_ago_still_meets_a_run_of_today(tmp_path: Path) 
     paths, _, _ = await _contested(ch)
     assert paths == {"src/a.py": {("n", "long", "path", ""), ("n", "today", "path", "")}}
     for axis in ("path", "symbol"):
-        assert await _minmax_parts(ch, store._contested_sql(axis, True)) == (2, 3)
+        assert await _minmax_parts(ch, _sql(axis)) == (2, 3)
 
 
 @pytest.mark.asyncio
@@ -681,10 +713,94 @@ async def test_with_no_live_run_the_statements_read_no_part(tmp_path: Path) -> N
         )
     assert await _contested(ch) == ({}, {}, [])
     for axis in ("path", "symbol"):
-        sql = store._contested_sql(axis, True)
+        sql = _sql(axis)
         assert await _minmax_parts(ch, sql) == (0, 3)
         epoch = sql.replace("ifNull(minOrNull(started_at), now64(3))", "min(started_at)")
         assert await _minmax_parts(ch, epoch) == (3, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_file_no_listed_run_holds_is_not_contested(tmp_path: Path) -> None:
+    """A file two live runs hold is read only when one of them is listed: the board shows
+    overlaps of its listed runs alone, so no other file takes a place under the limit."""
+    ch = await _kept(tmp_path, _board_state("r1"), _board_state("r2"), _board_state("r3"))
+    await store.insert(
+        ch,
+        [_intent("r1", "src/a.py"), _intent("r2", "src/a.py")]
+        + [_intent("r2", "src/b.py"), _intent("r3", "src/b.py")],
+    )
+    paths, _, _ = await _contested(ch, listed=[(NS, "r1")])
+    assert set(paths) == {"src/a.py"}
+    paths, _, _ = await _contested(ch, listed=[(NS, "r3")])
+    assert set(paths) == {"src/b.py"}
+
+
+@pytest.mark.asyncio
+async def test_the_presence_arm_holds_only_the_runs_of_namespaces_it_admits(
+    tmp_path: Path,
+) -> None:
+    """Of the other namespaces' live runs with presence on, the arm holds those in its
+    repositories but of the namespaces it leaves out, and those of the namespaces it reads
+    elsewhere: a run it holds not is no second holder of a file."""
+    others = [_board_state(f"{ns}-run", ns, presence="on") for ns in ("other", "vault", "team")]
+    ch = await _kept(tmp_path, _board_state("mine"), *others)
+    await store.insert(
+        ch,
+        [_intent("mine", f"src/{ns}.py") for ns in ("other", "vault", "team")]
+        + [_intent(f"{ns}-run", f"src/{ns}.py", namespace=ns) for ns in ("other", "vault", "team")],
+    )
+    listed = [(NS, "mine")]
+    shown = store.PresenceArm([REPO], ["vault"], [])
+    paths, _, _ = await _contested(ch, presence=shown, listed=listed)
+    assert set(paths) == {"src/other.py", "src/team.py"}
+    # No audience on the repository: only the runs of the namespaces read are held.
+    bare = store.PresenceArm([], ["vault"], ["team"])
+    paths, _, _ = await _contested(ch, presence=bare, listed=listed)
+    assert set(paths) == {"src/team.py"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("indexed", [True, False])
+async def test_a_row_only_the_code_index_writes_counts_in_an_indexed_repository(
+    tmp_path: Path, indexed: bool
+) -> None:
+    """A radius row and a symbol row at its definition file come only from a read of the
+    code index: in a repository whose code index the caller does not read they hold no
+    file and no symbol, while a file both runs edit stays contested."""
+    ch = await _kept(tmp_path, _board_state("r1"), _board_state("r2"))
+    await store.insert(
+        ch,
+        [_intent("r1", "src/a.py"), _intent("r2", "src/a.py", "pkg.f", "radius")]
+        + [_intent("r1", "src/b.py"), _intent("r2", "src/b.py")]
+        + [_intent("r1", "", "pkg.g", "symbol"), _intent("r2", "src/g.py", "pkg.g", "symbol")],
+    )
+    paths, symbols, _ = await _contested(ch, indexed=(REPO,) if indexed else ())
+    assert set(paths) == ({"src/a.py", "src/b.py"} if indexed else {"src/b.py"})
+    assert set(symbols) == ({"pkg.g"} if indexed else set())
+
+
+@pytest.mark.asyncio
+async def test_the_presence_namespaces_are_those_of_live_runs_showing_presence(
+    tmp_path: Path,
+) -> None:
+    """The namespaces of the active runs in the repositories that chose presence and
+    reported within the hour, by name, but those left out, at most the limit."""
+    idle = naive_utc_now_ms() - timedelta(minutes=90)
+    ch = await _kept(
+        tmp_path,
+        _board_state("a", "team", presence="on"),
+        _board_state("b", "ops", presence="on"),
+        _board_state("c", "quiet"),
+        _board_state("d", "done", presence="on", status="completed"),
+        _board_state("e", "idle", presence="on", last_activity_at=idle),
+        _board_state("f", "elsewhere", presence="on", repo_id=MEMBER),
+        _board_state("g", NS, presence="on"),
+    )
+    found = await state_store.presence_namespaces(ch, ORG, [REPO], exclude_nss=[NS], limit=5)
+    assert found == ["ops", "team"]
+    assert await state_store.presence_namespaces(ch, ORG, [REPO], exclude_nss=[NS], limit=1) == [
+        "ops"
+    ]
 
 
 @pytest.mark.asyncio

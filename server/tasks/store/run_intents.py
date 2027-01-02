@@ -17,9 +17,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, none_of, one_of
 from server.core.ch_writes import batched_insert_settings
 from server.core.repo_base import query_all_sliced
 from server.tasks.store.rows import RunIntentRow
@@ -119,13 +119,15 @@ PATH_COUNT_ROWS = 10_000  # not a setting: derived from FIELD_BYTES, one row a r
 PATH_SAMPLE = 10  # not a setting: the files a listed run names
 # The board's live runs: in the bound repositories, active, and of a namespace the call
 # reads, or (the presence arm, only while presence is not off) of another namespace with
-# presence on and activity within `live_s`. Status, repository, presence and activity
-# are a row's newest, so they apply after FINAL.
+# presence on and activity within `live_s` that the caller is shown (`PresenceArm`).
+# Status, repository, presence and activity are a row's newest, so they apply after FINAL.
 _LIVE_WHERE = """WHERE repo_id IN {{repo_ids:Array(String)}} AND status = 'active'
       AND (has({{nss:Array(String)}}, namespace){presence_arm})"""
 _PRESENCE_ARM = """
            OR (presence = 'on'
-               AND last_activity_at >= now64(3) - toIntervalSecond({live_s:UInt32}))"""
+               AND last_activity_at >= now64(3) - toIntervalSecond({{live_s:UInt32}})
+               AND {outside}
+               AND (has({{arm_repos:Array(String)}}, repo_id) OR {seen}))"""
 # The live set itself, inline in each statement: it can hold more pairs than one bound
 # field, and a count of the runs on a key needs all of it at once, so it is never bound.
 _LIVE_PAIRS = """(SELECT namespace, run_id FROM loom.run_state FINAL
@@ -135,17 +137,21 @@ _LIVE_PAIRS = """(SELECT namespace, run_id FROM loom.run_state FINAL
 # no live run it is now, and no part is read (`min` over no row would be the epoch).
 _LIVE_SINCE = """(SELECT ifNull(minOrNull(started_at), now64(3)) FROM loom.run_state FINAL
       PREWHERE org = {{org:String}} {live_where})"""
-# The keys two live runs or more hold, each with every live run's row on it: files
-# (any row with a path) and symbols (symbol rows). No FINAL: the grouped columns are the
-# key, so the count of runs is exact over unmerged rows.
+# A row only a read of the code index writes (`intents.from_code_index`): it counts only
+# in a repository whose code index the caller reads.
+_FROM_CODE_INDEX = "(kind = 'radius' OR (kind = 'symbol' AND path != ''))"
+# The keys two live runs or more hold, one of them a listed run, each with every live
+# run's row on it: files (any row with a path) and symbols (symbol rows). No FINAL: the
+# grouped columns are the key, so the count of runs is exact over unmerged rows.
 _CONTESTED_SQL = """
 SELECT repo_id, {key} AS k, groupUniqArray((namespace, run_id, kind, {other})) AS hits
 FROM loom.run_intents
 PREWHERE org = {{org:String}} AND repo_id IN {{repo_ids:Array(String)}}
      AND last_seen >= {live_since}
 WHERE (namespace, run_id) IN {live_pairs} AND {arm}
+  AND (has({{indexed:Array(String)}}, repo_id) OR NOT {from_code_index})
 GROUP BY repo_id, {key}
-HAVING uniqExact(namespace, run_id) >= 2
+HAVING uniqExact(namespace, run_id) >= 2 AND countIf({listed}) > 0
 LIMIT {limit}
 """
 # Each listed run's count of files in its own repository and a sample of them, from its
@@ -162,10 +168,21 @@ LIMIT {PATH_COUNT_ROWS}
 """
 
 
-def _contested_sql(axis: str, presence_arm: bool) -> str:
+class PresenceArm(NamedTuple):
+    """The runs of another namespace than the call's that the board's live set holds,
+    active with presence on and recent activity: in a repository of `repo_ids`, those of
+    any namespace but `exclude_nss`; in any repository, those of `nss`."""
+
+    repo_ids: Sequence[str]
+    exclude_nss: Sequence[str]
+    nss: Sequence[str]
+
+
+def _contested_sql(axis: str, presence_arm: str, listed: str) -> str:
     """The contested statement of `axis` (`path` or `symbol`), with the live set's
-    presence arm when `presence_arm`."""
-    where = _LIVE_WHERE.format(presence_arm=_PRESENCE_ARM if presence_arm else "")
+    presence arm `presence_arm` (none when it is '') and the term that holds for a listed
+    run's row, `listed`."""
+    where = _LIVE_WHERE.format(presence_arm=presence_arm)
     live = {"live_where": where}
     key, other, arm = (
         ("path", "symbol", "path != ''")
@@ -176,9 +193,29 @@ def _contested_sql(axis: str, presence_arm: bool) -> str:
         key=key,
         other=other,
         arm=arm,
+        from_code_index=_FROM_CODE_INDEX,
+        listed=listed,
         live_since=_LIVE_SINCE.format(**live),
         live_pairs=_LIVE_PAIRS.format(**live),
         limit=CONTESTED_ROWS,
+    )
+
+
+def _board_terms(
+    listed: Sequence[tuple[str, str]], presence: PresenceArm | None
+) -> tuple[str, str, dict[str, Any]]:
+    """The presence arm of `presence` ('' for None), the term that holds for a run of
+    `listed`, and their parameters: each list binds in as many as it needs."""
+    held, params = one_of("(namespace, run_id)", list(listed), "listed", of="Tuple(String, String)")
+    if presence is None:
+        return "", held, dict(params)
+    outside, outside_params = none_of("namespace", list(presence.exclude_nss), "unlisted")
+    seen, seen_params = one_of("namespace", list(presence.nss), "seen")
+    arm = _PRESENCE_ARM.format(outside=outside, seen=seen)
+    return (
+        arm,
+        held,
+        {**params, **outside_params, **seen_params, "arm_repos": list(presence.repo_ids)},
     )
 
 
@@ -251,20 +288,32 @@ async def contested(
     repo_ids: Sequence[str],
     nss: Sequence[str],
     *,
-    presence_arm: bool,
+    listed: Sequence[tuple[str, str]],
+    indexed: Sequence[str],
+    presence: PresenceArm | None,
     live_within_s: int = 3600,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """The files and the symbols of `repo_ids` that two live runs or more hold, each with
-    its `hits`, every live run's `(namespace, run_id, kind, symbol)` on a file and
-    `(namespace, run_id, kind, path)` on a symbol, and the causes of a cut. A live run is
-    active, of a namespace of `nss` or, with `presence_arm`, of any namespace with
-    presence on and activity within `live_within_s`. The two statements run concurrently,
-    each holding the live set as a subquery; a statement that returns `CONTESTED_ROWS`
-    keys adds `contested_paths_cut` or `contested_symbols_cut`."""
-    params = {"org": org, "repo_ids": list(repo_ids), "nss": list(nss), "live_s": live_within_s}
+    """The files and the symbols of `repo_ids` that two live runs or more hold, one of
+    them a run of `listed` (`(namespace, run_id)`), each with its `hits`, every live run's
+    `(namespace, run_id, kind, symbol)` on a file and `(namespace, run_id, kind, path)` on
+    a symbol, and the causes of a cut. A live run is active, of a namespace of `nss` or,
+    with `presence`, one its arm holds with presence on and activity within
+    `live_within_s`. A row only a read of the code index writes counts only in a
+    repository of `indexed`. The two statements run concurrently, each holding the live
+    set as a subquery; a statement that returns `CONTESTED_ROWS` keys adds
+    `contested_paths_cut` or `contested_symbols_cut`."""
+    arm, held, bound = _board_terms(listed, presence)
+    params = {
+        "org": org,
+        "repo_ids": list(repo_ids),
+        "nss": list(nss),
+        "indexed": list(indexed),
+        "live_s": live_within_s,
+        **bound,
+    }
     paths, symbols = await asyncio.gather(
-        ch.query_all(_contested_sql("path", presence_arm), params),
-        ch.query_all(_contested_sql("symbol", presence_arm), params),
+        ch.query_all(_contested_sql("path", arm, held), params),
+        ch.query_all(_contested_sql("symbol", arm, held), params),
     )
     causes = [
         cause

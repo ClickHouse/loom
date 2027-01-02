@@ -336,18 +336,18 @@ answers 404 as above.
 `run.get` and [`run.active`](#active-runs) compute the state at read time; it is never
 stored. The first row that holds wins:
 
-| State                              | Reason             | When                                                                                        | Since                                           |
-| ---------------------------------- | ------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `completed`, `failed`, `cancelled` | the same word      | the run row is closed                                                                       | the close                                       |
-| `waiting_on_person`                | `question`         | the run has an open question ([questions](tasks-and-decisions.md#questions))                | its oldest open question                        |
-| `waiting_on_person`                | `task_blocked`     | the Loom task the run's `task_id` names is blocked on a person                              | that task's last change                         |
-| `waiting_on_person`                | `permission`       | `waiting` is `permission`                                                                   | when the wait started                           |
-| `waiting_on_person`                | `asked_in_session` | `waiting` is `asked_in_session`                                                             | when the wait started                           |
-| `unknown`                          | `no_live_signal`   | the run's client has reported no live state                                                 | the run's start                                 |
-| `stuck`                            | `repeated_failure` | the last `LOOM_RUN_STUCK_FAIL_STREAK` results (3) of one check name failed or errored       | that streak's first failure                     |
-| `waiting_on_person`                | `turn_ended`       | `turn_open` is false: the agent replied                                                     | the reply                                       |
-| `stuck`                            | `idle`             | `turn_open` is true and nothing was reported for `LOOM_RUN_STUCK_IDLE_SECONDS` (30 minutes) | when that window passed                         |
-| `working`                          | `""`               | otherwise                                                                                   | the last turn change, or the run's first report |
+| State                              | Reason             | When                                                                                                   | Since                                           |
+| ---------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `completed`, `failed`, `cancelled` | the same word      | the run row is closed                                                                                  | the close                                       |
+| `waiting_on_person`                | `question`         | the run has an open question ([questions](tasks-and-decisions.md#questions))                           | its oldest open question                        |
+| `waiting_on_person`                | `task_blocked`     | the Loom task the run's `task_id` names is blocked on a person, in the run's namespace or one you read | that task's last change                         |
+| `waiting_on_person`                | `permission`       | `waiting` is `permission`                                                                              | when the wait started                           |
+| `waiting_on_person`                | `asked_in_session` | `waiting` is `asked_in_session`                                                                        | when the wait started                           |
+| `unknown`                          | `no_live_signal`   | the run's client has reported no live state                                                            | the run's start                                 |
+| `stuck`                            | `repeated_failure` | the last `LOOM_RUN_STUCK_FAIL_STREAK` results (3) of one check name failed or errored                  | that streak's first failure                     |
+| `waiting_on_person`                | `turn_ended`       | `turn_open` is false: the agent replied                                                                | the reply                                       |
+| `stuck`                            | `idle`             | `turn_open` is true and nothing was reported for `LOOM_RUN_STUCK_IDLE_SECONDS` (30 minutes)            | when that window passed                         |
+| `working`                          | `""`               | otherwise                                                                                              | the last turn change, or the run's first report |
 
 The status comes from the run row, never from the live state. A question counts
 wherever it waits, one asked with `to` into another namespace's inbox included, and only
@@ -533,8 +533,9 @@ the answer:
   live runs of the listed runs' repositories, at most 20, built and shown as `run.intent`
   answers them but without the other run's `summary`
   ([intents and overlaps](#intents-and-overlaps)). A live run is an active run of a
-  namespace the call reads, or of another namespace that shows its presence and was
-  active in the last hour. Without it no intent is read and `intents` is absent.
+  namespace the call reads, or of another namespace that shows its presence to you and
+  was active in the last hour: in a repository whose code namespace you do not read, only
+  one of a namespace you read. Without it no intent is read and `intents` is absent.
 
 Each run carries `run_id`, `namespace`, `agent`, `client`, `actor`, `user_id`,
 `session_id`, `repo`, `repo_id`, `branch`, `head_sha`, `task_id`, the first 200
@@ -554,6 +555,9 @@ carries only its presence fields, with `presence_only` true
   `identity: question_reads_unverified`. `oldest_question` (`question_id`, `inbox`,
   `namespace`) names the oldest of them, to answer with `question.answer`. A run listed
   as presence carries `open_questions` and never `oldest_question`.
+- **Blocked task.** A run waits on the Loom task it names (`task_blocked`) when the task
+  lies in the run's namespace or in one you read; when your grant there cannot be read,
+  the task is no wait and `degraded` names `identity: task_reads_unverified`.
 - **Order.** The caller's own runs come first, then the runs waiting on a person,
   stuck, working, unknown and closed, each group newest activity first.
 - **Open or closed.** The run row decides, as for `run.get`: a run that a server
@@ -563,7 +567,12 @@ carries only its presence fields, with `presence_only` true
   repository, leaving out before that limit the restricted namespaces you do not read.
   `truncated` is true when more matched, when `limit` cut the list, or when
   a `with_intents` read of contested files or symbols reached its 5,000 keys (named in
-  `degraded` as `run_active: contested_paths_cut` or `contested_symbols_cut`).
+  `degraded` as `run_active: contested_paths_cut` or `contested_symbols_cut`). Those keys
+  are the files and symbols a listed run shares with a live run you are shown, so a run
+  you are not shown takes none of them. When the restricted namespaces cannot be told,
+  that read holds no run of another namespace; past 512 namespaces of live runs in
+  repositories whose code namespace you do not read, it holds none of theirs, and
+  `degraded` names `run_active: presence_namespaces_cut`.
 - **Left out.** Runs the server opens itself (`mcp-`, `cur-` and `curq-` ids) have no
   live state and are not listed. An active run that has reported no live state reads
   `unknown` and lists no checks.
@@ -960,8 +969,8 @@ the grant on its trunk code namespace, once per request. A check that cannot be
 verified, or a code registry that cannot be read, shows nothing: the answer names the
 check under `degraded` (`identity: run_visibility_unverified`), and `run.active` names
 the registry there (`run_presence: registry_unread`) and in `repos_read`. When the
-restricted namespaces cannot be told, `run.active` reads no presence and `degraded` names
-`run_presence: restricted_unread`.
+restricted namespaces cannot be told, `run.active` reads no presence, its overlaps hold
+no run of another namespace, and `degraded` names `run_presence: restricted_unread`.
 
 Your own runs carry `visible_to` in `run.active` and `run.get`: `you`, the readers of
 the namespace (`namespace_readers`), and, while the run shows its presence, the scope is

@@ -243,13 +243,17 @@ async def test_a_namespaces_open_questions_and_their_counts_are_for_me_or_anyone
 
 async def test_the_run_waits_read_tasks_by_their_key(sent: _Sent) -> None:
     task_id = "0B6C3A52-7F0A-4B5C-8A6E-2F1D9C3E4A5B"
-    sent.answer = [{"inbox": "work", "tid": task_id.lower(), "updated_at": AWARE}]
+    sent.answer = [
+        {"inbox": "work", "tid": task_id.lower(), "namespace": "team", "updated_at": AWARE}
+    ]
     rows = await repo.task_waits(
         ORG,
         [("work", task_id), ("", str(uuid.uuid4())), ("work", "no uuid")],
         ch=_NoClickHouse(),  # type: ignore[arg-type]
     )
-    assert rows == [{"inbox": "work", "tid": task_id.lower(), "updated_at": NAIVE}]
+    assert rows == [
+        {"inbox": "work", "tid": task_id.lower(), "namespace": "team", "updated_at": NAIVE}
+    ]
     ((sql, args),) = sent
     assert "(inbox, task_id) IN (SELECT * FROM unnest($2::text[], $3::uuid[]))" in sql
     assert "status = 'blocked' AND blocked_on = 'human'" in sql

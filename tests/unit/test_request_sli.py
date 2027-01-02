@@ -1866,10 +1866,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # `_readable` answers.
         ("server/tasks/app/run_visibility.py", "_reach", never),
         ("server/tasks/app/run_visibility.py", "_readable", never),
-        # (a run's open questions routed into another namespace, which Loom finds itself:
-        # one whose check cannot be verified is not counted, and `degraded` names
-        # `identity: question_reads_unverified`)
-        ("server/tasks/app/run_progress.py", "run_waits", never),
+        # (a run's open questions routed into another namespace and the task it names in
+        # another, which Loom finds itself: one whose check cannot be verified is not
+        # counted, and `degraded` names `identity: question_reads_unverified` or
+        # `identity: task_reads_unverified`)
+        ("server/tasks/app/run_progress.py", "_other_reads", never),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),

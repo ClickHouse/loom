@@ -40942,28 +40942,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1500. **A run's questions and open-question count hold only what the caller reads, and
-      the presence read leaves out the runs it shows no one before its limit** (no
-      migration, no setting, no stored column, no wire field;
+1500. **A run's questions, open-question count and task wait hold only what the caller
+      reads, and the presence and contested reads leave out the runs it is not shown
+      before their limits** (no migration, no setting, no stored column, no wire field;
       `questions.run_namespaces`, `questions_for_run`, `run_progress.run_waits`,
-      `run_visibility.namespaces_at_none`). N's `run.get` reads the namespaces a run's
-      questions wait in, checks each, and binds the run's own and the readable ones in its
-      read of the 50 newest; N-1 reads the 50 newest in every namespace and leaves out the
-      unreadable ones after that limit, so it can list fewer, or none. N's `run.active`
-      `open_questions`, state and `state_since`, and N's `run.get` state, count a run's
-      open questions in its own namespace and in those the caller reads; N-1 counts every
-      one, so the same run can read `waiting_on_person` with a count from N-1 and
-      `working` with none from N. The dashboard keeps its tip for a count that names no
-      question, which an N-1 replica can still answer. N's presence read excludes the
-      restricted namespaces the caller does not read before its 2,000 rows and sets
-      `truncated` only when a run it lists lies past them; N-1's runs of those namespaces
-      take places and can set `truncated`. Where the restricted set cannot be read, N reads no presence
-      and names `run_presence: restricted_unread`, and N-1 reads it and drops those runs.
-      A call is answered by the build of the replica it reaches, so each holds for every
-      call once every replica runs N, and a rollback needs no step.
-      `tests/unit/test_run_active.py`, `tests/unit/test_run_progress.py` and
-      `tests/unit/test_questions_ask.py` check N's side; the mixed-version gate does not
-      check this rule.
+      `run_visibility.namespaces_at_none`, `run_board._presence_arm`,
+      `run_state.presence_namespaces`, `run_intents.contested`). N's `run.get` reads the
+      namespaces a run's questions wait in, checks each, and binds the run's own and the
+      readable ones in its read of the 50 newest; N-1 reads the 50 newest in every
+      namespace and leaves out the unreadable ones after that limit, so it can list fewer,
+      or none. N's `run.active` `open_questions`, state and `state_since`, and N's `run.get`
+      state, count a run's open questions, and the blocked task it names, in its own
+      namespace and in those the caller reads; N-1 counts every one, so the same run can
+      read `waiting_on_person` from N-1 and `working` from N. The dashboard keeps its tip
+      for a count that names no question, which an N-1 replica can still answer. N's
+      presence read excludes the restricted namespaces the caller does not read before its
+      2,000 rows and sets `truncated` only when a run it lists lies past them; N-1's runs
+      of those namespaces take places and can set `truncated`. N's contested reads under
+      `with_intents` return only the keys a listed run shares with a live run the caller
+      is shown, count a row only the code index writes only where the caller reads the
+      code index, and hold another namespace's run in a repository without an audience
+      only when the caller reads its namespace; N-1's 5,000 keys count every live run's,
+      so the same board can read `truncated` with fewer overlaps from N-1 and whole from
+      N. Where the restricted set cannot be read, N reads no presence, holds no other
+      namespace's run in its contested reads, and names `run_presence: restricted_unread`;
+      N-1 reads them and drops those runs. A call is answered by the build of the replica
+      it reaches, so each holds for every call once every replica runs N, and a rollback
+      needs no step. `tests/unit/test_run_active.py`, `tests/unit/test_run_progress.py`,
+      `tests/unit/test_run_intents_store.py` and `tests/unit/test_questions_ask.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

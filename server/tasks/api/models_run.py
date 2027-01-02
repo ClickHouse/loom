@@ -839,9 +839,9 @@ class IntentSummary(BaseModel):
     # The run's overlaps with the other live runs of the listed runs' repositories, the
     # closest first, at most 20, as `run.intent` answers them but with no `summary`: a
     # live run is an active one of a namespace the call reads, or of another namespace
-    # with presence and activity in the last hour. A run you see only as presence is
-    # `presence_only`, one you may not see `hidden`; a run of a repository you cannot
-    # read is not answered.
+    # with presence and activity in the last hour that you are shown. A run you see only
+    # as presence is `presence_only`, one you may not see `hidden`; a run of a repository
+    # you cannot read is not answered.
     overlaps: list[Overlap] = Field(default_factory=list)
 
 
@@ -1105,10 +1105,10 @@ class RunStateView(BaseModel):
     # closed status.
     state: StateLabel
     # Why: `question` (the run has an open question), `task_blocked` (the Loom task its
-    # `task_id` names is blocked on a person), `permission`, `asked_in_session`,
-    # `no_live_signal`, `repeated_failure` (a check failed or errored
-    # `LOOM_RUN_STUCK_FAIL_STREAK` times in a row), `turn_ended`, `idle`, the closed
-    # status, or "" while working.
+    # `task_id` names is blocked on a person, in the run's namespace or one you read),
+    # `permission`, `asked_in_session`, `no_live_signal`, `repeated_failure` (a check
+    # failed or errored `LOOM_RUN_STUCK_FAIL_STREAK` times in a row), `turn_ended`,
+    # `idle`, the closed status, or "" while working.
     reason: str = ""
     # Since when the state holds, ISO UTC.
     state_since: str = ""

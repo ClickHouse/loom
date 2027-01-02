@@ -8,6 +8,7 @@ sends."""
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
@@ -38,6 +39,8 @@ ANA, BEN = "human:ana@x.io", "human:ben@x.io"
 NOW = datetime(2030, 1, 1, 12, 0, 0)
 REPO_ID = "0123456789"
 CODE_NS = "code-acme-api"
+
+type Pair = tuple[str, str]
 
 
 class _Grants:
@@ -614,7 +617,7 @@ async def test_a_task_blocked_on_a_person_waits_on_a_person(
         monkeypatch,
         [blocked, unplaced, ended],
         heads=[_head(blocked), _head(unplaced), closed],
-        tasks=[{"inbox": "work", "tid": TASK, "updated_at": since}],
+        tasks=[{"inbox": "work", "tid": TASK, "namespace": "n", "updated_at": since}],
         questions=[_asked("ended", "n", "q-left", ago_min=5)],
     )
     out = await _active(closed_within_seconds=3600)
@@ -628,6 +631,41 @@ async def test_a_task_blocked_on_a_person_waits_on_a_person(
     assert (by_id["ended"].open_questions, by_id["ended"].oldest_question) == (0, None)
     (tasks,) = ch.statements(TASKS_READ)
     assert [tuple(p) for p in tasks.params["pairs"]] == [("work", TASK)]
+
+
+@pytest.mark.asyncio
+async def test_a_task_in_a_namespace_the_caller_cannot_read_is_no_wait(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """A run waits on its blocked task when the task lies in the run's own namespace or in
+    another the caller reads, each other namespace checked once. One in a namespace she
+    does not read, or whose check cannot be verified, is no wait: the run reads `working`,
+    and the latter is named in `degraded`."""
+    checked: list[str] = []
+
+    async def reach(org: str, ns: str, role: Any = None) -> bool | None:
+        checked.append(ns)
+        return None if ns == "unsure" else ns not in grants.unread
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    since = NOW - timedelta(minutes=12)
+    where = {"own": "n", "shared": "team", "hidden": "secret", "unsure": "unsure"}
+    ids = {run_id: str(uuid.UUID(int=i + 1)) for i, run_id in enumerate(where)}
+    rows = [_state(r, task_id=ids[r], task_inbox=f"work-{ns}") for r, ns in where.items()]
+    tasks = [
+        {"inbox": f"work-{ns}", "tid": ids[r], "namespace": ns, "updated_at": since}
+        for r, ns in where.items()
+    ]
+    _install(monkeypatch, rows, tasks=tasks)
+    by_id = {r.run_id: (r.state, r.reason) for r in (await _active()).runs}
+    assert by_id == {
+        "own": ("waiting_on_person", "task_blocked"),
+        "shared": ("waiting_on_person", "task_blocked"),
+        "hidden": ("working", ""),
+        "unsure": ("working", ""),
+    }
+    assert sorted(checked) == ["secret", "team", "unsure"]
+    assert "identity: task_reads_unverified" in degradations.current()
 
 
 @pytest.mark.asyncio
@@ -1119,7 +1157,14 @@ async def test_a_presence_row_waits_on_its_task_and_questions_and_names_neither(
         monkeypatch,
         [],
         presence=[blocked, _theirs("ben-asks")],
-        tasks=[{"inbox": "work-other", "tid": TASK, "updated_at": NOW - timedelta(minutes=7)}],
+        tasks=[
+            {
+                "inbox": "work-other",
+                "tid": TASK,
+                "namespace": "other",
+                "updated_at": NOW - timedelta(minutes=7),
+            }
+        ],
         questions=[_asked("ben-asks", "other", "q-ben", ago_min=5, run_ns="other")],
     )
     out = await _active(repos=["acme/api"])
@@ -1565,6 +1610,7 @@ async def test_an_overlap_on_the_board_is_shown_at_the_other_runs_tier(
             ("uniqExact(path) AS n", _counts),
             ("HAVING uniqExact", _contested(contested)),
             ("WHERE {live:UInt32} = 0", [_theirs()]),
+            ("SELECT DISTINCT namespace", [{"namespace": "other"}]),
         ],
     )
     (run,) = (await _active(with_intents=True)).runs
@@ -1592,8 +1638,156 @@ async def test_an_overlap_on_the_board_is_shown_at_the_other_runs_tier(
         s.sql for s in sorted(ch.statements("HAVING uniqExact"), key=lambda s: "path" not in s.sql)
     )
     assert "presence = 'on'" in paths_sql and "GROUP BY repo_id, symbol" in symbols_sql
+    # Without an audience on the repository, the live runs of other namespaces there are
+    # those of the namespaces Ana reads, found and checked first: `other` is not one.
+    audience = [REPO_ID] if viewer else []
+    assert len(ch.statements("SELECT DISTINCT namespace")) == (0 if viewer else 1)
     for statement in ch.statements("HAVING uniqExact"):
-        assert set(statement.params) == {"org", "repo_ids", "nss", "live_s"}
+        params = statement.params
+        assert (params["listed"], params["indexed"]) == ([("n", "mine")], audience)
+        assert (params["arm_repos"], params["unlisted"], params["seen"]) == (audience, [], [])
+
+
+def _contested_pool(keys: list[tuple[str, list[Pair]]], live: list[dict[str, Any]]) -> Any:
+    """The contested statements as they answer over `keys`, each file with the runs that
+    hold it in the order the statement meets them, and the live-state rows `live`: a run
+    of the call's namespaces, or, when the statement has a presence arm, one of another
+    namespace its lists hold, is live; a file two live runs hold, one of them listed, is
+    contested; at most the statement's LIMIT. A list the statement does not bind keeps
+    every run."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "GROUP BY repo_id, path" not in sql:
+            return []
+        rows = {(r["namespace"], r["run_id"]): r for r in live}
+        listed = params.get("listed")
+        unlisted, seen = params.get("unlisted", []), params.get("seen", [])
+        arm_repos = params.get("arm_repos", [REPO_ID])
+
+        def held(pair: Pair) -> bool:
+            row = rows[pair]
+            if row["namespace"] in params["nss"]:
+                return True
+            return (
+                "presence = 'on'" in sql
+                and row["presence"] == "on"
+                and row["namespace"] not in unlisted
+                and (row["repo_id"] in arm_repos or row["namespace"] in seen)
+            )
+
+        found = []
+        for path, runs in keys:
+            kept = [pair for pair in runs if held(pair)]
+            if len(kept) >= 2 and (listed is None or any(p in listed for p in kept)):
+                hits = [(ns, rid, "path", "") for ns, rid in kept]
+                found.append({"repo_id": REPO_ID, "k": path, "hits": hits})
+        return found[: int(sql.rsplit("LIMIT", 1)[1].split()[0])]
+
+    return answer
+
+
+def _board(
+    monkeypatch: pytest.MonkeyPatch,
+    keys: list[tuple[str, list[Pair]]],
+    live: list[dict[str, Any]],
+    *first: tuple[str, Any],
+) -> RecordingCH:
+    """Ana's one run `mine` on a board whose contested files are `keys` over `live`."""
+    return _install(
+        monkeypatch,
+        [_state("mine")],
+        first=[
+            *first,
+            ("uniqExact(path) AS n", _counts),
+            ("HAVING uniqExact", _contested_pool(keys, [_state("mine"), *live])),
+            ("WHERE {live:UInt32} = 0", _by_pair(live)),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_runs_the_caller_is_not_shown_take_no_key_under_the_contested_limit(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """The contested read's limit counts only the files a listed run holds with a live
+    run the caller is shown: two runs of a restricted namespace Ana does not read, and a
+    file only two unlisted runs hold, take no place, so the overlap with Ben's run she sees
+    as presence is answered and the read is not cut."""
+    grants.admin = {CODE_NS}
+    grants.restricted = {"vault"}
+    grants.unread.add("vault")
+    monkeypatch.setattr(intent_store, "CONTESTED_ROWS", 2)
+    live = [_theirs("v0", namespace="vault"), _theirs("v1", namespace="vault")]
+    live += [_theirs(), _theirs("cy-run")]
+    keys = [
+        ("z.py", [("n", "mine"), ("vault", "v0")]),
+        ("y.py", [("n", "mine"), ("vault", "v1")]),
+        ("q.py", [("other", "ben-run"), ("other", "cy-run")]),
+        ("a.py", [("n", "mine"), ("other", "ben-run")]),
+    ]
+    ch = _board(monkeypatch, keys, live)
+    out = await _active(with_intents=True)
+    (run,) = out.runs
+    assert run.intents is not None
+    found = [(o.path, o.run_id, o.presence_only) for o in run.intents.overlaps]
+    assert found == [("a.py", "ben-run", True)]
+    assert not out.truncated
+    for statement in ch.statements("HAVING uniqExact"):
+        assert statement.params["unlisted"] == ["vault"]
+
+
+@pytest.mark.asyncio
+async def test_without_an_audience_the_board_holds_the_runs_of_namespaces_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """Ana does not read the repository's code namespace, so she is shown a run of another
+    namespace there only when she reads its namespace: those of the live runs there are
+    found and checked first. Cy's run in `team` is answered in full, and Ben's two runs in
+    `other`, which she does not read, take no place under the limit."""
+    grants.unread.add(CODE_NS)
+    monkeypatch.setattr(intent_store, "CONTESTED_ROWS", 2)
+    live = [_theirs("b0"), _theirs("b1"), _theirs("cy-run", namespace="team")]
+    keys = [
+        ("w.py", [("n", "mine"), ("other", "b0")]),
+        ("x.py", [("n", "mine"), ("other", "b1")]),
+        ("a.py", [("n", "mine"), ("team", "cy-run")]),
+    ]
+    found = [{"namespace": "other"}, {"namespace": "team"}]
+    ch = _board(monkeypatch, keys, live, ("SELECT DISTINCT namespace", found))
+    out = await _active(with_intents=True)
+    (run,) = out.runs
+    assert run.intents is not None
+    shown = [(o.path, o.run_id, o.presence_only) for o in run.intents.overlaps]
+    assert shown == [("a.py", "cy-run", False)]
+    assert not out.truncated
+    (read,) = ch.statements("SELECT DISTINCT namespace")
+    assert read.params["repo_ids"] == [REPO_ID] and read.params["nss"] == ["n"]
+    for statement in ch.statements("HAVING uniqExact"):
+        assert (statement.params["arm_repos"], statement.params["seen"]) == ([], ["team"])
+
+
+@pytest.mark.asyncio
+async def test_a_board_whose_restricted_set_cannot_be_read_holds_no_other_namespace(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """With the restricted set unread, the contested read holds the call's namespaces'
+    runs alone and says why: a run of another namespace could be one Ana is never shown."""
+    grants.admin = {CODE_NS}
+
+    async def unread(org: str) -> set[str]:
+        raise ClassificationUnavailable("o")
+
+    monkeypatch.setattr(run_visibility, "_restricted_names", unread)
+    live = [_theirs(), _state("two", actor=BEN)]
+    keys = [("a.py", [("n", "mine"), ("other", "ben-run"), ("n", "two")])]
+    ch = _board(monkeypatch, keys, live)
+    out = await _active(with_intents=True)
+    (run,) = out.runs
+    assert run.intents is not None
+    assert [(o.path, o.run_id) for o in run.intents.overlaps] == [("a.py", "two")]
+    assert any(d.startswith("run_presence: restricted_unread") for d in degradations.current())
+    for statement in ch.statements("HAVING uniqExact"):
+        assert "presence = 'on'" not in statement.sql
 
 
 def _both_axes(paths: list[dict[str, Any]], symbols: list[dict[str, Any]]) -> Any:

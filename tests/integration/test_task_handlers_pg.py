@@ -441,9 +441,9 @@ async def test_the_question_reads_answer_from_the_columns_a_create_writes(dsn: s
             ("questions-team", answered["task_id"]),
         ],
     )
-    assert sorted((w["inbox"], w["tid"]) for w in waits) == [
-        ("questions-team", mayas["task_id"]),
-        ("work", chore["task_id"]),
+    assert sorted((w["inbox"], w["tid"], w["namespace"]) for w in waits) == [
+        ("questions-team", mayas["task_id"], mayas["namespace"]),
+        ("work", chore["task_id"], chore["namespace"]),
     ]
 
 

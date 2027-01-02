@@ -413,11 +413,11 @@ async def task_waits(
     ch: _CHClient | None = None,
 ) -> list[TaskWaitRow]:
     """The tasks of the `(inbox, task_id)` pairs that are blocked on a person, each with
-    its id as `canonical_task_id` spells it and when it last changed. A read by the whole
-    sort key, a slice of pairs at a time; a pair with no inbox, or whose id is no UUID, is
-    not sent. Never by `task_id` alone: the id sits past `inbox` in the key and has no skip
-    index, so that read would scan every task of the org. Under the Postgres authority one
-    read by the primary key (`pg_tasks.task_waits`)."""
+    its id as `canonical_task_id` spells it, its namespace and when it last changed. A read
+    by the whole sort key, a slice of pairs at a time; a pair with no inbox, or whose id is
+    no UUID, is not sent. Never by `task_id` alone: the id sits past `inbox` in the key and
+    has no skip index, so that read would scan every task of the org. Under the Postgres
+    authority one read by the primary key (`pg_tasks.task_waits`)."""
     keyed = sorted(
         {(inbox, tid) for inbox, raw in pairs if inbox and (tid := canonical_task_id(raw))}
     )
@@ -427,7 +427,7 @@ async def task_waits(
         "list[TaskWaitRow]",
         await query_all_sliced(
             ch or _default_client(),
-            "SELECT inbox, toString(task_id) AS tid, updated_at FROM loom.tasks FINAL "
+            "SELECT inbox, toString(task_id) AS tid, namespace, updated_at FROM loom.tasks FINAL "
             "PREWHERE org = {org:String} "
             "AND (inbox, task_id) IN {pairs:Array(Tuple(String, UUID))} "
             "WHERE status = 'blocked' AND blocked_on = 'human' AND is_deleted = 0 "

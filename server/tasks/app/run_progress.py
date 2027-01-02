@@ -649,11 +649,11 @@ async def run_waits(
 ) -> dict[tuple[str, str], RunWaits]:
     """What each run of `rows` (live-state rows) waits on, by `(namespace, run_id)`: its
     open questions that the request is served (`per_item.reading`,
-    `per_item.counted_groups`) and that wait in its own namespace or in another the
-    caller reads (`readable_among`, each other namespace checked once), and the task its
-    row names when that task is blocked on a person. A task is read by the inbox the row
-    holds (`task_inbox_of`), so a row with none has no task wait. The two reads run side
-    by side, `concurrency` slices of each at once."""
+    `per_item.counted_groups`), and the task its row names when that task is blocked on a
+    person, each only when it lies in the run's own namespace or in another the caller
+    reads (`_other_reads`). A task is read by the inbox the row holds (`task_inbox_of`),
+    so a row with none has no task wait. The two reads run side by side, `concurrency`
+    slices of each at once."""
     if not rows:
         return {}
     # Each run's task as `task_waits` answers it: its inbox and its id spelled canonically.
@@ -679,20 +679,40 @@ async def run_waits(
         for q in await per_item.counted_groups(org, counts)
         if (str(q["run_ns"]), str(q["rid"])) in tasks
     ]
-    # A question asked with `to` waits in its inbox owner's namespace, which the caller
-    # may not read.
-    others = {str(q["namespace"]) for q in asked if q["namespace"] != q["run_ns"]}
-    readable = set(await authz.readable_among(org, others, unverified="question_reads_unverified"))
+    found = {(str(t["inbox"]), str(t["tid"])): t for t in blocked}
+    held = {pair: found[task] for pair, task in tasks.items() if task in found}
+    readable = await _other_reads(
+        org,
+        {str(q["namespace"]) for q in asked if q["namespace"] != q["run_ns"]},
+        {str(t["namespace"]) for (ns, _), t in held.items() if t["namespace"] != ns},
+    )
     by_run: dict[tuple[str, str], list[OpenCountRow]] = {}
     for q in asked:
         if q["namespace"] == q["run_ns"] or q["namespace"] in readable:
             by_run.setdefault((str(q["run_ns"]), str(q["rid"])), []).append(q)
-    since = {(str(t["inbox"]), str(t["tid"])): t["updated_at"] for t in blocked}
+    since = {
+        pair: t["updated_at"]
+        for pair, t in held.items()
+        if t["namespace"] == pair[0] or t["namespace"] in readable
+    }
     out: dict[tuple[str, str], RunWaits] = {}
-    for pair, task in tasks.items():
+    for pair in tasks:
         questions = by_run.get(pair, ())
-        out[pair] = RunWaits(waits_of(questions, since.get(task)), questions)
+        out[pair] = RunWaits(waits_of(questions, since.get(pair)), questions)
     return out
+
+
+async def _other_reads(org: str, questions: set[str], tasks: set[str]) -> set[str]:
+    """Which of the namespaces other than their runs' own that `questions` wait in and
+    `tasks` lie in the caller reads, each checked once (`readable_among`). A question asked
+    with `to` waits in its inbox owner's namespace, and a run may name another
+    namespace's task. One whose check cannot be verified is not read, and `degraded`
+    names `identity: question_reads_unverified` or `task_reads_unverified`."""
+    asked, tasked = await asyncio.gather(
+        authz.readable_among(org, questions, unverified="question_reads_unverified"),
+        authz.readable_among(org, tasks - questions, unverified="task_reads_unverified"),
+    )
+    return {*asked, *tasked}
 
 
 async def write_begin_state(

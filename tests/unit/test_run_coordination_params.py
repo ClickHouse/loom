@@ -468,17 +468,31 @@ async def test_a_runs_questions_read_binds_every_namespace_it_checked() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_contested_read_binds_no_run_list() -> None:
+async def test_the_contested_read_binds_no_live_set() -> None:
     """The board's live set can outgrow one field, so it is a subquery, never bound: the
-    statements bind the listed runs' repositories (one a run, at most 500) and the call's
-    namespaces."""
+    statements bind the listed runs' repositories (one a run, at most 500), the call's
+    namespaces and the listed runs (at most 500, at their longest ids), and the namespaces
+    the presence arm leaves out or reads elsewhere, which no wire field bounds, in as many
+    parameters as each needs."""
     ch = RecordingCH().on("FROM loom.run_intents", [])
     repo_ids = [f"{i:010x}" for i in range(500)]
     nss = [f"{i:02d}".ljust(256, "n") for i in range(21)]
-    await run_intents.contested(ch, "o", repo_ids, nss, presence_arm=True)
+    listed = [(f"{i:03d}".ljust(256, "n"), f"{i:03d}".ljust(256, "r")) for i in range(500)]
+    unlisted = [f"{i:04d}".ljust(256, "v") for i in range(600)]
+    seen = [f"{i:04d}".ljust(256, "s") for i in range(512)]
+    arm = run_intents.PresenceArm(repo_ids, unlisted, seen)
+    await run_intents.contested(
+        ch, "o", repo_ids, nss, listed=listed, indexed=repo_ids, presence=arm
+    )
     assert len(ch.statements()) == 2
     for statement in ch.statements():
-        assert set(statement.params) == {"org", "repo_ids", "nss", "live_s"}
+        params = statement.params
+        for name, values in (("listed", listed), ("unlisted", unlisted), ("seen", seen)):
+            bound = [params[key] for key in params if re.fullmatch(rf"{name}(_\d+)?", key)]
+            assert len(bound) > 1 and [v for part in bound for v in part] == values
+        assert statement.sql.count("namespace NOT IN {unlisted") == 2 * len(
+            [key for key in params if key.startswith("unlisted")]
+        ), "the live set is in the statement twice"
         assert "pairs" not in statement.sql
     assert _widest_field(ch) <= FIELD_BYTES
 

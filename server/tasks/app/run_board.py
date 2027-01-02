@@ -3,9 +3,12 @@ and sample of files in its own repository, and its overlaps with the other live 
 the listed runs' repositories.
 
 A live run is an active one of a namespace the call reads, or, while presence is not off,
-of another namespace with presence on and activity in the last hour. Only the keys two
-live runs hold are read (`run_intents.contested`), never every intent row, and only from
-the oldest live run's start on, so a board that polls reads what changes. Each overlap is
+one of another namespace with presence on and activity in the last hour that the caller
+is shown at some tier (`_presence_arm`). Only the keys a listed run and another live run
+hold are read (`run_intents.contested`), never every intent row, and only from the oldest
+live run's start on, so a board that polls reads what changes; a row only a read of the
+code index writes counts only in a repository whose code index the caller reads. So
+every key the read's limit counts is one whose overlap the caller is shown. Each overlap is
 classified as `run.intent` classifies one (`shared_pairs`), with the listed run as the
 caller, and projected to the other run's tier: a run the viewer does not read is shown as
 presence, as a hidden overlap naming only the listed run's own file or symbol, or not at
@@ -17,7 +20,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from server.core.ch import get_client
 from server.core.datetimes import to_naive_utc
@@ -34,6 +37,10 @@ type Pair = tuple[str, str]
 
 # A time no row holds, for a run with no start or activity read.
 _EPOCH = datetime(1970, 1, 1)
+# The namespaces of the live runs with presence on in the repositories where the caller has
+# no audience that one board call checks: it reads runs of those it reads alone. Past it a
+# namespace would go unchecked, so the call takes none of them.
+PRESENCE_NAMESPACES: Final = 512  # not a setting: a bound on one request's reach checks
 
 
 class BoardRun(NamedTuple):
@@ -95,9 +102,8 @@ async def board_intents(
     causes: list[str] = []
     if any(r.state.get("status") == "active" for r in named):
         repo_ids = sorted({repo_id for _, _, repo_id in runs})
-        arm = scope != "off"
         counts, (paths, symbols, causes) = await asyncio.gather(
-            counting, intent_store.contested(ch, org, repo_ids, namespaces, presence_arm=arm)
+            counting, _contested(ch, org, sorted(listed), repo_ids, namespaces, scope)
         )
     else:
         counts = await counting
@@ -112,6 +118,56 @@ async def board_intents(
     for pair, overlaps in (await _overlaps(org, listed, entries, own, scope)).items():
         out[pair]["overlaps"] = overlaps
     return out, bool(causes)
+
+
+async def _contested(
+    ch: Any,
+    org: str,
+    listed: Sequence[Pair],
+    repo_ids: Sequence[str],
+    namespaces: Sequence[str],
+    scope: PresenceScope,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """The keys of `repo_ids` a run of `listed` and another live run hold
+    (`run_intents.contested`), read over the live runs the caller is shown, with the rows
+    only a read of the code index writes counted in the repositories whose code index it
+    reads (`audiences`, as `_overlaps` asks)."""
+    reach = await run_visibility.audiences(org, repo_ids)
+    indexed = [rid for rid in repo_ids if reach[rid].audience != "none"]
+    presence = (
+        None if scope == "off" else await _presence_arm(ch, org, repo_ids, indexed, namespaces)
+    )
+    return await intent_store.contested(
+        ch, org, repo_ids, namespaces, listed=listed, indexed=indexed, presence=presence
+    )
+
+
+async def _presence_arm(
+    ch: Any, org: str, repo_ids: Sequence[str], indexed: Sequence[str], namespaces: Sequence[str]
+) -> intent_store.PresenceArm | None:
+    """The runs of other namespaces than `namespaces` that the live set holds: those
+    `tiers` answers at a tier above NONE, so none the caller is not shown takes a place
+    under the read's limit. In a repository of `indexed`, where the caller has an
+    audience, any but those of the restricted namespaces it does not read
+    (`namespaces_at_none`); in another, those of the namespaces it reads alone, found
+    among the live runs there (`presence_namespaces`) and checked once a request. None
+    when the restricted set cannot be read (`run_presence: restricted_unread`). Past
+    `PRESENCE_NAMESPACES` of the latter it takes none of them and notes
+    `run_active: presence_namespaces_cut`."""
+    unlisted = await run_visibility.namespaces_at_none(org)
+    if unlisted is None:
+        degradations.partial("run_presence", "restricted_unread")
+        return None
+    seen: list[str] = []
+    if bare := [rid for rid in repo_ids if rid not in indexed]:
+        found = await state_store.presence_namespaces(
+            ch, org, bare, exclude_nss=[*namespaces, *unlisted], limit=PRESENCE_NAMESPACES + 1
+        )
+        if len(found) > PRESENCE_NAMESPACES:
+            degradations.partial("run_active", "presence_namespaces_cut")
+        else:
+            seen = await run_visibility.namespaces_read(org, found)
+    return intent_store.PresenceArm(repo_ids=indexed, exclude_nss=unlisted, nss=seen)
 
 
 def _entries(

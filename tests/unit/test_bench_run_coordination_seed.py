@@ -201,7 +201,11 @@ async def test_each_statement_of_a_board_call_is_labelled_by_its_kind(tmp_path: 
     await state_store.states_of(sent, "o", pairs)
     await runs_store.run_heads(sent, "o", pairs)
     await run_checks.summaries(sent, "o", pairs)
-    await intent_store.contested(sent, "o", ["aaaaaaaaaa"], ["n"], presence_arm=True)
+    await state_store.presence_namespaces(sent, "o", ["aaaaaaaaaa"], exclude_nss=["n"], limit=9)
+    arm = intent_store.PresenceArm(["aaaaaaaaaa"], ["vault"], ["team"])
+    await intent_store.contested(
+        sent, "o", ["aaaaaaaaaa"], ["n"], listed=pairs, indexed=["aaaaaaaaaa"], presence=arm
+    )
     await intent_store.path_counts(sent, "o", [("n", "r1", "aaaaaaaaaa")], since=NOW)
     ch = KeptCH(tmp_path)
     labels = [
@@ -217,6 +221,7 @@ async def test_each_statement_of_a_board_call_is_labelled_by_its_kind(tmp_path: 
         [
             "fleet",
             "presence",
+            "presence_namespaces",
             "states_of",
             "run_heads",
             "check_summaries",

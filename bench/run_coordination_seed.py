@@ -1302,6 +1302,8 @@ _STATEMENT_LABEL = """
 multiIf(position(query, 'GROUP BY repo_id, path') > 0, 'contested_paths',
         position(query, 'GROUP BY repo_id, symbol') > 0, 'contested_symbols',
         position(query, 'uniqExact(path) AS n') > 0, 'path_counts',
+        position(query, 'SELECT DISTINCT namespace FROM loom.run_state') > 0,
+            'presence_namespaces',
         position(query, 'loom.run_state') > 0
             AND position(query, 'namespace NOT IN') > 0, 'presence',
         position(query, 'loom.run_state') > 0

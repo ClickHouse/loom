@@ -198,6 +198,13 @@ async def namespaces_at_none(org: str) -> list[str] | None:
     return sorted(ns for ns, ok in readable.items() if not ok)
 
 
+async def namespaces_read(org: str, namespaces: Iterable[str]) -> list[str]:
+    """The namespaces of `namespaces` the caller reads, by name, with the verdicts `tiers`
+    reads: one that could not be verified is not read, and is noted."""
+    readable = await _readable(org, namespaces)
+    return sorted(ns for ns, ok in readable.items() if ok)
+
+
 async def tiers(
     org: str, items: Iterable[TierInput], *, scope: PresenceScope, hides_answer: bool = False
 ) -> dict[Pair, Tier]:

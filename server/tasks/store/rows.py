@@ -346,10 +346,11 @@ class OpenCountRow(TypedDict):
 
 
 class TaskWaitRow(TypedDict):
-    """A task blocked on a person, and when it last changed."""
+    """A task blocked on a person, the namespace it lies in, and when it last changed."""
 
     inbox: str
     tid: str
+    namespace: str
     updated_at: datetime
 
 

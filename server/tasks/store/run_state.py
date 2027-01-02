@@ -231,6 +231,40 @@ async def repo_states(
     return cast("list[RunStateRow]", rows)
 
 
+async def presence_namespaces(
+    ch: Any,
+    org: str,
+    repo_ids: Sequence[str],
+    *,
+    exclude_nss: Sequence[str],
+    limit: int,
+    live_s: int = 3600,
+) -> list[str]:
+    """The namespaces, but `exclude_nss`, of the active runs in `repo_ids` whose person
+    chose presence and that reported within `live_s`, by name, at most `limit`: the
+    board's live set takes those of another namespace with them (`run_intents.contested`).
+    `exclude_nss` binds in as many parameters as it needs (`none_of`)."""
+    excluded, excluded_params = none_of("namespace", list(exclude_nss), "nss")
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT namespace FROM loom.run_state FINAL
+        PREWHERE org = {{org:String}} AND {excluded}
+        WHERE repo_id IN {{repo_ids:Array(String)}} AND presence = 'on' AND status = 'active'
+          AND last_activity_at >= now64(3) - toIntervalSecond({{live_s:UInt32}})
+        ORDER BY namespace
+        LIMIT {{limit:UInt32}}
+        """,
+        params={
+            "org": org,
+            "repo_ids": list(repo_ids),
+            "live_s": live_s,
+            "limit": limit,
+            **excluded_params,
+        },
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
 async def own_namespaces(ch: Any, org: str, actors: Sequence[str]) -> list[str]:
     """The namespaces where one of `actors` began a run the table still holds, at most
     OWN_NAMESPACES."""

@@ -1267,13 +1267,13 @@ async def question_counts(
 
 async def task_waits(org: str, pairs: Sequence[tuple[str, str]]) -> list[TaskWaitRow]:
     """`repo.task_waits` in one statement over the primary key: the tasks of the
-    `(inbox, task_id)` pairs, ids canonical, that are blocked on a person; a task of
-    another inbox than its pair names is not found."""
+    `(inbox, task_id)` pairs, ids canonical, that are blocked on a person, with their
+    namespaces; a task of another inbox than its pair names is not found."""
     kept = [(inbox, tid) for inbox, tid in pairs if not pg.unstorable(inbox)]
     if pg.unstorable(org) or not kept:
         return []
     rows = await pg.fetch(
-        "SELECT inbox, task_id::text AS tid, updated_at FROM loom.tasks "
+        "SELECT inbox, task_id::text AS tid, namespace, updated_at FROM loom.tasks "
         "WHERE org = $1 AND (inbox, task_id) IN "
         "(SELECT * FROM unnest($2::text[], $3::uuid[])) "
         "AND status = 'blocked' AND blocked_on = 'human'",
@@ -1282,6 +1282,11 @@ async def task_waits(org: str, pairs: Sequence[tuple[str, str]]) -> list[TaskWai
         [tid for _, tid in kept],
     )
     return [
-        TaskWaitRow(inbox=r["inbox"], tid=r["tid"], updated_at=_naive(r["updated_at"]))
+        TaskWaitRow(
+            inbox=r["inbox"],
+            tid=r["tid"],
+            namespace=r["namespace"],
+            updated_at=_naive(r["updated_at"]),
+        )
         for r in rows
     ]
