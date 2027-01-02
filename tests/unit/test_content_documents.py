@@ -390,7 +390,7 @@ async def test_a_rewrite_goes_only_over_a_live_head_and_no_quota_refuses_it(
 
     monkeypatch.setattr(content_documents, "_entry", entry)
     monkeypatch.setattr(content_documents, "_stored", stored_heads)
-    monkeypatch.setattr(content_documents.cutover_store, "sources", sources)
+    monkeypatch.setattr(cutover_store, "sources", sources)
     monkeypatch.setattr(content_writer, "submit", submit)
     row = dict(
         build_document_row(

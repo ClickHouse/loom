@@ -328,6 +328,7 @@ NOT_WRITERS: Final = frozenset(
         "server/knowledge/app/catalog_tags.py",
         "server/knowledge/app/content_documents.py",
         "server/knowledge/app/content_ingest.py",
+        "server/knowledge/app/content_speaker.py",
         "server/knowledge/app/copy_rewrite.py",
         "server/knowledge/app/covering.py",
         "server/knowledge/app/drafts.py",
