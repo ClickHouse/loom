@@ -64,8 +64,6 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
     if (
         not 2 <= len(objects) <= _MAX_NAMES
         or len(set(objects)) != 1
-        # A setup call can coexist with a request on an unresolved qualifier.
-        or not _CALLS.search(_request(text))
         or re.search(r"\. *(?:<|[\w$]+ *\()", _CALLS.sub(" ", text))
         or not plain_receiver(text, objects[0])
         or not matches_receiver(text, objects[0], owner)
@@ -75,8 +73,12 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
     ):
         return None
     paths = {u.path for u in page if u.kind == "other" and u.via == "both"}
+    requests = {"".join(m[0].split()) for m in _CALLS.finditer(_request(text))}
     found = []
     for chain in _examples(query):
+        # A question about the setter's own return needs no field reader.
+        if not requests - {objects[0] + chain}:
+            continue
         terminal = re.search(r"\.(([a-z]\w*)\([^()]*\))\Z", chain)
         if not terminal:
             continue

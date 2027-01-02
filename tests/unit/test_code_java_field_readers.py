@@ -311,6 +311,22 @@ async def test_a_type_argument_must_not_hide_another_receiver(
     repo.file_rows_for_paths.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "What does decoder.rule(\"color\").whenEmpty().replaceWith('x') return, the same instance or a copy?",
+        "Does `decoder.rule(\"color\").whenEmpty().replaceWith( 'x' )` return a new object?",
+    ],
+)
+async def test_only_a_request_for_another_call_needs_the_field_reader(
+    monkeypatch: pytest.MonkeyPatch, sentence: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    order = await _order(repo, st, rows, "I call decoder.reset(). " + sentence, 5)
+    assert not st.body_group and all(u.unit_id != "apply" for u in order)
+    repo.file_rows_for_paths.assert_not_awaited()
+
+
 async def test_an_operation_on_the_named_receiver_can_start_another_chain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
