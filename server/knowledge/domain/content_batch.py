@@ -1045,7 +1045,8 @@ def _known(d: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
 
 
 def entry_from_wire(value: Any) -> Entry:
-    """An entry `entry_to_wire` wrote; ValueError for one that is not."""
+    """An entry `entry_to_wire` wrote; ValueError, KeyError or TypeError for one that is
+    not."""
     d = _value(value)
     g = d["group"]
     return Entry(

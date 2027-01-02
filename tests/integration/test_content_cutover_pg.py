@@ -234,7 +234,9 @@ async def _main_chunks(
     `unembedded` numbers; a chunk holding `hidden` is marked hidden."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
-    lines = [(line, {"char_start": start}) for start, line in _chunks(text)]
+    lines: list[tuple[str, dict[str, object]]] = [
+        (line, {"char_start": start}) for start, line in _chunks(text)
+    ]
     rows = []
     for i, (chunk, meta) in enumerate([(c.text, c.meta) for c in cut] or lines):
         marked = hidden and hidden in chunk
@@ -1973,7 +1975,9 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
         await content_cutover_run.run()
     named = f"{quoted_scope(org, NS)}, {quoted_scope(org, 'later')}"
     assert f"after the copy ended, 2 in all: {named};" in str(refused.value)
-    assert "main's tables stay, since main may hold documents of them" in str(refused.value)
+    assert "main's tables stay, since main may hold documents or sync state of them" in str(
+        refused.value
+    )
     assert "report it to Loom's maintainers on the bug form" in str(refused.value)
     assert copies == [] and await store.verified(org) == set()
     assert await store.record(store.COPIED) == copied
