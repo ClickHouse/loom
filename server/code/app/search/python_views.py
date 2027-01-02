@@ -400,6 +400,7 @@ def place_python_views(
         head.kind != "class_skeleton"
         or not production_source(head)
         or is_generated_file(head.path)
+        or st.definition_rows[0].get("ambiguous_scope")
         or str(st.definition_rows[0].get("chunk_id")) != head.unit_id
         or not _eligible(st, ranked, query)
         or (budget is not None and not budget.allows(1))

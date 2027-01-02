@@ -297,6 +297,14 @@ def test_another_named_method_retains_its_slot() -> None:
     assert place_python_views(_named(), rows, _QUERY, []) is rows
 
 
+def test_a_second_definition_can_be_outside_the_ranked_pool() -> None:
+    rows = _rows()
+    st = _named()
+    st.definition_rows[0]["ambiguous_scope"] = True
+    assert place_python_views(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
 def test_each_assignment_and_slice_can_be_inline_code() -> None:
     query = (
         "I set `bag = Bag(['part', 'bag'])`. I save `part = bag.rows()`. "
