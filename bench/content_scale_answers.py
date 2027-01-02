@@ -586,13 +586,19 @@ def set_documents(name: str, docs: Sequence[corpus.Document]) -> list[corpus.Doc
     return [replace(d, index=SET_BASE[name] + d.index) for d in docs]
 
 
+def set_uri(name: str, uris: Sequence[str], uri: str) -> str | None:
+    """The source_uri of the hit at `uri` when it is a document of set `name`, at its index
+    from the set's base; None for any other."""
+    i = load.document_of(uri) - SET_BASE[name]
+    return uris[i] if 0 <= i < len(uris) else None
+
+
 def hit_name(name: str, uris: Sequence[str]) -> Callable[[str], str]:
-    """A hit's address as today's report names it: a document of set `name`, at its
-    index from the set's base, by its source_uri; any other by its own address."""
+    """A hit's address as today's report names it: a document of set `name` by its
+    source_uri (`set_uri`); any other by its own address."""
 
     def named(uri: str) -> str:
-        i = load.document_of(uri) - SET_BASE[name]
-        return uris[i] if 0 <= i < len(uris) else uri
+        return set_uri(name, uris, uri) or uri
 
     return named
 
@@ -680,32 +686,38 @@ def agent_tasks(sets: Sequence[BeirSet], seed: int) -> list[agents.Task]:
 
 
 def shard_tool(entry: content_directory.Entry, placed: Mapping[str, H1Set]) -> agents.Search:
-    """The shard path's search of set namespace `beir-<set>`: the distractor namespace read
-    by the set's reader at knowledge.search's lexical weight, each hit of a set document
-    by its source_uri and its title as today's serves them, and any other by its own
-    address and title. KeyError for a namespace of no set."""
-    readers = {name: p.reader for name, p in placed.items() if p.reader is not None}
-    names = {name: hit_name(name, p.uris) for name, p in placed.items()}
+    """The shard path's search of set namespaces `beir-<set>`: the distractor namespace
+    read by the readers of the sets a call reaches together, at knowledge.search's lexical
+    weight, each hit of a set document by its set's namespace, its source_uri and its title
+    as today's serves them, and any other by the addressed namespace, its own address and
+    title. KeyError for a namespace of no set."""
+    readers = {
+        f"{beir.PREFIX}{name}": (p, p.reader) for name, p in placed.items() if p.reader is not None
+    }
 
-    async def search(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
-        name = namespace.removeprefix(beir.PREFIX)
-        reader, named, titles = readers[name], names[name], placed[name].s.titles
+    async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        sets = {ns: readers[ns] for ns in namespaces}
+        principals = frozenset[bytes]().union(*(r.principals for _, r in sets.values()))
         a = await content_search.search(
             load.ORG,
             [entry.namespace],
             query,
-            reader.principals,
+            principals,
             limit=top_k,
             lexical_weight=rig.LEXICAL_WEIGHT,
         )
         hits = []
         for h in a.hits:
-            uri = named(h.source_uri)
+            namespace, uri, title = namespaces[0], h.source_uri, h.title
+            for ns, (p, _) in sets.items():
+                if (held := set_uri(p.s.name, p.uris, h.source_uri)) is not None:
+                    namespace, uri, title = ns, held, p.s.titles.get(held, h.title)
+                    break
             hits.append(
                 {
                     "namespace": namespace,
                     "source_uri": uri,
-                    "title": titles.get(uri, h.title),
+                    "title": title,
                     "content": h.text,
                     "score": h.score,
                 }
@@ -842,7 +854,7 @@ async def run_h1(args: argparse.Namespace, services: suites.Kept) -> dict[str, A
             raise SystemExit(f"{s.name} was embedded with another model than this process's")
     today = agents.Served(args.today_url.rstrip("/"), os.environ[agents.TOKEN])
     asked = {s.namespace: next(iter(s.queries.values())) for s in sets}
-    await agents.today_probe(today, args.org, asked)
+    reads = await agents.today_probe(today, args.org, asked)
     results = start_results(args.out)
     store = Vectors(args.vectors)
     save = saver(args.out)
@@ -872,7 +884,7 @@ async def run_h1(args: argparse.Namespace, services: suites.Kept) -> dict[str, A
                     row = await self_hosted_row(name, p, p.own, args.training_wait)
                     section.setdefault(ANSWER_SELF_HOSTED, {})[name] = row
                     save(results)
-            await h1_agents(args, entry, placed, today, results, save)
+            await h1_agents(args, entry, placed, today, reads, results, save)
         return section
     finally:
         store.close()
@@ -974,16 +986,19 @@ async def h1_agents(
     entry: content_directory.Entry,
     placed: Mapping[str, H1Set],
     today: agents.Served,
+    reads: Sequence[str],
     results: dict[str, Any],
     save: Callable[[dict[str, Any]], None],
 ) -> None:
-    """The agents' tasks, with the shard path's tool served on this process and `today`'s
-    knowledge.search relayed by it, their model dollars an entry of the results' spend saved
-    as each run ends, and as a run the tasks' stop cancelled is killed. A run in which
-    today's server left a call unanswered is broken (`agents.relay_app`), as its task would
-    count as a failure of today's path. No row is written when no agent searched the shard
-    path's tool, or when the tasks stopped at the run's spend cap or at a drop of its
-    services (`held`), read before they start, as each run ends and once they end."""
+    """The agents' tasks, with the shard path's tool served on this process, an `all_mine`
+    call reaching `reads`, the sets' namespaces the agent's token reads on today's server
+    (`agents.today_probe`), and `today`'s knowledge.search relayed by it, their model
+    dollars an entry of the results' spend saved as each run ends, and as a run the tasks'
+    stop cancelled is killed. A run in which today's server left a call unanswered is broken
+    (`agents.relay_app`), as its task would count as a failure of today's path. No row is
+    written when no agent searched the shard path's tool, or when the tasks stopped at the
+    run's spend cap or at a drop of its services (`held`), read before they start, as each
+    run ends and once they end."""
     dollars: dict[str, Any] = {
         "what": f"rung H1's answers, run {args.run}: the agents' model calls",
         "hours": 0.0,
@@ -1001,7 +1016,7 @@ async def h1_agents(
         held(args.results, services, results)
 
     token = secrets.token_urlsafe(24)
-    tool = agents.tool_app(shard_tool(entry, placed), token, args.org)
+    tool = agents.tool_app(shard_tool(entry, placed), token, args.org, reads)
     tasks = agent_tasks([p.s for p in placed.values()], args.seed)
     todays = httpx.AsyncClient(base_url=today.base_url, timeout=args.agent_seconds)
     relay = agents.relay_app(todays)

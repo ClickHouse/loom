@@ -13,6 +13,7 @@ import socket
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -41,6 +42,7 @@ from server.llm.embedding_route import Reads
 from server.observability import cost_accumulator
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.test_bench_content_scale_agents import _today_server
 
 
 def _per_query(n: int, delta: float = 0.0) -> tuple[dict[str, float], dict[str, float]]:
@@ -700,7 +702,8 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
 
     asked: list[tuple[str, str, int]] = []
 
-    async def today(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
+    async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        [namespace] = namespaces
         asked.append((namespace, query, top_k))
         return [{"source_uri": "beir:d1"}] if namespace == "beir-scidocs" else []
 
@@ -711,8 +714,7 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
     monkeypatch.setenv(agents.TOKEN, "agent-token")
     args = answers.parser().parse_args(_h1_argv(tmp_path, "scidocs", "arguana"))
 
-    # A tool stands in for today's server, reached under run 0's prefix.
-    async with agents.serving(agents.tool_app(today, "agent-token", "bench")) as url:
+    async with agents.serving(_today_server(today, ["beir-arguana", "beir-scidocs"])) as url:
         args.today_url = url + "/0/"
         with pytest.raises(SystemExit, match="found nothing in beir-arguana"):
             await answers.run(args)
@@ -984,6 +986,8 @@ def _agent_args(results: Path, **kw: Any) -> Any:
 
 
 KEPT_PRICES = {"svc-w": 5.0, "svc-s": 4.0}
+# The set namespaces the agent's token reads on today's server, as its probe found them.
+READS = ["beir-arguana"]
 
 
 def _kept_run(tmp_path: Path, spent: float = 0.0, cap: float = 1e9, at: float = 0.0) -> Path:
@@ -1015,9 +1019,9 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
         hit = SimpleNamespace(source_uri=served[query], title="", text=query, score=1.0)
         return SimpleNamespace(hits=[hit])
 
-    async def today(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
-        assert namespace == "beir-arguana"
-        return [{"namespace": namespace, "source_uri": "beir:d1", "content": query}]
+    async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        assert list(namespaces) == READS
+        return [{"namespace": namespaces[0], "source_uri": "beir:d1", "content": query}]
 
     monkeypatch.setattr(content_search, "search", search)
     monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)  # the crashing task stays within it
@@ -1039,12 +1043,13 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     results: dict[str, Any] = {"answers": {}, "spend": [earlier]}
 
     # A tool stands in for today's server, reached under run 0's prefix.
-    async with agents.serving(agents.tool_app(today, "today-token", "bench")) as today_url:
+    async with agents.serving(agents.tool_app(today, "today-token", "bench", READS)) as today_url:
         await answers.h1_agents(
             args,
             entry,
             placed,
             agents.Served(f"{today_url}/0", "today-token"),
+            READS,
             results,
             lambda r: saved.append(json.loads(json.dumps(r))),
         )
@@ -1100,6 +1105,7 @@ async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_t
             _placed_entry(3, "ns6", 60),
             placed,
             today,
+            READS,
             results,
             saved.append,
         )
@@ -1136,7 +1142,13 @@ async def test_the_agents_stop_with_no_row_once_the_runs_spend_with_theirs_reach
     reached = r"stopped at the spend cap: its spend, \$100\.00, reached --spend-cap-usd 100\.00$"
     with pytest.raises(SystemExit, match=f"^the agents' tasks wrote no row: {reached}"):
         await answers.h1_agents(
-            args, _placed_entry(3, "ns6", 60), _one_reader_set(), today, results, saved.append
+            args,
+            _placed_entry(3, "ns6", 60),
+            _one_reader_set(),
+            today,
+            READS,
+            results,
+            saved.append,
         )
 
     # The fourth reply's dollars reach the cap: no other is taken and no row is written, and
@@ -1193,7 +1205,13 @@ async def test_the_runs_a_stop_at_the_cap_cancels_leave_their_dollars_in_the_sav
     stopped = "^the agents' tasks wrote no row: stopped at the spend cap: "
     with pytest.raises(SystemExit, match=stopped):
         await answers.h1_agents(
-            args, _placed_entry(3, "ns6", 60), _one_reader_set(), today, results, saved.append
+            args,
+            _placed_entry(3, "ns6", 60),
+            _one_reader_set(),
+            today,
+            READS,
+            results,
+            saved.append,
         )
 
     # The reply that reached the cap, and the call the cancelled run's usage file holds.
@@ -1216,7 +1234,7 @@ async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_o
         run.write_text(json.dumps(found))
         return SimpleNamespace(hits=[])
 
-    async def today(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
+    async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
         searched.append(f"today: {query}")
         return []
 
@@ -1232,11 +1250,17 @@ async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_o
     args = _agent_args(run, agent_command=shlex.join([sys.executable, str(script)]))
     args.agent_concurrency = 1
 
-    async with agents.serving(agents.tool_app(today, "today-token", "bench")) as today_url:
+    async with agents.serving(agents.tool_app(today, "today-token", "bench", READS)) as today_url:
         served = agents.Served(f"{today_url}/0", "today-token")
         with pytest.raises(SystemExit, match="^the agents' tasks wrote no row: a drop took a "):
             await answers.h1_agents(
-                args, _placed_entry(3, "ns6", 60), _one_reader_set(s), served, results, saved.append
+                args,
+                _placed_entry(3, "ns6", 60),
+                _one_reader_set(s),
+                served,
+                READS,
+                results,
+                saved.append,
             )
 
     # The shard run's reply read the drop: its dollars are saved and nothing else ran.
@@ -1276,6 +1300,7 @@ async def test_the_agents_read_a_drop_before_they_start_and_once_they_end(
             _placed_entry(3, "ns6", 60),
             _one_reader_set(),
             today,
+            READS,
             results,
             lambda r: None,
         )
@@ -1310,7 +1335,7 @@ async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks
         today = agents.Served(f"http://127.0.0.1:{gone.getsockname()[1]}", "today-token")
 
     await answers.h1_agents(
-        args, _placed_entry(3, "ns6", 60), placed, today, results, lambda r: None
+        args, _placed_entry(3, "ns6", 60), placed, today, READS, results, lambda r: None
     )
 
     # Today's server is down: each run it left unanswered is broken though its agent
@@ -1346,7 +1371,7 @@ async def test_the_shard_tool_serves_a_set_hit_with_its_title_at_the_page_asked(
     placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
     tool = answers.shard_tool(_placed_entry(3, "ns6", 60), placed)
 
-    found = await tool("beir-arguana", "a query", 7)
+    found = await tool(["beir-arguana"], "a query", 7)
 
     assert found == [
         {
@@ -1366,7 +1391,50 @@ async def test_the_shard_tool_serves_a_set_hit_with_its_title_at_the_page_asked(
     ]
     assert asked == [(load.ORG, ("ns6",), reader.principals, 7, answers.rig.LEXICAL_WEIGHT)]
     with pytest.raises(KeyError):
-        await tool("beir-scidocs", "a query", 7)
+        await tool(["beir-scidocs"], "a query", 7)
+    with pytest.raises(KeyError):
+        await tool(["beir-arguana", "beir-scidocs"], "a query", 7)
+
+
+async def test_the_shard_tool_reads_the_sets_a_call_reaches_as_their_readers_together(
+    monkeypatch,
+) -> None:
+    asked: list[frozenset[bytes]] = []
+    arguana, scidocs = answers.SET_BASE["arguana"], answers.SET_BASE["scidocs"]
+
+    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
+        asked.append(principals)
+        hits = [
+            SimpleNamespace(source_uri=uri, title=f"t{i}", text="passage", score=1.0 / (i + 1))
+            for i, uri in enumerate(
+                (f"ladder://doc/{scidocs}", "ladder://doc/99", f"ladder://doc/{arguana + 1}")
+            )
+        ]
+        return SimpleNamespace(hits=hits)
+
+    monkeypatch.setattr(content_search, "search", search)
+    placed = {
+        name: answers.H1Set(
+            dataclasses.replace(_set(), name=name, titles={f"{name}:d1": f"A {name} paper"}),
+            [],
+            [f"{name}:d0", f"{name}:d1"],
+            {},
+            reader=answers.Reader(frozenset({name.encode(), b"corpus"}), 1, 0.3),
+        )
+        for name in ("arguana", "scidocs")
+    }
+    tool = answers.shard_tool(_placed_entry(3, "ns6", 60), placed)
+
+    found = await tool(["beir-arguana", "beir-scidocs"], "a query", 3)
+
+    # One search as both readers, each set's hit named by its set, a corpus hit by the
+    # namespace the call addressed.
+    assert asked == [frozenset({b"arguana", b"scidocs", b"corpus"})]
+    assert [(h["namespace"], h["source_uri"], h["title"]) for h in found] == [
+        ("beir-scidocs", "scidocs:d0", "t0"),
+        ("beir-arguana", "ladder://doc/99", "t1"),
+        ("beir-arguana", "arguana:d1", "A arguana paper"),
+    ]
 
 
 # -- the H1 run ------------------------------------------------------------------------------
