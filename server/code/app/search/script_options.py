@@ -222,6 +222,15 @@ def _checks_named_call(
         return False
     if not named:
         return check in _direct_calls(exports, required=check, arity=arity)
+    # A default import can shadow a same-named export. An explicit named
+    # import bypasses the wrapper even when the module shares its name.
+    if exports and re.search(r"\b(?:imports?|require)\b", query, re.I):
+        imported = re.findall(r"\bimport\s*\{\s*([\w$]+)\s*\}\s*from\b", query)
+        return (
+            len(imported) == 1
+            and targets == set(imported)
+            and check in _direct_calls(named, required=check, arity=arity)
+        )
     if check in _direct_calls(named, required=check, arity=arity):
         return True
     # Separate export statements may not be indexed. A wrapper alone

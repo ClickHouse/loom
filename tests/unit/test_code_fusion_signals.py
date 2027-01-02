@@ -716,6 +716,21 @@ def test_the_default_export_must_call_the_option_check(prefix: str, call: str, n
     )
 
 
+@pytest.mark.parametrize("name", ["read", "{ read }"])
+def test_a_default_import_can_bypass_a_namesake_export(name: str) -> None:
+    table, reader, wrapper, guard = _script_chunks(
+        "export const options = { limit: 1, fast: false };\n"
+        "export function read(opts) { validate(opts); return opts; }\n"
+        "export default function get(opts) { return { ...options, ...opts }; }\n"
+        "function validate(opts) { if (opts.limit && opts.fast) throw Error(); }\n",
+        "web/read.js",
+    )
+    table.score, reader.score, wrapper.score, guard.score = 0.030, 0.019, 0.014, 0.026
+    query = f"I import {name} from './read'. What does read({{limit: 3, fast: true}}) return?"
+    expected = table if name == "read" else guard
+    assert _first_script_hit([table, reader, guard, wrapper], query).body == expected.body
+
+
 def test_separate_exports_leave_the_entry_point_uncertain() -> None:
     table, writer, reader = _script_chunks(
         "export const options = { limit: 1, fast: false };\n"
@@ -771,13 +786,15 @@ def test_script_literals_keep_their_score_and_the_next_handler(
 
 @pytest.mark.parametrize("prefix,suffix", [("document.write(", ");"), ("scripts = [", "];")])
 def test_a_long_script_literal_can_be_an_argument_or_element(prefix: str, suffix: str) -> None:
-    code = "if(x){x.run();}" * 500
+    code = "if(x){x.run();}" * 900
     pieces = _script_chunks(f'{prefix}"{code}"{suffix}\n')
     (logger,) = _script_chunks("function log() { return false; }", "web/log.js")
     logger.score = 0.014
     pieces[0].score = 0.032
     assert len(pieces) > 1
     assert _first_script_hit([*pieces, logger], "What script is passed?").body == pieces[0].body
+    pieces[1].score = 0.032
+    assert _first_script_hit([pieces[1], logger], "What script is passed?").body == pieces[1].body
 
 
 def test_a_minified_line_penalty_stops_at_its_last_fragment() -> None:

@@ -430,6 +430,7 @@ def is_orientation_query(query: str) -> bool:
 def _minified_ranges(ranked: list[CodeUnit]) -> set[tuple[str, int, int]]:
     """A split line shares its range across pieces, including its short last piece."""
     from server.code.app.search.script_evidence import _MAX_BODY, _NON_CODE
+    from server.code.domain.extract.chunker import continuation_prefixes
 
     packed = set()
     literal_ranges = set()
@@ -447,7 +448,15 @@ def _minified_ranges(ranked: list[CodeUnit]) -> set[tuple[str, int, int]]:
         # The packed line itself must contain code, even under a module header.
         code = _NON_CODE.sub(" ", u.body)
         # A continuation can start inside a script assigned as text.
-        if re.fullmatch(r"\s*(?:(?:const|var|let)\s+)?[\w$.]+\s*(?:=\s*\[?|\()\s*;?\s*", code):
+        opening = code
+        for marker in continuation_prefixes():
+            if u.body.startswith(marker):
+                opening = _NON_CODE.sub(" ", u.body[len(marker) :].partition("\n")[0])
+                break
+        if re.fullmatch(
+            r"\s*(?:(?:const|var|let)\s+)?[\w$.]+\s*(?:=\s*\[?|\()\s*;?\s*",
+            opening,
+        ):
             literal_ranges.add((u.path, u.start_line, u.end_line))
         if any(
             len(line) >= 512
