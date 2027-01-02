@@ -205,8 +205,6 @@ def fresh_load(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list
     import tiktoken.load
     import tiktoken.registry
 
-    from server.embedding import _provider
-
     fetched: list[str] = []
 
     def unreachable(blobpath: str) -> bytes:

@@ -133,7 +133,7 @@ jobs:
       - name: Check value-free contract diagnostics
         run: python3 -m unittest tests.contracts.test_ci_diagnostics
       # The run loads the unit conftest, whose session does not start without the cl100k
-      # file in tiktoken's cache. This is `make cl100k`'s command: the sparse checkout has
+      # file in tiktoken's cache. This is `make cl100k`'s fetch: the sparse checkout has
       # no Makefile.
       - name: Fetch the cl100k encoding
         run: uv run --no-sync python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
