@@ -40966,6 +40966,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **A `user_id` erasure deletes a verbatim chunk stamped with an empty `user_id` under
+      one of the user's `(namespace, key)` pairs, or at the key of a summary built from
+      the user's memories, as it deletes one stamped `-`** (no migration, no wire field,
+      no stored form; the statements of `memory_chunks.tombstone`, `memory.retire`,
+      `memory.refusals`, `memory.refusals.delivered` and the census;
+      `predicates.NO_CHUNK_USER`). N matches a chunk stamped with no user as
+      `user_id IN ('-', '')`, N-1 as `user_id = '-'`, each in its own statements over
+      columns of the baseline schema. Each step deletes, and each capture records, what
+      the build that runs it matches. `memory.retire` deletes the user's chunks once more
+      before it deletes the memory rows their keys are read from, so a saga whose
+      `memory.retire` runs on N deletes the chunks of both spellings, whichever build ran
+      `memory_chunks.tombstone`; one whose `memory.retire` runs on N-1 deletes those
+      stamped `-` and records `completed`. The census reads the same keys: before
+      `memory.retire` N counts both spellings and N-1 one, and after it both builds count
+      none, so `verify.residue` records the same outcome on either build. After a saga
+      that passed `memory.retire` the user's keys are gone and no later erasure of the
+      user finds a chunk by them. While both builds serve, a `user_id` erasure deletes the
+      chunks stamped with an empty `user_id` only when N runs its `memory.retire`: request
+      it once every replica is on N. The change stores nothing, so a rollback needs no
+      step. `tests/unit/test_erasure_user_chunks_sql.py` and
+      `tests/integration/test_erasure_summary_derived_live_ch.py` check N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
