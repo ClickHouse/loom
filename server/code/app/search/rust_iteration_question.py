@@ -37,7 +37,7 @@ _COORDINATE_CLAUSE = re.compile(
     r"(?:^|[.?!;,] *)(?:please )?(?:"
     rf"(?:(?:with|including|include|provide|show|list) {_COORDINATE}|"
     rf"(?:I|we) (?:would )?(?:also )?(?:need|want|like) {_COORDINATE})"
-    r"(?=$|[.,;?!]| (?:and|or|to|for|of|please)\b)|"
+    rf"(?=$|[.,;?!]| (?:and|or) {_COORDINATE}| (?:to|for|of|please)\b)|"
     rf"{_COORDINATE} (?:only|please)\b|"
     r"(?:with |including )?file *: *line\b|"
     r"(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
@@ -51,8 +51,9 @@ _OUTPUT = (
 )
 _OUTPUT_ONLY = re.compile(rf"{_OUTPUT}(?:,? and {_OUTPUT})?\?", re.I)
 _CONTEXT = re.compile(
-    r"(?:I|we|my|our|it|the|this|there|in|on|inside|when|if|after|before|assuming|given|"
-    r"using|for|with (?:\w+ )?(?:containing|matching|named))\b",
+    r"(?:(?:I|we) (?:am|are|call|have|use|run|pass|set|create|build)|"
+    r"(?:when|if) (?:I|we|a|the|it)|my|our|it|the|this|there|in|on|inside|after|before|"
+    r"assuming|given|using|for|with (?:\w+ )?(?:containing|matching|named))\b",
     re.I,
 )
 _RESULTS_ONLY = re.compile(
@@ -60,6 +61,20 @@ _RESULTS_ONLY = re.compile(
     r"(?:two |both )?(?:sets|results|values|answers|output)(?: only)?[.!]?",
     re.I,
 )
+
+
+def _input_context(text: str) -> bool:
+    if not _CONTEXT.match(text):
+        return False
+    # The complete setup must describe inputs. A second request can
+    # follow a comma and precede the iterator question.
+    return not re.search(
+        r"(?:^|[,;] *)(?:please |also )?(?:cite|show|give|locate|provide|include|"
+        r"omit|skip|find|link|identify|tell|point|report|do not|don't|can you|could you)\b|"
+        r"\b(?:I|we) (?:would |also )*(?:want|need|like|prefer|request)\b",
+        text,
+        re.I,
+    )
 
 
 class _Request(NamedTuple):
@@ -147,12 +162,12 @@ def iterator_request(query: str) -> _Request | None:
         if not ask and "?" not in sentence:
             # After an output question, leave extra instructions to the
             # ordinary classifier unless they only restate the desired result.
-            if not (_RESULTS_ONLY.fullmatch(sentence) if questions else _CONTEXT.match(sentence)):
+            if not (_RESULTS_ONLY.fullmatch(sentence) if questions else _input_context(sentence)):
                 return None
             continue
         if (
             not ask
-            or (ask.start() and not _CONTEXT.match(sentence))
+            or (ask.start() and not _input_context(sentence[: ask.start()]))
             or not _OUTPUT_ONLY.fullmatch(sentence[ask.start() :])
         ):
             return None
