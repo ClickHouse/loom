@@ -15,9 +15,10 @@ import { enterpriseLink, siteLocales, type SiteLocale } from "./site-locales";
 
 interface Props {
   locale: SiteLocale;
+  answers?: { href: string; label: string }[];
 }
 
-const { locale } = Astro.props;
+const { locale, answers = [] } = Astro.props;
 const copy = homeCopy[locale];
 const adoption = homeAdoptionCopy[locale];
 const homeLocale = siteLocales[locale];
@@ -46,6 +47,7 @@ const useCases = [
   { label: copy.knowledgeFactory, ...knowledgeFactory },
   { label: copy.autonomous, ...docLink("/use-cases/autonomous-agents") },
   { label: copy.selfHosted, ...docLink("/use-cases/self-hosted-clickhouse") },
+  ...answers.map(({ href, label }) => ({ label, href, hreflang: locale })),
 ];
 ---
 

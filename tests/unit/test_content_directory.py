@@ -1443,6 +1443,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
     ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
+    ("server/knowledge/store/shard_tables.py", "statement"): "search",
+    ("server/knowledge/store/shard_tables.py", "version_keys"): "search",
     ("server/knowledge/store/shard_sync.py", "_insert_members"): "writer",
     ("server/knowledge/store/shard_sync.py", "statement"): "search",
 }

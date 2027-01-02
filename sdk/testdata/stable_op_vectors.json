@@ -6333,6 +6333,9 @@
                 "tags": [
                   "x"
                 ],
+                "readers": [
+                  "x"
+                ],
                 "stage": "decided",
                 "only_for": "session",
                 "entities": [
@@ -6402,6 +6405,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -6475,6 +6481,9 @@
                 "tags": [
                   "x"
                 ],
+                "readers": [
+                  "x"
+                ],
                 "stage": "decided",
                 "only_for": "session",
                 "entities": [
@@ -6544,6 +6553,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -6616,6 +6628,9 @@
                 "tags": [
                   "x"
                 ],
+                "readers": [
+                  "x"
+                ],
                 "stage": "decided",
                 "only_for": "session",
                 "entities": [
@@ -6685,6 +6700,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -7179,6 +7197,18 @@
               "k": "x"
             },
             "proposed": true
+          }
+        },
+        {
+          "field": "readers",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "readers": [
+              "x"
+            ]
           }
         },
         {
