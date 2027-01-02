@@ -239,3 +239,67 @@ def test_an_unrelated_override_cannot_join_the_result(i: int, old: str, new: str
     ordered = place_java_context(st, rows, _QUERY, [])
     assert [u.unit_id for u in ordered[:3]] == ["1", "6", "7"]
     assert st.body_group == ("6", "7")
+
+
+def _forwarder() -> tuple[list[CodeUnit], _SearchState]:
+    rows, st = _rows()
+    rows[5].body = rows[5].body.replace("stage.consume", "stage.process")
+    rows.append(
+        _function(
+            11,
+            "process",
+            "final void process(FrameReader reader, String token, Frame frame) { "
+            "if (active) consume(reader, token, frame); }",
+            "Field",
+        )
+    )
+    return rows, st
+
+
+@pytest.mark.parametrize("indirect", [False, True])
+def test_the_base_can_forward_arguments_to_the_selected_rule(indirect: bool) -> None:
+    rows, st = _forwarder()
+    if indirect:
+        rows[5].body = rows[5].body.replace("stage.process", "stage.route")
+        rows[10].body = rows[10].body.replace("Frame frame)", "Frame frame, boolean valid)")
+        rows.append(
+            _function(
+                12,
+                "handle",
+                "void handle(String token, Frame frame) { field.process(this, token, frame, true); }",
+                "FrameReader",
+            )
+        )
+    ordered = place_java_context(st, rows, _QUERY, [])
+    assert [u.unit_id for u in ordered[:5]] == ["1", "6", "7", "9", "10"]
+
+
+@pytest.mark.parametrize(
+    ("i", "old", "new"),
+    [
+        (10, "reader, token, frame", "reader, token, backup"),
+        (10, "reader, token, frame", "reader, other, frame"),
+        (10, "consume(", "other.consume("),
+        (10, "if (active)", "frame = other; if (active)"),
+        (10, "if (active)", "token = fallback; if (active)"),
+        (10, "final void", "void"),
+        (10, "FrameReader", "OtherReader"),
+        (5, "stage.process", "stage.store"),
+        (5, "stage.process", "stage.consumeSilently"),
+        (9, "token.isBlank()", "other.isBlank()"),
+        (9, "if (token", "token = other; if (token"),
+    ],
+)
+def test_an_unrelated_dispatcher_does_not_show_the_override(i: int, old: str, new: str) -> None:
+    rows, st = _forwarder()
+    assert old in rows[i].body
+    rows[i].body = rows[i].body.replace(old, new)
+    ordered = place_java_context(st, rows, _QUERY, [])
+    assert [u.unit_id for u in ordered[:3]] == ["1", "6", "7"]
+    assert st.body_group == ("6", "7")
+
+
+def test_a_duplicate_guard_outside_the_page_is_still_ambiguous() -> None:
+    rows, st = _rows()
+    dupe = rows[6].model_copy(update={"unit_id": "split", "elided": True})
+    assert place_java_context(st, rows, _QUERY, [dupe]) is rows

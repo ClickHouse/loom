@@ -80,6 +80,7 @@ def _candidates(pool: list[CodeUnit], text: str) -> list[_Method]:
             unit.symbol.rpartition(".")[2] not in names
             and "throw" not in unit.body
             and "final" not in unit.body
+            and "this" not in unit.body
         ):
             continue
         if method := _method(i, unit):
@@ -99,6 +100,29 @@ def _concrete(factory: _Method) -> tuple[str, str] | None:
     ):
         return None
     return match[1].partition("<")[0], match[3]
+
+
+def _invoked(
+    action: _Method,
+    result: str,
+    types: tuple[str, str, str],
+    dispatcher: _Method,
+    methods: list[_Method],
+) -> bool:
+    """Look for a matching call on the reader or in its argument handlers."""
+    name = dispatcher.name
+    if re.search(rf"\.{name} *\( *this *, *\w+ *, *{result} *\) *;", action.body):
+        return True
+    _, token, returned = types
+    for method in methods:
+        if method.owner != action.owner or _INDIRECT.search(method.body):
+            continue
+        params = re.search(rf"\b{token} (\w+) *, *{returned} (\w+) *\)", method.declaration)
+        if not params or re.search(rf"\b(?:{params[1]}|{params[2]}) *=(?!=)", method.body):
+            continue
+        if re.search(rf"\.{name} *\( *this *, *{params[1]} *, *{params[2]} *(?:,|\))", method.body):
+            return True
+    return False
 
 
 def _dispatch(
@@ -124,8 +148,12 @@ def _dispatch(
             method.declaration,
         )
         if values:
+            if any(re.search(rf"\b{param} *=(?!=)", method.body) for param in values.groups()):
+                continue
             args = " *, *".join(values.groups())
-            if re.search(rf"(?<![\w.])(?:this\.)?{name} *\( *{args} *\) *;", method.body):
+            if re.search(
+                rf"(?<![\w.])(?:this\.)?{name} *\( *{args} *\) *;", method.body
+            ) and _invoked(action, result, types, method, methods):
                 return True
     return False
 
@@ -173,12 +201,14 @@ def _configured(
         and (
             signature := re.fullmatch(
                 rf"@Override (?:protected|public) (?:final )?void {m.name} *\( *"
-                rf"{action.owner} \w+ *, *(\w+) \w+ *, *{returned} \w+ *\) *",
+                rf"{action.owner} \w+ *, *(\w+) (\w+) *, *{returned} \w+ *\) *",
                 m.declaration,
             )
         )
         and not _INDIRECT.search(m.body)
-        and _THROWS.search(m.body)
+        and (thrown := _THROWS.search(m.body))
+        and re.search(rf"(?<![\w.]){signature[2]}\b", thrown[1])
+        and not re.search(rf"\b{signature[2]} *=(?!=)", m.body[: thrown.end()])
         and _dispatch(action, result, (action.owner, signature[1], returned), m.name, base, methods)
     ]
     if len(failures) != 1 or max(factory.index, failures[0].index) >= _POOL_KEEP:
