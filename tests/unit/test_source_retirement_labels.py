@@ -530,6 +530,23 @@ async def test_a_document_check_of_another_event_says_no_delete_row_was_left_out
     assert out.documents_withheld is None
 
 
+async def test_a_document_check_of_a_removal_says_its_rows_were_left_out(
+    admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check filtered to a removal admits no delete row, but for a reader whose scope
+    hides a row of the namespace it leaves out the rows of one document, so it says rows
+    were left out."""
+    _scoped(monkeypatch, hides=True)
+    RecordingCH().on("FROM loom.audit_log", []).install(monkeypatch, "server.insights.app.audit")
+    with acting_as(READER):
+        out = await audit_list.handle_audit_list(
+            AuditListInput(
+                org=ORG, namespace=HOME, document=GUESS, event_type="knowledge.document.removed"
+            )
+        )
+    assert out.documents_withheld is True
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_an_admin_served_every_row_finds_a_retired_copy_in_an_org_that_may_hold_a_label(
     registry: _Registry, worlds: _Worlds, admin: list, monkeypatch: pytest.MonkeyPatch

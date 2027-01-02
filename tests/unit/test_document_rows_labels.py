@@ -320,6 +320,47 @@ async def test_the_answer_notes_the_platform_access_of_the_scopes_that_let_its_r
     assert (judged, noted) == ([], [(ORG, HOME)])
 
 
+async def test_a_listing_of_one_namespace_notes_its_scope_only_with_the_rows_it_let_in(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform grant admits the caller on the namespace, which a real scope notes each
+    time a read takes it, unless it is taken unnoted (`label_scope.unnoted_scope`,
+    `namespace_labels._note_taken`). The listing decides from that scope whether it reads
+    the rows of one document before any row is read. Fails when a listing whose scope
+    leaves a row out, or whose filter admits no row of one document, leaves a
+    `namespace.platform_access` row for that scope, though it serves no row the scope let
+    in, or when a listing that serves such rows leaves none."""
+    _installed(monkeypatch, await _written(monkeypatch, "hidden"))
+
+    def loader(hides: set[str]) -> Any:
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            access = frozenset((org, target) for target in targets or ())
+            if label_scope.noting():
+                for pair in sorted(access):
+                    request_work.note_platform_access(*pair)
+            unheld = {t: (ENTRY,) for t in targets or () if t in hides}
+            return LabelScope(targets=targets, unheld=unheld, platform_access=access)
+
+        return load
+
+    async def listed(hides: set[str], **filters: Any) -> tuple[list[str], list[Any]]:
+        monkeypatch.setattr(label_scope, "_loader", loader(hides))
+        request_work.begin()
+        try:
+            out = await handler.handle_audit_list(
+                AuditListInput(org=ORG, namespace=HOME, **filters)
+            )
+            return _events(out.rows), request_work.take_platform_access()
+        finally:
+            request_work._current.set(None)
+
+    assert await listed({HOME}) == ([EDIT], [])
+    assert await listed(set(), event_type=EDIT) == ([EDIT], [])
+    events, noted = await listed(set())
+    assert set(events) == {EDIT, *DOCUMENT_ROWS}
+    assert noted == [(ORG, HOME)]
+
+
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
 async def test_the_snapshot_tail_holds_no_document_row_for_a_reader_whose_scope_hides_a_row(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch, copy: str
@@ -362,6 +403,47 @@ async def test_a_day_check_reads_no_document_row_for_an_admin_whose_scope_hides_
     out, log = await _day_check(monkeypatch, copy)
     assert (out.rows, out.document_hmacs, out.document_sha256s) == ([], [], [])
     assert out.documents_withheld is True
+    assert log.statements == []
+
+
+# A day check's filters, and whether they admit a row the check matches, which it leaves
+# every one of out for an admin whose scope leaves a row out: it reads no hash to match by.
+_DAY_FILTERS = {
+    "a retirement's delete": ("knowledge.delete", True),
+    "an exclusion": ("knowledge.source.exclude", True),
+    "a removal": (removal_audit.REMOVED, True),
+    "a source edit": (EDIT, None),
+}
+
+
+@pytest.mark.parametrize(
+    ("event_type", "withheld"), list(_DAY_FILTERS.values()), ids=list(_DAY_FILTERS)
+)
+async def test_a_cut_day_check_says_rows_were_left_out_where_its_filter_admits_one_it_matches(
+    admin: list,
+    viewer: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    event_type: str,
+    withheld: bool | None,
+) -> None:
+    """A day check matches rows by the day's hashes, of which it reads none for an admin
+    whose scope of the namespace leaves a row out, so every row it would match was left out:
+    the delete a retirement or a released hold lists its documents in and an exclusion
+    among them. Fails when such a check filtered to one of those events answers
+    `documents_withheld` null, which reads as no deletion, or when one filtered to an event
+    no check matches says rows were left out."""
+    log = _installed(monkeypatch, await _written(monkeypatch, "hidden"))
+    _scoped(monkeypatch, hides={HOME})
+    out = await handler.handle_audit_list(
+        AuditListInput(
+            org=ORG,
+            namespace=HOME,
+            document_source="notes",
+            document_day=date(2026, 3, 1),
+            event_type=event_type,
+        )
+    )
+    assert (out.rows, out.documents_withheld) == ([], withheld)
     assert log.statements == []
 
 

@@ -742,6 +742,8 @@ for no caller, so an account whose only activity is such reads shows no last act
 Neither counts a row of a restricted namespace the caller may not read, of a namespace
 whose default label the request does not hold or of a collection it cannot read, nor an
 erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
+Neither counts a row of one document, which carries no label, unless the caller's label
+scope leaves no row of its namespace out, as `audit.list` lists it.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

@@ -124,14 +124,15 @@ async def audit_label_lists(
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Each org and label list (`audit_label.COUNTED_LABELS_SQL`) the summary's rows carry
-    (`_summary_where`), at most `SUMMARY_LABEL_LISTS_MAX` and one more: the caller judges
-    them and counts the rows of those it is served (`audit_summary`)."""
+    """Each org and key (`audit_label.COUNTED_KEY_SQL`: a label list, or a namespace of rows
+    of one document) the summary's rows carry (`_summary_where`), at most
+    `SUMMARY_LABEL_LISTS_MAX` and one more: the caller judges them and counts the rows of
+    those it is served (`audit_summary`)."""
     where, params = _summary_where(since_seconds, orgs, hidden, collections, namespace)
     return await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT org, {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
+        f"SELECT DISTINCT org, {audit_label.COUNTED_KEY_SQL} AS labels FROM loom.audit_log"
         f" WHERE {where} LIMIT {{lists:UInt32}}",
-        params={**params, "lists": SUMMARY_LABEL_LISTS_MAX + 1},
+        params={**params, **audit_label.COUNTED_KEY_PARAMS, "lists": SUMMARY_LABEL_LISTS_MAX + 1},
     )
 
 
@@ -145,20 +146,21 @@ async def audit_summary(
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Each event type's count of the summary's rows (`_summary_where`) whose org and label
-    list are among `served`, with its first and last time, the largest count first. The
-    pairs travel as an external table, so none is written into the query log."""
+    """Each event type's count of the summary's rows (`_summary_where`) whose org and key
+    (`audit_label.COUNTED_KEY_SQL`) are among `served`, with its first and last time, the largest
+    count first. The pairs travel as an external table, so none is written into the query
+    log."""
     where, params = _summary_where(since_seconds, orgs, hidden, collections, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT event_type, count() AS cnt, min(ts) AS first_ts, max(ts) AS last_ts
         FROM loom.audit_log
         WHERE {where}
-          AND (org, {audit_label.COUNTED_LABELS_SQL}) IN (SELECT org, labels FROM served)
+          AND (org, {audit_label.COUNTED_KEY_SQL}) IN (SELECT org, labels FROM served)
         GROUP BY event_type
         ORDER BY cnt DESC, event_type
         """,
-        params=params,
+        params={**params, **audit_label.COUNTED_KEY_PARAMS},
         external_data=ExternalData(**columns_file("served", ("org", "labels"), served)),
     )
 

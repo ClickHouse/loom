@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 from pydantic import BaseModel, ConfigDict
 
 from server.core import ch_params
+from server.core.audit_label import PER_DOCUMENT_EVENTS
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -110,20 +111,6 @@ DOCUMENT_EVENTS = (
     "knowledge.move",
     "knowledge.restore",
     "knowledge.source.exclude",
-    "knowledge.document.removed",
-    "knowledge.document.deferred",
-    "knowledge.document.purged",
-    "knowledge.document.rewritten",
-    "erasure.hold_wait.finished",
-)
-# The rows Loom writes one per document it removed, deferred, purged or rewritten, or
-# whose erasure it finished once the hold that kept the document was released. Each names
-# its document by `address_hmac` alone and carries no label (`audit_label.FIELD`), though
-# the document may be a copy the reader's label scope leaves out: a source's copy is
-# stored in its namespace under its upload's label, which can carry a removal entry. So a
-# reader is served them only where its scope of their namespace leaves no row out
-# (`audit_label.whole_namespaces`).
-PER_DOCUMENT_EVENTS = (
     "knowledge.document.removed",
     "knowledge.document.deferred",
     "knowledge.document.purged",

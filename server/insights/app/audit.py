@@ -137,13 +137,16 @@ async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[a
     read on past the rows it leaves out (`audit_pages.filled`): fewer only when the
     namespace holds fewer or the read reached its bound, so how many it answers tells
     nothing of those left out. Its rows of one document only where the scope leaves no row
-    of the namespace out, decided before any row is read (`audit_label.whole_namespaces`)."""
+    of the namespace out, decided before any row is read (`audit_label.whole_namespaces`)
+    from a scope taken unnoted: the page notes it with the rows it serves
+    (`audit_pages.answered`)."""
+    whole = await audit_label.whole_namespaces(org, [namespace], noted=False)
     read = partial(
         audit_repo.list_page,
         org,
         scope_where=" AND namespace = {ns:String}",
         scope_params={"ns": namespace},
-        per_document=namespace in await audit_label.whole_namespaces(org, [namespace]),
+        per_document=namespace in whole,
         ch=ch,
     )
 
@@ -268,19 +271,23 @@ async def _mirror_match(
     return _match_of(org, stored, mirrors_held, [])
 
 
-async def _document_match(input: AuditListInput, ns: str) -> audit_repo.DocumentMatch:
+async def _document_match(
+    input: AuditListInput, ns: str, per_document: bool
+) -> audit_repo.DocumentMatch:
     """What the document check of namespace `ns`, admitted by `_document_check`, matches
     rows on. `document` takes each address the value may name (`_addresses_of`). A day
     takes the hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS
     documents at most, with the keyed hash this computes from each sha256 among them
     (`sha256_hmac`), paired with it; none, reading no row, for a caller not served the
-    namespace's rows of one document (`audit_label.whole_namespaces`), since those rows
-    may name a copy its label scope leaves out."""
+    namespace's rows of one document (not `per_document`), since those rows may name a
+    copy its label scope leaves out. The answer names the day's hashes, so where it found
+    some the scope that decided `per_document` is noted for it
+    (`audit_label.whole_namespaces`)."""
     if input.document is not None:
         addresses = await _addresses_of(input.org, ns, input.document)
         return _match_of(input.org, addresses, (ns,), addresses)
     assert input.document_source is not None and input.document_day is not None
-    if ns not in await audit_label.whole_namespaces(input.org, [ns]):
+    if not per_document:
         return audit_repo.DocumentMatch([], [], [], {})
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
@@ -296,6 +303,8 @@ async def _document_match(input: AuditListInput, ns: str) -> audit_repo.Document
     ordered = [*pairs, *(k for k in hmacs if k not in pairs)]
     kept = ordered[:MAX_DAY_DOCUMENTS]
     sha256_of = {k: pairs[k] for k in kept if k in pairs}
+    if kept:
+        await audit_label.whole_namespaces(input.org, [ns])
     return audit_repo.DocumentMatch(sorted(kept), sorted(sha256_of.values()), [], sha256_of)
 
 
@@ -566,18 +575,22 @@ def list_scope(input: AuditListInput | AuditMirrorPurgesInput, op: str) -> list[
 
 
 def _withheld(
-    per_document: bool, input: AuditListInput, term: tuple[str, str | None] | None
+    per_document: bool,
+    input: AuditListInput,
+    term: tuple[str, str | None] | None,
+    events: Sequence[str] = audit_label.PER_DOCUMENT_EVENTS,
 ) -> bool | None:
     """`documents_withheld` of an `audit.list` of one namespace that read its rows of one
-    document (`per_document`) or left them out: true when it left them out and its filters
-    admit such a row, null otherwise. Decided from the input and the scope alone: an
-    `event_type` of another event, `resolver_memory_ids` or a vocabulary `term` admit none,
-    so nothing was left out, and neither does `-`, the org's own rows, under which no
-    writer files a row of one document (each files it under the document's namespace);
-    its statement still leaves them out."""
+    document (`per_document`) or left them out, the rows of `events` then left out: true
+    when it left them out and its filters admit such a row, null otherwise. Decided from
+    the input and the scope alone: an `event_type` of another event, `resolver_memory_ids`
+    or a vocabulary `term` admit none, so nothing was left out, and neither does `-`, the
+    org's own rows, under which no writer files a row of one document (each files it under
+    the document's namespace); its statement still leaves them out. A day check that read
+    no hash for such a caller leaves out every row it matches, DOCUMENT_EVENTS."""
     admitted = (
         input.namespace != "-"
-        and (input.event_type is None or input.event_type in audit_repo.PER_DOCUMENT_EVENTS)
+        and (input.event_type is None or input.event_type in events)
         and input.resolver_memory_ids is None
         and term is None
     )
@@ -617,7 +630,8 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         # check does not read their absence as no deletion. An org-wide read cuts them row
         # by row (`audit_pages.served`) and says nothing: a mark there would come from the
         # rows read, and tell that a namespace the caller is cut from holds such rows.
-        whole = await audit_label.whole_namespaces(input.org, [input.namespace])
+        # The scope is taken unnoted: the page notes it with the rows it serves.
+        whole = await audit_label.whole_namespaces(input.org, [input.namespace], noted=False)
         per_document = input.namespace in whole
         params["ns"] = input.namespace
         # The org layer's vocabulary rows beside the namespace's own: the namespace
@@ -646,13 +660,17 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_where, bound = org_wide
         params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
-    document = await _document_match(input, checked) if checked is not None else None
+    document = None
+    if checked is not None:
+        document = await _document_match(input, checked, per_document)
     matched: dict[str, Any] = {}
     if document is not None:
         matched = _matched(document)
         if document.empty():
-            # No document the day names; after the scope gate, which notes the read.
-            withheld = _withheld(per_document, input, ontology_term)
+            # No document the day names, or none read for a caller not served the rows of
+            # one document, when every row the check matches was left out; after the scope
+            # gate, which notes the read.
+            withheld = _withheld(per_document, input, ontology_term, audit_repo.DOCUMENT_EVENTS)
             return AuditListOutput(
                 rows=[], next_cursor=None, **matched, documents_withheld=withheld
             )
