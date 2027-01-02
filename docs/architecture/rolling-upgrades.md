@@ -40583,7 +40583,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step is needed. `tests/unit/test_document_rows_labels.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1485. **The platform-admin diagnostics leave out the namespaces whose default label the
+1491. **The platform-admin diagnostics leave out the namespaces whose default label the
       caller does not hold** (no migration, no setting, no wire field;
       `admin_routes.hidden_namespaces`, `anchor_pass.repository_rows`,
       `AnchorPassResult.as_dict`). N's `/v1/admin/events.tail`, `budget.violations`,
