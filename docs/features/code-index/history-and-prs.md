@@ -1638,9 +1638,10 @@ testing agent must reproduce the issue and test the ranked candidates.
 (`issue_number`, resolved through the tracker's `fixes` edges or a recovered link) and
 answers per release-branch namespace of the same repository, or per branch you name in
 `branches` (namespaces or versions such as `26.4`, each authorized first, failing
-closed). With none named, it answers for the eight newest release branches you can read:
-a configured branch you cannot read takes no place among them, and `skipped_branches`
-names it only when `code.repos` lists it to you. Three legs meet: the backport
+closed). With none named, it answers for the eight newest release branches you can read
+among the 64 newest configured: a configured branch you cannot read takes no place among
+them, and `skipped_branches` names it only when `code.repos` lists it to you. Three legs
+meet: the backport
 record (the tracker's `is_backport_pr`, `upstream_pr_number` and `base_branch`, beside the
 branch ledger's merged backports), the fix's first release (a branch cut at or after it
 carries the fix), and whether the functions the fix's hunks touch exist on each branch.
@@ -1666,13 +1667,17 @@ prove the bug does.
 `code.backport_gaps` is the set-wide report: every fix of the last 90 days that
 maintainers labelled for backport, per release branch, gaps first. The
 `code_backport_gaps` worker writes it nightly into `loom.code_backport_gaps` by running
-`code.backport_gap(exact, history)` per fix (`LOOM_CODE_BACKPORT_GAPS_ENABLED`, default
-on, effective only with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table.
-`wanted_only: false` includes unlabelled fixes. A `branch` you name is authorized before
-it is read, failing closed; with none named, the report covers the branches
-`code.backport_gap` would. `computed` (the pass's counts and stamps) and `stale` come from
-the rows of the branches covered, so a caller who can read no release branch gets zero
-counts, empty stamps and `stale: true`. The worker skips a trunk bound to a
+`code.backport_gap(exact, history)` per fix on each of the 64 newest configured release
+branches, eight at a time (`LOOM_CODE_BACKPORT_GAPS_ENABLED`, default on, effective only
+with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table. `wanted_only: false`
+includes unlabelled fixes. A `branch` you name is authorized before it is read, failing
+closed; with none named, the report covers the branches `code.backport_gap` would, the
+eight newest you can read among those the worker computes. A release branch older than the
+64 newest configured is not computed: the report does not list it, and named it has no
+rows. `computed` (the pass's counts and stamps) and `stale` come from the rows of the
+branches covered: `stale` is true when one of them has no row or its newest row is older
+than two worker intervals, so a caller who can read no release branch gets zero counts,
+empty stamps and `stale: true`. The worker skips a trunk bound to a
 [tracker on Loom's store](../tracker/loom-store.md), which reads only for a signed-in
 caller, and the op reads no row of such a trunk: it answers none, with `stale: true`.
 
@@ -1767,7 +1772,7 @@ When no run names the commit and no base descends from it, the builds of the PR'
 head answer, with the cause `pr_not_merged` unless the commit is known to be merged: the
 ledger holds its merge, or an indexed head contains it. In a namespace with nothing
 indexed, the commit is known to be merged when the branch of a namespace of the
-repository contains it. A base counts as checked when git answers for it against a commit
+repository you can read contains it. A base counts as checked when git answers for it against a commit
 the mirror holds. When no run names the commit, no base git answered for descends from
 it, the PR has no builds of its own and a base of the window stays unchecked (the mirror
 lacks the commit or the base, git gives no answer, or the window holds more than ten

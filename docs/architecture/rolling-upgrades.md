@@ -40825,17 +40825,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ops name no branch or trunk hidden from the caller** (no migration, no setting, no
       stored column, no wire field; `backport.branches_in_reach`,
       `search_fanout.listed_skips`, `CodeBackportGapsRepo.namespace_stats`,
-      `first_build._readable_holders`, `agent_use._activity`). With no `branches` named,
-      N's `code.backport_gap` and `code.backport_gaps` ask reach of the configured release
-      branches before they keep eight; N-1 keeps the eight newest configured branches
-      before it asks reach, so it covers fewer when one of them is unreadable. N's
+      `first_build._readable_holders`, `agent_use._activity`,
+      `workers.backport_gaps.refresh_namespace`). With no `branches` named, N's
+      `code.backport_gap` and `code.backport_gaps` ask reach of the 64 newest configured
+      release branches (`backport.PASS_BRANCHES`) before they keep eight; N-1 keeps the
+      eight newest configured branches before it asks reach, so it covers fewer when one
+      of them is unreadable. N's nightly `code_backport_gaps` pass computes each fix on
+      those 64, eight named a read, where N-1's computes the eight newest configured: a
+      pass N-1 runs leaves an older branch an N report lists without this pass's rows, and
+      N answers `stale` for it, as N does for any branch it lists whose newest row is older
+      than two intervals or that has none. A release branch older than the 64 newest
+      configured is neither computed nor listed; named, it has no row and is `stale`. N's
       `code.backport_gap`, `code.backport_gaps` (`skipped_branches`), `code.blame_range`
       (`legs.ledger.skipped`) and `code.branch.diff` (`overlaps_skipped`, and `truncated`
       as it counts them) name an unreadable namespace only where `code.repos` lists it to
       the caller; N-1 names every unreadable one. N's `code.backport_gaps` reads `computed`
       and `stale` from the rows of the branches it covers, where N-1 reads them from every
       row of the trunk. N's `code.first_build` leaves out of `containing_namespaces`,
-      `nearest_namespace` and `containing_branches` a branch only namespaces the caller
+      `nearest_namespace` and `containing_branches` a branch that only namespaces you
       cannot read index, and does not count it toward a merged commit; N-1 counts and
       names it. N's `code.agent_use` and `code.agent_sessions` read the activity of a scope
       within its readable namespaces, a statement per 1,000 of them, where N-1 reads every

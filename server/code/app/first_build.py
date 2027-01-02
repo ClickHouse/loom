@@ -9,7 +9,7 @@ name the sha (as the built commit or as the base of the synthetic merge CI built
 checked oldest first with `git merge-base --is-ancestor` on the bare mirror (≤ 10), and the
 first descendant is the first build that carried the change (`lower_bound`). The mirror's
 `git branch --contains` names the release-branch namespaces whose head holds the sha, those
-the caller may read alone: a branch only namespaces it cannot read index is not named.
+the caller may read alone: a branch that only namespaces you cannot read index is not named.
 
 Verdicts: `built`, `not_yet_built` (every base in the window was checked and none descends),
 `unknown` with causes `tracker_unbound | tracker_unavailable | sha_unknown |
@@ -102,8 +102,8 @@ class Subject:
 
     def merged(self, in_a_branch: bool) -> bool:
         """Whether the commit is known to be merged: the ledger holds its merge, or an
-        indexed head contains it. With nothing indexed it is when a configured branch
-        contains it (`in_a_branch`)."""
+        indexed head contains it. With nothing indexed it is when the branch of a
+        namespace of the repository the caller can read contains it (`in_a_branch`)."""
         contained = self.placed and (self.bounded or in_a_branch)
         return bool(self.sha and (self.ledger_known or contained))
 
@@ -265,7 +265,7 @@ async def _readable_holders(
     not the nearest and does not make the commit merged."""
     held = [c for c in siblings if c.git_branch and c.git_branch in branches]
     others = [c.namespace for c in held if c.namespace != ns]
-    readable = set((await fanout.readable_subset(org, others))[0]) if others else set()
+    readable, _ = await fanout.readable_subset(org, others)
     kept = [c for c in held if c.namespace == ns or c.namespace in readable]
     hidden = {c.git_branch for c in held} - {c.git_branch for c in kept}
     return kept, [b for b in branches if b not in hidden]

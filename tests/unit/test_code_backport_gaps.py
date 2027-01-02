@@ -991,6 +991,7 @@ async def _worker_pass(monkeypatch) -> tuple[list[Any], Any, Any, list[str]]:
             result=result,
             stamp=NOW,
             version=1,
+            branches=list(three),
         )
     finally:
         pass_context.clear()
@@ -1393,6 +1394,52 @@ async def test_pass_computes_labelled_fixes_writes_rows_in_batches_and_counts(wo
 
 
 @pytest.mark.asyncio
+async def test_a_pass_computes_every_configured_branch_eight_named_a_read(
+    worker_cfg, monkeypatch
+) -> None:
+    """Twelve release branches: each fix is read on 26.12 to 26.5, then on 26.4 to 26.1, and
+    written on all twelve, and the pass reads every branch's titled backports. A fix with
+    eight settled rows is not settled. Fails when the pass computes only the eight newest:
+    a report lists the newest branches its caller reads, and an older one would serve rows
+    no pass refreshed."""
+    import server.code.domain.index.repos as repos
+
+    twelve = {f"code-clickhouse-26-{i}": f"26.{i}" for i in range(1, 13)}
+    cfgs = [_Cfg(NS, "master"), *(_Cfg(n, v) for n, v in twelve.items())]
+    monkeypatch.setattr(repos, "configured_repos", lambda: cfgs)
+    calls: list[tuple[int, list[str]]] = []
+
+    async def _runner(req):
+        calls.append((req.pr_number, list(req.branches)))
+        rows = [
+            {"namespace": b, "branch": twelve[b], "verdict": "gap", "epistemic": "exact"}
+            for b in req.branches
+        ]
+        return _Out(branches=rows, fix={"title": f"Fix {req.pr_number}"}, causes=[])
+
+    repo = _GapsRepo(
+        stamps={101: gr.FixStamp(latest=NOW - timedelta(days=1), settled=True, rows=8)}
+    )
+    code_repo = _CodeRepo([101, 102])
+    result = wk.BackportGapsResult()
+    await wk._run(
+        result,
+        now=NOW,
+        repo=repo,
+        code_repo=code_repo,
+        source_factory=lambda org, ns: _WantedSource([]),
+        runner=_runner,
+    )
+    newest = [f"code-clickhouse-26-{i}" for i in range(12, 4, -1)]
+    oldest = [f"code-clickhouse-26-{i}" for i in range(4, 0, -1)]
+    assert calls == [(102, newest), (102, oldest), (101, newest), (101, oldest)]
+    assert result.fixes_settled == 0 and result.fixes_computed == 2
+    written = {(r["pr_number"], r["branch_namespace"]) for batch in repo.inserted for r in batch}
+    assert written == {(pr, b) for pr in (101, 102) for b in twelve}
+    assert sorted(code_repo.titled) == sorted((b, [101, 102]) for b in twelve)
+
+
+@pytest.mark.asyncio
 async def test_a_workers_pod_reports_only_the_trunks_its_shard_owns(
     worker_cfg, monkeypatch
 ) -> None:
@@ -1775,13 +1822,21 @@ class _ReadRepo:
         return [r for r in self.rows if branches is None or r["branch_namespace"] in branches]
 
     async def namespace_stats(self, org, ns, *, branches=None):
+        """`last` None: no pass has written the trunk."""
         rows = [r for r in self.rows if branches is None or r["branch_namespace"] in branches]
         last = self.last if rows else None
+        branch_last: dict[str, datetime] = {}
+        for r in rows if last is not None else []:
+            b = r["branch_namespace"]
+            branch_last[b] = max(branch_last.get(b, r["computed_at"]), r["computed_at"])
         return gr.GapStats(
             fixes=len({r["pr_number"] for r in rows}),
             rows=len(rows),
-            last_computed=last,
-            first_computed=last,
+            last_computed=max(branch_last.values(), default=None),
+            first_computed=min((r["computed_at"] for r in rows), default=None)
+            if last is not None
+            else None,
+            branch_last=branch_last,
         )
 
 
@@ -1921,25 +1976,65 @@ def _reach(monkeypatch: pytest.MonkeyPatch, readable: set[str], listed: set[str]
 async def test_report_keeps_the_newest_readable_branches_and_counts_only_their_rows(
     read_wired, monkeypatch
 ) -> None:
-    """Release branches 26.1 to 26.12: 26.11 and 26.12 are hidden from the caller, and
-    `code.repos` lists 26.10 to it request-only. The report covers the eight newest
-    branches it reads, names only 26.10 as skipped, and the pass's counts and stamps
-    hold no row of a branch it does not cover."""
-    import server.code.domain.index.repos as repos
-
-    names = {i: f"code-clickhouse-26-{i}" for i in range(1, 13)}
-    cfgs = [_Cfg(NS, "master"), *(_Cfg(ns, f"26.{i}") for i, ns in names.items())]
-    monkeypatch.setattr(repos, "configured_repos", lambda: cfgs)
+    """Release branches 26.1 to 26.12, with the rows a pass writes: each fix on every
+    branch. 26.11 and 26.12 are hidden from the caller, and `code.repos` lists 26.10 to it
+    request-only. The report covers the eight newest branches it reads, each with this
+    pass's rows, names only 26.10 as skipped, and the pass's counts and stamps hold no row
+    of a branch it does not cover."""
+    names = _twelve(monkeypatch, read_wired, fresh=range(1, 13))
     _reach(monkeypatch, {NS, *(names[i] for i in range(1, 10))}, {names[10]})
-    read_wired["repo"].rows += [_row(99, "26.12", "gap"), _row(98, "26.1", "gap")]
     out = await hg.handle_code_backport_gaps(
         CodeBackportGapsInput(org=ORG, namespace=NS, wanted_only=False)
     )
     assert out.branches == [names[i] for i in range(9, 1, -1)]
     assert out.skipped_branches == [{"namespace": names[10], "reason": "not_readable"}]
     assert read_wired["repo"].branches == out.branches
-    assert {r["pr_number"] for r in out.rows} == {9, 10, 11, 12}
-    assert out.computed["rows"] == 5 and out.computed["fixes"] == 4
+    assert {r["branch_namespace"] for r in out.rows} == set(out.branches)
+    assert out.counts_by_branch == {f"26.{i}": {"gap": 2} for i in range(2, 10)}
+    assert out.computed["rows"] == 16 and out.computed["fixes"] == 2
+    assert out.stale is False
+
+
+def _twelve(monkeypatch: pytest.MonkeyPatch, read_wired: dict[str, Any], *, fresh: Any) -> dict:
+    """Release branches 26.1 to 26.12 and the rows passes wrote: fixes 21 and 22 on each,
+    this pass's on the branches of `fresh`, a pass's of three days ago on the others."""
+    import server.code.domain.index.repos as repos
+
+    names = {i: f"code-clickhouse-26-{i}" for i in range(1, 13)}
+    cfgs = [_Cfg(NS, "master"), *(_Cfg(ns, f"26.{i}") for i, ns in names.items())]
+    monkeypatch.setattr(repos, "configured_repos", lambda: cfgs)
+    rows = []
+    for i in names:
+        for pr in (21, 22):
+            row = _row(pr, f"26.{i}", "gap")
+            if i not in fresh:
+                row["computed_at"] = NOW - timedelta(days=3)
+            rows.append(row)
+    read_wired["repo"].rows = rows
+    return names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seeded", [True, False], ids=["older-rows", "no-rows"])
+async def test_report_is_stale_when_a_branch_it_lists_has_no_fresh_row(
+    read_wired, monkeypatch, seeded: bool
+) -> None:
+    """The last pass wrote 26.12 to 26.5, the eight newest configured, as a pass that
+    computes only those does; 26.4 to 26.1 hold older rows or none. The caller reads 26.1
+    to 26.9, so the report lists 26.9 to 26.2: `stale`, though the newest row is fresh."""
+    names = _twelve(monkeypatch, read_wired, fresh=range(5, 13))
+    if not seeded:
+        old = {names[i] for i in range(1, 5)}
+        read_wired["repo"].rows = [
+            r for r in read_wired["repo"].rows if r["branch_namespace"] not in old
+        ]
+    _reach(monkeypatch, {NS, *(names[i] for i in range(1, 10))}, set())
+    out = await hg.handle_code_backport_gaps(
+        CodeBackportGapsInput(org=ORG, namespace=NS, wanted_only=False)
+    )
+    assert out.branches == [names[i] for i in range(9, 1, -1)]
+    assert out.computed["last_computed"] == (NOW - timedelta(hours=3)).isoformat()
+    assert out.stale is True
 
 
 @pytest.mark.asyncio
@@ -2089,6 +2184,7 @@ async def test_a_fix_whose_read_fell_back_writes_nothing(caplog) -> None:
             result=result,
             stamp=NOW,
             version=1,
+            branches=list(BRANCHES),
         )
     assert rows == [] and result.fixes_unavailable == 1 and result.fixes_computed == 0
     assert calls == [7, 7]
@@ -2130,6 +2226,7 @@ async def test_a_fix_that_falls_back_every_night_fails_each_pass() -> None:
                 result=wk.BackportGapsResult(),
                 stamp=NOW,
                 version=1,
+                branches=list(BRANCHES),
             )
         finally:
             pass_context.clear()
@@ -2174,6 +2271,7 @@ async def test_a_fix_that_fell_back_is_read_again_only_within_the_pass_budget() 
             stamp=NOW,
             version=1,
             deadline=deadline,
+            branches=list(BRANCHES),
             ledger_backports=held,
         )
         return rows, result
