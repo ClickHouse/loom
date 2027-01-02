@@ -173,7 +173,8 @@ async def test_the_window_predicates_bind_the_instant_they_test() -> None:
     """Neither history read of a rollback asks ClickHouse for the time: each tests the
     window at the bound second. The plan read leaves a head past the window whose own
     version is at or before the bound, and never a key that has no head."""
-    ch = RecordingCH().on("min(version)", [{"v": 7}]).on("FULL OUTER JOIN", [])
+    # The plan read's route comes first: its statement holds `min(version)` too.
+    ch = RecordingCH().on("FULL OUTER JOIN", []).on("min(version)", [{"v": 7}])
     at = {"retention_days": 30, "now_s": 1_900_000_123}
     assert await history.earliest_version_in_namespace("o", "ns", **at, ch=ch) == 7
     assert await history.rollback_change_rows("o", "ns", 5, **at, ch=ch) == []

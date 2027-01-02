@@ -3,19 +3,20 @@ audit row records, and which counts of a label-counted op's audit row a reader i
 (docs/architecture/labels.md#counts-over-every-document): a source removal's, the previews
 of a retention change and of an exclusion rule, and the governance counts a source read
 answers. Each counts every document it reaches, those its caller is not served included,
-since that is what it deletes. So the counts go to a caller whose label scope keeps every
-row of the namespace (`counts_whole`) and to no other caller in part, decided by the label
-state alone before any count is read; a consolidation's, over several namespaces, to one
-whose label scope leaves out no copy of each (`copies_served`), and a figure beside them per
-namespace (`copies_served_apart`). A pending change is listed to every reader, so only in an
-org where no reader is hidden a row may what a change finds decide whether it waits its hour
-(`held_back`, `plan_decides`). The audit row records the counts whole, whoever sent the op
-(`answered`, `whole`). Each op counts the source's copies in their home alone, never in a
-derived shadow, so a counted copy carries no label set and is hidden from a reader only by a
-removal entry whose rule lapsed: the row records the keyed hash of each lapsed removal entry
-of the namespace the counts were decided under (`labels`), and each reader is served them
-where its labels hide no row they count (`audit_counts_shown`,
-`served_counts.audit_subject`)."""
+since that is what it deletes; so do the turns of a source whose counts every reader sees
+and the mining worker, which record their counts once for every reader. So the counts go
+to a caller whose label scope keeps every row of the namespace (`counts_whole`) and to no
+other caller in part, decided by the label state alone before any count is read; a
+consolidation's, over several namespaces, to one whose label scope leaves out no copy of
+each (`copies_served`), and a figure beside them per namespace (`copies_served_apart`). A
+pending change is listed to every reader, so only in an org where no reader is hidden a row
+may what a change finds decide whether it waits its hour (`held_back`, `plan_decides`). The
+audit row records the counts whole, whoever sent the op (`answered`, `whole`). Each op
+counts the source's copies in their home alone, never in a derived shadow, so a counted
+copy carries no label set and is hidden from a reader only by a removal entry whose rule
+lapsed: the row records the keyed hash of each lapsed removal entry of the namespace the
+counts were decided under (`labels`), and each reader is served them where its labels hide
+no row they count (`audit_counts_shown`, `served_counts.audit_subject`)."""
 
 from __future__ import annotations
 

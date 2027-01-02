@@ -1876,7 +1876,7 @@ def test_a_mirrored_source_s_retirements_are_shown_to_nobody(
     monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: platform_admin)
     output = SimpleNamespace(retirements=None)
     viewer = app._WorkerViewer(app._Caller())
-    asyncio.run(app._fill_retirements(fake.rows[key], output, viewer))  # type: ignore[arg-type]
+    asyncio.run(app._fill_retirements(fake.rows[key], output, viewer, counted=True))  # type: ignore[arg-type]
     assert output.retirements is None and reads == []
 
 
@@ -1894,7 +1894,7 @@ def test_a_read_narrowed_to_an_audience_answers_no_retirements(
 
     def fill() -> None:
         viewer = app._WorkerViewer(app._Caller())
-        asyncio.run(app._fill_retirements(fake.rows[key], output, viewer))  # type: ignore[arg-type]
+        asyncio.run(app._fill_retirements(fake.rows[key], output, viewer, counted=True))  # type: ignore[arg-type]
 
     with _narrowed():
         fill()
@@ -5260,6 +5260,7 @@ class _Governed:
             "bot_threads_exclude": 0,
             "bot_threads_keep_channels": [],
             "bot_threads_keep_authors": [],
+            "bot_threads_keep_channel_prefixes": [],
             "backfill_days": None,
             "disclosure": "",
             "version": 3,
@@ -6007,6 +6008,7 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "bot_threads_exclude": 0,
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
+        "bot_threads_keep_channel_prefixes": [],
         "backfill_days": None,
         "disclosure": "",
         "version": 1,

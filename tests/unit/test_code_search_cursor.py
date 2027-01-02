@@ -352,6 +352,74 @@ def test_last_page_has_no_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not out.has_more and out.next_cursor == "" and "page_stale" not in out.as_of
 
 
+@pytest.mark.parametrize("length", [6, 8])
+async def test_a_budget_cut_resumes_at_the_first_unserved_live_card(
+    monkeypatch: pytest.MonkeyPatch, length: int
+) -> None:
+    inp = _inp(top_k=3, bodies="none", token_budget=100, exclude_unit_ids=["c2"])
+    row = {"payload": _payload(length), "indexed_commit": ""}
+    repo, _ = _drive(monkeypatch, inp, row)
+    read = repo.chunks_by_keys
+
+    async def live(*args):
+        return [r for r in await read(*args) if r["chunk_id"] != "c4"]
+
+    monkeypatch.setattr(repo, "chunks_by_keys", live)
+    page = await h.handle_code_search(
+        inp.model_copy(update={"cursor": _fixture_search_cursor(inp, offset=2)})
+    )
+    assert [u.unit_id for u in page.results] == ["c3"]
+    assert page._pool.at == [3] and page.retrieval_work["excluded_units"] == 1
+    assert page.has_more and paging.decode(page.next_cursor, kind="s", params=_ph(inp))["o"] == 5
+    last = await h.handle_code_search(
+        inp.model_copy(update={"cursor": page.next_cursor, "token_budget": 0})
+    )
+    assert [u.unit_id for u in last.results] == [f"c{i}" for i in range(5, length)]
+    assert not last.has_more
+
+
+@pytest.mark.parametrize("offset", [2, 3])
+async def test_an_optional_declaration_does_not_displace_a_card(
+    monkeypatch: pytest.MonkeyPatch, offset: int
+) -> None:
+    from server.code.app.search.ranked_calls import place_ranked_calls
+    from server.code.domain.units import estimate_unit_tokens
+    from tests.unit.test_code_python_configuration import _QUERY, _cursor_pool, _example
+
+    source, st, rows, hidden = _example()
+    order = await place_ranked_calls(source, "acme", "code-packets", st, rows, _QUERY, hidden)
+    pool = _cursor_pool(st, order, monkeypatch, served=offset)
+    inp = _inp(query=_QUERY, top_k=4 - offset, bodies="none", token_budget=0)
+    cursor = _fixture_search_cursor(inp, offset=offset)
+    repo, _ = _drive(
+        monkeypatch, inp, {"payload": dict(_payload(5), pool=pool), "indexed_commit": ""}
+    )
+    chunks = [
+        dict(
+            chunk_id=u.unit_id,
+            path=u.path,
+            scope=u.symbol,
+            kind=u.kind,
+            content=u.body,
+            start_line=u.start_line,
+            end_line=u.end_line,
+        )
+        for u in [*order[offset:4], *hidden]
+    ]
+    monkeypatch.setattr(repo, "chunks_by_keys", AsyncMock(return_value=chunks))
+    full = await h.handle_code_search(inp.model_copy(update={"cursor": cursor}))
+    assert "strict=False" in full.results[-1].signature
+    plain = [u.model_copy(update={"signature": ""}) for u in full.results]
+    budget = sum(map(estimate_unit_tokens, plain))
+    page = await h.handle_code_search(
+        inp.model_copy(update={"cursor": cursor, "token_budget": budget})
+    )
+    assert page.results == plain and page.tokens_returned == budget
+    assert paging.decode(page.next_cursor, kind="s", params=_ph(inp))["o"] == 4
+    empty = await h.handle_code_search(inp.model_copy(update={"cursor": cursor, "token_budget": 1}))
+    assert not empty.results and empty.next_cursor == page.next_cursor
+
+
 @pytest.mark.parametrize("budget,top_k", [(300, 5), (500, 10)])
 @pytest.mark.parametrize("use_default", [False, True])
 def test_small_page_budget_keeps_results_before_optional_annotations(
@@ -588,6 +656,118 @@ def _research_units(monkeypatch: pytest.MonkeyPatch, units: list[CodeUnit]):
     monkeypatch.setattr(pipeline, "_rank_units", AsyncMock(return_value=units))
     monkeypatch.setattr(service, "search", search)
     return plans, annotated
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "support",
+        "group",
+        "named",
+        "short",
+        "unrelated",
+        "location",
+        "cards",
+        "partial",
+        "window",
+        "continuation",
+        "split-line",
+        "split-head",
+        "generous",
+    ],
+)
+async def test_unused_annotation_tokens_can_complete_a_call_on_the_first_page(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from server.code.app import risk
+    from server.code.app.search import pipeline
+    from server.code.domain.units import budget_units, estimate_unit_tokens
+
+    monkeypatch.setattr(settings, "code_risk_annotations", True)
+    rows = [
+        CodeUnit(
+            unit_id=name,
+            path=f"src/{name}.py",
+            symbol=f"src.{name}::{name}",
+            kind="function",
+            body=f"def {name}(value):\n    return value\n",
+            start_line=1,
+            end_line=2,
+        )
+        for name in ("render", "format", "width", "label", "pad", "other")
+    ]
+    helper = rows[4]
+    lines = 350 if case == "generous" else 70
+    helper.body = "def pad(value):\n" + "    value = value.strip()\n" * lines + "    return value\n"
+    helper.end_line = lines + 2
+    if case == "window":
+        helper.granularity = "window"
+    if case == "continuation":
+        helper.body = "# … continued from def pad(value):\n" + helper.body
+    if case == "split-line":
+        helper.body = helper.body.rstrip() + " # … line continues\n"
+    if case == "split-head":
+        rows.append(
+            helper.model_copy(
+                update={
+                    "unit_id": "more",
+                    "start_line": helper.end_line + 1,
+                    "end_line": helper.end_line + 1,
+                    "body": "# … continued from def pad(value):\n    return value\n",
+                }
+            )
+        )
+    plans, _ = _research_units(monkeypatch, rows)
+
+    async def order(repo, org, ns, st, ranked, **kwargs):
+        if case == "split-head":
+            from tests.unit.test_code_related_methods import _order
+
+            ranked = await _order(st, ranked, "What does pad.pad(value) return?")
+            assert len(ranked) == 6
+        st.result.pool = ranked
+        if case != "named":
+            st.body_group = ("render", "format", "pad") if case == "group" else ("render", "format")
+            if case not in ("group", "unrelated"):
+                st.supporting_ids = ("pad",)
+        return ranked
+
+    def attach(units):
+        hop = [{"name": "clean", "path": helper.path, "line": 2}]
+        staged = [(u, 2, 3, True, hop if u.unit_id == "pad" else []) for u in units]
+        return risk.apply_staged(staged, reserve_tokens=risk.reserve_for(5))
+
+    async def annotate(result, prefetch, *, reserve):
+        if case == "partial":
+            result.legs_timed_out.append("vector")
+        return attach(result.units)
+
+    monkeypatch.setattr(pipeline, "_order_window", order)
+    monkeypatch.setattr(h, "_annotate_served", annotate)
+    expand = AsyncMock(return_value=0)
+    monkeypatch.setattr(h, "_expand_top_to_file", expand)
+    query = "What does render.render(value) return?"
+    if case == "named":
+        query = "What does pad.pad(value) return?"
+    elif case == "location":
+        query = "Where is render.render(value) defined?"
+    bodies = "none" if case == "cards" else "auto"
+    full = [u.model_copy() for u in rows[:5]]
+    attach(full)
+    cap = sum(map(estimate_unit_tokens, full)) - int(case == "short")
+    initial = cap - risk.reserve_for(5)
+    before, cost = budget_units([u.model_copy() for u in rows[:5]], initial, bodies=bodies)
+    assert before[-1].elided
+    cost += attach(before)
+    inp = _inp(query=query, top_k=5, fresh=True, token_budget=cap, bodies=bodies)
+    page = await h.handle_code_search(inp)
+    assert plans == [(5, initial)]
+    assert expand.await_count == int(case == "generous")
+    assert paging.decode(page.next_cursor, kind="s", params=_ph(inp))["o"] == 5
+    if case in ("support", "group", "named"):
+        assert page.results == full and page.tokens_returned == cap
+    else:
+        assert page.results == before and page.tokens_returned == cost
 
 
 @pytest.mark.parametrize(

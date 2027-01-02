@@ -44,6 +44,7 @@ import httpx
 from server.clients._retry import last_failure
 from server.core import jobs, org_quota, org_registry, pg, pg_lease
 from server.core.errors import ErasureUnfinished, QuotaExceededError, caller_text
+from server.embedding._provider import TokenEncoderUnavailable
 from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
@@ -172,7 +173,11 @@ def unreachable(e: BaseException) -> bool:
     no attempt. A request it cannot make at all (a bad scheme) is not this, and
     neither is a model server on the operator's machine that ran out its read
     timeout: it answered too slowly for this row, which a retry does not change. A
-    ProviderUnavailableError is judged by the failure the client's retries ended on."""
+    ProviderUnavailableError is judged by the failure the client's retries ended on,
+    except a cl100k encoding that did not load, which is an embedder that does not
+    answer whatever the load failed on."""
+    if isinstance(e, TokenEncoderUnavailable):
+        return True
     e = last_failure(e)
     if _local_server_timeout(e):
         return False

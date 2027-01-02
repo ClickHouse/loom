@@ -17,6 +17,8 @@ from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.go_effect import place_go_effect
+from server.code.app.search.go_registrations import place_go_registrations
+from server.code.app.search.java_field_readers import place_java_readers
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
@@ -179,6 +181,7 @@ async def _order_window(
     ):
         st.script_parts = duplicates
 
+    st.repeated_units = duplicates
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
     st.fan_in_explain, st.saturation_explain = fan_in_explain, saturation_explain
@@ -341,8 +344,16 @@ async def _focus_window(
             ),
         )
         if related is ranked:
+            if ranked and ranked[0].path.endswith(".go"):
+                choices = await place_go_registrations(repo, org, ns, st, ranked, query, duplicates)
+                if choices is not ranked:
+                    return choices
             calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
-            return place_command_reference(st, calls, query) if calls is original else calls
+            if calls is original:
+                calls = place_command_reference(st, calls, query)
+            if calls is original and calls and calls[0].path.endswith(".java"):
+                return await place_java_readers(repo, org, ns, st, calls, query, duplicates)
+            return calls
         if related[0].path.endswith(".go"):
             return await place_go_effect(repo, org, ns, st, related, query, duplicates)
         return await place_registration(repo, org, ns, st, related, query)

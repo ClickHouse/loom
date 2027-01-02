@@ -38,7 +38,7 @@ def test_other_columns_are_not_walked() -> None:
     [row] = _insert_data(
         [{"v": vector, "d": today, "s": "x", "e": []}], ["v", "d", "s", "e"], types
     )
-    assert row[0] is vector and row[1] is today and row[2:] == ["x", []]
+    assert row[0] is vector and row[1] is today and row[2:] == ("x", [])
 
 
 def test_unknown_types_check_every_cell() -> None:
