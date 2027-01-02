@@ -863,8 +863,9 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "derived rows and term statistics rebuilt from the memories and documents they "
             "come from, a decision's lineage links rebuilt from the decision, and the "
-            "lineage edges of a purged or moved decision, which its `deleted` edge replaces "
-            "or, once an erasure took every row of it, the erasure's own record covers"
+            "lineage edges of a purged or moved decision, which the `deleted` edge at its "
+            "key replaces or, once no row is left of one an erasure purged, the erasure's "
+            "own record covers"
         ),
     ),
     "authority.move": PathRule(
