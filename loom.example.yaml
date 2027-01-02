@@ -4610,7 +4610,8 @@ settings:
   # its web processes. [restart]
   # content_writer_ports: 64
 
-  # Document versions a user erasure reads from a content shard at a time
+  # Document versions a user erasure reads from a content shard at a time, and those the
+  # release of a held erasure ends at a time
   # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes
   # to its writers as one batch per writer bucket, with a head row per version. Read at
   # each page; the default is an estimate. [live]

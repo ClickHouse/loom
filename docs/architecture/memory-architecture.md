@@ -2835,8 +2835,8 @@ were last written at, `''` on a link they are not computed for.
   So when a force-push puts the branch back on that head, what a pass that stopped at a
   later one wrote stays until the indexed head moves again.
 - **A force-push.** A range that is no longer in the history, or starts at a head the mirror
-  no longer holds, is named in the pass outcome under `skipped`, and every link of the
-  repository is computed whole again. A mark made then names the new head when
+  no longer holds, is counted in the pass outcome under `skipped` and named in the server
+  log, and every link of the repository is computed whole again. A mark made then names the new head when
   `anchored_commit` is not in the new history.
 - **Failures.** A range git fails to read is read again by the next pass. A failure of the
   step is an error of the pass, and the policies still run.

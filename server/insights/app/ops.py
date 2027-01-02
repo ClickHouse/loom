@@ -57,6 +57,7 @@ PARTS_THROW_DEFAULT = 3000
 PARTS_TOTAL_DEFAULT = 100_000
 # How long a process keeps the limits it read: the server's configuration changes on a
 # reload or a restart, and the check should not read system.tables on every call.
+# not a setting: it decides how soon a changed limit is read again, not how a table is judged
 LIMITS_SECONDS = 300.0
 # The tables `clickhouse_parts` lists to a caller that reads the figures.
 PARTS_TOP_TABLES = 20

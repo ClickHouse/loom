@@ -40695,7 +40695,75 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_cli_knowledge_source_inspect.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1494. **A live `high` memory whose writer still has a live chunk of its long value is
+1494. **`workers.status` serves the text of a worker's pass to no caller it would leave a
+      namespace out for, and the memory link and vocabulary ref passes count the
+      repositories they skip** (no migration, no setting, no stored column, no wire field;
+      `admin_routes._serves_pass_text`, `code_link_pass.PassResult.as_dict`,
+      `ontology_refs_pass.RefsResult.as_dict`). N's `/v1/admin/workers.status` serves
+      `last_error`, `namespace` and the strings of `last_outcome` and `detail` to a caller
+      every org admits only where `hidden_namespaces` leaves out none of those orgs'
+      namespaces, and cuts each row to its numbers and flags where it leaves one out or
+      where a restricted set or a label state cannot be read; N-1 serves the text to every
+      caller every org admits. So the same call can be answered a pass's text by N-1 and
+      its cut form by N. N's `memory_code_links` and `ontology_code_refs` passes store in
+      their outcome the number of repositories they skipped, where N-1's store up to five
+      of them by name with why; the newest pass's row is the one served, so a name an N-1
+      pass stored is served until a pass of N follows it, by N only to a caller that may
+      read every namespace. A call is answered by the build of the replica it reaches, so
+      each holds for every call once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_admin_listings_keep_to_admitted_orgs.py`,
+      `tests/unit/test_memory_code_links.py` and `tests/unit/test_ontology_refs_pass.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1495. **A source exclusion row keys only the list's entries, holds none of a mirrored
+      source's list, and serves `retired` only to a reader whose labels hide none of the
+      copies it counts** (no migration, no setting, no wire field; a stored form: the
+      `knowledge.source.exclude` audit subject, whose `add` and `address_hmacs` count and
+      key the entries the call listed, and its key `label_hmacs`;
+      `served_counts.COUNT_FIELDS`, `served_counts.mirrored_exclusion`,
+      `source_exclusions.exclude_audit_subject`, `failure_reason.CUT_EVENTS`,
+      `insights.store.audit.MIRRORED_EXCLUSION`). `retired` counts the copies the call
+      retired, an email thread's other parts among them, which are those the caller's label
+      scope keeps. On N, the row of a source whose copies live in the namespace counts in
+      `add` and keys in `address_hmacs` the entries the call listed, an email thread once at
+      its first part's address whichever of its parts were named, and names the lapsed
+      removal entries of the namespace its count was taken under (`label_hmacs`). A request
+      with no caller, whose scope reads no removal, names those a principal that holds none
+      reads, as a caller's row names them (`served_counts.keep_entries`). Its other fields
+      are what the caller sent and the list's entries, which every reader of the namespace
+      is shown, so both builds serve the row itself to every reader of the namespace. N
+      writes a mirrored source's row with its name, reason, requester and `excluded` 0
+      alone, as list and inspect show none of its list. N-1 counts and keys the addresses
+      sent, a later part's among them, writes a mirrored source's row with its counts and
+      hashes, and writes no `label_hmacs`. N-1's row of a namespace source that lists an
+      address answers `excluded` 1 or more, since it answers every entry the list holds; so
+      a row with `add` 1 or more, `excluded` 0 and no `label_hmacs` is N-1's row of a
+      mirrored source. N's `audit.list`, `erasure.export` and snapshot audit tail read such
+      a row without `add`, `remove`, `retired` and its hash lists, as N writes one, and N's
+      document check matches none of it. A row of N-1 that only let entries back in keeps
+      them, since it cannot be told from a namespace source's row that emptied its list, and
+      so does a hash N-1 wrote of a later part's address, which cannot be told from an
+      entry's. N's `audit.list` and `erasure.export` serve `retired` to a reader whose label
+      scope keeps every row of the namespace and of its shadow and that holds every entry
+      the row names, and to a request with no caller; any other reader reads `retired` null
+      beside `counts_withheld: true` and without `label_hmacs`, and `audit.list` answers the
+      row with `row_hash` `''`. On N a row whose `label_hmacs` is null serves its `retired`
+      to no reader with a caller, and one N-1 wrote, which has no such key, to such a reader
+      only in an org that may hold no labelled row. N writes a snapshot's audit tail without
+      `retired` for every caller, and its evidence pack estimate adds no stored length of
+      these rows' subjects. N-1 serves `retired` to every reader of the namespace, serves a
+      row N wrote as stored, `label_hmacs` included, whose keyed hashes tell a reader
+      nothing it can confirm, serves its own mirrored rows as stored and matches them in a
+      document check, and its dashboard words a mirrored source's row N wrote as excluding 0
+      documents. While both serve, one listing can answer `retired` or null, and one check
+      can find a mirrored exclusion N-1 wrote or not, by the replica that serves it. The
+      `knowledge.delete` row the call's retirement writes for each page of retired copies is
+      not judged by this rule. A rollback needs no step, and no operator step is needed.
+      `tests/unit/test_source_exclusions.py`, `tests/unit/test_source_audit_counts.py`,
+      `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1496. **A live `high` memory whose writer still has a live chunk of its long value is
       counted as `high_with_chunk`, repaired by `loom sensitivity-sweep --apply` and the
       daily sweep, and not served by the chunk's key** (no migration, no setting, no
       stored form, no wire field; `integrity.HIGH_WITH_CHUNK_SQL`,

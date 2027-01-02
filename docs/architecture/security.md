@@ -3383,16 +3383,21 @@ read in one org answers 503 for the whole read, and so does a restricted set or 
 state a diagnostic cannot read in an org it reads; `workers.status` leaves its
 repositories out instead and answers the rest. It also leaves out the repositories a
 diagnostic leaves out of an org it reads: a restricted one the caller may not read and one
-whose default label it does not hold. The document anchor worker's pass outcome counts the
-repositories it skipped and names none of them; the server log names them.
+whose default label it does not hold. The document anchor, memory link and vocabulary ref
+workers' pass outcomes count the repositories they skipped and name none of them; the
+server log names them.
 
 What names no org and holds for every org is served or set only where every org of the
 namespace directory, and on a cell every org the cell holds
 ([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
 (and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
-strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
-every token caller while the orgs or one decision cannot be read, gets each worker with
+strings of `last_outcome` and `detail`) to such a caller alone, and only where it may read
+every namespace of those orgs: the text can name any namespace or repository, and the
+route cannot tell which it names, so a restricted namespace the caller may not read, or
+one whose default label it does not hold, in any org cuts it. Any other caller, and every
+token caller while the orgs, one decision, a restricted set or a label state cannot be
+read, gets each worker with
 its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
 of its outcome. The error's text is in the server log, and the outcome's strings and the
 namespace are in `loom.worker_status` for an operator with database access. A figure that

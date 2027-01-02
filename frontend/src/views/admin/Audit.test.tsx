@@ -167,6 +167,21 @@ describe("Audit rows", () => {
     );
   });
 
+  // Fails when a mirrored source's exclusion row, which holds no count since its list is
+  // shown to no reader, reads as a count of documents.
+  it("counts the documents an exclusion row names, and none of a mirrored source's", () => {
+    const at = { name: "notes", excluded: 2, retired: 3 };
+    expect(summarize("knowledge.source.exclude", { ...at, add: 2, remove: 1 })).toBe(
+      "Excluded from its source: 2 documents of notes; let back in: 1 document",
+    );
+    expect(summarize("knowledge.source.exclude", { ...at, add: 0, remove: 1 })).toBe(
+      "Let back in: 1 document of notes",
+    );
+    expect(summarize("knowledge.source.exclude", { name: "private", excluded: 0 })).toBe(
+      "Exclusion list changed for private",
+    );
+  });
+
   // Fails when a disclosure's row names no target or miscounts its items.
   it("says how many items a disclosure published, and to which target", () => {
     expect(summarize("memory.disclosed", { target: "eng", item_count: 1 })).toBe("Disclosed 1 item to eng");
