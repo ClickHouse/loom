@@ -247,14 +247,12 @@ def _implementation_request(text: str) -> bool:
 
 
 _QUOTED_INPUT = re.compile(r"""`[^`\n]*`|"(?:\\.|[^"\\\n])*"|(?<!\w)'[^'\n]*'(?!\w)""")
-_COMMAND = (
-    r"(?:find|locate|list|show|name|identify|give|cite|include|provide|write|add|point|link|"
-    r"trace|direct|check|open|read|see|walk|summarize|explain|describe)"
-)
 _REQUEST = re.compile(
     r"\b(?:how|what|which|where|who|why|when(?=\s+(?:do|does|will|would|are|is)\b))\b"
     r"|(?:^|,\s*)(?:is|are|does|do|can|will|would)\b"
-    rf"|^(?:(?:please|also|then)\s+)*{_COMMAND}\b",
+    r"|^(?:(?:please|also|then)\s+)*(?:find|locate|list|show|name|identify|give|"
+    r"cite|include|provide|write|add|point|link|trace|direct|check|open|read|see|"
+    r"walk|summarize|explain|describe)\b",
     re.I,
 )
 _OBSERVATION = re.compile(
@@ -289,18 +287,12 @@ _RUNTIME_CONDITION = re.compile(
 _EVIDENCE = re.compile(
     r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
 )
-_REQUEST_OBJECT = (
+_EXTRA_REQUEST = re.compile(
+    r"^(?:(?:please|also|then) +)*(?:(?:I|we) (?:need|want|would like)|return) +"
     r"(?:(?:the|a|an|its|their|both|all|exact|full|relevant|corresponding|"
     r"source|relative|absolute) +){0,5}"
-    r"(?:files?|(?:file )?paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
-    r"declarations?|line numbers?|citations?|links?|signatures?|modules?|(?:file|path)names?)\b"
-)
-_EXTRA_REQUEST = re.compile(
-    r"^(?:(?:please|also|and|then|only|just),?\s+)*"
-    r"(?:(?:(?:I|we)(?: (?:also )?(?:need|want)|(?: would|['’]d) (?:also )?like)|"
-    rf"(?:{_COMMAND}|tell|return)(?: (?:me|us))?) +"
-    rf"(?:(?:only|just) +)?{_REQUEST_OBJECT}|"
-    rf"{_REQUEST_OBJECT}(?:,? (?:only|please|too|as well))?[.!]?$)",
+    r"(?:files?|paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
+    r"declarations?|line numbers?|citations?|links?|signatures?|modules?|(?:file|path)names?)\b",
     re.I,
 )
 
@@ -360,21 +352,24 @@ def _source_lookup(text: str) -> bool:
     )
 
 
-def _runtime_request(prefix: str, text: str) -> str:
-    # An introductory phrase can request references. Expand the caller
-    # and handler cases only for a direct question or a runtime condition.
-    condition = _RUNTIME_CONDITION.match(prefix)
-    if prefix and (
-        not condition
-        or _LOOKUP.search(prefix)
-        or _LOCATION.search(prefix)
-        or _source_lookup(prefix)
-    ):
-        return text
-    if condition:
-        text = re.sub(
-            r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
-        )
+_TEST_READING = re.compile(r"\bcan (?:my|our) test (?=(?:read|observe|see|get) from \w+)", re.I)
+# A request for locations can be a separate sentence with no verb.
+# Apply the observation rules only when the whole question is unambiguous.
+_OTHER_TARGET = re.compile(
+    r"\b(?:files?|paths?|callers?|tests?|definitions?|declarations?|signatures?|"
+    r"examples?|implementations?|(?:no|without|skip|omit) (?:the )?code)\b",
+    re.I,
+)
+
+
+def _observation_only(prose: str) -> bool:
+    if not re.search(r"\b(?:find|test)\b", prose, re.I):
+        return False
+    rest = _TEST_READING.sub("can I ", prose)
+    return not (_OTHER_TARGET.search(rest) or _LOCATION.search(rest) or _EVIDENCE.search(rest))
+
+
+def _observed_result(text: str) -> str:
     # A collection can have a method named find. A value at a key
     # is also a result, even when the question uses the verb find.
     text = re.sub(
@@ -391,6 +386,30 @@ def _runtime_request(prefix: str, text: str) -> str:
         text,
         flags=re.I,
     )
+    if not _ASSERTION.search(text) and not re.search(
+        r"\b(?:check\w*|verif\w*|validat\w*|expect\w*|cover\w*)\b", text, re.I
+    ):
+        text = _TEST_READING.sub("can I ", text)
+    return text
+
+
+def _runtime_request(prefix: str, text: str, *, observation: bool) -> str:
+    # An introductory phrase can request references. Expand the caller
+    # and handler cases only for a direct question or a runtime condition.
+    condition = _RUNTIME_CONDITION.match(prefix)
+    if prefix and (
+        not condition
+        or _LOOKUP.search(prefix)
+        or _LOCATION.search(prefix)
+        or _source_lookup(prefix)
+    ):
+        return text
+    if condition:
+        text = re.sub(
+            r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
+        )
+    if observation:
+        text = _observed_result(text)
     # A parameter named path or test supplies an input. Keep prose, argument
     # values and any second request for evidence available to the lookup checks.
     text = re.sub(
@@ -410,12 +429,6 @@ def _runtime_request(prefix: str, text: str) -> str:
     if not _ASSERTION.search(text) and not re.search(
         r"\b(?:check\w*|verif\w*|validat\w*|expect\w*|cover\w*)\b", text, re.I
     ):
-        text = re.sub(
-            r"\bcan (?:my|our) test (?=(?:read|observe|see|get) from \w+)",
-            "can I ",
-            text,
-            flags=re.I,
-        )
         text = re.sub(
             r"\b(holds?|gets?|sees?|receives?|returns?|prints?|emits?|happens?|contains?) "
             r"(?:in|for|after) (?:(?:each|either) test|both tests)\s*\?$",
@@ -442,6 +455,7 @@ def asks_for_behavior_source(query: str) -> bool:
     if command_request(query) is not None:
         return True
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
+    observation = _observation_only(prose)
     behavior = False
     expanded = False
     extra = False
@@ -455,7 +469,7 @@ def asks_for_behavior_source(query: str) -> bool:
             continue
         prefix = part[: ask.start()] if ask else ""
         request = part[len(prefix) :].lstrip(", ")
-        text = _runtime_request(prefix, request)
+        text = _runtime_request(prefix, request, observation=observation)
         if text != request:
             # A conditional input may already have been recognized as such.
             # Only reconsider a request that would have returned locations.
