@@ -587,16 +587,23 @@ def _collection_result(query: str) -> str:
 
     if not (request := _CONTENTS.search(query)):
         return ""
-    # Keep standalone targets visible, including those in a setup request.
-    # An argument to the example call can itself be a file name.
-    example = query[: request.start()]
+    # The source object in a copy operation describes input data.
+    example = re.sub(
+        r"\bsource (struct|list|object|map|array|slice) (has|contains|holds)\b",
+        r"input \1 \2",
+        query[: request.start()],
+        flags=re.I,
+    )
+    # Mask calls and initializers, keeping quoted prose and targets visible.
     prefix = _QUOTED_INPUT.sub(
-        lambda m: m[0][1:-1] if m[0][1:-1].isidentifier() else "value", example
+        lambda m: "value" if re.search(r"[(){}=]", m[0]) else m[0][1:-1], example
     )
     subject = request[0].replace("`", "")
     if (
         query_names_file(query)
         or extract_code_facets(query)[0]
+        or re.search(r"[/\\](?=\s|[,;.]|$)", prefix)
+        or _EVIDENCE.search(prefix)
         or any(
             re.fullmatch(r"[^(){}\n]*[/\\][^(){}\n]*", quote[0][1:-1])
             for quote in _QUOTED_INPUT.finditer(example)
@@ -627,13 +634,6 @@ def _collection_result(query: str) -> str:
         for snippet in re.findall(r"`([^`\n]+)`", example)
     ):
         return ""
-    # The source object in a copy operation describes input data.
-    setup = re.sub(
-        r"\bsource (struct|list|object|map|array|slice) (has|contains|holds)\b",
-        r"input \1 \2",
-        setup,
-        flags=re.I,
-    )
     # Only change the observation word. A request for the contents of
     # a module or directory still needs the ordinary lookup checks.
     return setup + query[request.start() : request.start(1)] + "values" + query[request.end(1) :]
