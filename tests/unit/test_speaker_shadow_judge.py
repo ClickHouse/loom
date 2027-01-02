@@ -357,8 +357,8 @@ async def test_a_decision_the_erasure_does_not_own_stays(
     """Beside the one quoting Ana, a decision that quotes Ben's turn, another writer's
     decision quoting Ana (the erasure purges only the extractor's, and it has no earlier
     version to scrub), and one whose row serves under the namespace's name are not
-    purged: one served there that no label's removal moved back since the completion is
-    the erasure's own, which it judged."""
+    purged: one served there that no label's removal moved back since the request is the
+    erasure's own, which it judged."""
     w = _world(monkeypatch)
     hers = _mined(w, "d1", 1, sw.SHIP)
     if whose == "another-persons-words":
