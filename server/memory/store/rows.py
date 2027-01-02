@@ -151,6 +151,8 @@ class MemoryRow(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Empty keeps the row's user and namespace reach. A non-empty list replaces it.
     readers: list[str] = Field(default_factory=list)
+    # Principals shut out of an open row. A non-empty reader list is not affected.
+    denied: list[str] = Field(default_factory=list)
     entities: list[str] = Field(default_factory=list)
     status: str = "active"
     requires_review: bool = False
@@ -340,6 +342,7 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             *HEAD_COLUMNS,
             # Who may read the row. A build without the column hashes the same state.
             "readers",
+            "denied",
         }
     )
     # Preserve hashes made before the timer existed. A live timer is part
@@ -459,6 +462,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     *HEAD_COLUMNS,
     # Who may read the row. Empty keeps today's reach.
     "readers",
+    # Principals shut out of an open row. Empty leaves that reach as it is.
+    "denied",
 )
 
 
@@ -625,6 +630,7 @@ def build_memory_version_row(
             "input_namespaces",
             "reach_removed",
             "readers",
+            "denied",
         ):
             val = list(val or [])
         elif col == "label_set_id":
@@ -775,6 +781,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "entities": [],
     "tags": [],
     "readers": [],
+    "denied": [],
     "files": [],
     "concepts": [],
     "valid_at": None,
@@ -883,6 +890,8 @@ EMBEDDING_PERSISTED_COLS: dict[str, Any] = {
     "reach_removed": [],
     # The memory row's reader list, so a search finds a shared row of another user.
     "readers": [],
+    # Principals shut out of an open row, so a search leaves them out of it.
+    "denied": [],
 }
 
 
@@ -982,6 +991,7 @@ def search_document_row(
         created_at=naive_utc_now(),
         tags=list(memory_row.get("tags") or []),
         readers=list(memory_row.get("readers") or []),
+        denied=list(memory_row.get("denied") or []),
         files=memory_row["files"],
         entities=memory_row["entities"],
         source_resource_id=memory_row["source_resource_id"],
@@ -1255,6 +1265,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         content_sha256=hash_text(row.get("content_sha256")),
         tags=list(row.get("tags") or []),
         readers=list(row.get("readers") or []),
+        denied=list(row.get("denied") or []),
         entities=list(row.get("entities") or []),
         recall_count=int(row.get("recall_count") or 0),
         last_recalled_at=row.get("last_recalled_at"),

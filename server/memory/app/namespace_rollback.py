@@ -65,7 +65,7 @@ from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, is_sweep_tombstone
 from server.memory.domain.labels import label_ids
-from server.memory.domain.memory_readers import readers_of
+from server.memory.domain.memory_readers import denied_of, readers_of
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
@@ -700,6 +700,7 @@ async def apply_rollback(
             conflict_checked_at=conflict_checked_at,
             **label_scope.carried(row, label_scope.DEPENDENT_COLUMNS),
             readers=readers_of(row),
+            denied=denied_of(row),
         )
 
     async def reinstate(part: list[svc.RollbackAction], other: Callable[[Any], bool]) -> None:

@@ -293,7 +293,7 @@ async def _stub_rows(
                mentioned_at, source_resource_id, status, confidence,
                memory_key_embedding, memory_key_embedding_dim,
                source_class, verified, conflict_checked_at, content_sha256,
-               readers, label_set_id, reach_removed, version
+               readers, denied, label_set_id, reach_removed, version
         FROM loom.memory_embeddings FINAL
         WHERE ({_STUB_KEY}) IN {{keys:{_STUB_KEYS_TYPE}}}
           AND embedding_dim = 0
@@ -329,6 +329,8 @@ EMBEDDING_MIRROR: dict[str, str] = {
             "tags",
             # The principals the memory row names as its readers.
             "readers",
+            # Principals shut out of an open row.
+            "denied",
             "files",
             "concepts",
             "valid_at",

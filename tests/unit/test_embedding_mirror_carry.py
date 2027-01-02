@@ -32,6 +32,7 @@ MIRRORED: tuple[str, ...] = (
     "tags",
     "entities",
     "readers",
+    "denied",
     "valid_at",
     "valid_to",
     "invalid_at",
@@ -64,6 +65,7 @@ def _stub() -> dict[str, object]:
         "confidence": 0.7,
         "reinforcement_count": 4,
         "readers": ["u-9"],
+        "denied": ["u-3"],
     }
 
 
@@ -75,6 +77,7 @@ def test_carry_signals_keeps_provenance_attestation_and_conflict_stamp():
     assert carried["content_sha256"] == "c" * 64
     assert carried["status"] == "active" and carried["confidence"] == 0.7
     assert carried["readers"] == ["u-9"]
+    assert carried["denied"] == ["u-3"]
 
 
 def test_every_mirrored_column_is_carried_and_exists_on_the_row():
@@ -107,7 +110,14 @@ def _stub_select() -> str:
 def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
     # find_embedding_stubs' FINAL read of the stubs it hands the worker
     stub_select = _stub_select()
-    for col in ("source_class", "verified", "conflict_checked_at", "content_sha256", "readers"):
+    for col in (
+        "source_class",
+        "verified",
+        "conflict_checked_at",
+        "content_sha256",
+        "readers",
+        "denied",
+    ):
         assert re.search(rf"\b{col}\b", stub_select), f"find_embedding_stubs omits {col}"
     assert "_stub_rows(" in _function_body("find_embedding_stubs")
     from server.memory.store.sweeps import _EMBEDDING_MIRROR_COLUMNS
@@ -117,6 +127,7 @@ def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
     for fn in ("_orphan_heads", "_memories_to_reindex"):
         assert "_EMBEDDING_MIRROR_COLUMNS" in _function_body(fn), fn
     assert "m.readers" in _EMBEDDING_MIRROR_COLUMNS
+    assert "m.denied" in _EMBEDDING_MIRROR_COLUMNS
     assert "m.source_class" in _EMBEDDING_MIRROR_COLUMNS
     assert "m.content_sha256" in _EMBEDDING_MIRROR_COLUMNS
     assert re.search(r"\) AS verified\b", _EMBEDDING_MIRROR_COLUMNS)
@@ -134,6 +145,7 @@ def test_the_mirror_names_every_column_both_tables_hold():
     shared = {c for c in EMBEDDING_PERSISTED_COLS if c in MEMORY_PERSISTED_COLS}
     assert shared - set(EMBEDDING_MIRROR) == {"tombstoned_at", "version"}
     assert re.search(r"\bm\.readers\b", _EMBEDDING_MIRROR_COLUMNS)
+    assert re.search(r"\bm\.denied\b", _EMBEDDING_MIRROR_COLUMNS)
 
 
 def test_the_fill_carries_every_column_the_mirror_names():
@@ -161,7 +173,7 @@ def _carries_labels(value: ast.expr) -> bool:
 
 def test_every_builder_that_names_its_columns_names_the_reader_list():
     """A call that builds an embedding row column by column, spreading no row, names
-    `readers`. A call that spreads a row is not checked here."""
+    `readers` and `denied`. A call that spreads a row is not checked here."""
     found: set[tuple[str, str]] = set()
     missing: list[str] = []
     for path in sorted((ROOT / "server").rglob("*.py")):
@@ -181,8 +193,10 @@ def test_every_builder_that_names_its_columns_names_the_reader_list():
                 if not all(_carries_labels(v) for v in spreads):
                     continue
                 found.add((rel, fn.name))
-                named = any(k.arg == "readers" for k in call.keywords)
-                if not named and (rel, fn.name) not in _UNSERVED:
+                named = {k.arg for k in call.keywords}
+                if (rel, fn.name) in _UNSERVED:
+                    continue
+                if "readers" not in named or "denied" not in named:
                     missing.append(f"{rel}:{call.lineno} {fn.name}")
-    assert not missing, f"an embedding row built without its memory's readers: {missing}"
+    assert not missing, f"an embedding row built without its memory's readers or denied: {missing}"
     assert found >= _UNSERVED, f"no longer a builder: {_UNSERVED - found}"

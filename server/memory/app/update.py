@@ -745,6 +745,7 @@ def _update_embedding_row(
         tags=memory_row["tags"],
         entities=list(memory_row["entities"]),
         readers=list(memory_row.get("readers") or []),
+        denied=list(memory_row.get("denied") or []),
         files=list(getattr(existing, "files", None) or []),
         concepts=memory_row["concepts"],
         temporal_anchor=getattr(existing, "temporal_anchor", None),

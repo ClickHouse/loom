@@ -147,7 +147,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             on_expire, expire_reason, capture_demote_days, seq,
             capture_origin, capture_sha256, client_op_id,
             input_namespaces, label_set_id, reach_removed, derived_from_run,
-            readers
+            readers, denied
         FROM loom.memory FINAL"""
 
 

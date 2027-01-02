@@ -18,6 +18,7 @@ from server.memory.domain.memory_readers import (
     grant_list,
     kept_caller,
     normalize_readers,
+    plan_reader_edit,
     reach_sql,
     revoke_list,
 )
@@ -46,6 +47,11 @@ def test_blocks_only_a_list_that_omits_the_caller() -> None:
     assert blocks(["alice", "dr_rao"], frozenset({"dr_rao"})) is False
     assert blocks(["alice"], frozenset({"bob"})) is True
     assert blocks(["alice"], frozenset()) is True
+    assert blocks([], frozenset({"linda"}), ["linda"]) is True
+    assert blocks([], frozenset({"dr_kim"}), ["linda"]) is False
+    # A reader list still admits a named principal the deny list also names.
+    assert blocks(["elena", "linda"], frozenset({"linda"}), ["linda"]) is False
+    assert blocks(["elena"], frozenset({"bob"}), ["bob"]) is True
 
 
 def test_grant_seeds_the_row_user_and_revoke_clears() -> None:
@@ -93,9 +99,67 @@ def test_reach_sql_keeps_an_open_row_and_a_shared_one() -> None:
     params: dict[str, object] = {}
     sql = reach_sql("user_id = {uid:String}", params, ["dr_rao"])
     assert "empty(readers)" in sql and "hasAny(readers" in sql
+    assert "NOT hasAny(denied" in sql
     assert params["reader_ids"] == ["dr_rao"]
     opened = reach_sql(None, params, ["alice"])
-    assert opened.startswith("(empty(readers) OR ")
+    assert opened.startswith("((empty(readers) AND NOT hasAny(denied")
+    prefixed = reach_sql(None, {}, ["alice"], column="e.readers")
+    assert "empty(e.readers)" in prefixed and "NOT hasAny(e.denied" in prefixed
+
+
+def test_a_tag_grant_skips_an_open_row_and_a_key_grant_narrows_it() -> None:
+    skipped = plan_reader_edit(
+        [], [], "linda", "-", grant=True, by_tag=True, narrow=False, keep="elena"
+    )
+    assert skipped is not None and skipped.effect == "skip"
+    assert skipped.readers == [] and skipped.denied == []
+    narrowed = plan_reader_edit(
+        [], [], "linda", "-", grant=True, by_tag=True, narrow=True, keep="elena"
+    )
+    assert narrowed is not None and narrowed.effect == "write"
+    assert narrowed.readers == ["elena", "linda"]
+    by_key = plan_reader_edit([], [], "linda", "elena", grant=True, by_tag=False, narrow=False)
+    assert by_key is not None and by_key.readers == ["elena", "linda"] and by_key.denied == []
+
+
+def test_a_grant_clears_a_deny_and_a_revoke_on_an_open_row_writes_one() -> None:
+    cleared = plan_reader_edit(
+        [], ["linda"], "linda", "-", grant=True, by_tag=True, narrow=False, keep="elena"
+    )
+    assert cleared is not None and cleared.effect == "write"
+    assert cleared.readers == [] and cleared.denied == []
+    denied = plan_reader_edit([], [], "linda", "-", grant=False, by_tag=True, narrow=False)
+    assert denied is not None and denied.effect == "deny"
+    assert denied.readers == [] and denied.denied == ["linda"]
+    assert (
+        plan_reader_edit([], ["linda"], "linda", "-", grant=False, by_tag=True, narrow=False)
+        is None
+    )
+    full = [f"d{i}" for i in range(MAX_READERS)]
+    with pytest.raises(ValueError, match="denied"):
+        plan_reader_edit([], full, "extra", "-", grant=False, by_tag=True, narrow=False)
+
+
+def test_a_listed_row_changes_only_its_reader_list() -> None:
+    revoked = plan_reader_edit(
+        ["elena", "linda"], [], "linda", "elena", grant=False, by_tag=False, narrow=False
+    )
+    assert revoked is not None and revoked.effect == "write"
+    assert revoked.readers == ["elena"] and revoked.denied == []
+    assert (
+        plan_reader_edit(["elena"], [], "bob", "elena", grant=False, by_tag=False, narrow=False)
+        is None
+    )
+    granted = plan_reader_edit(
+        ["elena"], ["linda"], "linda", "elena", grant=True, by_tag=True, narrow=False
+    )
+    assert granted is not None and granted.readers == ["elena", "linda"] and granted.denied == []
+    assert (
+        plan_reader_edit(
+            ["elena", "linda"], [], "linda", "elena", grant=True, by_tag=False, narrow=False
+        )
+        is None
+    )
 
 
 def _auth(**extra: object) -> AuthInfo:
@@ -205,6 +269,7 @@ def test_a_named_user_search_also_returns_open_shared_rows() -> None:
     sql = " ".join(named)
     assert "e.user_id = '-'" in sql
     assert "empty(e.readers)" in sql
+    assert "NOT hasAny(e.denied" in sql
     assert "hasAny(e.readers" in sql
     shared, _params = _build_where(query(user_id="-"))
     assert "e.user_id = '-'" not in " ".join(shared)

@@ -21657,6 +21657,7 @@ type MemoryReadersInput struct {
 	MemoryKey Optional[string] `json:"memory_key,omitempty"`
 	Tag       Optional[string] `json:"tag,omitempty"`
 	Principal string           `json:"principal"`
+	Narrow    *bool            `json:"narrow,omitempty"`
 }
 
 // MemoryReadersOutput is a model used by Loom operations.
@@ -21666,6 +21667,8 @@ type MemoryReadersOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Updated     *int64             `json:"updated,omitempty"`
+	Skipped     *int64             `json:"skipped,omitempty"`
+	Denied      *int64             `json:"denied,omitempty"`
 	Readers     *[]string          `json:"readers,omitempty"`
 	MemoryKeys  *[]string          `json:"memory_keys,omitempty"`
 }

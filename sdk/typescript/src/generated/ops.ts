@@ -22928,10 +22928,16 @@ export interface MemoryReadersInput {
   memory_key?: string | null;
   tag?: string | null;
   principal: string;
+  /** Grant by tag starts a reader list on each open row when true (default false); a grant by memory_key always starts that list. */
+  narrow?: boolean;
 }
 
 export interface MemoryReadersOutput {
   updated?: number;
+  /** Open rows a grant by tag left unchanged, because the principal can already read them. */
+  skipped?: number;
+  /** Open rows this call added the principal to the deny list of. */
+  denied?: number;
   readers?: string[];
   memory_keys?: string[];
 }

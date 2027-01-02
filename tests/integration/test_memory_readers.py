@@ -187,8 +187,9 @@ async def test_readers_admit_alice_and_dr_rao_and_not_bob(
             json={**identity, "user_id": "alice", "memory_key": _KEY, "principal": "nurse"},
         )
         assert granted.status_code == 200, granted.text
-        assert granted.json()["updated"] == 1
-        assert "nurse" in granted.json()["readers"]
+        body = granted.json()
+        assert body["updated"] == 1 and body["skipped"] == 0 and body["denied"] == 0
+        assert "nurse" in body["readers"]
         assert await _visible(client, identity, "nurse") is True
 
         revoked = await client.post(
@@ -196,7 +197,9 @@ async def test_readers_admit_alice_and_dr_rao_and_not_bob(
             json={**identity, "user_id": "alice", "memory_key": _KEY, "principal": "dr_rao"},
         )
         assert revoked.status_code == 200, revoked.text
-        assert "dr_rao" not in revoked.json()["readers"]
+        body = revoked.json()
+        assert body["updated"] == 1 and body["skipped"] == 0 and body["denied"] == 0
+        assert "dr_rao" not in body["readers"]
         assert await _visible(client, identity, "dr_rao") is False
         assert await _visible(client, identity, "alice") is True
 
@@ -273,6 +276,38 @@ async def _visible(client: httpx.AsyncClient, identity: dict[str, str], user: st
     return found
 
 
+async def _embedding_has(org: str, key: str, column: str, principal: str) -> None:
+    async def agreed() -> bool:
+        stored = _rows(
+            f"SELECT toString({column}) FROM loom.memory_embeddings FINAL "
+            f"WHERE org = '{org}' AND memory_key = '{key}' FORMAT TabSeparated"
+        )
+        return principal in stored
+
+    await eventually(agreed, description=f"{key} embedding {column} names {principal}")
+
+
+async def _in_search(
+    client: httpx.AsyncClient, identity: dict[str, str], user: str, key: str, query: str
+) -> bool:
+    searched = await client.post(
+        "/v1/memory.search",
+        json={**identity, "user_id": user, "query": query, "top_k": 5},
+    )
+    assert searched.status_code == 200, searched.text
+    keys = [hit["memory_key"] for hit in searched.json()["results"]]
+    return key in keys
+
+
+async def _search_has(
+    client: httpx.AsyncClient, identity: dict[str, str], user: str, key: str, query: str
+) -> None:
+    async def agreed() -> bool:
+        return await _in_search(client, identity, user, key, query)
+
+    await eventually(agreed, description=f"{user} searches {key}")
+
+
 async def _found(client: httpx.AsyncClient, identity: dict[str, str], user: str, key: str) -> bool:
     got = await client.post(
         "/v1/memory.get",
@@ -285,3 +320,142 @@ async def _found(client: httpx.AsyncClient, identity: dict[str, str], user: str,
         return True
     assert _SECRET not in got.text
     return False
+
+
+@pytest.mark.asyncio
+async def test_a_tag_grant_skips_an_open_row_and_a_revoke_denies_it(
+    control_plane_url: str, mint_test_token
+) -> None:
+    org = unique_org("openrow")
+    token = mint_test_token(org=org, namespaces=["clinic"], roles=["writer"])
+    identity = {"org": org, "namespace": "clinic", "agent": "writer"}
+    _beat()
+    async with httpx.AsyncClient(
+        base_url=control_plane_url,
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=120,
+    ) as client:
+        opened = await client.post(
+            "/v1/memory.set",
+            json={
+                **identity,
+                "user_id": "-",
+                "memory_key": "open-note",
+                "value": "the open clinic note",
+                "memory_type": "semantic",
+                "tags": ["subject:elena"],
+            },
+        )
+        assert opened.status_code == 200, opened.text
+
+        skipped = await client.post(
+            "/v1/memory.grant",
+            json={
+                **identity,
+                "user_id": "alice",
+                "tag": "subject:elena",
+                "principal": "nurse",
+            },
+        )
+        assert skipped.status_code == 200, skipped.text
+        body = skipped.json()
+        assert body["updated"] == 0 and body["skipped"] == 1 and body["denied"] == 0
+        await _search_has(client, identity, "dr_rao", "open-note", "open clinic note")
+        await _search_has(client, identity, "nurse", "open-note", "open clinic note")
+
+        narrowed = await client.post(
+            "/v1/memory.grant",
+            json={
+                **identity,
+                "user_id": "-",
+                "memory_key": "open-note",
+                "principal": "nurse",
+            },
+        )
+        assert narrowed.status_code == 200, narrowed.text
+        body = narrowed.json()
+        assert body["updated"] == 1 and body["skipped"] == 0 and body["denied"] == 0
+        assert body["readers"] == ["nurse"]
+        await _embedding_has(org, "open-note", "readers", "nurse")
+        assert await _found(client, identity, "nurse", "open-note") is True
+        assert await _in_search(client, identity, "nurse", "open-note", "open clinic note") is True
+        assert (
+            await _in_search(client, identity, "dr_rao", "open-note", "open clinic note") is False
+        )
+
+        flagged = await client.post(
+            "/v1/memory.set",
+            json={
+                **identity,
+                "user_id": "-",
+                "memory_key": "open-flag",
+                "value": "the open flagged note",
+                "memory_type": "semantic",
+                "tags": ["subject:flag"],
+            },
+        )
+        assert flagged.status_code == 200, flagged.text
+        by_flag = await client.post(
+            "/v1/memory.grant",
+            json={
+                **identity,
+                "user_id": "alice",
+                "tag": "subject:flag",
+                "principal": "nurse",
+                "narrow": True,
+            },
+        )
+        assert by_flag.status_code == 200, by_flag.text
+        body = by_flag.json()
+        assert body["updated"] == 1 and body["skipped"] == 0
+        await _embedding_has(org, "open-flag", "readers", "alice")
+        assert (
+            await _in_search(client, identity, "dr_rao", "open-flag", "open flagged note") is False
+        )
+
+        follow = await client.post(
+            "/v1/memory.set",
+            json={
+                **identity,
+                "user_id": "-",
+                "memory_key": "open-follow",
+                "value": "the open follow up",
+                "memory_type": "semantic",
+                "tags": ["subject:follow"],
+            },
+        )
+        assert follow.status_code == 200, follow.text
+        denied = await client.post(
+            "/v1/memory.revoke",
+            json={
+                **identity,
+                "user_id": "alice",
+                "tag": "subject:follow",
+                "principal": "nurse",
+            },
+        )
+        assert denied.status_code == 200, denied.text
+        body = denied.json()
+        assert body["updated"] == 1 and body["denied"] == 1 and body["skipped"] == 0
+        await _embedding_has(org, "open-follow", "denied", "nurse")
+        assert await _in_search(client, identity, "dr_rao", "open-follow", "open follow up") is True
+        assert await _in_search(client, identity, "nurse", "open-follow", "open follow up") is False
+
+        restored = await client.post(
+            "/v1/memory.grant",
+            json={
+                **identity,
+                "user_id": "alice",
+                "tag": "subject:follow",
+                "principal": "nurse",
+            },
+        )
+        assert restored.status_code == 200, restored.text
+        body = restored.json()
+        assert body["updated"] == 1 and body["skipped"] == 0 and body["denied"] == 0
+        await _search_has(client, identity, "nurse", "open-follow", "open follow up")
+        stored = _rows(
+            "SELECT toString(readers), toString(denied) FROM loom.memory FINAL "
+            f"WHERE org = '{org}' AND memory_key = 'open-follow' FORMAT TabSeparated"
+        )
+        assert stored.strip() == "[]\t[]"

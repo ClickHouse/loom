@@ -1,8 +1,9 @@
 """Who may read one memory.
 
-An empty `readers` list keeps the row's user and namespace reach. A non-empty
-list replaces that reach: a read serves the row only to a principal the list
-names. Loom Lite, and a server that does not require a token, trusts the
+An empty `readers` list keeps the row's user and namespace reach, except for a
+principal named in `denied`. A non-empty reader list replaces that reach: a
+read serves the row only to a principal the list names, and `denied` is not
+consulted. Loom Lite, and a server that does not require a token, trusts the
 `user_id` the call declares. A server that requires a token uses the token's
 subject, and the user id and agent id that subject names, never the body's
 `user_id`.
@@ -11,12 +12,15 @@ subject, and the user id and agent id that subject names, never the body's
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 # The migration that adds `readers`. A write that stores a non-empty list waits
 # until every live server runs it, so a server that does not read the column
 # never serves a restricted row.
 READERS_MIGRATION = 565
+# The migration that adds `denied`. A write that stores a non-empty deny list
+# waits until every live server reads the column.
+DENIED_MIGRATION = 566
 
 MAX_READERS = 64
 MAX_READER_CHARS = 128
@@ -116,12 +120,21 @@ def token_principals(subject: str, read_user_id: str, agent_principal: str) -> f
     return frozenset(found)
 
 
-def blocks(readers: Iterable[str] | None, principals: Collection[str]) -> bool:
-    """Whether a non-empty reader list keeps the caller out. An empty list does not."""
+def blocks(
+    readers: Iterable[str] | None,
+    principals: Collection[str],
+    denied: Iterable[str] | None = None,
+) -> bool:
+    """Whether the caller is shut out.
+
+    A non-empty reader list keeps the caller out when it names none of them.
+    An empty list shuts out a principal on `denied` and admits every other caller.
+    """
     held = [r for r in (readers or ()) if r]
-    if not held:
-        return False
-    return not (set(held) & set(principals))
+    if held:
+        return not (set(held) & set(principals))
+    barred = {item for item in (denied or ()) if item}
+    return bool(barred & set(principals))
 
 
 def can_change(
@@ -200,6 +213,71 @@ def revoke_list(readers: Sequence[str], principal: str) -> list[str] | None:
     return [r for r in readers if r != principal]
 
 
+class ReaderEdit(NamedTuple):
+    """One row after a grant or a revoke.
+
+    `effect` is `skip` when a tag grant leaves an open row alone, `deny` when
+    a revoke adds the principal to the deny list, and `write` for any other
+    change of the two lists.
+    """
+
+    readers: list[str]
+    denied: list[str]
+    effect: str
+
+
+def plan_reader_edit(
+    readers: Sequence[str],
+    denied: Sequence[str],
+    principal: str,
+    row_user: str,
+    *,
+    grant: bool,
+    by_tag: bool,
+    narrow: bool,
+    keep: str | None = None,
+) -> ReaderEdit | None:
+    """What a grant or revoke does to one row, or None when the row already says that.
+
+    A grant by tag leaves an open row alone, unless `narrow` is set or the
+    principal is on the deny list, which a grant clears without starting a
+    list. A grant by key, and a tag grant with `narrow`, starts the reader
+    list. A revoke on an open row adds the principal to the deny list. A row
+    that already names readers changes only that list.
+    """
+    current = list(readers)
+    barred = list(denied)
+    open_row = not current
+    if grant and open_row and by_tag and not narrow:
+        if principal not in barred:
+            return ReaderEdit(current, barred, "skip")
+        return ReaderEdit(current, [item for item in barred if item != principal], "write")
+    if grant:
+        nxt = grant_list(current, principal, row_user, keep)
+        cleared = [item for item in barred if item != principal]
+        if nxt == current and cleared == barred:
+            return None
+        return ReaderEdit(nxt, cleared, "write")
+    if open_row:
+        if principal in barred:
+            return None
+        added = [*barred, principal]
+        if len(added) > MAX_READERS:
+            raise ValueError(f"denied holds at most {MAX_READERS} ids")
+        return ReaderEdit(current, added, "deny")
+    nxt_list = revoke_list(current, principal)
+    if nxt_list is None:
+        return None
+    return ReaderEdit(nxt_list, barred, "write")
+
+
+def _deny_column(column: str) -> str:
+    """The deny list beside `column`, so `e.readers` pairs with `e.denied`."""
+    if column.endswith("readers"):
+        return f"{column[: -len('readers')]}denied"
+    return "denied"
+
+
 def reach_sql(
     user_term: str | None,
     params: dict[str, Any],
@@ -207,14 +285,16 @@ def reach_sql(
     *,
     column: str = "readers",
 ) -> str:
-    """The predicate that serves an open row under `user_term` and a restricted
-    row to `principals`. No `user_term`: every open row, plus restricted rows
-    the principals can read."""
+    """The predicate that serves an open row under `user_term`, except to a
+    principal the deny list names, and a restricted row to `principals`. No
+    `user_term`: every such open row, plus restricted rows the principals can read."""
     params["reader_ids"] = list(principals)
+    denied = _deny_column(column)
     shared = f"hasAny({column}, {{reader_ids:Array(String)}})"
+    opened = f"empty({column}) AND NOT hasAny({denied}, {{reader_ids:Array(String)}})"
     if user_term:
-        return f"((empty({column}) AND ({user_term})) OR {shared})"
-    return f"(empty({column}) OR {shared})"
+        return f"((({opened}) AND ({user_term})) OR {shared})"
+    return f"(({opened}) OR {shared})"
 
 
 def shared_open_user(where: list[str], user_id: str | None) -> tuple[list[str], str]:
@@ -249,9 +329,23 @@ def widen_user_term(
     return [opened if term == user_term else term for term in where]
 
 
-def readers_of(row: Mapping[str, Any] | Any) -> list[str]:
-    """The reader list on a row dict or a model, as strings."""
-    raw = row.get("readers") if isinstance(row, Mapping) else getattr(row, "readers", None)
+def _names(row: Mapping[str, Any] | Any, field: str) -> list[str]:
+    raw = row.get(field) if isinstance(row, Mapping) else getattr(row, field, None)
     if not raw:
         return []
     return [str(item) for item in raw if item]
+
+
+def readers_of(row: Mapping[str, Any] | Any) -> list[str]:
+    """The reader list on a row dict or a model, as strings."""
+    return _names(row, "readers")
+
+
+def denied_of(row: Mapping[str, Any] | Any) -> list[str]:
+    """The deny list on a row dict or a model, as strings."""
+    return _names(row, "denied")
+
+
+def row_blocked(row: Mapping[str, Any] | Any, principals: Collection[str]) -> bool:
+    """Whether `blocks` shuts `principals` out of `row`."""
+    return blocks(readers_of(row), principals, denied_of(row))

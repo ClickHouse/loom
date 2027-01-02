@@ -202,6 +202,16 @@ fn memory_grant() {
         "memory.grant:updated"
     );
     assert_eq!(
+        encoded["skipped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.grant:skipped"
+    );
+    assert_eq!(
+        encoded["denied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.grant:denied"
+    );
+    assert_eq!(
         encoded["readers"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.grant:readers"
@@ -224,6 +234,16 @@ fn memory_revoke() {
         encoded["updated"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.revoke:updated"
+    );
+    assert_eq!(
+        encoded["skipped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.revoke:skipped"
+    );
+    assert_eq!(
+        encoded["denied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.revoke:denied"
     );
     assert_eq!(
         encoded["readers"],

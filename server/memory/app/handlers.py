@@ -1102,11 +1102,11 @@ async def _handle_memory_get(
 
     identity, row = await _read_row(input, fallback_at_once)
     from server.memory.app.memory_readers import note_withheld
-    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+    from server.memory.domain.memory_readers import caller_principals, row_blocked
     from server.memory.store.reads import get_shared_by_key
 
     principals = caller_principals(input.user_id)
-    blocked = row is not None and blocks(readers_of(row), principals)
+    blocked = row is not None and row_blocked(row, principals)
     if blocked:
         note_withheld(1)
         row = None
@@ -1118,7 +1118,7 @@ async def _handle_memory_get(
             principals,
             agent=input.agent,
         )
-        if shared is not None and not blocks(readers_of(shared), principals):
+        if shared is not None and not row_blocked(shared, principals):
             return await _row_get(input, identity, shared)
     if blocked:
         return MemoryGetOutput(found=False)
@@ -3885,10 +3885,13 @@ async def handle_memory_get_by_id(
 
 
 def _row_unreadable(row: Any, user_id: str | None) -> bool:
-    """Whether `row`'s reader list leaves `user_id` out. An empty list admits the row."""
-    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+    """Whether `row` shuts `user_id` out.
 
-    return blocks(readers_of(row), caller_principals(user_id))
+    An empty reader list admits the row, except a principal on its deny list.
+    """
+    from server.memory.domain.memory_readers import caller_principals, row_blocked
+
+    return row_blocked(row, caller_principals(user_id))
 
 
 async def _per_item_admitted(org: str, collection: str, mirror: str, row: Any) -> str:
