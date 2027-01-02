@@ -1,0 +1,349 @@
+"""Connect Python syntax to operations declared on a ranked receiver."""
+
+from __future__ import annotations
+
+import ast
+import re
+from typing import NamedTuple
+
+from server.code.app.search.priors import asks_for_implementation, is_generated_file
+from server.code.app.search.python_bindings import binding_counts, writes_attribute
+from server.code.app.search.python_operations import _methods, _names_owner
+from server.code.app.search.ranked_python import production_source, source_lines
+from server.code.app.search.receiver_methods import _method, _outline_class, _outline_source
+from server.code.app.search.related_methods import _eligible, _outline_declaration, _place
+from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
+from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.symbol_body import python_function
+from server.code.domain.units import CodeUnit
+
+_BINARY = {
+    ast.BitXor: "__xor__",
+    ast.BitOr: "__or__",
+    ast.BitAnd: "__and__",
+    ast.Sub: "__sub__",
+    ast.Add: "__add__",
+}
+
+
+class _Usage(NamedTuple):
+    protocol: str
+    method: str
+    subject: str
+
+
+def _asked(text: str, match: re.Match[str]) -> bool:
+    """A setup step must bind a result that the question refers to."""
+    tail = text[match.end() :]
+    if re.split(r"(?<=[.?!])\s+", tail, maxsplit=1)[0].endswith("?"):
+        return True
+    result = re.search(r"(?<![\w.])(\w+)\s*=\s*$", text[: match.start()])
+    if not result or re.search(rf"\b{result[1]}\s*=(?!=)", tail):
+        return False
+    return any(
+        sentence.endswith("?") and re.search(rf"\b{result[1]}\b", sentence)
+        for sentence in re.split(r"(?<=[.?!])\s+", tail)
+    )
+
+
+def _operation(text: str, name: str) -> str:
+    # A literal on the right cannot override the operation through a
+    # user-defined subclass's reflected method.
+    binary = re.search(
+        rf"(?<![\w.]){name}\s*[\^|&+-]\s*(?:\[[^\[\]]*\]|\{{[^{{}}]*\}})"
+        r"(?=[.,;?](?:\s|$)| (?:and|then|before) )",
+        text,
+    )
+    member = re.search(
+        rf"(?<![\w.])(?:''|-?\d+)\s+(?:not\s+)?in\s+{name}(?=[?.,;](?:\s|$)| (?:and|then|before) )",
+        text,
+    )
+    if not (expr := binary or member) or not _asked(text, expr):
+        return ""
+    try:
+        node = ast.parse(expr[0], mode="eval").body
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    match node:
+        case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[ast.Name(id=target)]) if (
+            target == name
+        ):
+            return "__contains__"
+        case ast.BinOp(
+            left=ast.Name(id=target), op=op, right=ast.List() | ast.Set() | ast.Dict()
+        ) if target == name:
+            return _BINARY.get(type(op), "")
+    return ""
+
+
+def _method_call(text: str, name: str) -> str:
+    call = re.search(
+        rf"(?<![\w.]){name}\.([a-z_]\w*)\s*\([^()]*\)"
+        r"(?=[.,;?](?:\s|$)| (?:and|then|before|return|give|yield)\b)",
+        text,
+    )
+    if not call or not _asked(text, call):
+        return ""
+    try:
+        node = ast.parse(call[0], mode="eval").body
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    return call[1] if isinstance(node, ast.Call) else ""
+
+
+def _usage(query: str, owner: str) -> _Usage | None:
+    from server.code.app.search.function_question import _QUOTED_INPUT, asks_for_behavior_source
+
+    if (
+        query.count("\x60") % 2
+        or "\x60\x60" in query
+        or "#" in query
+        or re.search(r"\b(?:setattr|delattr|exec|eval)\s*\(", query)
+        or not asks_for_implementation(query)
+        or not asks_for_behavior_source(query)
+    ):
+        return None
+    # Preserve inline expressions but remove string contents before
+    # counting bindings or looking for calls.
+    text = _QUOTED_INPUT.sub("''", query.replace("\x60", ""))
+    bindings = list(
+        re.finditer(
+            rf"(?<![\w.])([a-z_]\w*)\s*=\s*{owner}\([^()]*\)"
+            r"(?=[.,;](?:\s|$)| (?:from|with|using|and|then|before) )",
+            text,
+        )
+    )
+    if len(bindings) != 1 or len(re.findall(rf"\b{owner}\b", text)) != 1:
+        return None
+    name = bindings[0][1]
+    try:
+        tree = ast.parse(bindings[0][0])
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    match tree.body:
+        case [
+            ast.Assign(targets=[ast.Name(id=receiver)], value=ast.Call(func=ast.Name(id=target)))
+        ] if receiver == name and target == owner:
+            pass
+        case _:
+            return None
+    rest = text[bindings[0].end() :]
+    # Apart from the two operations, allow an identity question on the
+    # original object. Any extra use could rebind or replace the target.
+    uses = re.sub(rf"\bsame object as {name}\?$", "", rest)
+    if (
+        len(re.findall(rf"\b{name}\b", uses)) != 2
+        or re.search(rf"\b{name}\b", text[: bindings[0].start()])
+        or not (operation := _operation(rest, name))
+        or not (method := _method_call(rest, name))
+    ):
+        return None
+    # "What index would a.find(x) return?" asks for a number, while
+    # a.index(x) asks for a distinct method.
+    subject = re.sub(
+        rf"\b(?i:what index) (?=(?:would|does|will) {name}\.{method}\()", "What position ", query
+    )
+    return _Usage(operation, method, subject)
+
+
+def _outline(root: CodeUnit, hidden: list[CodeUnit]) -> tuple[ast.ClassDef, int, int] | None:
+    parts = sorted(
+        [root, *(u for u in hidden if u.path == root.path and u.symbol == root.symbol)],
+        key=lambda u: u.start_line,
+    )
+    if len(parts) > 4 or any(
+        u.kind != "class_skeleton"
+        or not u.unit_id
+        or u.namespace
+        or u.elided
+        or u.granularity != "unit"
+        or not 0 < u.start_line <= u.end_line
+        or not 0 < len(u.body) <= 8192
+        for u in parts
+    ):
+        return None
+    source = _outline_source(parts[0])
+    owner = bare_name(root.symbol)
+    if not owner.isidentifier() or not re.match(rf"class {owner}(?:\([\w., ]*\))?:", source):
+        return None
+    header = source.partition("\n")[0].strip()[:160]
+    end = parts[0].end_line
+    for u in parts[1:]:
+        marker, _, tail = u.body.partition("\n")
+        if u.start_line != end + 1 or marker not in {p + header for p in continuation_prefixes()}:
+            return None
+        source += "\n" + tail
+        end = u.end_line
+    cls = _outline_class(source, owner)
+    return (cls, parts[0].start_line, end) if cls else None
+
+
+def _allocates_self(unit: CodeUnit) -> bool:
+    if not (lines := source_lines(unit)):
+        return False
+    fn = python_function("".join(lines))
+    if (
+        not isinstance(fn, ast.FunctionDef)
+        or fn.name != "__new__"
+        or fn.decorator_list
+        or not fn.args.args
+    ):
+        return False
+    match fn.body:
+        case [
+            ast.Return(
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id="object"), attr="__new__"),
+                    args=[ast.Name(id=var)],
+                    keywords=[],
+                )
+            )
+        ]:
+            return var == fn.args.args[0].arg
+    return False
+
+
+def _target(cls: ast.ClassDef, protocol: str, outline: CodeUnit) -> str:
+    # An operator can reuse an ordinary method. Its definition must
+    # precede the assignment and the reader needs to see the alias.
+    seen = set()
+    for stmt in cls.body:
+        match stmt:
+            case ast.FunctionDef(name=name):
+                seen.add(name)
+            case ast.Assign(targets=[ast.Name(id=alias)], value=ast.Name(id=ref)) if (
+                alias == protocol
+            ):
+                if ref in seen and re.search(rf"(?m)^    {protocol} *= *{ref} *$", outline.body):
+                    return ref
+                return ""
+    return protocol if protocol in seen else ""
+
+
+def _members(
+    ranked: list[CodeUnit], hidden: list[CodeUnit], outline: CodeUnit, usage: _Usage
+) -> tuple[int, ...]:
+    info = _outline(outline, hidden)
+    if not info or not (methods := _methods(ranked, outline.symbol)):
+        return ()
+    cls, start, end = info
+    counts = binding_counts(ast.walk(cls))
+    if counts.keys() & {"__getattribute__", "__getattr__", "__setattr__", "__delattr__"}:
+        return ()
+    target = _target(cls, usage.protocol, outline)
+    if (
+        not target
+        or target == usage.method
+        or (target != usage.protocol and usage.protocol in methods)
+    ):
+        return ()
+    names = {target, usage.method, usage.protocol}
+    checked = {target, usage.method}
+    for constructor in ("__new__", "__init__"):
+        if constructor in counts or constructor in methods:
+            checked.add(constructor)
+    headers = {
+        stmt.name
+        for stmt in cls.body
+        if isinstance(stmt, ast.FunctionDef) and not stmt.decorator_list
+    }
+    if (
+        not checked <= headers & methods.keys()
+        or any(counts[name] != 1 for name in names | checked)
+        or writes_attribute(ast.walk(cls), names)
+    ):
+        return ()
+    symbols = {f"{outline.symbol}::{name}" for name in names | checked}
+    if any(u.path == outline.path and unnumbered(u.symbol) in symbols for u in hidden):
+        return ()
+    for name in checked:
+        index = methods[name]
+        u = ranked[index]
+        if not start < u.start_line <= u.end_line <= end:
+            return ()
+        if name == "__new__":
+            if not _allocates_self(u):
+                return ()
+        else:
+            fn = _method(u)
+            if not isinstance(fn, ast.FunctionDef) or writes_attribute(ast.walk(fn), names):
+                return ()
+    indices = (methods[usage.method], methods[target])
+    if any(index >= _POOL_KEEP or ranked[index].via != "both" for index in indices):
+        return ()
+    return indices
+
+
+def place_python_protocols(
+    st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
+) -> list[CodeUnit]:
+    from server.code.app.search.function_question import group_subject
+
+    if (
+        not ranked
+        or len(ranked) + len(hidden) > 3 * _POOL
+        or any(u.namespace for u in hidden)
+        or st.result.path_prefix
+        or len(st.definition_rows) != 1
+        or not query.endswith("?")
+        or "=" not in query
+        or len(query) > 2048
+    ):
+        return ranked
+    head = ranked[0]
+    if (
+        head.kind not in {"function", "class_skeleton"}
+        or head.symbol.count("::") != (2 if head.kind == "function" else 1)
+        or not head.path.endswith(".py")
+        or not production_source(head, methods=True)
+        or is_generated_file(head.path)
+        or st.imported_id
+        or st.supporting_ids
+        or (st.result.budget is not None and not st.result.budget.allows(1))
+    ):
+        return ranked
+    query = " ".join(query.split())
+    parts = _outline_declaration(head, hidden)
+    if not _eligible(st, ranked, query, fixed=_FIRST_PAGE, outline_parts=parts):
+        return ranked
+    module, sep, detail = head.symbol.partition("::")
+    owner = detail.partition("::")[0]
+    if not sep or not owner.isidentifier() or not (usage := _usage(query, owner)):
+        return ranked
+    outlines = [
+        i for i, u in enumerate(ranked) if u.symbol == f"{module}::{owner}" and u.path == head.path
+    ]
+    if (
+        len(outlines) != 1
+        or outlines[0] >= _FIRST_PAGE
+        or not _names_owner(ranked, hidden, module, owner, query)
+    ):
+        return ranked
+    idx = outlines[0]
+    outline = ranked[idx]
+    resolved = str(st.definition_rows[0]["chunk_id"])
+    if resolved not in (outline.unit_id, *parts) or not (
+        selected := _members(ranked, hidden, outline, usage)
+    ):
+        return ranked
+    if (
+        (st.result.budget is not None and not st.result.budget.left_ms())
+        or 0 not in (idx, *selected)
+        or not group_subject(
+            usage.subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)
+        )
+    ):
+        return ranked
+    names = set(re.findall(r"\b\w+\b", query))
+    reserved = tuple(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if i == idx or bare_name(unnumbered(u.symbol)) in names
+    )
+    placed = _place(
+        st, ranked, usage.subject, hidden, selected, priority=(idx, *selected), reserved=reserved
+    )
+    if placed is not ranked and usage.subject != query:
+        st.group_question = usage.subject
+    return placed

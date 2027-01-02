@@ -1,0 +1,252 @@
+"""Python protocols supply one of the two bodies a behavior question needs."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.python_protocols import place_python_protocols
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _SearchState
+from server.code.domain.units import CodeUnit, budget_units
+from tests.unit.test_code_python_operations import _other, _type
+from tests.unit.test_code_related_methods import _order, _state
+
+_MEMBER = (
+    "I set bag = Bag(['lime']). Is 'lime' in bag? What index would bag.position('lime') return?"
+)
+_BINARY = "I set bag = Bag([3, 4]). I save left = bag | [2] and right = bag.position(4). What are the values of left and right?"
+
+
+def _named() -> _SearchState:
+    st = _state()
+    st.definition_rows = [
+        {
+            "chunk_id": "Bag",
+            "kind": "class_skeleton",
+            "path": "src/queue.py",
+            "symbol": "src.queue::Bag",
+            "symbol_ids": ["Bag"],
+        }
+    ]
+    st.work["named_definitions"] = 1
+    return st
+
+
+def _rows(alias: bool = False) -> list[CodeUnit]:
+    cls, start, init, peer, target = _type(
+        "Bag",
+        4,
+        ("__new__", "(cls, data): return object.__new__(cls)"),
+        ("__init__", "(self, data): self.data = data"),
+        ("position", "(self, key): return self.data.index(key)"),
+        ("combine", "(self, other): return self.data + other")
+        if alias
+        else ("__contains__", "(self, key): return key in self.data"),
+    )
+    if alias:
+        cls.body += "    __or__ = combine\n"
+        cls.end_line += 1
+    rows = [peer, cls, *_other(), target, start, init]
+    if alias:
+        rows[0], rows[1] = rows[1], rows[0]
+    for rank, u in enumerate(rows, 1):
+        u.vector_rank = rank
+        u.score = 1 / rank
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        (_MEMBER, "__contains__"),
+        (_MEMBER.replace(" in bag", " not in bag"), "__contains__"),
+        (_BINARY, "combine"),
+        (_BINARY.replace("bag | [2]", "\x60bag | {2}\x60"), "combine"),
+    ],
+)
+async def test_both_results_keep_source_and_cursor_order(query: str, target: str) -> None:
+    rows = _rows(target == "combine")
+    original = [u.model_copy() for u in rows]
+    order: list[str] = []
+    for k in (2, 5, 10):
+        st = _named()
+        ranked = await _order(st, rows, query, k=k)
+        assert set(st.body_group) == {"Bag", "Bag.position", f"Bag.{target}"}
+        ids = [u.unit_id for u in ranked]
+        assert ids[0] == rows[0].unit_id
+        assert set(ids[:3]) == set(st.body_group)
+        assert sorted(ids) == sorted(u.unit_id for u in rows)
+        assert not order or order == ids
+        order = ids
+        assert [u.score for u in ranked] == sorted((u.score for u in ranked), reverse=True)
+        assert st.result.pool == ranked
+    assert rows == original
+
+    _, cap = budget_units(ranked[:5], 0)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.tokens_returned <= cap
+    assert all(u.body and not u.elided for u in st.result.units[:3])
+    assert [u.unit_id for u in st.result.units[:3]] == order[:3]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "name"), [("+", "add"), ("-", "sub"), ("&", "and"), ("|", "or"), ("^", "xor")]
+)
+def test_class_alias_in_a_contiguous_outline(symbol: str, name: str) -> None:
+    rows = _rows(True)
+    decl = rows[0]
+    text = decl.body.replace("__or__", f"__{name}__")
+    header, _, tail = text.partition("    def position")
+    rows[0] = decl.model_copy(
+        update={
+            "unit_id": "tail",
+            "start_line": 7,
+            "body": "# … continued from class Bag:\n    def position" + tail,
+        }
+    )
+    decl.end_line = 6
+    decl.body = header
+    query = _BINARY.replace("|", symbol)
+    st = _named()
+    ranked = place_python_protocols(st, rows, query, [decl])
+    assert ranked[2].unit_id == "Bag.combine"
+    assert st.body_group == ("tail", "Bag.position", "Bag.combine")
+    decl.end_line -= 1
+    assert place_python_protocols(_named(), rows, query, [decl]) is rows
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _MEMBER.replace("bag.position", "other.position"),
+        _MEMBER.replace("Is", "bag = other. Is"),
+        _MEMBER.replace("Is", "bag.position = fake. Is"),
+        _MEMBER.replace(" in bag", " in bag.contents"),
+        _MEMBER.replace("Is 'lime' in bag?", "I wrote the text \x22'lime' in bag\x22."),
+        _MEMBER.replace("bag =", "other.bag ="),
+        _MEMBER.replace("bag =", "bag = other or"),
+        _MEMBER.replace("What index", "What does bag.index(3) return? What index"),
+        _BINARY.replace("bag | [2]", "other | bag"),
+        _BINARY.replace("bag | [2]", "bag | other"),
+        _BINARY.replace("bag | [2]", "bag | [2] | [4]"),
+        _BINARY.replace("bag | [2]", "bag | [2].copy()"),
+        _BINARY.replace("left and right?", "labels?"),
+        _BINARY.replace("What", "left = 0. What"),
+        _BINARY.replace("Bag([3, 4])", "Bag([3, 4]) or other"),
+    ],
+)
+def test_the_operations_must_identify_one_receiver_and_two_results(query: str) -> None:
+    rows = _rows("left" in query)
+    st = _named()
+    assert place_python_protocols(st, rows, query, []) is rows
+    assert not st.body_group and not st.group_question
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "other owner",
+        "alias after reassignment",
+        "alias before function",
+        "decorator",
+        "hook",
+        "class write",
+        "local replacement",
+        "new",
+        "init",
+        "hidden",
+        "gap",
+        "range",
+        "unverified",
+        "namespace",
+        "elided",
+        "method hidden",
+        "declared twice",
+        "no definition",
+        "ambiguous",
+        "prefix",
+        "reranked",
+        "partial",
+        "other pin",
+        "low recall",
+    ],
+)
+def test_the_declaration_and_the_selected_methods_must_agree(fault: str) -> None:
+    rows = _rows(True)
+    st = _named()
+    decl, peer = rows[:2]
+    method, alloc, init = rows[-3:]
+    hidden = []
+    match fault:
+        case "other owner":
+            rows.append(
+                decl.model_copy(
+                    update={"unit_id": "other", "symbol": "src.other::Bag", "path": "src/other.py"}
+                )
+            )
+        case "alias after reassignment":
+            decl.body += "    combine = custom\n"
+        case "alias before function":
+            decl.body = (
+                decl.body.partition("    def combine")[0]
+                + "    __or__ = combine\n    def combine(self, other):\n"
+            )
+        case "decorator":
+            decl.body = decl.body.replace("    def position", "    @property\n    def position")
+        case "hook":
+            decl.body += "    def __getattribute__(self, key):\n"
+        case "class write":
+            decl.body += "    __or__ = custom\n"
+        case "local replacement":
+            method.body = "    def combine(self, other): self.position = noop\n"
+        case "new":
+            alloc.body = "    def __new__(cls, data): return Other(data)\n"
+        case "init":
+            init.body = "    def __init__(self, data): self.position = noop\n"
+        case "hidden":
+            hidden = [decl.model_copy(update={"unit_id": "copy"})]
+        case "gap":
+            decl.end_line = decl.start_line + 1
+        case "range":
+            peer.start_line = peer.end_line = 40
+        case "unverified":
+            method.via = "vector"
+        case "namespace":
+            hidden = [init.model_copy(update={"namespace": "other"})]
+        case "elided":
+            peer.elided = True
+        case "method hidden":
+            hidden = [method.model_copy(update={"unit_id": "copy"})]
+        case "declared twice":
+            rows.append(init.model_copy(update={"unit_id": "copy"}))
+        case "no definition":
+            st.definition_rows = []
+        case "ambiguous":
+            st.definition_rows[0]["symbol_ids"] = ["Bag", "other"]
+        case "prefix":
+            st.result.path_prefix = "src/"
+        case "reranked":
+            st.reranked = True
+        case "partial":
+            st.result.legs_timed_out.append("lexical")
+        case "other pin":
+            st.definition_rows[0]["chunk_id"] = peer.unit_id
+        case "low recall":
+            st.result.retrieval_risk = "high"
+    assert place_python_protocols(st, rows, _BINARY, hidden) is rows
+    assert not st.body_group and not st.group_question

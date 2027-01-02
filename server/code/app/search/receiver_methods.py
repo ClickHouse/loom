@@ -190,6 +190,24 @@ def _overload(stmt: ast.stmt, names: set[str]) -> bool:
     )
 
 
+def _outline_class(source: str, owner: str) -> ast.ClassDef | None:
+    # Each method in a skeleton retains its first line, sometimes only
+    # a partial signature. Replace it with a stub to parse class bindings
+    # without treating parameters, calls, docstrings or comments as writes.
+    text = re.sub(
+        r"(?m)^([ \t]+)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*[(\[].*",
+        r"\1def \2(): pass",
+        source,
+    )
+    try:
+        body = ast.parse(text).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(body) != 1 or not isinstance(cls := body[0], ast.ClassDef) or cls.name != owner:
+        return None
+    return cls
+
+
 def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit], targets: set[str]) -> bool:
     if (
         outline.elided
@@ -201,20 +219,8 @@ def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit], targets: se
         )
     ):
         return True
-    # Each method in a skeleton retains its first line, sometimes only
-    # a partial signature. Replace it with a stub to parse class bindings
-    # without treating parameters, calls, docstrings or comments as writes.
-    text = re.sub(
-        r"(?m)^([ \t]+)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*[(\[].*",
-        r"\1def \2(): pass",
-        _outline_source(outline),
-    )
-    try:
-        body = ast.parse(text).body
-    except (SyntaxError, ValueError, RecursionError):
-        return True
-    owner = outline.symbol.rpartition("::")[2]
-    if len(body) != 1 or not isinstance(cls := body[0], ast.ClassDef) or cls.name != owner:
+    cls = _outline_class(_outline_source(outline), outline.symbol.rpartition("::")[2])
+    if cls is None:
         return True
     names = {u.symbol.rpartition("::")[2] for u in members}
     statements = [stmt for stmt in cls.body if not _overload(stmt, names)]
