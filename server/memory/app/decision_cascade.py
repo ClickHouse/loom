@@ -43,7 +43,7 @@ import uuid
 from collections import Counter, OrderedDict
 from collections.abc import Collection, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -158,8 +158,9 @@ Docs = tuple[tuple[str, int, int], ...]  # (doc namespace, newest version, rows)
 
 @dataclass(slots=True)
 class _Seen:
-    """What this process last did in a namespace; losing it costs one extra backfill and
-    one extra sweep."""
+    """What this process last did in a namespace; losing it costs one extra backfill, one
+    extra sweep and a walk through the shadow whose reads of the audit start at each
+    key's version."""
 
     mark: datetime | None = None  # the write mark at the last backfill
     backfilled_at: float = 0.0
@@ -175,6 +176,8 @@ class _Seen:
     residue_at: float = 0.0  # the last turn of the shadow's residue leg
     residue_behind: bool = False  # that turn cut its page or left a key
     residue_after: str = ""  # the last key that turn read, where the next one starts
+    # the residue leg's walks through the shadow and the audit ids they found
+    audit_mark: decision_residue.AuditMark = field(default_factory=decision_residue.AuditMark)
 
 
 @dataclass(slots=True)
@@ -624,11 +627,17 @@ async def _residue_leg(org: str, namespace: str, entry: _Seen, counts: Counter[s
     shadow (`decision_residue.sweep`), from where the last turn stopped while it was
     behind; a page cut or a key left is owed at the next pass, and a page cut marks the
     pass behind, as the cascade's does (`counts["page_cut"]`), so the walk goes on at the
-    worker's behind interval."""
+    worker's behind interval. The keys a turn held for the next walk are counted
+    (`counts["residue_waiting"]`) and owe no turn: the next walk reads them again."""
     after = entry.residue_after if entry.residue_behind else ""
     try:
         swept = await decision_residue.sweep(
-            org, namespace, after=after, pass_id=_PASS_ID.get() or uuid.uuid4().hex, counts=counts
+            org,
+            namespace,
+            after=after,
+            audit_mark=entry.audit_mark,
+            pass_id=_PASS_ID.get() or uuid.uuid4().hex,
+            counts=counts,
         )
     except Exception as e:  # noqa: BLE001 — the shadow's residue waits for the next pass; the cascade's sweep stands
         log.warning("%s: residue of %s/%s failed: %s", WORKER, org, namespace, e)
@@ -637,6 +646,8 @@ async def _residue_leg(org: str, namespace: str, entry: _Seen, counts: Counter[s
         return
     entry.residue_at = time.time()
     entry.residue_behind, entry.residue_after = swept.behind, swept.after
+    if swept.waiting:
+        counts["residue_waiting"] += swept.waiting  # not public
     if swept.cut:
         counts["page_cut"] += 1  # not public
 

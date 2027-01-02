@@ -76,6 +76,30 @@ async def stored_rows(
     return {str(r["source_uri"]): r for r in _texts(rows)}
 
 
+async def speaker_decision_keys(
+    org: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """key (`speaker_items.key_text`) -> the newest `version` (Unix nanoseconds) of the
+    org's speaker rows that name it among their `decision_keys`, for each of `keys` one
+    does: the decisions a release or a mining of a held document purged for a speaker
+    erasure, each written on the row before its purge, and purged again after every write
+    that adds a key. A row stays 90 days after its release. Read a form field's worth of
+    keys a statement, each row's keys matched against a set of them, as a decision read:
+    what it answers decides what the lineage worker purges."""
+    if not keys:
+        return {}
+    with decision_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT k, max(version) AS at FROM (SELECT arrayJoin(decision_keys) AS k, version "
+            f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND scope_type = 'speaker') "
+            "WHERE k IN {keys:Array(String)} GROUP BY k",
+            {"org": org, "keys": sorted(set(keys))},
+            "keys",
+        )
+    return {str(r["k"]): int(r["at"]) for r in rows}
+
+
 async def done_addresses(
     org: str, erasure_id: str, scope_types: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, list[str]]:
