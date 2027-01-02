@@ -10,9 +10,10 @@ lets a withdrawn version decide whether the whole document goes, keeps the older
 a document whose latest version it takes or takes the latest version of one whose latest
 version the plan leaves, reads a document another shard owns, or pages past a document; a
 step that ends a held document's version, writes its wait outside the writer or with another
-scope, writes after a flip or a restore, or reads the placement for a shard with nothing
-reached; an outside count that counts a version the release of a held document ends; a
-census that counts a held document."""
+scope, writes after a flip or a restore, reads the placement for a shard with nothing
+reached, or sizes a page's batches by the setting read for the page; an outside count that
+counts a version the release of a held document ends; a census that counts a held
+document."""
 
 from __future__ import annotations
 
@@ -304,6 +305,24 @@ async def test_a_label_reach_ends_each_pages_versions_through_the_writers_in_bat
         ],
         [(cb.Op.ERASE, "doc://c", 5, True)],
     ]
+
+
+async def test_a_label_reach_reads_the_batch_setting_before_each_batch(
+    shards: _Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page's batches all take the size read for the page: a live change, such
+    as a lower size for a writer that refuses big batches, would wait for the next page."""
+    monkeypatch.setattr(settings, "content_erasure_page_versions", 2)
+    shards.pages["shard1"] = [[_doc("a", 1, 2, 3, 4, 5)]]
+    sent = content_writer.submit
+
+    async def submit(entry: Directory, entries: Any) -> list[None]:
+        monkeypatch.setattr(settings, "content_erasure_page_versions", 3)
+        return await sent(entry, entries)
+
+    monkeypatch.setattr(content_writer, "submit", submit)
+    assert await ce.end_label_reached_on_shards(TEAM, [7], [], None) == (5, {})
+    assert [[e.content_version for e in b] for b in shards.sent] == [[1, 2], [3, 4, 5]]
 
 
 async def test_a_label_reach_skips_a_held_document_with_a_wait_per_hold_naming_its_versions(
