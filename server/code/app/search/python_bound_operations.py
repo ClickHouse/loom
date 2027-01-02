@@ -439,8 +439,6 @@ def _members(
 
 def _affordable(ranked: list[CodeUnit], order: list[int], later: set[int]) -> bool:
     """A longer page must still afford each named result at its original rank."""
-    if not order:
-        return False
 
     def cost(unit: CodeUnit) -> tuple[int, int]:
         # A short body can pay for part of the next body after reserving cards.
@@ -521,28 +519,35 @@ async def place_bound_operations(
     )
     explicit = called_names(example.subject)
     explicit.update(re.findall(r"`(?:\w+\.)*(\w+)`", example.subject))
+    initializer = ranked[idx].symbol + "::__init__" if example.create else None
     direct = {
         i
         for i, u in enumerate(ranked[:SEARCH_MAX_RESULTS])
-        if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in explicit)
+        if u.unit_id in ids
+        or (
+            i not in selected
+            and (u.symbol == initializer or bare_name(unnumbered(u.symbol)) in explicit)
+        )
     }
     # Keep the whole prefix through a direct result already on the first page.
     direct.update(i for i in (*selected, idx) if i < _FIRST_PAGE)
     fixed = 1 + max((i for i in direct if i < _FIRST_PAGE), default=0)
     keep.update(direct)
-    if later := {i for i in direct if i >= _FIRST_PAGE}:
-        order = _order(ranked, selected, example.subject, fixed, reserved=tuple(keep))
-        if not _affordable(ranked, order, later):
-            return ranked
+    # An impossible placement must not spend the import budget or mark the search partial.
+    reserved = tuple(keep)
+    order = _order(ranked, selected, example.subject, fixed, reserved=reserved)
+    later = {i for i in direct if i >= _FIRST_PAGE}
+    if not order or (later and not _affordable(ranked, order, later)):
+        return ranked
     if not await _verified_owner(repo, org, ns, st, ranked + hidden, ranked[idx], example) or (
         budget is not None and not budget.left_ms()
     ):
         return ranked
-    placed = _place(
-        st, ranked, example.subject, hidden, selected, fixed=fixed, reserved=tuple(keep)
-    )
+    placed = _place(st, ranked, example.subject, hidden, selected, fixed=fixed, reserved=reserved)
     if placed is not ranked:
         st.group_question = example.subject
+        # A longer page may have fit a promoted body at its original rank.
+        keep.update(selected)
         st.direct_sources = (
             ranked,
             frozenset(ranked[i].unit_id for i in keep if i < SEARCH_MAX_RESULTS),

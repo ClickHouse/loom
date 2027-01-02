@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -13,6 +13,7 @@ from server.code.app.search import public_import
 from server.code.app.search.python_bound_operations import place_bound_operations
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
+from server.code.domain.deadline import Budget
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
@@ -165,6 +166,7 @@ async def test_one_binding_supplies_the_missing_bodies_without_moving_named_resu
         order = ids
         assert st.body_group == pair
         assert st.direct_sources is not None
+        assert set(pair) <= st.direct_sources[1]
         assert st.result.pool == ranked
         assert [u.score for u in ranked] == [u.score for u in rows]
         assert sorted(u.vector_rank for u in ranked) == list(range(1, len(rows) + 1))
@@ -502,6 +504,67 @@ async def test_the_qualifier_can_match_a_competing_module(path: str) -> None:
     )
     assert await _place(st, rows, _PAIR, [alternative]) is rows
     assert not st.body_group
+
+
+@pytest.mark.parametrize("top_k", [3, 5, 6, SEARCH_MAX_RESULTS])
+async def test_a_constructed_receiver_keeps_its_ranked_initializer(top_k: int) -> None:
+    query = (
+        "I make `bus = EventBus(['A', 'B'])`. What does the initializer store? "
+        "What does `bus.accepts('a')` return? What does `bus.complete('b')` return?"
+    )
+    source = """class EventBus:
+    def __init__(self, values): self.values = tuple(values)
+    def accepts(self, name): return name in self.values
+    def complete(self, prefix): return [v for v in self.values if v.startswith(prefix)]
+"""
+    parts = {u.symbol.rpartition("::")[2]: u for u in _chunks("src/queue.py", source)}
+    init = parts["__init__"]
+    others = _other(max(2, top_k - 3))
+    if top_k > 5:
+        # A cheaper replacement can keep the later result and still supply the method.
+        others[-1].signature = "def format_row(default=" + repr("x" * 200) + ")"
+    rows = [parts["complete"], parts["EventBus"], *others, parts["accepts"]]
+    rows.insert(top_k - 1, init)
+    st = _state()
+    ranked = await _place(st, rows, query, [])
+    assert ranked[top_k - 1] is init
+    if top_k != 5:
+        assert st.direct_sources and init.unit_id in st.direct_sources[1]
+        assert parts["accepts"] in ranked[:5]
+    cap = max(budget_units(rows[:top_k], 0, bodies=mode)[1] for mode in ("none", "auto"))
+    assert budget_units(rows[:top_k], cap)[0][-1].body == init.body
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=top_k,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.tokens_returned <= cap
+    assert st.result.units[top_k - 1].body == init.body
+
+
+@pytest.mark.parametrize("left_ms", [40, 1_000])
+async def test_a_full_prefix_never_spends_the_import_budget(
+    monkeypatch: pytest.MonkeyPatch, left_ms: int
+) -> None:
+    rows, st = _bus(), _state()
+    rows[0], rows[1], rows[4], rows[-1] = rows[-1], rows[4], rows[1], rows[0]
+    assert rows[4].unit_id == "Bus" and rows[11].unit_id == "Bus.accepts"
+    st.result.budget = Budget(ms=left_ms, started=0)
+    monkeypatch.setattr(Budget, "left_ms", lambda _: left_ms)
+    monkeypatch.setattr(public_import, "_remaining_seconds", lambda limit: limit)
+    verify = AsyncMock(return_value=None)
+    monkeypatch.setattr(public_import, "_verified_symbol", verify)
+    assert await _place(st, rows, _PAIR, []) is rows
+    assert not st.result.partial and not st.body_group
+    verify.assert_not_awaited()
 
 
 @pytest.mark.parametrize("top_k", [5, 6, SEARCH_MAX_RESULTS])
