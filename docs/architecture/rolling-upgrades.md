@@ -40322,7 +40322,170 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1486. **`memory.record.query`, `memory.record.history`, `memory.record.conflicts` and the
+1486. **Under the Postgres authority a read at a past time and the upstream ladder take
+      the head of a row key whose stored head is another person's kept version from its
+      history, or from a newer revision the history lacks** (Postgres migration
+      `218_memory_journal_by_key.sql`, an index; no setting, no wire field, no stored
+      form; `past_time._authority_kept`, `past_time._authority_heads_taken`,
+      `past_time._shadow_versions`, `past_time._changes`, `past_time.heads_behind`,
+      `pg_memory.heads_with_undelivered`, `pg_memory.kept_heads_at_keys`,
+      `upstream_reads.heads_beside`, `past_time.rows_at`). For a request that reads a set
+      of the shadow and not the kept set, N sends one more Postgres statement for each 512
+      asked keys before the bounds statement of `bounds_and_heads`, behind a read by key,
+      a list, the guards of `memory.history`, `read_versions`, `served_lives` and the
+      past-time `memory.search`: it reads the shadow's heads of those keys under a kept
+      set the request does not read, with the revisions their history lacks, owed or
+      parked, the kept head's own included. The bounds statement takes the history's head
+      of each such row key, and the newest such revision the request does not leave out is
+      the row key's head where it is newer, and none where the request may not read it.
+      One more Postgres statement after the authority's heads reads the shadow's head
+      versions, and a kept head it finds at another version, written over between the
+      reads, gives its row key no head. N's change statement, behind `memory.changes`, its
+      counts and `namespace.history_coverage`, and its heads of the keys a list reads for
+      a hidden version take such a row key's head from ClickHouse's history as on
+      ClickHouse, and a page's keys are then judged against the heads above, so a change
+      of the key is listed and counted, and a list counts its gap, where a read by key
+      serves it. N's upstream ladder reads those heads and revisions in one more Postgres
+      statement for each 512 asked keys before the ladder, and the other heads beside it.
+      On a read's upstream notes that statement runs outside their 50 ms slice, inside one
+      300 ms budget for all such statements of the read, which no multiplier scales. A
+      kept head is no head: the newer of the newest revision of its row key that the
+      history lacks and the history's newest version of it, each one the request does not
+      leave out, stands in its place under the shadow, which reports the identity as
+      lagging where the history lacks it and leaves the identity's list under the shadow
+      missing where the request may not read it, and a kept head the first statement did
+      not see cuts the identity. N-1 reads the authority's head under the whole condition,
+      finds none under the shadow, and drops the key there at every bound, and its change
+      statement and a list's heads read ClickHouse's stored head under the whole condition
+      too, so it lists and counts no change or gap of the key; its ladder answers the
+      identity's list under the shadow as missing. While both serve, one request can get
+      either answer: N serves the shared version or its delete where N-1 answers the key
+      as missing under the shadow, N lists and counts a change or a gap of the key where
+      N-1 has none, N's `run.reliance` with `include_content` matches a run's receipt of
+      the shared version, with `now` at the shared head, where N-1 answers `none` with an
+      empty `now`, and N's ladder lists the shared versions under the shadow, or reports
+      the identity as lagging or cut, where N-1's lists none of them. Under either
+      authority N reads the text of a changed item's `now` in `run.reliance` from the
+      history's row at the version `now` names, where N-1 reads today's stored row, so
+      under a kept head N's `now` carries the shared head's text where N-1's on ClickHouse
+      carries none; elsewhere both carry the same text, but for a version the history does
+      not hold yet, whose text N leaves out. Neither build serves a version the reader
+      does not read, and nothing is stored, so a rollback restores N-1's answers and needs
+      no step. N's two kinds of Postgres statement read the revisions of at most 512 asked
+      keys each by the journal's row key index that migration 218 builds online, each
+      partition's first and then the table's, in the partitions whose hour starts before
+      an hour past the statement's start, and each one's delivery by its primary key; N-1
+      reads no such index, each build's commits maintain it, and a rollback leaves it in
+      place. `tests/unit/test_past_time_kept_heads_pg.py` and
+      `tests/unit/test_past_time_list_hidden_keys.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1487. **The figures of `ops.health` and `/v1/health` that count every org's rows and work
+      go only to a caller that reads them, and the parts check judges each partition and
+      each table against the limits ClickHouse applies to it** (no migration, no setting,
+      no stored form; one value added, `figures` `withheld` in the `data` of the
+      `capacity_class`, `clickhouse_parts` and `workers` checks and of `/v1/health`'s
+      `postgres`, `llm_cache`, `embedding_cache`, `langfuse`, `events`, `answer_judge` and
+      `mirrors` blocks; two keys, `partition_parts` in each `top_tables` entry and
+      `limits_read` in the `clickhouse_parts` data; one key, `failures_seen`, in a
+      withheld block in place of its failure counts, and `cloning` and `failing` in a
+      withheld `mirrors` block; `ops._figures_shown`, `capacity_class.uncounted_summary`,
+      `status.figureless_worker_row`, `health._figures_shown`, `health._Cut`,
+      `HealthState.counts_shown`, `ops_store.active_parts_by_table`,
+      `ops_store.insert_limits`). N serves the capacity class's vectors, documents,
+      namespaces and share, each table's parts and rows, each failed merge's count and
+      each worker row's `last_outcome` to every caller with auth off, to a platform admin,
+      and to a caller that reads its org whole (`org_whole_read`), in an org that may hold
+      no labelled row (`label_scope.may_hold_labelled_rows`), and that every org of the
+      namespace directory admits (`every_org_admits`). Any other caller, and every caller
+      while its reach, the orgs or one org's decision cannot be read, gets the three checks
+      with their status, a detail that names no count and `figures` `withheld`, no
+      `top_tables`, failed merges without `failures`, and worker rows without
+      `last_outcome`. N's `/v1/health` serves `last_outcome` (`?include=workers`), the
+      Postgres parked and backlog counts (`?include=postgres`), the counts of the work a
+      process did for every org (the caches' hits, misses, entries and `saved_usd`, the
+      spans forwarded and dropped, scores posted, searches judged, the answer judge's
+      answers judged and skipped, the mirrors by state, the queue depths) and the counts of
+      failures and drops, which grow with the work tried for every org while a dependency
+      is down, the audit rows lost among them, to a platform admin and with auth off
+      alone. Another caller reads `failures_seen`, true once the process counted a failure
+      and until it restarts, in place of a block's failure counts, where a provider's
+      `failing` describes its last call, and whether a mirror is cloning and whether a
+      clone is failing now in place of the mirrors' counts. For that caller the default
+      answer's problems `audit_writes_dropped`, `out_of_date_checks_*`,
+      `code_tier_failing`, `code_tier_far_behind`, `memory_links_behind`,
+      `document_anchors_behind`, `code_repos_untriggered`,
+      `code_audience_config_unversioned`, `embedding_route_failing`,
+      `embedding_route_rebuild_waiting`, `egress_refused` and `trace_orphans` keep their
+      code and severity and say what is wrong without a count (`HealthState.counts_shown`;
+      `loom doctor` reads the counts of the four it reports, `code_tier_failing`,
+      `code_tier_far_behind`, `out_of_date_checks_*` and `egress_refused`),
+      and N's `/v1/health/ready` reasons for a mirror cloning and for a repository's
+      audience configuration name no count for any caller. N-1 serves every figure and
+      every count to every org admin and to any caller of `/v1/health`. N's
+      `clickhouse_parts` compares the most active parts in one partition of a table with
+      the `parts_to_throw_insert` ClickHouse applies to that table and the active parts in
+      all of the table with the most with its `max_parts_in_total`, both read in one
+      statement for the two tables judged that each process keeps for five minutes. When
+      that statement fails the check judges at 3,000 and 100,000, the engine defaults, and
+      says so in its detail and with `limits_read` false. N-1 compares each table's total
+      with a fixed 3,000, so a table with a part in each of 2,700 partitions fails on N-1
+      and is `ok` on N, one at 90% of its `max_parts_in_total` fails on both, and a table
+      whose own `parts_to_throw_insert` is lower fails on N sooner. While both serve, an
+      org admin of one org among several reads the figures from an N-1 replica and not
+      from an N one, a status or a problem's text can differ by replica, and an operator
+      reading the Postgres counts, the caches', the answer judge's, the mirrors' or the
+      audit counts, the failure counts or the problem list's counts without a platform
+      admin's token gets them from N-1 alone. N's dashboard answered by N-1 shows the
+      share as before; N-1's dashboard answered by N with the figures withheld shows a
+      declared class without its share, in the words it uses for no class admitted. For
+      a token that is not a platform admin's, N's `ops.health` sends one statement more,
+      the namespace directory's orgs (the statement `/v1/admin/workers.status` sends), and
+      asks each org's decision until one refuses; with auth off it sends none.
+      N's parts statement groups by partition first and returns every table with active
+      parts where N-1 returned 20: on a store of 303 tables and 4,040 active parts it read
+      the same rows as N-1's, 299,340 bytes where N-1 read 165,540, with 2.4 MB of memory
+      where N-1 used 1.4 MB, in 8 ms where N-1 took 6 (median of ten, measured in the
+      change). Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_ops_health_deployment_figures.py`,
+      `tests/unit/test_ops_health_parts.py`, `tests/unit/test_health_error_text.py` and
+      `tests/unit/test_code_tier_problem.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1488. **A `knowledge.source.consolidate` withheld for `read_per_item` retires the
+      registrations without counts when it sends neither `extend` nor `keep_reason`** (no
+      migration, no setting, no stored form; on the wire a confirm can answer 422
+      `VALIDATION_FAILED` with reason `per_item_into_collection_wide`, and
+      `preview_sha256` is answered in one more case; `consolidate._uncounted_refusal`).
+      Where a registration it counts is read per item, N answers a request with a
+      principal, or one narrowed to an audience, a dry run with neither option with its
+      `preview_sha256`, which covers no count and is the hash any build answers a request
+      that reads every copy for the same registrations, and runs its confirm without
+      reading a count: the survivor's copies per item are not counted, and the re-point
+      and the removal act on every copy. N reads no label state for it, so a caller whose
+      labels may hide a collection-wide copy, or whose label state cannot be read,
+      confirms it too. N refuses such a confirm that retires a registration read per item
+      into a survivor read collection-wide with reason `per_item_into_collection_wide`,
+      whatever options it sends, and any other with `extend` or `keep_reason` with reason
+      `read_per_item`, where N-1 refuses both with reason `read_per_item`, and answers
+      neither dry run a hash. N-1 answers such a dry run no hash and refuses every such
+      confirm with reason `read_per_item` (rule 1478); a build without that rule counts
+      the copies and runs the confirm as that rule says. So while both builds serve, a
+      confirm sent to N-1 after a dry run on N is refused `read_per_item`, or runs with
+      N-1's counts and checks on a build without rule 1478, and the same confirm sent
+      again once N serves it runs. A confirm with neither option sent to N after a dry run
+      on a build without rule 1478, which answers the counted hash, runs without counts,
+      since the hash is the same; after a dry run on N-1 it has no hash to send and is
+      refused `preview_required`. A dashboard of build N-1 shows the steps by hand for N's
+      answer with a hash and offers no confirm; N's dashboard offers the confirm only
+      where an answer with `read_per_item` carries a hash, which N-1's never does, and
+      otherwise shows the steps by hand under a rule it states for a server that retires
+      without counts. A request that reads every copy is answered and consolidates the
+      same on both builds, and both builds write the same rows. A rollback needs no step.
+      `tests/unit/test_consolidate_per_item_counts.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1489. **`memory.record.query`, `memory.record.history`, `memory.record.conflicts` and the
       search records leg leave out the typed record of a memory whose row is `high` in any
       version** (no migration, no setting, no wire field; `record_writers.writer_high`,
       `reads.high_identity_keys`, `pg_records.high_writers`). N's `memory.record.query`

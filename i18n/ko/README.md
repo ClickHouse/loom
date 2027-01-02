@@ -24,7 +24,7 @@ ClickHouse Loom: 코딩 에이전트를 위한 컨텍스트 플레인. 메모리
 
 <p align="center">
   <!-- languages -->
-  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · 한국어 · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский
+  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · 한국어 · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский · हिन्दी · العربية
   <br>
   <a href="https://loom.clickhouse.com/docs/ko/">문서</a>
   <!-- /languages -->

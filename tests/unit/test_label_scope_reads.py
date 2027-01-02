@@ -547,6 +547,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_authority_heads_taken",
             "server.memory.store.past_time:_heads_taken",
             "server.memory.store.past_time:_newest_per_asked",
             "server.memory.store.past_time:_readable_per_key",
@@ -1285,6 +1286,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "parked flag, never row content"
     ),
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
+    "server.memory.store.pg_memory:heads_with_undelivered": (
+        "the label set of a past-time read's shadow heads under the Postgres authority, with "
+        "the label columns of the revisions their history lacks, which tell another person's "
+        "kept head from any other (`past_time._authority_kept`): none is served, the history's "
+        "head taken in its place is judged under the label condition, and a revision the "
+        "history lacks is judged by `label_scope.admits` before it stands as the head"
+    ),
+    "server.memory.store.pg_memory:kept_heads_at_keys": (
+        "the ladder's shadow heads at the asked keys under the kept sets a request does not "
+        "read, under the Postgres authority, with the label columns of the revisions their "
+        "history lacks (`upstream_reads.pg_kept_heads`): no head is served or counted, each "
+        "only tells another person's kept head from any other, and a revision stands in its "
+        "place only once `label_scope.admits` judged it"
+    ),
     "server.memory.store.pg_records:kind_heads": (
         f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
         "(`_WRITER_LABEL`) gives the run's record the label each head is judged by"
