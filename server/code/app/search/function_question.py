@@ -641,13 +641,16 @@ def _collection_result(query: str) -> str:
         or extract_code_facets(query)[0]
         or _example_names_path(prefix, example)
         or _EVIDENCE.search(prefix.replace("-", " "))
-        or re.search(r"\b(?:\w+[- ]sites?|listed|shown|located|visible)\b", prefix, re.I)
+        or re.search(r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible)\b", prefix, re.I)
         or re.search(
             r"\b(?:sub[- ]?)?(?:dirs?|director(?:y|ies)|folders?)\b", prefix + subject, re.I
         )
-        or any(
-            re.fullmatch(r"[^(){}\n]*[/\\][^(){}\n]*", quote[0][1:-1])
-            for quote in _QUOTED_INPUT.finditer(example)
+        # An argument to a constructor can itself name a path.
+        or any("/" in m[0] or "\\" in m[0] for m in _QUOTED_INPUT.finditer(example))
+        or re.search(
+            r"\b(?:path|mkdirs?|makedirs|rmdir|readdir|listdir|scandir|opendir|glob)\s*\(",
+            inputs,
+            re.I,
         )
         or _source_lookup(prefix)
         or _source_lookup(subject)
