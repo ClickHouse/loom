@@ -29,6 +29,7 @@ MIRRORED: tuple[str, ...] = (
     "last_reinforced_at",
     "tags",
     "entities",
+    "readers",
     "valid_at",
     "valid_to",
     "invalid_at",
@@ -99,7 +100,7 @@ def _function_body(fn_name: str) -> str:
 def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
     # find_embedding_stubs' FINAL read of the stubs it hands the worker
     stub_select = _function_body("_stub_rows")
-    for col in ("source_class", "verified", "conflict_checked_at", "content_sha256"):
+    for col in ("source_class", "verified", "conflict_checked_at", "content_sha256", "readers"):
         assert re.search(rf"\b{col}\b", stub_select), f"find_embedding_stubs omits {col}"
     assert "_stub_rows(" in _function_body("find_embedding_stubs")
     from server.memory.store.sweeps import _EMBEDDING_MIRROR_COLUMNS
@@ -108,6 +109,7 @@ def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
     # verified column; the class and the attestation state must come across
     for fn in ("_orphan_heads", "find_memories_to_reindex"):
         assert "_EMBEDDING_MIRROR_COLUMNS" in _function_body(fn), fn
+    assert "m.readers" in _EMBEDDING_MIRROR_COLUMNS
     assert "m.source_class" in _EMBEDDING_MIRROR_COLUMNS
     assert "m.content_sha256" in _EMBEDDING_MIRROR_COLUMNS
     assert re.search(r"\) AS verified\b", _EMBEDDING_MIRROR_COLUMNS)
