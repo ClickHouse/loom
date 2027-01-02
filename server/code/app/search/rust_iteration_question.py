@@ -20,8 +20,8 @@ _SETUP = re.compile(
     r"\.\.\s*\2::(new|default)\(\)\s*\}\s*;?"
 )
 _ITERATING = re.compile(r"\b(?:yield|(?:by|from|when) iterating (?:over|through))\b", re.I)
-_ITERATED_PATHS = re.compile(
-    r"\b(?:what|which) (?:(?:relative|absolute) )?paths?(?= "
+_ITERATED_VALUES = re.compile(
+    r"\b(?:what|which) (?:(?:relative|absolute) )?(?:paths?|lines?|links?)(?= "
     r"(?:(?:does|do|will|would) \w+\(\) yield\b|"
     r"(?:do|will|would) (?:I|we) get (?:from|by) iterating (?:over|through) \w+\(\)))",
     re.I,
@@ -30,8 +30,8 @@ _SOURCE_LOCATION = re.compile(
     r"\b(?:(?:file|path) ?names?|file *: *line|(?:file|source|code) paths?|"
     r"(?:source|code) (?:files?|lines?|links?)|files? (?:and|&|/) lines?|line numbers?|"
     r"(?:no|without|omit|skip|exclude|avoid|do not (?:include|show)|don't (?:include|show)) "
-    r"(?:(?:any|the|source|actual) )?(?:code|snippets?|sources?|implementation)|"
-    r"(?:with|include|show|list|need|want|like|give|provide|which|what) (?:the )?"
+    r"(?:(?:all|any|the|source|actual) ){0,3}(?:code|snippets?|sources?|implementation)|"
+    r"(?:with|include|show|list|need|want|like|give|provide|tell me|which|what) (?:the )?"
     r"(?:(?:relative|absolute|full) )?(?:paths?|files?|links?|lines?)|"
     r"(?:paths?|files?|links?|lines?) (?:only|please|would help)|"
     r"locations?|references?|citations?|call sites?|callers?|definitions?|"
@@ -56,9 +56,21 @@ def asks_for_iterator_locations(query: str) -> bool:
         _EXAMPLE.fullmatch(part.strip()) for part in query.split("`")[1::2]
     ):
         return False
-    # Literal arguments and the paths yielded by the call are not source locations.
-    text = _ITERATED_PATHS.sub("which results", _QUOTED_INPUT.sub("input()", query))
-    return bool(_SOURCE_LOCATION.search(text))
+    # Exclude the literal inputs and the values emitted by the iterator.
+    text = _ITERATED_VALUES.sub("which results", _QUOTED_INPUT.sub("input()", query))
+    if _SOURCE_LOCATION.search(text.replace("’", "'")):
+        return True
+    # A separate constraint can be a fragment with no interrogative or verb.
+    tail = text.partition("?")[2]
+    return any(
+        "?" not in sentence
+        and re.search(
+            r"\b(?:code|sources?|snippets?|implementations?|paths?|files?|lines?|links?|tests?)\b",
+            sentence,
+            re.I,
+        )
+        for sentence in re.split(r"(?<=[.?!;])\s+", tail)
+    )
 
 
 def iterator_request(query: str) -> _Request | None:
@@ -111,7 +123,7 @@ def iterator_request(query: str) -> _Request | None:
         return None
     if asks_for_iterator_locations(query):
         return None
-    text = _ITERATED_PATHS.sub("which results", "".join(parts))
+    text = _ITERATED_VALUES.sub("which results", "".join(parts))
     questions = []
     for sentence in re.split(r"(?<=[.?!;])\s+", text):
         if _EXTRA_REQUEST.search(
