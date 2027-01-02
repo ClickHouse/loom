@@ -146,8 +146,8 @@ def _factory_source(
     return None
 
 
-def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str) -> bool:
-    """Only a local registration decorator that returns its original class is transparent."""
+def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str, methods: set[str]) -> bool:
+    """A decorator can return the same class after replacing a method on the dispatch path."""
     if fn.decorator_list or _arguments(fn, call, bound=False) is None:
         return False
     body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
@@ -155,7 +155,12 @@ def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str) -> bool
         case [ast.FunctionDef() as inner, ast.Return(value=ast.Name(id=name))] if (
             inner.name == name
         ):
-            return _returns_class(inner, field) and not _mutated(list(ast.walk(inner)), field)
+            nodes = list(ast.walk(inner))
+            return (
+                _returns_class(inner, field)
+                and not writes_attribute(nodes, methods)
+                and not _mutated(nodes, field)
+            )
     return False
 
 
@@ -187,6 +192,7 @@ def _decorator_proof(
     name: str,
     call: ast.Call,
     handlers: _HandlerImport,
+    methods: set[str],
     generator: str = "",
 ) -> bool | public_import.RankedSources:
     path = registration.path
@@ -202,7 +208,7 @@ def _decorator_proof(
             and hits[0].symbol == symbol
             and hits[0].end_line < registration.start_line
             and (fn := plain_function(hits[0], [])) is not None
-            and _identity_decorator(fn, call, field)
+            and _identity_decorator(fn, call, field, methods)
         )
 
     # The head can change after retrieval. Match both the assignment and every factory piece.
@@ -241,7 +247,7 @@ def _decorator_proof(
                 and stmt.name == name
                 and stmt.lineno < registration.start_line
             ):
-                return path if _identity_decorator(stmt, call, field) else None
+                return path if _identity_decorator(stmt, call, field, methods) else None
         return None
 
     return public_import.RankedSources(set(), {path}, set(), match)
@@ -283,6 +289,7 @@ def _result_proof(
     factory: ast.FunctionDef,
     field: str,
     handlers: _HandlerImport,
+    methods: set[str],
 ) -> bool | public_import.RankedSources:
     """Require one outer return and one binding of its result, excluding nested returns."""
     scope = _binding_nodes(ast.Module(body=factory.body, type_ignores=[]))
@@ -316,7 +323,7 @@ def _result_proof(
                 isinstance(applied, ast.Call) and counts[result] == 1 and not counts[wrapper]
             ):
                 return _decorator_proof(
-                    units, registration, factory, field, wrapper, applied, handlers
+                    units, registration, factory, field, wrapper, applied, handlers, methods
                 )
             case _:
                 return False
@@ -331,13 +338,13 @@ def _result_proof(
             case ast.Assign(
                 targets=[ast.Name(id=target)],
                 value=ast.Call(
-                    func=ast.Call(func=ast.Name(id=decorator)) as call,
+                    func=ast.Call(func=ast.Name(id=wrapper)) as call,
                     args=[ast.Name(id=source)],
                     keywords=[],
                 ),
-            ) if target == source == result and not counts[decorator]:
+            ) if target == source == result and not counts[wrapper]:
                 return _decorator_proof(
-                    units, registration, factory, field, decorator, call, handlers, generator
+                    units, registration, factory, field, wrapper, call, handlers, methods, generator
                 )
     return False
 

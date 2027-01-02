@@ -271,7 +271,12 @@ def _dispatch_receiver(
     bindings = imports.bindings(module, nodes)
     if bindings is None:
         return None
-    handlers = {target.name: target for target in targets.values()}
+    # A module import needs an unshadowed name. A local import binds its own name once.
+    bindings = {
+        name: target
+        for name, target in bindings.items()
+        if counts[name.partition(".")[0]] == (0 if name in imports.modules[module] else 1)
+    }
     same_job = True
     for call in nodes:
         if not isinstance(call, ast.Call):
@@ -301,8 +306,6 @@ def _dispatch_receiver(
                     pending.add(_Dispatch(owner, name, False))
                 elif (binding := bindings.get(_module_alias(child))) and not binding[1]:
                     pending.add(_Dispatch(binding[0], name, job))
-                elif target := handlers.get(name):
-                    pending.add(_Dispatch(target.scope, name, job))
                 continue
             case ast.Subscript(value=mapping, slice=key):
                 pass
@@ -324,6 +327,8 @@ def _dispatch_receiver(
             return None
         if job is False:
             same_job = False
+            target = targets[index.value]
+            pending.add(_Dispatch(target.scope, target.name, False))
         elif job:
             pending.add(targets[index.value])
     return same_job
@@ -485,42 +490,88 @@ def _concrete(fn: ast.FunctionDef) -> bool:
     )
 
 
+def _handler_slots(value: ast.expr, receiver: str, field: str) -> set[int]:
+    if isinstance(value, ast.IfExp) and isinstance(value.body, ast.List) and not value.body.elts:
+        value = value.orelse
+    if not isinstance(value, ast.ListComp) or not isinstance(value.elt, ast.Tuple):
+        return set()
+    slots = set()
+    for i, part in enumerate(value.elt.elts):
+        match part:
+            case ast.Subscript(
+                value=ast.Attribute(value=ast.Name(id=owner), attr=name), slice=ast.Name()
+            ) if owner == receiver and name == field:
+                slots.add(i)
+    return slots
+
+
+def _collected(
+    nodes: list[ast.AST], source: ast.Name, receiver: str, field: str, bindings: int
+) -> set[int]:
+    """Every assignment must read the same table or the cache filled from that table."""
+    reads = {source}
+    caches: set[str] = set()
+    loaded: set[str] = set()
+    slots: set[int] | None = None
+    for node in nodes:
+        match node:
+            case ast.Compare(
+                left=ast.Name() as name, ops=[ast.Is()], comparators=[ast.Constant(value=None)]
+            ):
+                reads.add(name)
+            case ast.Assign(targets=targets, value=value) if any(
+                isinstance(t, ast.Name) and t.id == source.id for t in targets
+            ):
+                bindings -= 1
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id == receiver
+                ):
+                    loaded.add(value.attr)
+                    continue
+                indices = _handler_slots(value, receiver, field)
+                if not indices:
+                    return set()
+                slots = indices if slots is None else slots & indices
+                for target in targets:
+                    if (
+                        isinstance(target, ast.Attribute)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == receiver
+                    ):
+                        caches.add(target.attr)
+    if (
+        bindings
+        or not loaded <= caches
+        or any(
+            isinstance(n, ast.Name)
+            and n.id == source.id
+            and isinstance(n.ctx, ast.Load)
+            and n not in reads
+            for n in nodes
+        )
+    ):
+        return set()
+    return slots or set()
+
+
 def _iterates_handlers(fn: ast.FunctionDef, nodes: list[ast.AST], field: str) -> bool:
     """A factory can collect indexed handlers and pass the job to each one in a loop."""
     receiver = (fn.args.posonlyargs + fn.args.args)[0].arg
-    collected: dict[str, set[int]] = {}
-    for node in nodes:
-        if not isinstance(node, ast.Assign):
-            continue
-        value = node.value
-        if (
-            isinstance(value, ast.IfExp)
-            and isinstance(value.body, ast.List)
-            and not value.body.elts
-        ):
-            value = value.orelse
-        if not isinstance(value, ast.ListComp) or not isinstance(value.elt, ast.Tuple):
-            continue
-        for i, part in enumerate(value.elt.elts):
-            match part:
-                case ast.Subscript(
-                    value=ast.Attribute(value=ast.Name(id=owner), attr=name), slice=ast.Name()
-                ) if owner == receiver and name == field:
-                    for target in node.targets:
-                        if isinstance(target, ast.Name):
-                            collected.setdefault(target.id, set()).add(i)
+    counts = binding_counts(nodes)
     for loop in nodes:
         if not (
             isinstance(loop, ast.For)
             and isinstance(loop.iter, ast.Name)
             and isinstance(loop.target, ast.Tuple)
-            and (slots := collected.get(loop.iter.id))
+            and (slots := _collected(nodes, loop.iter, receiver, field, counts[loop.iter.id]))
         ):
             continue
         handlers = {
             item.id
             for i, item in enumerate(loop.target.elts)
-            if i in slots and isinstance(item, ast.Name)
+            if i in slots and isinstance(item, ast.Name) and counts[item.id] == 1
         }
         for child in ast.walk(loop):
             match child:
@@ -540,6 +591,7 @@ def _callback_sources(
     targets: dict[str, _Dispatch],
     factory_module: str,
     imports: _CallImports,
+    methods: set[str],
 ) -> tuple[list[ast.AST] | None, bool]:
     """Public helpers and receiver methods can change a callback without ranking for a slot."""
     if not (sources := _neighbors(units, entry, module, factory, imports)):
@@ -566,13 +618,14 @@ def _callback_sources(
     registered = {_Dispatch(module, name, None) for name in handlers}
     root = _Dispatch("", bare_name(entry.symbol))
     pending = {root}
-    concrete = reached = False
+    concrete = False
+    reached: set[str] = set()
     seen: set[_Dispatch] = set()
     while pending or registered:
         # Check the entry path before inspecting registrations for writes.
         # A visible implementation can completely bypass a registered handler.
         if not pending:
-            if concrete and not reached:
+            if concrete and not handlers <= reached:
                 return None, False
             pending, registered = registered, set()
         current = pending.pop()
@@ -580,7 +633,7 @@ def _callback_sources(
             continue
         seen.add(current)
         if current.scope == module and current.name in handlers:
-            reached = True
+            reached.add(current.name)
             if current.owns_job is False:
                 complete = False
         matches = _dispatch_methods(sources, current)
@@ -598,15 +651,13 @@ def _callback_sources(
                 if concrete:
                     return None, False
                 concrete = True
-            if not same_job or (
-                current.owns_job and _iterates_handlers(method, body, factory.field)
-            ):
-                reached = True
+            if current.owns_job and _iterates_handlers(method, body, factory.field):
+                reached.update(handlers)
             complete = complete and same_job
             if method is first:
                 sources.nodes.extend(body)
     # Initializers omit writes that store an unchanged argument. Even those can shadow a method.
-    methods = {call.name for call in seen if not call.scope}
+    methods.update(call.name for call in seen if not call.scope)
     visible = sources.nodes + factory.nodes
     if writes_attribute(visible, methods, dynamic=False) or any(
         writes_attribute(ast.walk(fn), methods, dynamic=False)
@@ -750,11 +801,6 @@ def _select(
     alias = aliases.pop()
     if not (module := _imported(units, unit, setup.func.id, alias, names)):
         return None
-    proof = _result_proof(
-        units, unit, definition, factory.field, _HandlerImport(alias, module, names)
-    )
-    if not proof:
-        return None
     functions = _functions(rows, hidden, module)
     attempts = 0
     handlers = []
@@ -792,6 +838,7 @@ def _select(
                     if args and obj == args[0].arg and bound[obj] == 1:
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
+    methods: set[str] = set()
     sources, complete = _callback_sources(
         units,
         hidden,
@@ -801,8 +848,15 @@ def _select(
         {key: _Dispatch(module, name) for key, (_, name) in requested.items()},
         module_scope(unit.path),
         imports,
+        methods,
     )
     if sources is None or _mutated(sources, factory.field):
+        return None
+    if not (
+        proof := _result_proof(
+            units, unit, definition, factory.field, _HandlerImport(alias, module, names), methods
+        )
+    ):
         return None
     if not complete and not all(_source_intact(rows[i], hidden, factory.field) for i in selected):
         return None

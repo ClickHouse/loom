@@ -400,6 +400,7 @@ async def test_a_write_before_the_callback_keeps_only_the_registered_handlers(
     unit = next(row for row in rows if row.unit_id == target)
     if target == "Job::apply_rules":
         unit.body = "    def apply_rules(self, data): return self.handlers['bundle'](self, data)\n"
+        rows[9].body = "def bundle(job, parts): return round_off(job, parts['round'])\n"
     unit.body = unit.body.replace(": ", f": {write}; ")
     order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
@@ -488,6 +489,7 @@ async def test_visible_writes_count_even_when_the_helper_is_not_promoted(
     state, rows = _case(callback=True)
     if method:
         rows[0].body = "    def apply_rules(self, data): self.prepare(); return self.run(data)\n"
+        rows[9].body = "def bundle(job, parts): return round_off(job, parts['round'])\n"
         helper = _unit("api", "Job::prepare", f"    def prepare(self): self.{field} = other", 14)
         rows.append(
             _unit(
@@ -1592,11 +1594,14 @@ async def test_a_constructor_can_dispatch_through_a_replacement_private_table(ta
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize(
     "option",
     ["handlers=custom", "handlers={'round': custom}", "custom", "*args", "**opts", "trace=True"],
 )
-async def test_the_entry_call_can_supply_its_own_handler_table(wrapped: bool, option: str) -> None:
+async def test_the_entry_call_can_supply_its_own_handler_table(
+    wrapped: bool, nested: bool, option: str
+) -> None:
     state, rows = _case(callback=not wrapped)
     rows[2 if wrapped else 0].body = (
         "    def apply_rules(self, data, handlers=None, trace=False): "
@@ -1605,8 +1610,12 @@ async def test_the_entry_call_can_supply_its_own_handler_table(wrapped: bool, op
     query = (_QUERY if wrapped else _CALLBACK).replace(
         "apply_rules([])", f"apply_rules([], {option})"
     )
+    if not nested:
+        query = query.replace("{'bundle': [{'round': 3}, {'round': 8}]}", "{'round': 3}").replace(
+            "{'bundle': {'round': 2}}", "{'round': 2}"
+        )
     order = await place_factory_handlers(state, rows, query, [])
-    if option == "trace=True":
+    if option == "trace=True" and not nested:
         assert "round_off" in state.body_group
     else:
         assert order is rows
@@ -2326,9 +2335,13 @@ async def test_an_entry_can_bypass_the_registered_handler(delegate: str) -> None
     assert not state.body_group
 
 
+@pytest.mark.parametrize(
+    "change", ["pass", "pairs.clear()", "pairs = [(fixed_round, v) for v in self.data.values()]"]
+)
 @pytest.mark.parametrize("source", ["pairs", "self.others"])
 async def test_an_entry_can_collect_the_registered_handlers_before_invoking_them(
     source: str,
+    change: str,
 ) -> None:
     state, rows = _job_case("pass")
     rows[0] = _unit(
@@ -2336,6 +2349,7 @@ async def test_an_entry_can_collect_the_registered_handlers_before_invoking_them
         "Job::apply_rules",
         "    def apply_rules(self, data):\n"
         "        pairs = [(self.handlers[k], v) for k, v in self.data.items()]\n"
+        f"        {change}\n"
         f"        for transform, value in {source}:\n"
         "            yield transform(self, value)",
         10,
@@ -2343,10 +2357,55 @@ async def test_an_entry_can_collect_the_registered_handlers_before_invoking_them
     rows[0].via = "both"
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await _order(state, rows, query)
-    if source == "pairs":
+    if source == "pairs" and change == "pass":
         assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
     else:
         assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize("result", ["parts['round'] * 5", "fixed_round(self, parts['round'])"])
+async def test_a_handler_can_finish_without_dispatching_a_nested_key(result: str) -> None:
+    state, rows = _job_case("pass")
+    rows[0].body = (
+        "    def apply_rules(self, data): "
+        "return self.handlers['bundle'](self, self.data['bundle'])\n"
+    )
+    rows[3], rows[9] = rows[9], rows[3]
+    rows.append(rows[4])
+    rows[4] = _unit("api", "Job::process", f"    def process(self, parts): return {result}", 15)
+    order = await _order(state, rows, _CALLBACK)
+    assert order[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("binding", "parameter", "call"),
+    [
+        ("", "pricing=Fixed()", "pricing.round_off"),
+        ("from cart import ops", "ops=Fixed()", "ops.round_off"),
+        ("from cart import ops as fees", "fees=Fixed()", "fees.round_off"),
+        (
+            "import cart.ops\nfrom types import SimpleNamespace",
+            "cart=SimpleNamespace(ops=Fixed())",
+            "cart.ops.round_off",
+        ),
+        ("from cart.ops import round_off", "round_off=fixed_round", "round_off"),
+        ("from .ops import round_off as run", "run=fixed_round", "run"),
+    ],
+)
+async def test_a_parameter_can_shadow_the_registered_handler_or_its_module(
+    binding: str, parameter: str, call: str
+) -> None:
+    state, rows = _job_case("pass")
+    if binding:
+        rows.append(_unit("api", "", binding, 1, "other"))
+    if "." in call:
+        rows[4] = _unit("api", "Fixed::round_off", "    def round_off(self, job, n): return 7", 3)
+    dispatch = f"{call}(self, self.data['round'])"
+    rows[0].body = f"    def apply_rules(self, data, {parameter}): return {dispatch}\n"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
 
 
 @pytest.mark.parametrize("receiver", ["self", "self.child"])
@@ -2804,3 +2863,39 @@ async def test_a_factory_class_can_inherit_its_initializer_and_entry_from_differ
         assert not state.body_group
     else:
         assert order[2].unit_id == "round_off"
+
+
+@pytest.mark.parametrize("ranked", [True, False])
+@pytest.mark.parametrize("member", ["apply_rules", "run", "unrelated"])
+async def test_a_decorator_can_replace_the_entry_or_its_delegate(ranked: bool, member: str) -> None:
+    state, rows, publish = _decorated()
+    rows[8].body = "from cart import ops; from cart.api import Job, replace\n"
+    rows[3].body = rows[3].body.replace("class Runner:", "class Runner(Job):")
+    rows[2].body = "    def apply_rules(self, data): return self.run(data)\n"
+    rows[
+        1
+    ].body = "def bundle(job, parts): return [job.RULES['round'](job, p['round']) for p in parts]\n"
+    rows[4] = _unit("api", "replace", "def replace(self, data): return [7]", 1)
+    rows.append(_unit("api", "Job::__init__", "    def __init__(self, data): self.data = data", 6))
+    rows.append(
+        _unit(
+            "api",
+            "Job::run",
+            "    def run(self, data): return self.RULES['bundle'](self, self.data['bundle'])",
+            12,
+        )
+    )
+    publish.body = publish.body.replace("catalogue[key] = cls", f"cls.{member} = replace")
+    if ranked:
+        rows.append(publish)
+
+    async def verify(plan: RankedSources) -> str | None:
+        source = "".join(u.body for u in (rows[8], publish, rows[3], rows[6]))
+        return plan.match({"cart/plans.py": source})
+
+    order = await place_factory_handlers(state, rows, _QUERY, [], verify=verify)
+    if member == "unrelated":
+        assert "round_off" in state.body_group
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
