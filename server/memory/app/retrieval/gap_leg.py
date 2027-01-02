@@ -84,6 +84,8 @@ COLUMNS = ", ".join(
         ("reach_removed", "Array(String)"),
         # The reader list the fact leg's user term reads (`memory_readers.reach_sql`).
         ("readers", "Array(String)"),
+        # Principals shut out of an open row, read by the same predicate.
+        ("denied", "Array(String)"),
     )
 )
 # The table's MATERIALIZED columns, by the table's expressions.

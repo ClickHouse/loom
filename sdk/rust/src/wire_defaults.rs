@@ -19782,6 +19782,12 @@ fn default_memory_get_by_id_output_entity_types(
 fn default_memory_readers_output_updated() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_readers_output_skipped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_readers_output_denied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_readers_output_readers() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }

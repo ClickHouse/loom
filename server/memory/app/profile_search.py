@@ -45,7 +45,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.llm import embedding_route, endpoint_posture
 from server.llm.embedding_route import Reads
 from server.memory.domain.excerpt import readable_json
-from server.memory.domain.memory_readers import readers_of
+from server.memory.domain.memory_readers import denied_of, readers_of
 from server.memory.domain.temporal_sql import served_status_sql
 from server.observability import degradations
 from server.settings import settings
@@ -408,6 +408,7 @@ async def queue_profile_reembed(
                 content_sha256=str(r.get("content_sha256") or ""),
                 **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
                 readers=readers_of(r),
+                denied=denied_of(r),
             )
             for r in rows
         ]

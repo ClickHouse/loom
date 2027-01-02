@@ -1693,10 +1693,13 @@ One memory, by key, or every live memory carrying `tag`.
 | `memory_key` | `str \| None` | `None` |  |
 | `tag` | `str \| None` | `None` |  |
 | `principal` | `str` | required |  |
+| `narrow` | `bool` | `False` | Grant by tag starts a reader list on each open row when true (default false); a grant by memory_key always starts that list. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `updated` | `int` |  |
+| `skipped` | `int` | Open rows a grant by tag left unchanged, because the principal can already read them. |
+| `denied` | `int` | Open rows this call added the principal to the deny list of. |
 | `readers` | `list[str]` |  |
 | `memory_keys` | `list[str]` |  |
 
@@ -2967,10 +2970,13 @@ One memory, by key, or every live memory carrying `tag`.
 | `memory_key` | `str \| None` | `None` |  |
 | `tag` | `str \| None` | `None` |  |
 | `principal` | `str` | required |  |
+| `narrow` | `bool` | `False` | Grant by tag starts a reader list on each open row when true (default false); a grant by memory_key always starts that list. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `updated` | `int` |  |
+| `skipped` | `int` | Open rows a grant by tag left unchanged, because the principal can already read them. |
+| `denied` | `int` | Open rows this call added the principal to the deny list of. |
 | `readers` | `list[str]` |  |
 | `memory_keys` | `list[str]` |  |
 

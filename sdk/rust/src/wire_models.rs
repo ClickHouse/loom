@@ -115542,6 +115542,10 @@ impl MemoryGetByIdInput {
 pub struct MemoryReadersOutput {
     #[serde(default = "default_memory_readers_output_updated")]
     pub updated: Integer,
+    #[serde(default = "default_memory_readers_output_skipped")]
+    pub skipped: Integer,
+    #[serde(default = "default_memory_readers_output_denied")]
+    pub denied: Integer,
     #[serde(default = "default_memory_readers_output_readers")]
     pub readers: Vec<String>,
     #[serde(default = "default_memory_readers_output_memory_keys")]
@@ -115600,6 +115604,12 @@ pub struct MemoryReadersInput {
     )]
     pub tag: Option<Option<String>>,
     pub principal: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub narrow: Option<bool>,
 }
 impl MemoryReadersInput {
     pub fn new(principal: impl Into<String>) -> Self {
@@ -115613,6 +115623,7 @@ impl MemoryReadersInput {
             memory_key: None,
             tag: None,
             principal: principal.into(),
+            narrow: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -115653,6 +115664,10 @@ impl MemoryReadersInput {
     }
     pub fn tag_null(mut self) -> Self {
         self.tag = Some(None);
+        self
+    }
+    pub fn narrow(mut self, narrow: bool) -> Self {
+        self.narrow = Some(narrow);
         self
     }
     pub async fn send(
@@ -126049,6 +126064,12 @@ pub struct MemoryRevokeInput {
     )]
     pub tag: Option<Option<String>>,
     pub principal: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub narrow: Option<bool>,
 }
 impl MemoryRevokeInput {
     pub fn new(principal: impl Into<String>) -> Self {
@@ -126062,6 +126083,7 @@ impl MemoryRevokeInput {
             memory_key: None,
             tag: None,
             principal: principal.into(),
+            narrow: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -126102,6 +126124,10 @@ impl MemoryRevokeInput {
     }
     pub fn tag_null(mut self) -> Self {
         self.tag = Some(None);
+        self
+    }
+    pub fn narrow(mut self, narrow: bool) -> Self {
+        self.narrow = Some(narrow);
         self
     }
     pub async fn send(

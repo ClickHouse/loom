@@ -1163,19 +1163,25 @@ the user id that subject names, and its agent id. Loom Lite, and a server that d
 not require a token, uses the `user_id` the call declares.
 
 `memory.grant` adds a principal and `memory.revoke` removes one, by `memory_key` or by
-`tag`. Each call writes an audit row that names the key or the tag and the principal.
-The memory's value does not change. A revoke is visible on the next read. The first
-grant on a row that names no readers keeps that row's user on the list, or one caller id when that user is the shared one. Revoking the
-last reader stores an empty list, which restores today's reach. On a non-empty
-list, a caller the list names may change it, and so may the row's user, and the
-shared identity on a row filed under it. A caller none of those admit gets the
-answer for a missing key.
+`tag`. Each call writes an audit row that names the key or the tag and the principal,
+and reports `updated`, `skipped` and `denied`. The memory's value does not change. A
+revoke is visible on the next read. A grant by tag leaves an open row unchanged and
+counts it in `skipped`, because the principal can already read it. Passing `narrow`,
+or granting by `memory_key`, starts the reader list: the row's user stays on it, or
+one caller id when that user is the shared one. A revoke on an open row records the
+principal on `denied` and counts the row in `denied`. A later grant of that principal
+clears the entry and leaves the row open. A row that already names readers changes
+only that list, and a deny does not override it. Revoking the last reader stores an
+empty list, which restores today's reach except for principals still named in `denied`.
+On a non-empty list, a caller the list names may change it, and so may the row's user,
+and the shared identity on a row filed under it. A caller none of those admit gets
+the answer for a missing key.
 
 `memory.set` and `memory.bulk_set` answer 422 `UNKNOWN_ARGUMENT` for an unknown field,
 including an unknown key on a bulk entry, and store nothing. The retired field
 `await_verdict` is still ignored and named in `ignored_args`. `memory.pin` still
 reports an unknown field and applies the rest of the call.
 
-A write that stores a non-empty list waits until every live server has the column, and
-otherwise answers 503 `rollout_incomplete`. A server that does not read the column
-serves the row to every caller its user admits.
+A write that stores a non-empty reader list, or a non-empty deny list, waits until
+every live server has that column, and otherwise answers 503 `rollout_incomplete`. A
+server that does not read the column serves the row to every caller its user admits.

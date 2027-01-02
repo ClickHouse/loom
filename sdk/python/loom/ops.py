@@ -40039,6 +40039,7 @@ class MemoryReadersInput(TypedDict, total=False):
     memory_key: NotRequired[Optional[str]]
     tag: NotRequired[Optional[str]]
     principal: Required[str]
+    narrow: NotRequired[bool]
 
 
 class MemoryReadersBody(TypedDict, total=False):
@@ -40053,12 +40054,15 @@ class MemoryReadersBody(TypedDict, total=False):
     memory_key: NotRequired[Optional[str]]
     tag: NotRequired[Optional[str]]
     principal: Required[str]
+    narrow: NotRequired[bool]
 
 
 class MemoryReadersOutput(TypedDict, total=False):
     "How many memories the call changed, and the list a single key now has."
 
     updated: NotRequired[int]
+    skipped: NotRequired[int]
+    denied: NotRequired[int]
     readers: NotRequired[list[str]]
     memory_keys: NotRequired[list[str]]
 

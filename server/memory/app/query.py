@@ -2036,13 +2036,13 @@ def _without_other_readers(
     rows: list[MemoryRow], user_id: str | None
 ) -> tuple[list[MemoryRow], int]:
     """The rows `user_id` may read, and how many a reader list held back."""
-    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+    from server.memory.domain.memory_readers import caller_principals, row_blocked
 
     principals = caller_principals(user_id)
     admitted: list[MemoryRow] = []
     held = 0
     for row in rows:
-        if blocks(readers_of(row), principals):
+        if row_blocked(row, principals):
             held += 1
             continue
         admitted.append(row)

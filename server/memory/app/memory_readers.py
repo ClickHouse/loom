@@ -2,8 +2,9 @@
 
 A grant or a revoke writes a new version of the memory whose value and content
 hash stay as they are, then re-emits the embedding rows at that version so the
-next search sees the list. The audit row names the key or the tag and the
-principal.
+next search sees the lists. A grant by tag leaves an open row unchanged. A
+revoke on an open row records the principal on `denied`. The audit row names
+the key or the tag and the principal.
 """
 
 from __future__ import annotations
@@ -18,19 +19,20 @@ from server.core.read_envelope import Coverage, coverage_withhold
 from server.memory.api.models_ask import MemoryAskOutput
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.domain.memory_readers import (
+    DENIED_MIGRATION,
     READERS_MIGRATION,
     blocks,
     caller_is_shared,
     caller_principals,
     can_change,
     declared_principals,
-    grant_list,
+    denied_of,
     install_principal_resolver,
     install_shared_caller,
     kept_caller,
     normalize_readers,
+    plan_reader_edit,
     readers_of,
-    revoke_list,
     token_principals,
 )
 from server.memory.domain.memory_types import is_embedded
@@ -88,6 +90,8 @@ def readers_audit_subject(input: Any, response: Any) -> dict[str, Any]:
         "tag": input.tag,
         "principal": input.principal,
         "updated": int(body.get("updated") or 0),
+        "skipped": int(body.get("skipped") or 0),
+        "denied": int(body.get("denied") or 0),
         "readers": list(body.get("readers") or []),
     }
 
@@ -105,33 +109,57 @@ async def _change(input: Any, *, grant: bool) -> Any:
         or not can_change(readers_of(rows[0]), principals, rows[0].user_id, shared_caller=shared)
     ):
         raise NotFoundError("memory not found")
-    changed: list[tuple[Any, list[str]]] = []
+    writes: list[tuple[Any, list[str], list[str]]] = []
+    skipped = 0
+    denied_rows = 0
+    keep = kept_caller(principals)
+    by_tag = input.tag is not None
     for row in rows:
         if not can_change(readers_of(row), principals, row.user_id, shared_caller=shared):
             continue
-        current = readers_of(row)
         try:
-            nxt = (
-                grant_list(current, principal, row.user_id, kept_caller(principals))
-                if grant
-                else revoke_list(current, principal)
+            edit = plan_reader_edit(
+                readers_of(row),
+                denied_of(row),
+                principal,
+                row.user_id,
+                grant=grant,
+                by_tag=by_tag,
+                narrow=bool(input.narrow),
+                keep=keep,
             )
         except ValueError as exc:
-            raise ValidationError(str(exc), field="readers") from exc
-        if nxt is None or nxt == current:
+            field = "denied" if str(exc).startswith("denied") else "readers"
+            raise ValidationError(str(exc), field=field) from exc
+        if edit is None:
             continue
-        changed.append((row, nxt))
-    if not changed:
+        if edit.effect == "skip":
+            skipped += 1
+            continue
+        writes.append((row, edit.readers, edit.denied))
+        if edit.effect == "deny":
+            denied_rows += 1
+    if not writes:
         only = readers_of(rows[0]) if len(rows) == 1 else []
-        return MemoryReadersOutput(updated=0, readers=only, memory_keys=[])
-    if any(nxt for _row, nxt in changed):
+        return MemoryReadersOutput(
+            updated=0, skipped=skipped, denied=denied_rows, readers=only, memory_keys=[]
+        )
+    if any(barred for _row, _readers, barred in writes):
+        await _fleet(DENIED_MIGRATION)
+    elif any(nxt for _row, nxt, _barred in writes):
         await _fleet()
     keys: list[str] = []
-    for row, nxt in changed:
-        await _write_readers(row, nxt)
+    for row, nxt, barred in writes:
+        await _write_readers(row, nxt, barred)
         keys.append(row.memory_key)
-    shown = changed[0][1] if input.memory_key else []
-    return MemoryReadersOutput(updated=len(changed), readers=shown, memory_keys=keys)
+    shown = writes[0][1] if input.memory_key else []
+    return MemoryReadersOutput(
+        updated=len(writes),
+        skipped=skipped,
+        denied=denied_rows,
+        readers=shown,
+        memory_keys=keys,
+    )
 
 
 def _principal(value: str) -> str:
@@ -156,10 +184,10 @@ def _listed(row: Any) -> bool:
     return bool(raw)
 
 
-async def _fleet() -> None:
+async def _fleet(migration: int = READERS_MIGRATION) -> None:
     from server.auth.machines import require_fleet_cached
 
-    await require_fleet_cached(READERS_MIGRATION)
+    await require_fleet_cached(migration)
 
 
 async def _rows(
@@ -221,7 +249,7 @@ async def _tagged(input: Any, principals: frozenset[str], shared_caller: bool) -
     return admitted
 
 
-async def _write_readers(row: Any, readers: list[str]) -> None:
+async def _write_readers(row: Any, readers: list[str], denied: list[str]) -> None:
     from server.core.ch import get_client
     from server.memory.store.embeddings import reemit_embedding_rows_for_keys
     from server.memory.store.lifecycle import insert_versions_over_heads
@@ -232,6 +260,7 @@ async def _write_readers(row: Any, readers: list[str]) -> None:
         row,
         version=version,
         readers=list(readers),
+        denied=list(denied),
         content_sha256=row.content_sha256,
     )
     await insert_versions_over_heads([stored], [row], ch=get_client(), exact=True)
@@ -242,7 +271,7 @@ async def _write_readers(row: Any, readers: list[str]) -> None:
     key = identity_key(row)
     sha = str(row.content_sha256 or "")
     await reemit_embedding_rows_for_keys(
-        [(key, {"readers": list(readers), "version": version})],
+        [(key, {"readers": list(readers), "denied": list(denied), "version": version})],
         ch=get_client(),
         of_content={key: sha} if is_content_hash(sha) else None,
     )
@@ -269,8 +298,10 @@ async def withheld_in_scope(
         "org = {org:String}",
         "namespace = {ns:String}",
         "tombstoned_at IS NULL",
-        "notEmpty(readers)",
-        "NOT hasAny(readers, {reader_ids:Array(String)})",
+        "("
+        "(notEmpty(readers) AND NOT hasAny(readers, {reader_ids:Array(String)}))"
+        " OR (empty(readers) AND hasAny(denied, {reader_ids:Array(String)}))"
+        ")",
     ]
     if agent not in ("", "*"):
         where.append("agent = {agent:String}")
@@ -377,8 +408,8 @@ def _hit_blocked(
             matched = [row for row in rows if row["user_id"] == user]
         if not matched:
             return False
-        return any(blocks(row["readers"], principals) for row in matched)
-    return any(blocks(row["readers"], principals) for row in rows)
+        return any(blocks(row["readers"], principals, row.get("denied")) for row in matched)
+    return any(blocks(row["readers"], principals, row.get("denied")) for row in rows)
 
 
 async def _reader_table(
@@ -400,7 +431,7 @@ async def _reader_table(
         try:
             found = await client.query_all(
                 """
-                SELECT namespace, memory_key, agent, user_id, readers
+                SELECT namespace, memory_key, agent, user_id, readers, denied
                 FROM loom.memory FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND memory_key IN {keys:Array(String)}
@@ -412,7 +443,7 @@ async def _reader_table(
             log.warning("readers lookup failed: %s", type(exc).__name__)
             for key in keys:
                 table[(namespace, key)] = [
-                    {"blocked": True, "agent": "", "user_id": "", "readers": []}
+                    {"blocked": True, "agent": "", "user_id": "", "readers": [], "denied": []}
                 ]
             continue
         for row in found:
@@ -421,6 +452,7 @@ async def _reader_table(
                     "agent": str(row.get("agent") or ""),
                     "user_id": str(row.get("user_id") or ""),
                     "readers": list(row.get("readers") or []),
+                    "denied": list(row.get("denied") or []),
                 }
             )
     return table
