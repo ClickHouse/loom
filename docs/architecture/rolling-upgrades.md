@@ -40966,6 +40966,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **`memory.owner_report` counts a read only for a key whose every row is one of the
+      owner's that the caller reads, and `memory.exposure_summary` serves its roll-up rows
+      only to a caller whose labels keep every row of the namespace** (no migration, no
+      setting, no stored form, no wire field; `owner_report._owned_keys_sql`,
+      `exposure_ledger._rollup_served`). An exposure row names keys, not rows, and carries
+      no label. N's `reads` leave out a key that another user's row, a row under a removal
+      the caller does not hold or a shadow row of a set it does not read also holds, and
+      count a read of the owner's readable shadow row filed under the target's name. N-1
+      counts every read filed under the name of a live row of the owner's that the caller
+      reads, by its key alone, so it counts the key whatever other rows hold it and no
+      read of the owner's shadow row filed under the target's name. N answers
+      `memory.exposure_summary` with no rows and `rows_withheld` in `degraded` to an admin
+      whose label scope leaves out a row of the namespace or of its shadow
+      (`label_scope.keeps_every_row`); N-1 serves that admin the roll-up's rows. While
+      both serve, the same report or summary can differ by the replica that answers it.
+      Both builds read the same rows and the change writes nothing, so a rollback needs no
+      step. `tests/unit/test_owner_report_reads_sql.py` and
+      `tests/unit/test_exposure_ledger.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

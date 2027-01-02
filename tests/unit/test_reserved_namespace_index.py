@@ -304,6 +304,10 @@ FRESH = ("acl-team", "acl-team~derived", "team-a")
 # which only the gauge's pass runs. With the small part it reads every reserved granule
 # between the shown namespaces, past the edge bound.
 EXACT_READS = frozenset({"decision owners' counts, statement 1"})
+# The statements whose `FINAL` read the sort key bounds to the names an earlier read of the
+# statement found, leaving the skip no granule to skip: the owner report's reads, which read
+# every row of the owner's keys under their target's name and its shadow's.
+KEYED_FINAL_READS = frozenset({"owner report, statement 2"})
 # The user whose rows the reads look for, the writer the erasure's count names, and the
 # owner tag the decision count reads: every row below is theirs.
 USER, WRITER, OWNER_TAG = "u1", "alice", "decision:owner:p1"
@@ -474,11 +478,16 @@ async def _org_reads(ch: OrgReadsCH) -> list[tuple[str, set[str], tuple[tuple[st
     assert scope.label is not None and scope.label.targets is None
     reads: list[tuple[str, set[str], tuple[tuple[str, ...], ...]]] = []
     owners = await owner_report.owner_report(org=ORG, user_id=USER, scope=scope, ch=ch)
+    # The reads read the owner's keys, then every row of those keys under `FINAL`.
     reads.append(
         (
             "owner report",
             {r["namespace"] for part in owners.values() for r in part},
-            (("memory",), ("memory_exposures", "memory"), ("memory_usage_totals", "memory")),
+            (
+                ("memory",),
+                ("memory_exposures", "memory", "memory"),
+                ("memory_usage_totals", "memory"),
+            ),
         )
     )
     found = await speaker_matches.discussion_namespaces(ORG, limit=100, ch=ch)
@@ -600,7 +609,8 @@ def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
     assert over == {}
     # A bound summed over a statement's tables can hold one table's full read inside
     # another's larger granules, and a read by key reads about a granule of each
-    # namespace: each `FINAL` statement must read fewer rows as sent than with the skip off.
+    # namespace: each `FINAL` statement must read fewer rows as sent than with the skip off,
+    # and one the sort key bounds no more.
     unskipped = {
         statement: (read, off)
         for (statement, _), read, off in zip(bounds, ch.read, ch.unskipped, strict=True)
@@ -615,7 +625,11 @@ def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
         "decision owners' counts, statement 1",
         "namespaces holding a decision, statement 1",
     }
-    assert {statement: rows for statement, rows in unskipped.items() if rows[0] >= rows[1]} == {}
+    assert {
+        statement: rows
+        for statement, rows in unskipped.items()
+        if (rows[0] > rows[1] if statement in KEYED_FINAL_READS else rows[0] >= rows[1])
+    } == {}
     # Each `FINAL` statement answers the same rows with the skip on and off.
     changed = {
         statement: answers

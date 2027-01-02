@@ -399,3 +399,101 @@ def test_exposure_summary_op_is_admin_only():
     op = next(o for o in OPERATIONS if o.name == "memory.exposure_summary")
     assert op.required_role == Role.ADMIN
     assert op.idempotent is True
+
+
+class _SummaryCH:
+    """The roll-up's one (actor, agent) row and the namespace's live row count; keeps each
+    statement it is sent."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    async def query_all(self, sql, params=None, **kw):
+        self.sql.append(sql)
+        return [
+            {
+                "actor": "sa:x",
+                "agent": "a",
+                "distinct_keys": 2,
+                "calls": 3,
+                "first_hour": datetime(2026, 9, 12, 1, tzinfo=UTC),
+                "last_hour": datetime(2026, 9, 12, 5, tzinfo=UTC),
+            }
+        ]
+
+    async def query_one(self, sql, params=None, **kw):
+        self.sql.append(sql)
+        return {"n": 4}
+
+
+def _summary_scope(monkeypatch, **fields) -> _SummaryCH:
+    """The request's label scope of `shop` is `LabelScope(**fields)`: each field a loader
+    sets where the caller's labels leave out a row of `shop` or of its shadow. None for a
+    loader that fails."""
+    import server.core.ch as ch_mod
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def load(org, targets):
+        if fields.get("fails"):
+            raise RuntimeError("label state down")
+        return LabelScope(targets=targets, **fields)
+
+    ch = _SummaryCH()
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    return ch
+
+
+async def _summary():
+    from server.memory.api.models_exposure import ExposureSummaryInput
+    from server.memory.app.exposure import handle_memory_exposure_summary
+    from server.observability import degradations
+
+    degradations.begin()
+    out = await handle_memory_exposure_summary(ExposureSummaryInput(org="acme", namespace="shop"))
+    return out, degradations.current()
+
+
+async def test_an_admin_whose_labels_keep_every_row_is_served_the_rollup(monkeypatch):
+    ch = _summary_scope(monkeypatch)
+    out, degraded = await _summary()
+    assert out.namespace_rows == 4 and degraded == []
+    assert [(r.actor, r.distinct_keys, r.calls, r.fraction) for r in out.rows] == [
+        ("sa:x", 2, 3, 0.5)
+    ]
+    assert any(led.BREADTH_TABLE in sql for sql in ch.sql)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"unheld": {"shop": ("shop#0:hr",)}},
+        {"summary_unread": True},
+        {"shadows_only": frozenset({"shop"})},
+        {"loaded": {"shop~derived": frozenset({8})}},
+        {"shadows_unread": True},
+    ],
+    ids=["removal", "removals-unread", "shadow-alone", "shadow-set", "shadow-sets-unread"],
+)
+async def test_an_admin_whose_labels_leave_a_row_out_is_served_no_rollup_row(monkeypatch, fields):
+    """Fails when `memory.exposure_summary` serves the roll-up's figures to an admin whose
+    label scope leaves out a row of the namespace or of its shadow: the roll-up carries no
+    label and counts the keys of reads of those rows, so an actor whose only reads were of
+    them would be listed with their counts and hours. The roll-up is not read, the
+    namespace's row count is the caller's own, and `degraded` says why the rows are
+    missing."""
+    ch = _summary_scope(monkeypatch, **fields)
+    out, degraded = await _summary()
+    assert out.rows == [] and out.namespace_rows == 4
+    assert not any(led.BREADTH_TABLE in sql for sql in ch.sql)
+    assert degraded == ["memory.exposure_summary: rows_withheld (labels leave rows out)"]
+
+
+async def test_an_unread_label_scope_serves_no_rollup_row(monkeypatch):
+    """Fails when a label state that cannot be read serves the roll-up: fail closed."""
+    ch = _summary_scope(monkeypatch, fails=True)
+    with pytest.raises(RuntimeError):
+        # The row count reads the same scope, and fails the op as every labelled read does.
+        await _summary()
+    assert not any(led.BREADTH_TABLE in sql for sql in ch.sql)

@@ -7917,6 +7917,29 @@ whose condition reads no derived shadow, so no shadow row counts there.
   `data.read` `unread`, as a reach that cannot be read answers
   ([`ops.health`](../operations/monitoring.md#opshealth)).
 
+### Exposure figures
+
+An exposure row (`loom.memory_exposures`) carries no label and names the keys a read
+returned, not the rows. A key is unique only per identity, so one key of a namespace can
+name several users' rows, a row under a removal, and a kept version in the derived shadow,
+which a search files under the target's name. Both readers of the ledger leave out what it
+cannot tell apart:
+
+- `memory.owner_report` counts a read toward `reads` only for a key whose every row, of
+  any status, under the target's name and the shadow's is one of the owner's rows the
+  caller's condition admits, one of them live (`owner_report._owned_keys_sql`). A key that
+  another user's row, a row under a removal the caller does not hold or a shadow row of a
+  set it does not read also holds counts for no one, since the read may have returned
+  that row. A per-user key that several users hold, such as a preferences key, is
+  therefore not counted.
+- `memory.exposure_summary` reads the hourly roll-up, which carries no label either. Its
+  rows go only to a caller whose label scope keeps every row of the namespace and of its
+  shadow (`label_scope.keeps_every_row`), decided by the label state before the roll-up is
+  read (`exposure_ledger._rollup_served`). Any other admin is answered no rows, with
+  `memory.exposure_summary: rows_withheld` in `degraded`, and `namespace_rows` counts the
+  rows the caller reads. A label state that cannot be read fails the call, as the row
+  count's read of it does.
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the

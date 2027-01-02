@@ -29,10 +29,14 @@ async def test_queries_are_owner_scoped_and_namespace_bounded() -> None:
         assert "user_id = {uid:String}" in sql and "status = 'active'" in sql
         assert "tombstoned_at IS NULL" in sql and "loom.memory FINAL" in sql
         assert "(namespace IN {ls_g0:Array(String)})" in sql
-    # The ledger's filter (names alone: it holds no label column) and the memory
-    # subquery's: `namespace` there is `e.namespace`, by the SELECT alias.
+    # The ledger's filter (names alone: it holds no label column), where `namespace` is
+    # `e.namespace` by the SELECT alias, and the names of the owner's keys; the rows of
+    # those keys are read under both their target's name and its shadow's.
     assert "ARRAY JOIN e.returned_keys AS k" in reads[0]
-    assert reads[0].count("namespace IN {lk_n:Array(String)}") == 1
+    ledger, keys = reads[0].split("(replaceRegexpOne(e.namespace, '~derived$', ''), k) IN", 1)
+    assert ledger.count("namespace IN {lk_n:Array(String)}") == 1
+    assert keys.count("namespace IN {lk_n:Array(String)}") == 1
+    assert "(namespace, memory_key) IN" in keys and "min(user_id = {uid:String} AND" in keys
     assert "loom.memory_usage_totals" in usage[0]
     # The totals take the names alone, and join a row by its name and id together.
     totals = usage[0].split("INNER JOIN", 1)[0]
@@ -69,7 +73,7 @@ async def test_the_memory_reads_leave_out_rows_a_lapsed_removal_hides(
     for sql, _ in (rows, reads, usage):
         assert "NOT hasAny(reach_removed, {ls_u0:Array(String)})" in sql
     # The ledger's own filter names no label column.
-    ledger = reads[0].split("(e.namespace, k) IN", 1)[0]
+    ledger = reads[0].split("(replaceRegexpOne(e.namespace, '~derived$', ''), k) IN", 1)[0]
     assert "reach_removed" not in ledger and "namespace IN {lk_n:Array(String)}" in ledger
     assert params["ls_u0"] == ["shop#1:r"]
 
@@ -349,7 +353,8 @@ async def test_a_wildcard_token_leaves_out_the_restricted_namespaces_it_cannot_r
         assert "NOT startsWith(namespace, {col_prefix:String})" in sql
         assert params["col_readable"] == []
     reads_sql = next(sql for sql, _ in ch.calls if "ARRAY JOIN" in sql)
-    assert reads_sql.count("namespace NOT IN {ns_hidden:Array(String)}") == 2
+    # The ledger's, the names of the owner's keys and the condition every row of a key meets.
+    assert reads_sql.count("namespace NOT IN {ns_hidden:Array(String)}") == 3
 
 
 @pytest.mark.asyncio
