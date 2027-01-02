@@ -82,16 +82,32 @@ def _table_scope(lead: CodeUnit, unit: CodeUnit, mentioned: Counter[str], reques
     return bool(call and call[1] == table and call[2] == method and "{" in call[3])
 
 
+def _incoming_parameter(signature: str, arity: int) -> str:
+    signature = signature.strip().removesuffix("=>").strip()
+    params = (
+        signature.partition("(")[2].removesuffix(")")
+        if "(" in signature
+        else signature.rpartition("=")[2]
+    )
+    args = [s.strip() for s in params.split(",")]
+    if len(args) != arity or any(not re.fullmatch(r"[a-zA-Z_$][\w$]*", s) for s in args):
+        return ""
+    return args[-1]
+
+
 def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
     """A repeated property alone can belong to an unrelated input."""
     code = _code(unit)
-    reads: dict[str, set[str]] = {}
-    for owner, field in _RECEIVER_FIELD.findall(code):
-        if field in names:
-            reads.setdefault(owner, set()).add(field)
-    return any(
-        field in names and len(reads.get(owner, ())) >= 2
-        for test in _CONDITION.findall(code)
+    head = _FUNCTION_HEAD.match(code) or re.match(r"[\w$]+\s*\([^(){}]*\)\s*(?=\{)", code)
+    if not head or not (arg := _incoming_parameter(head[0], 1)):
+        return False
+    body = code[head.end() :]
+    if re.search(rf"(?<![\w$.]){re.escape(arg)}\s*=(?!=)|\bfunction\s*[\w$]*\s*\(|=>", body):
+        return False
+    reads = {field for owner, field in _RECEIVER_FIELD.findall(body) if owner == arg}
+    return len(names & reads) >= 2 and any(
+        owner == arg and field in names
+        for test in _CONDITION.findall(body)
         for owner, field in _RECEIVER_FIELD.findall(test)
     )
 
@@ -113,16 +129,9 @@ def _direct_calls(pieces: list[CodeUnit], *, required: str, arity: int) -> set[s
     body = code[head.end() :].removesuffix(";").rstrip()
     # The options object must reach the check. A sibling can receive a
     # different object even in a straight sequence of calls.
-    signature = head[0].strip().removesuffix("=>").strip()
-    params = (
-        signature.partition("(")[2].removesuffix(")")
-        if "(" in signature
-        else signature.rpartition("=")[2]
-    )
-    args = [s.strip() for s in params.split(",")]
-    if len(args) != arity or any(not re.fullmatch(r"[a-zA-Z_$][\w$]*", s) for s in args):
+    if not (arg := _incoming_parameter(head[0], arity)):
         return set()
-    argument = re.escape(args[-1])
+    argument = re.escape(arg)
     straight = re.split(
         r"\b(?:if|else|switch|try|for|while|do|throw)\b|[?{}]|&&|\|\||=>",
         body.removeprefix("{"),

@@ -539,6 +539,27 @@ def test_the_validator_must_check_the_supplied_position(
     )
 
 
+@pytest.mark.parametrize(
+    ("setup", "owner"),
+    [
+        ("", "telemetry"),
+        ("opts = telemetry;", "opts"),
+        ("", "opts"),
+        ("if (typeof opts.log !== 'function') return;", "opts"),
+    ],
+)
+def test_a_helper_must_read_the_fields_from_its_input(setup: str, owner: str) -> None:
+    table, reader, guard = _script_chunks(
+        "export const options = { enabled: true, verbose: false };\n"
+        "export function read(opts) { log(opts); return { ...options, ...opts }; }\n"
+        f"function log(opts) {{ {setup} if ({owner}.enabled && {owner}.verbose) track(opts); }}\n"
+    )
+    table.score, reader.score, guard.score = 0.030, 0.019, 0.026
+    query = "What does read({enabled: true, verbose: true}) return?"
+    expected = guard if not setup.startswith("opts =") and owner == "opts" else table
+    assert _first_script_hit([table, reader, guard], query).body == expected.body
+
+
 def test_a_named_member_keeps_its_options_ahead_of_a_separate_writer() -> None:
     table, reader, owner, writer = _script_chunks(
         "export const options = { limit: 1, fast: false, size: 20 };\n"
