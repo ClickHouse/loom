@@ -123,9 +123,12 @@ async def test_a_namespace_reads_its_owners_holds_and_a_mirror_their_source_targ
     holds = await content_holds.read_on("conn", TEAM, "team")
     assert holds.owner == "team" and holds.numbers == (1, 2)
     assert holds.shard.key_holds == {1, 2} and holds.shard.doc_holds == {2}
+    assert holds.held.covers("drive", "doc://b") == (1,)
+    assert holds.held.covers((), "doc://a") == (2,)
     # A mirror holds no document or repository target: only its parent's source targets.
     mirrored = await content_holds.read_on("conn", MIRROR, "team")
     assert mirrored.shard == ShardHolds(tags=((source_tag("drive"), 1),))
+    assert mirrored.held.covers((), "doc://a") == () and mirrored.held.covers("drive", "x") == (1,)
 
 
 async def test_more_holds_than_a_namespace_may_hold_or_one_unread_hold_everything(
@@ -750,10 +753,11 @@ def _lacking(doc_key: bytes, hold_no: int = 2) -> shard_store.Lacking:
 @pytest.fixture
 def shard(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """One shard of `TEAM`'s writer buckets, the step's statements on it recorded."""
-    s: dict[str, Any] = {"calls": [], "found": None}
+    s: dict[str, Any] = {"calls": [], "found": None, "transactions": 0}
 
     @contextlib.asynccontextmanager
     async def transaction() -> AsyncIterator[str]:
+        s["transactions"] += 1
         yield "conn"
 
     async def writer_client(shard_id: int) -> str:
@@ -771,15 +775,17 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_a_step_writes_the_held_keys_rows_through_the_writer_and_reads_them_back(
     shard: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The rows go as carries of their versions through the writer, under the step's own
-    leases, so the batch log holds them. A version whose source key no hold keeps gets no
-    row: the rule erases it, and the read back does not wait for it."""
+    """The document holds' keys are made before the read of what lacks a row. The rows go as
+    carries of their versions through the writer, under the step's own leases, so the batch
+    log holds them. A version whose source key no hold keeps gets no row: the rule erases
+    it, and the read back does not wait for it."""
     holds = content_holds.Holds("team", (2,), ShardHolds(docs=((b"a" * 16, 2),)))
     written = content_holds.held_key_row(TEAM, b"a" * 16, 1, 2, b"x")
     held = [object()]
     refusals: list[Refusal | None] = [None]
 
     async def lacking(*_a: Any) -> list[shard_store.Lacking]:
+        shard["calls"].append(("lacking",))
         return [_lacking(b"a" * 16), _lacking(b"b" * 16)]
 
     async def rows(entry: Entry, owner: str, found: Any) -> dict[Any, list[dict[str, Any]]]:
@@ -803,6 +809,7 @@ async def test_a_step_writes_the_held_keys_rows_through_the_writer_and_reads_the
     assert await content_holds.write_held_keys(TEAM, holds, held) == 1  # type: ignore[arg-type]
     assert shard["calls"] == [
         ("make", [("team", 2)]),
+        ("lacking",),
         ("write", [(Op.CARRY, "doc://a", 1)]),
         ("read", [(b"a" * 16, 1)], [2]),
     ]
@@ -815,7 +822,18 @@ async def test_a_step_writes_the_held_keys_rows_through_the_writer_and_reads_the
     shard["calls"].clear()
     with pytest.raises(BackendUnavailableError):
         await content_holds.write_held_keys(TEAM, holds, held)  # type: ignore[arg-type]
-    assert [c[0] for c in shard["calls"]] == ["make", "write"]
+    assert [c[0] for c in shard["calls"]] == ["make", "lacking", "write"]
+
+
+async def test_a_step_with_no_document_target_makes_no_key_and_opens_no_transaction(
+    shard: dict[str, Any],
+) -> None:
+    """Fails when a namespace whose holds keep only source keys opens a Postgres transaction
+    for the document holds' keys: it has no `held_keys` row to write, and the key
+    transaction makes its holds' keys."""
+    holds = content_holds.Holds("team", (1,), ShardHolds(tags=(("source:s", 1),)))
+    assert await content_holds.write_held_keys(TEAM, holds, []) == 0
+    assert shard["calls"] == [] and shard["transactions"] == 0
 
 
 async def test_a_split_namespaces_kept_keys_are_read_on_the_shard_of_each_document(

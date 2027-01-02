@@ -218,11 +218,11 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
     `document-label-heads-fill` subcommands."""
     p_irp = sub.add_parser(
         "integrity-repair",
-        help="Read the row-level integrity gauges (dim-0 rows holding "
-        "a vector, tombstoned_at/status drift, active rows past valid_to) and, with "
-        "--apply, re-emit the dim-0 rows with their true dimension so search can "
-        "return them again. Drift, valid_to and the links that end at a deleted or "
-        "expired memory are listed, not repaired.",
+        help="Read the row-level integrity gauges and, with --apply, re-emit the dim-0 "
+        "rows that hold a vector with their true dimension so search can return them "
+        "again. The other gauges and the links that end at a deleted or expired memory "
+        "are listed, not repaired; `loom sensitivity-sweep --apply` repairs the two "
+        "`high` gauges.",
     )
     p_irp.add_argument("--org", default="", help="Limit the repair to one org")
     p_irp.add_argument("--namespace", default="", help="Limit the repair to one namespace")

@@ -121,13 +121,16 @@ def past_quota(
 ) -> dict[int, Refusal]:
     """The entries of a batch to refuse QUOTA_EXCEEDED, each by the unit it would pass, from
     what each adds (`adds`: its live documents and its bytes, None for an entry already
-    refused). Taken in order, each against `usage` plus what the entries before it admitted:
-    one that adds documents past the documents limit, or bytes past the stored or written
-    bytes limit, is refused, and one that adds neither is admitted whatever the org
-    holds."""
+    refused). The entries that give documents back come first, then the rest in order, each
+    against `usage` plus what the entries before it admitted: one that adds documents past
+    the documents limit, or bytes past the stored or written bytes limit, is refused, and
+    one that adds neither is admitted whatever the org holds. So a batch that deletes one
+    document and adds another at the limit fits in whichever order it names them."""
     documents, stored, written = usage.documents, usage.stored_bytes, usage.written_bytes
     refused: dict[int, Refusal] = {}
-    for i, added in enumerate(adds):
+    order = sorted(range(len(adds)), key=lambda i: (adds[i] or (0, 0))[0] >= 0)
+    for i in order:
+        added = adds[i]
         if added is None:
             continue
         docs, size = added

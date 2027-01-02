@@ -234,18 +234,21 @@ def caller_audit_subject(
     counts `hold_counts` serves the caller, judged for the namespace the row is filed under
     (`served_counts.audit_counts_shown`), and say `counts_withheld` beside the others,
     which read null (`legal_holds.audit_subject`). A source removal's, a retention change's
-    and an exclusion rule's subjects (`served_counts.AUDIT_EVENTS`) record their counts
-    whole too, with the lapsed removal entries they were decided under, and keep them where
-    `hold_counts` serves the counts over the namespace's documents and holds every entry
-    the row names; otherwise each reads null beside `counts_withheld`, without those
-    entries (`served_counts.audit_subject`). A delete's `knowledge.delete` subject that
-    lists its addresses, a retirement page's or a released hold's, counts and names every
-    copy retired, one stored under a removal entry the caller does not hold included. It
-    keeps its count and keyed hashes where `hold_counts` serves the counts over the
-    namespace's documents and, where it names the lapsed removal entries of its namespace
-    when it was written, holds every one (`served_counts.listed_served`); otherwise it
-    reads `documents` null with neither list nor the entries (`removals.uncounted_delete`).
-    Each default withholds."""
+    and an exclusion rule's subjects record their counts whole too, and a source
+    exclusion's its `retired`, the copies its caller's label scope kept
+    (`served_counts.AUDIT_EVENTS`), each with the lapsed removal entries its counts were
+    decided or taken under. They keep them where `hold_counts` serves the counts over the
+    namespace's documents and holds every entry the row names; otherwise each reads null
+    beside `counts_withheld`, without those entries (`served_counts.audit_subject`). An
+    earlier build's exclusion row of a mirrored source loses its `add`, `remove`,
+    `retired` and hash lists for every reader (`served_counts.mirrored_exclusion`). A
+    delete's `knowledge.delete` subject that lists its addresses, a retirement page's or a
+    released hold's, counts and names every copy retired, one stored under a removal
+    entry the caller does not hold included. It keeps its count and keyed hashes where
+    `hold_counts` serves the counts over the namespace's documents and, where it names the
+    lapsed removal entries of its namespace when it was written, holds every one
+    (`served_counts.listed_served`); otherwise it reads `documents` null with neither list
+    nor the entries (`removals.uncounted_delete`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)

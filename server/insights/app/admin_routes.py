@@ -329,12 +329,19 @@ async def _add_public_counts(
 
 async def _serves_pass_text(auth: AuthInfo | None) -> bool:
     """Whether `workers.status` serves `auth` the text a pass wrote, which can name any
-    org: where every org admits it (`every_org_admits`). Not while that cannot be read."""
+    org, namespace or repository with no way to tell which: with auth off, and where every
+    org admits `auth` (`every_org_admits`) and `hidden_namespaces` leaves out none of their
+    namespaces, neither a restricted one it may not read nor one whose default label it
+    does not hold. Not while any of that cannot be read."""
+    if auth is None:
+        return True
     try:
-        return await every_org_admits(auth)
+        orgs = await _orgs_to_ask()
+        return await every_org_admits(auth, orgs) and not await hidden_namespaces(auth, orgs)
     except Exception as e:  # noqa: BLE001 — the status answers without the text
-        # The 503 of a per-org decision that cannot be read lands here too: worker health
-        # answers, and no text is served for an org that was not decided.
+        # The 503 of orgs, a per-org decision, a restricted set or a label state that
+        # cannot be read lands here too: worker health answers, and no text is served for
+        # an org or a namespace that was not decided.
         log.warning("workers.status: pass text not served (%s)", type(e).__name__)
         return False
 
@@ -367,13 +374,16 @@ async def admin_workers_status(
     default label it does not hold, and is absent while one org's decision, restricted set
     or label state cannot be read.
 
-    A pass runs for every org, so the text it wrote can name any of them: `last_error`,
-    `namespace` and the strings of `last_outcome` and `detail` are served where every org
-    of the namespace directory, and on a cell every org the cell holds, admits the subject
-    the token acts for, and with auth off. Any other caller, and every token caller while
-    the orgs or one org's decision cannot be read, gets each row without `last_error` and
-    `namespace`, with `last_outcome` and `detail` cut to their numbers and flags;
-    `last_error_kind`, the state and the counts are served to every caller.
+    A pass runs for every org, so the text it wrote can name any org, namespace or
+    repository: `last_error`, `namespace` and the strings of `last_outcome` and `detail`
+    are served where every org of the namespace directory, and on a cell every org the
+    cell holds, admits the subject the token acts for and none of their namespaces is
+    hidden from it (a restricted one it may not read, one whose default label it does not
+    hold), and with auth off. Any other caller, and every token caller while the orgs,
+    one org's decision, restricted set or label state cannot be read, gets each row
+    without `last_error` and `namespace`, with `last_outcome` and `detail` cut to their
+    numbers and flags; `last_error_kind`, the state and the counts are served to every
+    caller.
     """
     from server.core.datetimes import utc_now
     from server.workers import status_store
@@ -1846,30 +1856,38 @@ async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]
     return [org for org in spanned if passed[named(org)]]
 
 
-async def every_org_admits(info: AuthInfo | None) -> bool:
-    """Whether every org admits the subject the token acts for (`admitted_orgs`, whose
-    verdict of each org this is): the orgs of the namespace directory and, on a cell, the
-    orgs it holds (`tenancy.held_orgs`), each asked once. A cell holds an org before its
-    first namespace and after its deletion, so such an org is asked too. True with auth
-    off, where there is no subject to check, and with no org to ask: the gate has decided
-    in the token's own org, and there is no other to refuse the caller. What holds for
-    every org, the text of a worker's pass, a namespace's rate limit, a subject's
-    revocation, the cutoff of the owners an adopt links and a bot whose tokens carry
-    `platform_admin`, is served, set, written or registered only where this passes. The
-    orgs are asked `_ORG_CHECKS_AT_ONCE` at a time, and none after one that refuses. The
-    first check that cannot be read raises its 503, and so do orgs that cannot be read."""
+async def _orgs_to_ask() -> list[str]:
+    """The orgs `every_org_admits` asks, sorted: those of the namespace directory and, on a
+    cell, those it holds (`tenancy.held_orgs`). A cell holds an org before its first
+    namespace and after its deletion, so such an org is among them. Orgs that cannot be
+    read raise a 503."""
     from server.auth import tenancy
 
-    if info is None:
-        return True
     try:
-        orgs = sorted({*await admin_repo.directory_orgs(), *await tenancy.held_orgs()})
+        return sorted({*await admin_repo.directory_orgs(), *await tenancy.held_orgs()})
     except LoomServerError:
         raise
     except Exception as e:  # whatever failed: answered as a decision that cannot be read
         # The answer carries no cause, so the log names its class.
         log.warning("admin: the orgs to ask were not read (%s)", type(e).__name__)
         raise BackendUnavailableError("the orgs to ask cannot be read yet") from e
+
+
+async def every_org_admits(info: AuthInfo | None, orgs: list[str] | None = None) -> bool:
+    """Whether every org admits the subject the token acts for (`admitted_orgs`, whose
+    verdict of each org this is): the orgs of `_orgs_to_ask`, read here unless `orgs` holds
+    them, each asked once. True with auth off, where there is no subject to check, and
+    with no org to ask: the gate has decided in the token's own org, and there is no
+    other to refuse the caller. What holds for every org, the text of a worker's pass, a
+    namespace's rate limit, a subject's revocation, the cutoff of the owners an adopt
+    links and a bot whose tokens carry `platform_admin`, is served, set, written or
+    registered only where this passes. The orgs are asked `_ORG_CHECKS_AT_ONCE` at a
+    time, and none after one that refuses. The first check that cannot be read raises
+    its 503, and so do orgs that cannot be read."""
+    if info is None:
+        return True
+    if orgs is None:
+        orgs = await _orgs_to_ask()
     for start in range(0, len(orgs), _ORG_CHECKS_AT_ONCE):
         batch = orgs[start : start + _ORG_CHECKS_AT_ONCE]
         if len(await admitted_orgs(info, batch)) != len(batch):

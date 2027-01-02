@@ -476,7 +476,7 @@ async def test_a_document_check_leaves_out_listed_deletes_for_a_reader_whose_sco
     # Every listed row left out, or, for a reader served the counts, those that name an
     # entry it does not hold, judged in the same one statement: it holds none here.
     assert "JSONHas(subject, 'address_hmacs')" in page.sql
-    assert ("JSONHas(subject, 'label_hmacs')" in page.sql) is not hides
+    assert ("{listed_held:Array(String)}" in page.sql) is not hides
     assert page.params.get("listed_held") == (None if hides else [])
     assert out.documents_withheld is (True if hides else None)
 

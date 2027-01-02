@@ -4,35 +4,45 @@ ClickHouse-only and Loom Lite never import this module, and no op calls it yet.
 
 Each row of a call is its own entry of the batch, so a refusal of one row leaves the call's
 other rows written: `commit` answers the refusals by row, and the caller answers each.
+`insert_many` and `insert_one` are the shard writes of `documents.insert_many` and
+`insert_one`: before their batch they refuse a whole call where main refuses one.
 """
 
 from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
 
-from server.core import content_directory, naming, pg
-from server.core.errors import ErasureRunningError, HoldsUnreadableError, LegalHoldError
+from server.core import content_directory, governance_journal, naming, pg
+from server.core.datetimes import to_naive_utc_second
+from server.core.errors import (
+    BackendUnavailableError,
+    ErasureRunningError,
+    HoldsUnreadableError,
+    LegalHoldError,
+)
 from server.core.shielded import to_its_end
-from server.knowledge.app import content_quotas, content_writer
+from server.knowledge.app import content_holds, content_quotas, content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_seal, segments
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, SealingKey, doc_address
+from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.extract.structural import StructuralChunk
-from server.knowledge.domain.hidden_text import ChunkMark, spans_of
-from server.knowledge.domain.legal_holds import PRESERVED, unreadable_message
+from server.knowledge.domain.hidden_text import VISIBLE, ChunkMark, spans_of
+from server.knowledge.domain.legal_holds import PRESERVED, HeldSet, unreadable_message
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import content_cutover as cutover_store
-from server.knowledge.store import shard_segments, shard_writes, source_keys
+from server.knowledge.store import erasure_hold, shard_segments, shard_writes, source_keys
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
 # not a setting: the largest part of an original a `document_blobs` row holds
@@ -62,21 +72,23 @@ Carried = Mapping[str, Sequence[Mapping[str, Any]]]
 @dataclass(frozen=True)
 class Text:
     """A new version's text as its chunker cut it: the text chunker's `chunks`, or an
-    extracted file's `blocks`, and each chunk's hidden-text mark (None: all visible). Each
-    chunk's embedding context is its own (`context`). ValueError unless it holds one of
-    the two."""
+    extracted file's `blocks`, or a stored version's `segments` cut again as they are (a
+    hidden-text recheck's copy of them), and each chunk's hidden-text mark (None: all
+    visible). Each chunk's embedding context is its own (`context`). ValueError unless it
+    holds one of the three."""
 
     chunks: Sequence[Chunk] = ()
     blocks: Sequence[StructuralChunk] = ()
     marks: Sequence[ChunkMark] | None = None
+    segments: Sequence[Segment] = ()
 
     def __post_init__(self) -> None:
-        if bool(self.chunks) == bool(self.blocks):
-            raise ValueError("a text is cut into chunks or into blocks")
+        if [bool(self.chunks), bool(self.blocks), bool(self.segments)].count(True) != 1:
+            raise ValueError("a text is cut into chunks, into blocks or as stored segments")
 
     @property
     def contexts(self) -> tuple[str, ...]:
-        return tuple(c.context for c in (self.blocks or self.chunks))
+        return tuple(c.context for c in (self.blocks or self.chunks or self.segments))
 
 
 def text_segments(row: Mapping[str, Any], text: Text) -> list[Segment]:
@@ -84,6 +96,9 @@ def text_segments(row: Mapping[str, Any], text: Text) -> list[Segment]:
     `hidden_json` holds and each section's noise label, as main's chunk rows label it."""
     content = str(row["content"])
     hidden = spans_of(str(row.get("hidden_json") or ""))
+    if text.segments:
+        marks = text.marks or [VISIBLE] * len(text.segments)
+        return segments.remarked(content, text.segments, marks, hidden)
     title, metadata = str(row.get("title") or ""), str(row.get("metadata") or "")
     if text.blocks:
         noise = chunks_store.noise_flags(title, text.blocks, metadata)
@@ -129,19 +144,20 @@ async def commit(
     texts: Mapping[str, Text] = _NONE,
     built_from: Sequence[tuple[str, int]] = (),
     carried: Mapping[str, Carried] = _NONE,
-    originals: Mapping[str, bytes] = _NONE,
+    originals: Mapping[str, Sequence[bytes]] = _NONE,
     sync: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Exception]:
     """Write `rows`, the document rows of one namespace that the Postgres commit
     (`pg_documents.commit`) takes, one a source, each over the content version
     `over[source_uri]` its writer read (0: none), as one batch. A row with a cut in `texts`
     writes a new version (`Op.WRITE`) with the per-document rows `carried` names for it and
-    its upload's original in `originals`; a tombstone deletes the version read
-    (`Op.DELETE`); any other row changes its head (`Op.METADATA`). `built_from`: the
-    (source_uri, content_version) of each document of the namespace the rows carry columns
-    from. `sync`: a source turn's `sync_entries` rows (`shard_sync.entry_rows`), which the
-    batch inserts after its heads whatever its rows' refusals; a turn with no rows passes
-    them to `sync_turn`.
+    the originals it serves in `originals` (an upload's file and its extraction artifact); a
+    tombstone deletes the version read (`Op.DELETE`), its sealed metadata the tombstone's;
+    any other row changes its head (`Op.METADATA`). Each row's times are kept to the second,
+    as main's head keeps them. `built_from`: the (source_uri, content_version) of each
+    document of the namespace the rows carry columns from. `sync`: a source turn's
+    `sync_entries` rows (`shard_sync.entry_rows`), which the batch inserts after its heads
+    whatever its rows' refusals; a turn with no rows passes them to `sync_turn`.
 
     The error of each row refused, by source address, as the Postgres commit words it, {}
     when every row was written. Raises HeadMoved, having sent nothing, for a source whose
@@ -150,25 +166,62 @@ async def commit(
         if sync:
             raise ValueError("a turn's sync entries with no document row go by sync_turn")
         return {}
+    if set(originals) - set(texts):
+        raise ValueError("a row carries its originals with its new text")
+    entry, docs = await _placed(rows, texts, carried)
+    entries = await _entries(entry, docs, rows, over, texts, built_from, carried)
+    entries = await _with_originals(entry, entries, rows, originals)
+    if sync:
+        # Beside the first row, in its batch: after that batch's heads.
+        entries.append(Entry(entries[0].source_uri, Op.SYNC, sync=tuple(sync)))
+    return await _submit(entry, entries)
+
+
+async def _placed(
+    rows: Sequence[Mapping[str, Any]], texts: Mapping[str, Text], carried: Mapping[str, Carried]
+) -> tuple[content_directory.Entry, dict[bytes, list[StoredHead]]]:
+    """The directory row of the namespace of `rows` and the stored heads of their documents.
+    ValueError unless the rows are one namespace's, one a source, and a row carries
+    per-document rows only with its new text."""
     org, namespace = str(rows[0]["org"]), str(rows[0]["namespace"])
     if any((r["org"], r["namespace"]) != (org, namespace) for r in rows):
         raise ValueError("one commit holds one namespace's rows")
-    by_uri = {str(r["source_uri"]): r for r in rows}
-    if len(by_uri) != len(rows):
+    uris = [str(r["source_uri"]) for r in rows]
+    if len(set(uris)) != len(uris):
         raise ValueError("one commit holds one row per source")
-    if set(carried) - set(texts) or set(originals) - set(texts):
-        raise ValueError("a row carries per-document rows and an original with its new text")
+    if set(carried) - set(texts):
+        raise ValueError("a row carries per-document rows with its new text")
     entry = await _entry(org, namespace)
-    heads = await _heads(entry, list(by_uri))
+    return entry, await _stored(entry, uris)
+
+
+async def _entries(
+    entry: content_directory.Entry,
+    docs: Mapping[bytes, Sequence[StoredHead]],
+    rows: Sequence[Mapping[str, Any]],
+    over: Mapping[str, int],
+    texts: Mapping[str, Text],
+    built_from: Sequence[tuple[str, int]],
+    carried: Mapping[str, Carried],
+) -> list[Entry]:
+    """The batch entries of `rows` (`commit`) of namespace `entry`, built on their
+    documents' stored heads `docs`, none with its originals yet. HeadMoved for a source
+    whose head is not the version its writer read."""
+    by_uri = {str(r["source_uri"]): r for r in rows}
     changed = [u for u, r in by_uri.items() if r.get("superseded_at") is None]
-    sources = await cutover_store.sources(org, namespace) if changed else cc.Sources()
-    key = await _sealing_key(entry) if originals else None
+    sources = await cutover_store.sources(entry.org, entry.namespace) if changed else cc.Sources()
     pairs = tuple((doc_address(u), int(v)) for u, v in built_from)
     entries: list[Entry] = []
     for uri, row in by_uri.items():
-        read = _read(uri, heads.get(uri), int(over.get(uri, 0)))
+        read = _read(uri, cb.current(docs.get(doc_address(uri), [])), int(over.get(uri, 0)))
+        row = _as_stored(row)
         if row.get("superseded_at") is not None:
-            entries.append(Entry(uri, Op.DELETE, over=read, content_version=_acted_on(uri, over)))
+            # Its metadata, the delete's time among it, as main's tombstone head keeps it.
+            acted_on = _acted_on(uri, over)
+            sealed = cc.sealed_fields(row)
+            entries.append(
+                Entry(uri, Op.DELETE, over=read, content_version=acted_on, sealed=sealed)
+            )
             continue
         source_id, classified = cc.source_of(row.get("tags") or (), uri, sources)
         group = cc.document_group(entry.ns_id, source_id, row, classified)
@@ -193,19 +246,163 @@ async def commit(
             entries.append(Entry(uri, Op.METADATA, content_version=_acted_on(uri, over), **common))
             continue
         kept = {t: tuple(r) for t, r in carried.get(uri, {}).items()}
-        if uri in originals:
-            assert key is not None
-            kept["document_blobs"] = original_rows(
-                originals[uri], key, entry.org_id, entry.ns_id, row
-            )
         found = text_segments(row, text)
         entries.append(
             Entry(uri, Op.WRITE, segments=tuple(found), contexts=text.contexts, rows=kept, **common)
         )
-    if sync:
-        # Beside the first row, in its batch: after that batch's heads.
-        entries.append(Entry(entries[0].source_uri, Op.SYNC, sync=tuple(sync)))
+    return entries
+
+
+async def _with_originals(
+    entry: content_directory.Entry,
+    entries: list[Entry],
+    rows: Sequence[Mapping[str, Any]],
+    originals: Mapping[str, Sequence[bytes]],
+) -> list[Entry]:
+    """`entries` with the originals each new version serves (`originals`, by source address)
+    as its `document_blobs` rows, sealed under the namespace's source-0 sealing subkey."""
+    if not originals:
+        return entries
+    key = await _sealing_key(entry)
+    by_uri = {str(r["source_uri"]): r for r in rows}
+    return [
+        replace(
+            e,
+            rows={
+                **e.rows,
+                "document_blobs": tuple(
+                    r
+                    for data in originals[e.source_uri]
+                    for r in original_rows(
+                        data, key, entry.org_id, entry.ns_id, by_uri[e.source_uri]
+                    )
+                ),
+            },
+        )
+        if e.op is Op.WRITE and e.source_uri in originals
+        else e
+        for e in entries
+    ]
+
+
+async def insert_many(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    admission: DocumentAdmission,
+    over: Mapping[str, int],
+    texts: Mapping[str, Text] = _NONE,
+    built_from: Sequence[tuple[str, int]] = (),
+    carried: Mapping[str, Carried] = _NONE,
+    originals_of: Callable[[Mapping[str, Any]], Awaitable[Sequence[bytes]]] | None = None,
+) -> dict[str, Exception]:
+    """`documents.insert_many` on the rows' content shard. Main's refusals of the whole call
+    come first, in main's order, before anything is sent: a document a legal hold keeps
+    that a tombstone deletes (`_refuse_held`), a live row `admission` does not name (503),
+    an unfinished erasure that may reach the namespace (ErasureUnfinished), a head that is
+    not the version its writer read (HeadMoved), a source tag a hold keeps that a row drops,
+    and a call that takes the org past a quota by what it adds in all
+    (`content_quotas.refuse_call`). Then `originals_of` reads the originals each new version
+    serves, a removal's governance records are written
+    (`governance_journal.record_pending`), and `commit`'s batch is sent.
+
+    Main reads the erasure, the heads, the holds and the count in one transaction; here the
+    writer checks them again in its batch, so a head, a hold or a quota that changes after
+    these reads refuses its own row alone, and the others are written. The writer counts a
+    batch's deletions before its additions, but each writer bucket checks its part of the
+    call at once with the others: at the org's documents limit, a deletion in one bucket
+    frees no room for an addition in another, which is refused alone. The error of each row
+    so refused, by source address."""
+    if not rows:
+        return {}
+    entry, docs = await _placed(rows, texts, carried)
+    # Main refuses a held tombstone before it checks anything else (`documents._refuse_held`).
+    await _refuse_held(entry, _deletions(rows, docs), docs)
+    if any(r.get("superseded_at") is None and not admission.admits(r) for r in rows):
+        raise BackendUnavailableError("the document was not checked against the regression suites")
+    await erasure_hold.hold(entry.org, entry.namespace, what=erasure_hold.DOCUMENT_WRITE)
+    entries = await _entries(entry, docs, rows, over, texts, built_from, carried)
+    await _refuse_held(entry, [e for e in entries if e.op is not Op.DELETE], docs)
+    await content_quotas.refuse_call(entry.org, entries, docs)
+    originals: dict[str, Sequence[bytes]] = {}
+    if originals_of is not None:
+        for e, row in zip(entries, rows, strict=True):
+            if e.op is Op.WRITE:
+                originals[e.source_uri] = await originals_of(row)
+    entries = await _with_originals(entry, entries, rows, originals)
+    await governance_journal.record_pending()
     return await _submit(entry, entries)
+
+
+async def insert_one(
+    row: Mapping[str, Any],
+    *,
+    admission: DocumentAdmission,
+    over: int,
+    text: Text | None = None,
+    built_from: Sequence[tuple[str, int]] = (),
+    carried: Carried | None = None,
+    originals_of: Callable[[Mapping[str, Any]], Awaitable[Sequence[bytes]]] | None = None,
+) -> None:
+    """`documents.insert_one` on the row's content shard: `insert_many` of one row over
+    version `over`, its refusal raised."""
+    uri = str(row["source_uri"])
+    _raise_any(
+        await insert_many(
+            [row],
+            admission=admission,
+            over={uri: over},
+            texts={uri: text} if text is not None else _NONE,
+            built_from=built_from,
+            carried={uri: carried} if carried else _NONE,
+            originals_of=originals_of,
+        )
+    )
+
+
+def _deletions(
+    rows: Sequence[Mapping[str, Any]], docs: Mapping[bytes, Sequence[StoredHead]]
+) -> list[Entry]:
+    """The deletion of the head of each document a tombstone of `rows` deletes, for the hold
+    check (`cb.held`), before the rows' heads are checked against the versions their writers
+    read. A delete entry must name a content version, so each names its head's; a tombstone
+    of a document with no head deletes nothing, so it has no entry."""
+    found = []
+    for r in rows:
+        uri = str(r["source_uri"])
+        head = cb.current(docs.get(doc_address(uri), []))
+        if r.get("superseded_at") is not None and head is not None:
+            found.append(Entry(uri, Op.DELETE, content_version=head.content_version))
+    return found
+
+
+async def _refuse_held(
+    entry: content_directory.Entry,
+    entries: Sequence[Entry],
+    docs: Mapping[bytes, Sequence[StoredHead]],
+) -> None:
+    """Refuse the whole call when a legal hold keeps a document one of `entries` would
+    delete or strip of a source tag, by the rule the writer's batch checks (`cb.held`), as
+    main refuses a held tombstone (`documents._refuse_held`): LegalHoldError naming every
+    held document, or HoldsUnreadableError when the holds cannot be read. The holds are
+    read only when an entry's answer depends on them."""
+    own = {e.source_uri: docs.get(e.doc_key, []) for e in entries}
+    if all(cb.held(e, own[e.source_uri], None) is None for e in entries):
+        return
+    holds = await _holds(entry)
+    refused = [(e, r) for e in entries if (r := cb.held(e, own[e.source_uri], holds)) is not None]
+    if refused:
+        first, refusal = refused[0]
+        raise _error(entry, first, refusal, held=[e.source_uri for e, _ in refused])
+
+
+async def _holds(entry: content_directory.Entry) -> HeldSet | None:
+    """The namespace's active holds as the writer's batch reads them (`content_holds.read`).
+    None when they cannot be read, one does not parse or more are active than a build
+    takes: every document is held."""
+    try:
+        return (await content_holds.read(entry)).held
+    except Exception:  # noqa: BLE001 — an unread hold state holds every document, as on main
+        return None
 
 
 async def sync_turn(org: str, namespace: str, sync: Sequence[Mapping[str, Any]]) -> None:
@@ -260,7 +457,7 @@ async def move(
     source_over: int,
     text: Text,
     carried: Carried | None = None,
-    original: bytes | None = None,
+    originals: Sequence[bytes] = (),
 ) -> None:
     """Move a document to another namespace: write `copy`, its row in the target namespace
     with its cut `text`, over the version `copy_over` read there (none, a deleted document
@@ -276,7 +473,7 @@ async def move(
             over={uri: copy_over},
             texts={uri: text},
             carried={uri: carried} if carried else {},
-            originals={uri: original} if original is not None else {},
+            originals={uri: originals} if originals else {},
         )
     )
     await to_its_end(
@@ -333,6 +530,12 @@ async def _heads(
     return {uri: cb.current(docs.get(doc_address(uri), [])) for uri in uris}
 
 
+def _as_stored(row: Mapping[str, Any]) -> dict[str, Any]:
+    """`row` with each time to the second, as main's head keeps it (`pg_documents.encode_row`)
+    and the cutover copies it: a shard head serves what a read of main's row would."""
+    return {k: to_naive_utc_second(v) if isinstance(v, datetime) else v for k, v in row.items()}
+
+
 def _read(uri: str, head: StoredHead | None, over: int) -> Read | None:
     """The head an entry of `uri` is built on: its head, when that is the version its writer
     read, or none when it has none. HeadMoved for any other head: a write of the source
@@ -382,17 +585,21 @@ async def _submit(entry: content_directory.Entry, entries: Sequence[Entry]) -> d
     }
 
 
-def _error(entry: content_directory.Entry, e: Entry, r: Refusal) -> Exception:
-    """The error refusal `r` of `e` answers, as the Postgres commit words it."""
+def _error(
+    entry: content_directory.Entry, e: Entry, r: Refusal, held: Sequence[str] = ()
+) -> Exception:
+    """The error refusal `r` of `e` answers, as the Postgres commit words it. A held
+    refusal names `held`, every held document of the call, or `e`'s alone."""
     # A held entry would have deleted its document or dropped its source tags.
     verb = "delete" if e.op is Op.DELETE else "retag"
     if r is Refusal.HELD:
+        named = list(held) or [e.source_uri]
         return LegalHoldError(
             PRESERVED[verb],
             namespace=naming.target_of(entry.namespace),
-            source_uri=e.source_uri,
-            held=[e.source_uri],
-            held_count=1,
+            source_uri=named[0],
+            held=named,
+            held_count=len(named),
         )
     if r is Refusal.HOLDS_UNREADABLE:
         return HoldsUnreadableError(unreadable_message(verb))
@@ -465,6 +672,8 @@ __all__ = [
     "Text",
     "carry",
     "commit",
+    "insert_many",
+    "insert_one",
     "move",
     "original_rows",
     "restore",

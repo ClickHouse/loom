@@ -79,9 +79,8 @@ class ProjectMetadata(unittest.TestCase):
                 server_source_identity=identity,
                 server_commit="f" * 40,
                 loom_mcp={
-                    "schema_profile": "standard",
-                    "tool_catalog_sha256": "a" * 64,
-                    "standard_catalog_sha256": "a" * 64,
+                    "schema_profile": "plugin",
+                    "tool_catalog_sha256": {"both": "a" * 64, "code": "b" * 64},
                 },
                 cost_basis={
                     key: 0.1

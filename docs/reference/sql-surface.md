@@ -98,10 +98,22 @@ The request ledger: one row per op call or worker pass, `kind` `''` for a reques
 `memory_key`, `input_tokens`, `output_tokens`, `embedding_tokens`, `llm_calls`,
 `upstream_cost_usd` (model spend in USD), `bytes_written`, `model`, `consumer`, `subject`
 (the token subject that called) and `transport`. Request arguments are not in it. An erased
-user's rows read `<erased>` in the `user_id` or the `subject` that named them.
+user's rows read `<erased>` in the `user_id` or the `subject` that named them. A call by
+id filed under the namespace of a labelled row or a per-item decision it reached is not in
+it, nor in `sql_v1_usage_daily`: Loom serves that row only to a caller its label or item
+admits, which a view cannot judge
+([ledger rows of labelled calls](../architecture/labels.md#ledger-rows-of-labelled-calls)).
 
 It holds the 31 whole UTC days before today and today so far; each statement reads its own
 `now()`. The window length and its alignment to UTC days are part of the `v1` contract.
+
+A [marked](../architecture/live-broker.md#marked-requests) row shows who called, which
+operation and when, with `latency_ms`, the tokens, `llm_calls`, `upstream_cost_usd`,
+`bytes_written`, `model`, `error_code` and `status_class` zero or empty and `success` false.
+The decision mining worker writes each run of a per-item source, mirrored or observed, as
+such a row (`worker.decision_mining`), since each of the source's documents is read only by
+the people its item's list admits. A run booked before the worker marked them shows whole,
+as any worker row does, until it leaves the window.
 
 ### `sql_v1_usage_daily`
 
@@ -109,7 +121,9 @@ It holds the 31 whole UTC days before today and today so far; each statement rea
 `kind`, over the same window: `ops`, `errors`, `input_tokens`, `output_tokens`,
 `embedding_tokens`, `llm_calls`, `upstream_cost_usd`, `bytes_written`, `latency_sum_ms` (with
 `ops`, a mean across rows), and `latency_p50_ms` and `latency_p95_ms`, approximate and per
-row: they do not combine across rows. Every `day` but today's is a whole day.
+row: they do not combine across rows. Every `day` but today's is a whole day. Marked rows
+sum under `agent`, `operation` and `kind` `-`: their `ops`, tokens and `upstream_cost_usd`
+count there, and no `errors`, `llm_calls`, `bytes_written` or latency.
 
 ### `sql_v1_runs`
 

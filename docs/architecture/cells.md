@@ -1459,8 +1459,10 @@ read-only scope, lists any tenancy row the directory does not place.
   names: the text is served, the limit set, the revocation or cutoff written and the bot
   registered only where every org of the namespace directory and every org the cell holds
   (the rows of `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the
-  subject (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names
-  its org and is decided there and revoked alone. The cell asks an org for as long as it
+  subject (`admin_routes.every_org_admits`), and the text only where the subject may also
+  read every namespace of those orgs (`admin_routes.hidden_namespaces` leaves none out);
+  an end user's key, `<org>/user:<id>`, names its org and is decided there and revoked
+  alone. The cell asks an org for as long as it
   holds the org's name: an org with no namespace yet and a deleted org, whose
   `loom.tenancy` row is kept, are asked too. An org that holds no account with the
   verified email of a person refuses a subject that is a handle, so on a cell that

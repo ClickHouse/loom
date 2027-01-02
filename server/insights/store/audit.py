@@ -116,7 +116,18 @@ DOCUMENT_EVENTS = (
 # The DOCUMENT_EVENTS rows that can name a document by a hash of its address, the only
 # ones a check by day matches: it matches on the day's hashes and on no `source_uri`.
 HASH_NAMED_EVENTS = ("knowledge.delete", "knowledge.source.exclude", *PER_DOCUMENT_EVENTS)
+
+# An earlier build's exclusion row of a mirrored source (`served_counts.mirrored_exclusion`,
+# the same shape): its hashes name copies only the readers each copy's access admits may
+# know of, so a document check matches none of them, as it matches no hash on the row this
+# build writes for such a source, which holds none.
+MIRRORED_EXCLUSION = (
+    "(event_type = 'knowledge.source.exclude' AND NOT JSONHas(subject, 'label_hmacs')"
+    " AND JSONExtractInt(subject, 'add') >= 1 AND JSONHas(subject, 'excluded')"
+    " AND JSONExtractInt(subject, 'excluded') = 0)"
+)
 _DOCUMENT_MATCH = (
+    f" AND NOT {MIRRORED_EXCLUSION}"
     " AND event_type IN {doc_events:Array(String)}"
     " AND (JSONExtractString(subject, 'address_hmac') IN {doc_k:Array(String)}"
     " OR hasAny(JSONExtract(subject, 'address_hmacs', 'Array(String)'), {doc_k:Array(String)})"

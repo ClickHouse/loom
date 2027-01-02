@@ -2377,7 +2377,9 @@ own. When that turn started with a request that still waits, the stamp it claime
 is kept, since its commits read from it whether the turn is full, and the state records
 `full_again` beside it: the turn's last commit clears its own request and writes the
 other as a full request stamped then, which the next turn answers. The op's own audit
-row carries the source and the counts, never an address, an upstream id or a title. A
+row carries the source and the counts, never an address, an upstream id or a title, and
+keys the entries it lists, an email thread at its first part's address; a mirrored
+source's row holds no count and no hash ([labels](labels.md#counts-over-every-document)). A
 caller without the writer role on the namespace is refused by the namespace gate (403),
 whether or not the source exists.
 
@@ -4456,10 +4458,12 @@ the public fallback. No reranking provider receives the provisional pools.
   ledger rows out whole: until the fold below carries a marked request's spend, a
   mirror's spend is in no fleet or consumer total.
 - **Private events have separate physical storage.** Ordinary events stay in
-  `agent_events`; marked requests and mirror workers write `agent_events_private`.
-  The ordinary table's CHECK excludes marked rows and mirror namespaces. Analysts
-  read ordinary events through a signed, namespace-scoped view. Their grants cover
-  neither physical event table, so its storage metadata is also private.
+  `agent_events`; marked requests, mirror workers and the decision mining worker's
+  runs of a per-item source, a marked row in the source's namespace, write
+  `agent_events_private`. The ordinary table's CHECK excludes marked rows and mirror
+  namespaces. Analysts read ordinary events through a signed, namespace-scoped view.
+  Their grants cover neither physical event table, so its storage metadata is also
+  private.
   `loom ch-setup --apply-analyst-sql` verifies the native policy definitions in
   Loom's database before granting access to the views.
 - **Private event reads are folded and masked.** The analytics export and
@@ -5205,10 +5209,12 @@ stored preview only at an admitted live document version and revision. Under Pos
 the current head supplies these fields and computes only the first 220 content bytes
 in the database, including for encoded text; no full body crosses into the list reader.
 Chunk counts belong to that same storage copy and revision. They count distinct
-embedding-model and section-index pairs, including sections awaiting embeddings. A
-Postgres count also requires the head's recorded chunk version; a current revision
-without recorded chunks counts zero. Permission and serving-state proofs must remain
-current through the list's final read before any count or lookahead is returned.
+embedding-model and section-index pairs, including sections awaiting embeddings, among
+every chunk of the revision ClickHouse reads as live. A count serves no chunk, so it is
+the same statement under both authorities, whatever chunk version the head records
+([knowledge search](storage-authority.md#knowledge-search)). Permission and
+serving-state proofs must remain current through the list's final read before any count
+or lookahead is returned.
 Metadata discovery groups complete public address families before a public cursor or
 limit. Postgres reads internal pages of 64 rows, releasing the connection before
 permission checks; it reads every page without a candidate cutoff. Ordinary shadow

@@ -41,12 +41,14 @@ recorded beside the notes. Setup verifies source content before ingestion.
 The facts concern prior architecture, compatibility and known pitfalls. The
 corpus contains no reference fixes or hidden test requirements.
 
-The two memory arms have optional native memory tools and private writable
-namespaces containing historical facts. Code-only arms have no historical memory namespace or memory write permission. Facts are retrieved through
-memory tools and code-linked lessons, with none inserted into prompts. Ordinary
-project-note tools are disabled. This comparison measures the
-combined contribution of historical knowledge and its native retrieval. It does
-not isolate linking from the extra information; that needs a matched-facts ablation.
+The two memory arms run the Loom plugin on both planes, with private writable
+namespaces containing historical facts. Code-only arms run it on the code plane
+alone, with no historical memory namespace or memory write permission. Facts reach
+the solver through memory tools, code-linked lessons and the plugin's hooks, which
+add recalled facts to the session at its start and with the task prompt. This
+comparison measures the combined contribution of historical knowledge and its
+retrieval through the plugin. It does not isolate linking from the extra
+information; that needs a matched-facts ablation.
 
 Every arm starts from the same pre-fix Git commit. Setup writes the dated
 historical facts against that index and reads each one back. Each code-linked

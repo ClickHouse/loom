@@ -124,6 +124,19 @@ def no_blacklisted_values(monkeypatch):
 
 
 @pytest.fixture
+def no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No decision mining row books to a source, so a cost summary leaves none out
+    (`test_cost_summary_mining_withheld.py`): its probe answers no source, for a fake
+    client that answers every statement alike."""
+    from server.insights.store import cost as cost_store
+
+    async def none(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(cost_store, "sources_booked", none)
+
+
+@pytest.fixture
 def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     """A capture's write finds no stored version of its keys under the target or its
     derived shadow (`labels.key_pairs`), so each fact goes to the batch path the test

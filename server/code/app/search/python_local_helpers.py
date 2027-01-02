@@ -34,7 +34,13 @@ from server.code.domain.units import CodeUnit
 
 
 def _exported(
-    root: CodeUnit, rows: list[CodeUnit], package: str, name: str, related: frozenset[str]
+    root: CodeUnit,
+    rows: list[CodeUnit],
+    package: str,
+    name: str,
+    related: frozenset[str],
+    *,
+    initializer: str = "",
 ) -> bool:
     directory, _, file = root.path.rpartition("/")
     path = directory + "/__init__.py"
@@ -53,12 +59,12 @@ def _exported(
     ):
         return False
     parts = sorted((u for u in rows if u.path == path), key=lambda u: u.start_line)
-    if not parts:
+    if not parts and not initializer:
         return direct
-    if parts[0].start_line != 1 or sum(len(u.body) for u in parts) > MAX_BODY_CHARS:
+    if parts and (parts[0].start_line != 1 or sum(len(u.body) for u in parts) > MAX_BODY_CHARS):
         return False
     # An import list can straddle two adjacent file chunks.
-    text = ""
+    text = "" if parts else initializer
     end = 0
     for part in parts:
         if part.start_line <= end or part.symbol or not (lines := source_lines(part)):
