@@ -580,8 +580,24 @@ _CONTENTS = re.compile(
 )
 
 
+def _example_names_path(prefix: str, example: str) -> bool:
+    # A qualified package name can introduce the very call in the example.
+    # Only exempt an unquoted name whose last component is that receiver.
+    if "/" not in prefix and "\\" not in prefix:
+        return False
+    receivers = set(re.findall(r"`(\w+)\.\w+\s*\(", example))
+    if receivers:
+        prefix = re.sub(
+            r"(?i:\b(?:using|use|with)) (?:[\w.-]+/)+(\w+)(?=[,’'.]| with\b|$)",
+            lambda m: "package" if m[1] in receivers else m[0],
+            prefix,
+        )
+    return "/" in prefix or "\\" in prefix
+
+
 def _collection_result(query: str) -> str:
     """A question about container contents needs an operation and a point in time."""
+    from server.code.app.search.script_evidence import _NON_CODE
     from server.code.domain.extract.lang_text import _TEXT_BASENAMES
     from server.code.domain.facets import extract_code_facets
 
@@ -602,7 +618,7 @@ def _collection_result(query: str) -> str:
     if (
         query_names_file(query)
         or extract_code_facets(query)[0]
-        or re.search(r"[/\\](?=\s|[,;.]|$)", prefix)
+        or _example_names_path(prefix, example)
         or _EVIDENCE.search(prefix)
         or any(
             re.fullmatch(r"[^(){}\n]*[/\\][^(){}\n]*", quote[0][1:-1])
@@ -630,7 +646,7 @@ def _collection_result(query: str) -> str:
     ):
         return ""
     if not any(
-        re.search(r"\b\w+\s*\(.*\)", _QUOTED_INPUT.sub("it", snippet))
+        re.search(r"\b\w+\s*\(.*\)", _NON_CODE.sub(" ", snippet).partition("#")[0])
         for snippet in re.findall(r"`([^`\n]+)`", example)
     ):
         return ""

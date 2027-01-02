@@ -401,6 +401,7 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         "I assign `rows := load(input)`. What is `rows[0].id`?",
         "I call `queue.extend(batch)`. What are the contents of the queue afterward?",
         "I call `append(q, row)`. What are the contents of `q` afterward?",
+        "I use tools/cache with data. After `cache.Update(x)`, what are the keys in data?",
         "I create b, call `b.reset()`, and run `b.store(data)`. What are the contents of b afterward?",
         "I use `result = decode(data)`. What are the exact entries in result afterwards?",
         "After `cache.update(key, item)`, what are the keys in cache?",
@@ -610,6 +611,8 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "With the `LICENSE` visible, after `append(q, x)`, what are the contents of q?",
         "With `src/` listed, after `cache.update(k, v)`, what are the keys in cache?",
         "With src/ listed, after `cache.update(k, v)`, what are the keys in cache?",
+        "With src/config listed, after `cache.update(k, v)`, what are the keys in cache?",
+        "With src\\config listed, after `cache.update(k, v)`, what are the keys in cache?",
         "With the `call sites` listed, after `cache.update(k, v)`, what are the keys in cache?",
         "With the `line numbers` visible, after `append(q, x)`, what are the contents of q?",
         'In "config/local" after `cache.update(k, v)`, what are the keys in cache?',
@@ -626,6 +629,9 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "I call `store(x)`. What are the contents of the source directory afterward?",
         "I use `items`. What are the entries in items afterward?",
         "I use `'add(items)'`. What are the entries in items afterward?",
+        "I use `items = [r'add(items)']`. What are the entries in items afterward?",
+        "I use `items = [] # add(items)`. What are the entries in items afterward?",
+        "I use `items = [] // add(items)`. What are the entries in items afterward?",
     ],
 )
 def test_coding_lookups_keep_places(query: str) -> None:
