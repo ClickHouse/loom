@@ -7,7 +7,6 @@ from collections import Counter
 
 from server.code.app.search.java_context import (
     _argument,
-    _compatible,
     _Method,
     _method,
     _production,
@@ -63,8 +62,10 @@ def _check(action: _Method, returned: str, peers: list[_Method]) -> tuple[str, _
     if not last or len(re.findall(r"\breturn\b", body)) != 1 or "{" in body:
         return None
     result = last[1]
+    allocation = re.search(rf"\b{returned} {result} *= *new +{returned} *\(", body)
     if (
-        not re.search(rf"\b{returned} {result} *= *new +{returned} *\(", body)
+        not allocation
+        or re.search(rf"\b{result}\b", body[: allocation.start()])
         or len(re.findall(rf"\b{result} *=(?!=)", body)) != 1
         or _INDIRECT.search(body)
     ):
@@ -72,7 +73,7 @@ def _check(action: _Method, returned: str, peers: list[_Method]) -> tuple[str, _
     guards = [
         m
         for m in peers
-        if re.search(rf"; *(?:this\.)?{m.name} *\( *{result} *\) *;", body)
+        if re.search(rf"; *(?:this\.)?{m.name} *\( *{result} *\) *;", body[allocation.end() :])
         and _rejects(m, returned)
     ]
     return (result, guards[0]) if len(guards) == 1 else None
@@ -98,7 +99,10 @@ def _candidates(pool: list[CodeUnit], text: str, counts: Counter[str]) -> list[_
             if "final void " in method.declaration and counts[unnumbered(unit.symbol)] != 1:
                 continue
             methods.append(method)
-    return methods
+    # Filtering a partial or unrecognized declaration cannot turn an
+    # overloaded name into a unique one.
+    seen = Counter(pool[m.index].symbol for m in methods)
+    return [m for m in methods if counts[pool[m.index].symbol] == seen[pool[m.index].symbol]]
 
 
 def _concrete(factory: _Method) -> tuple[str, str] | None:
@@ -115,6 +119,16 @@ def _concrete(factory: _Method) -> tuple[str, str] | None:
     return match[1].partition("<")[0], match[3]
 
 
+def _member_target(method: _Method, before: str, *, lookup: bool) -> bool:
+    # A class call, another object's field or a local with the same name
+    # cannot stand in for an instance member of the configured reader.
+    args = r"(?: *\( *[\w.]+ *\))?" if lookup else ""
+    target = re.search(rf"(?<![\w.$])(?:this\.)?([a-z]\w*){args}$", before)
+    if not target:
+        return False
+    return not re.search(rf"\b{target[1]}\b", method.declaration + before[: target.start()])
+
+
 def _direct(action: _Method, result: str, token: str) -> str:
     calls = list(re.finditer(rf"\.(\w+) *\( *this *, *(\w+) *, *{result} *\) *;", action.body))
     if len(calls) != 1:
@@ -122,6 +136,8 @@ def _direct(action: _Method, result: str, token: str) -> str:
     call = calls[0]
     # Only a declared local or a loop binding identifies the middle argument's type.
     prefix = action.body[: call.start()]
+    if not _member_target(action, prefix, lookup=False):
+        return ""
     binding = rf"(?:final )?{token} {call[2]} *"
     # A loop variable leaves scope at the end of its single statement.
     if not re.search(rf"(?:^|;) *{binding}=(?!=)", prefix) and not re.search(
@@ -169,7 +185,11 @@ def _invoked(
             rf"\.{name} *\( *this *, *{params[1]} *, *{params[2]}\b((?: *, *\w+)*) *\) *;",
             method.body,
         )
-        if call and _matches_tail(method, extra, call[1]):
+        if (
+            call
+            and _member_target(method, method.body[: call.start()], lookup=True)
+            and _matches_tail(method, extra, call[1])
+        ):
             return True
     return False
 
@@ -208,6 +228,24 @@ def _dispatch(
     return False
 
 
+def _builder(methods: list[_Method], owner: str, name: str) -> str:
+    # Only another fixed arity can rule out a sibling before overload selection.
+    options = []
+    for m in methods:
+        if m.owner != owner or m.name != name:
+            continue
+        signature = re.fullmatch(
+            rf"(?:@Override )?public (?:final )?([A-Z]\w*) {name} *\( *(?:final )?"
+            r"(?:java\.lang\.)?String \w+((?: *, *(?:final )?[\w.]+ \w+)*) *\) *",
+            m.declaration,
+        )
+        if not signature or "..." in signature[2]:
+            return ""
+        if not signature[2]:
+            options.append(signature[1])
+    return options[0] if len(options) == 1 else ""
+
+
 def _configured(
     text: str, action: _Method, returned: str, result: str, methods: list[_Method]
 ) -> tuple[int, ...]:
@@ -222,21 +260,11 @@ def _configured(
         next_call = re.match(r"\.([a-z]\w*) *\( *\)", text[call.end() :])
         if not next_call or not re.fullmatch(r' *"" *', call[3]):
             continue
-        starts = [
-            m
-            for m in methods
-            if m.owner == action.owner and m.name == call[2] and _compatible(m, call[3])
-        ]
-        if len(starts) != 1 or not (
-            builder := re.fullmatch(
-                rf"(?:@Override )?public (?:final )?([A-Z]\w*) {call[2]} *\([^()]*\) *",
-                starts[0].declaration,
-            )
-        ):
+        if not (builder := _builder(methods, action.owner, call[2])):
             continue
         for factory in methods:
             if (
-                factory.owner == builder[1]
+                factory.owner == builder
                 and factory.name == next_call[1]
                 and (types := _concrete(factory))
             ):

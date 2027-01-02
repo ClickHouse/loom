@@ -198,6 +198,17 @@ def test_help_for_one_result_does_not_replace_the_page_for_another(
     assert not st.body_group
 
 
+def test_a_field_checked_before_the_same_named_local_is_not_the_result() -> None:
+    rows, st = _rows()
+    rows[5].body = (
+        rows[5]
+        .body.replace("validate(frame); ", "")
+        .replace("Frame frame =", "clear(); validate(frame); Frame frame =")
+    )
+    assert place_java_context(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -283,6 +294,62 @@ def _indirect() -> tuple[list[CodeUnit], _SearchState]:
         )
     )
     return rows, st
+
+
+@pytest.mark.parametrize("route", ["direct", "through_base", "indirect"])
+@pytest.mark.parametrize("source", ["static", "local", "nested", "assignment"])
+def test_an_explicitly_different_dispatch_target_cannot_supply_a_rule(
+    route: str, source: str
+) -> None:
+    rows, st = {"direct": _rows, "through_base": _forwarder, "indirect": _indirect}[route]()
+    receiver = "field" if route == "indirect" else "stage"
+    caller = rows[11] if route == "indirect" else rows[5]
+    if source == "local":
+        caller.body = caller.body.replace(
+            "{ ", "{ AuditSink " + receiver + " = new AuditSink(); ", 1
+        )
+    elif source == "assignment":
+        caller.body = caller.body.replace("{ ", "{ " + receiver + " = auditSink; ", 1)
+    else:
+        callee = "AuditSink" if source == "static" else "log." + receiver
+        caller.body = caller.body.replace(receiver + ".", callee + ".")
+    ordered = place_java_context(st, rows, _QUERY, [])
+    assert [u.unit_id for u in ordered[:3]] == ["1", "6", "7"]
+    assert st.body_group == ("6", "7")
+
+
+def test_a_parameter_can_hide_the_field_that_dispatches_a_rule() -> None:
+    rows, st = _indirect()
+    rows[11].body = rows[11].body.replace("handle(", "handle(AuditSink field, ")
+    place_java_context(st, rows, _QUERY, [])
+    assert st.body_group == ("6", "7")
+
+
+@pytest.mark.parametrize(
+    "parameter", ["@Nonnull String", "java.io.Serializable", "String", "String..."]
+)
+def test_a_second_setup_overload_cannot_disappear_during_type_filtering(parameter: str) -> None:
+    rows, st = _rows()
+    rows[7].body = rows[7].body.replace("String name", "Object name")
+    st.java_methods["field"] = None
+    duplicate = _function(
+        11, "field", f"public TextBuilder field({parameter} name) {{ return text; }}", "FrameReader"
+    )
+    place_java_context(st, rows, _QUERY, [duplicate])
+    assert st.body_group == ("6", "7")
+
+
+def test_a_setup_overload_requiring_two_values_cannot_take_a_single_string() -> None:
+    rows, st = _rows()
+    st.java_methods["field"] = None
+    duplicate = _function(
+        11,
+        "field",
+        "public TextBuilder field(String name, String help) { return text; }",
+        "FrameReader",
+    )
+    place_java_context(st, rows, _QUERY, [duplicate])
+    assert st.body_group == ("6", "7", "9", "10")
 
 
 @pytest.mark.parametrize("indirect", [False, True])
