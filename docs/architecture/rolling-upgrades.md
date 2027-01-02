@@ -39777,7 +39777,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_past_time_kept_versions.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1471. **`memory.promote` answers a row past its expiry as missing and refuses a redacted
+1471. **The entity suggestion pass reads only the items every reader of the namespace
+      reads** (no migration, no setting, no wire field, no stored form;
+      `item_links.MENTION_FORMS_SINCE`, `item_links.CO_MENTIONS`). N's pass reads the
+      mentions and co-mentions of the namespace's own items that carry no label set and no
+      removal entry, on the newest version of each link, so an item that carries a removal
+      entry opens no suggestion and counts in no pair's co-mentions. N-1's pass reads every
+      item stored under the namespace's name: it opens a suggestion from a name only such
+      an item mentions and counts such an item in a pair's co-mentions. Neither build reads
+      the derived shadow. One leader runs the worker, so while both builds serve, a window
+      is planned by whichever build holds the lease, and both read and move the same
+      watermark. A suggestion N-1 opened from such an item, and a count that took one in,
+      stay as written until a decision holds the pair, the cap drops it, a better candidate
+      outranks it or a pass plans the pair again, when N writes its count without the item
+      as new evidence; so such a suggestion, its count and its place in the worklist's
+      `entity_suggestion` count can be served on either build. Each statement reads the
+      same rows and two label columns more. On clickhouse-local 26.12, over 3.4 million
+      links (6.9 million end rows), 1.6 million in the namespace, a fifth of whose items
+      carry a removal entry, at `max_threads` 8, a first window read 1.6 million rows,
+      86 MB where it read 60 MB (12.3 MB compressed on both), in 50 to 59 ms where it took
+      47 to 74 ms, and a count of 500 pairs read 1.0 million rows, 50 MB where it read
+      36 MB (11.8 MB compressed where 11.0 MB), in 69 to 70 ms where it took 59 to 64 ms,
+      with no more memory. ClickHouse 26.11 and older read the whole `reach_removed`
+      array under `FINAL` to test `empty()`, not its size subcolumn (the `clickhouse-sql`
+      rule), so a server of those releases reads somewhat more bytes. A rollback needs no
+      step. `tests/unit/test_entity_pairs_served_items.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1472. **`memory.promote` answers a row past its expiry as missing and refuses a redacted
       row, and `memory.get_by_id` serves no row past its expiry** (no migration, no
       setting, no wire field; no stored row changes shape; `_promotion_source` and
       `_refuse_unshareable` in `server/memory/app/promote.py`, `handle_memory_get_by_id`

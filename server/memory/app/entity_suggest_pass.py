@@ -15,7 +15,10 @@ ago is deleted, so its pair may open again. The watermark, the position of the l
 mention and record read, is written last: a pass cut before it plans the same window
 again, and writes the same rows. A window reads no row newer than SETTLE_SECONDS, which
 may still land behind one it read, and plans its records and mentions a pool read at a
-time, off the event loop.
+time, off the event loop. A suggestion row is stored once for every admin of the
+namespace, so the mentions and co-mentions are read only from the items every reader of
+it reads, whatever grants or settings change later: those with no label set and no removal
+entry.
 """
 
 from __future__ import annotations
@@ -568,8 +571,8 @@ def _end_keys(org: str, end: str, mention: str, owned: Mapping[str, Sequence[str
 async def _co_mentions(
     ch: _CHClient, org: str, namespace: str, pairs: Sequence[PairEvidence]
 ) -> list[int]:
-    """Per pair, the namespace's items that mention both ends: one alias read and one
-    count per CO_MENTION_PAIRS_MAX pairs."""
+    """Per pair, the namespace's items every reader of it reads that mention both ends:
+    one alias read and one count per CO_MENTION_PAIRS_MAX pairs."""
     out: list[int] = []
     step = entity_link_reads.CO_MENTION_PAIRS_MAX
     for start in range(0, len(pairs), step):
