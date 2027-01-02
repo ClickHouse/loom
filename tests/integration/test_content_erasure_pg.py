@@ -10,7 +10,11 @@ writers' versions, a withdrawn one included, and a second run finds nothing; the
 withdrawn version stays withdrawn under another writer's head, which reads still serve; a
 write of an erased revision is refused, a new one that read no head lands; an active hold
 keeps the namespace's id, deletes its permission feed rows and ends what it does not name,
-its key step cleared; and a step that fails after its key step clears it."""
+its key step cleared; a step that fails after its key step clears it; and a label reach
+ends every version of a document whose latest version it takes and the taken ones alone of
+another, whose rows the masking pass then deletes, strips a withdrawn version it reaches,
+leaves a held document a wait of its scope whose release ends those versions, and counts
+the versions its plan leaves and those stored after its read."""
 
 from __future__ import annotations
 
@@ -26,16 +30,27 @@ from server.core import content_directory, content_placement, leases, pg
 from server.core.content_directory import ShardRefused
 from server.core.errors import BackendUnavailableError, ErasureRunningError
 from server.core.naming import new_mirror_name, shadow_of
+from server.erasure.app import content_masking, label_reach
 from server.erasure.domain.scopes import ERASED
-from server.knowledge.app import content_erasure, legal_holds, shard_reads, writer_client
+from server.erasure.store import content_passes
+from server.knowledge.app import (
+    content_erasure,
+    content_holds,
+    legal_holds,
+    shard_reads,
+    writer_client,
+)
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import namespace_group, principals
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
+from server.knowledge.domain.content_postings import POSTING_TABLES, doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
+from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import permission_feeds, shard_writes
 from server.knowledge.store.permission_feeds import FeedKey
+from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
 from tests.integration._resources import unique_org
 
@@ -363,3 +378,215 @@ async def test_a_namespace_step_that_fails_after_its_key_step_clears_it(
     assert (row["ns_id"], row["state"], row["key_step"]) == (entry.ns_id, "active", False)
     await legal_holds._refuse_key_step(org, "docs")
     assert cw._writers.operations == {}
+
+
+# -- a label reach -------------------------------------------------------------------------
+
+# The label set of the versions the erased name reaches, and one it does not.
+REACHED = 7
+OTHER = 8
+SAGA = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+FOREVER = float("inf")
+# The tables the masking pass deletes an erased version's rows from, keyed by its document
+# key or its first 8 bytes. Its original stays in `document_blobs`
+# (docs/architecture/content-shards.md#erasure).
+_BY_KEY = ("segments", "chunk_terms", "vectors", "vector_codes", "embed_queue")
+
+
+async def _text(org: str, uri: str) -> str | None:
+    got = await shard_reads.get(org, "docs", uri, principals())
+    return None if got.document is None else got.document.text
+
+
+async def _versions(entry: content_directory.Entry, uri: str) -> list[tuple[int, str]]:
+    """Each version of the document and the state of its newest head row."""
+    newest: dict[int, StoredHead] = {}
+    for h in await _heads(entry, uri):
+        newest[h.content_version] = h
+    return [(v, h.state) for v, h in sorted(newest.items())]
+
+
+async def _write_twice(
+    entry: content_directory.Entry, uri: str, first: int, second: int, **head: Any
+) -> None:
+    """Two versions of `uri`, labelled `first` then `second` (0: no label)."""
+    one = _write(entry, uri, "v1 " + uri, label_set_id=first, **head)
+    assert await cw.submit(entry, [one]) == [None]
+    [old] = await _heads(entry, uri)
+    over = Read(old.content_version, old.head_version)
+    two = _write(entry, uri, "v2 " + uri, over, revision=2, label_set_id=second, **head)
+    assert await cw.submit(entry, [two]) == [None]
+
+
+async def _content_rows(entry: content_directory.Entry, uri: str, version: int) -> int:
+    """The rows of one version of the document in the tables the masking pass masks."""
+    c = await content_directory.writer_client(entry.shard_of(doc_address(uri)))
+    key = doc_address(uri)
+    params = {"o": entry.org_id, "n": entry.ns_id, "v": version, "k": key, "k8": doc_key8(key)}
+    at = "org_id = {o:UInt64} AND ns_id = {n:UInt64} AND content_version = {v:UInt64}"
+    wheres = [f"{t} WHERE {at} AND doc_key = {{k:FixedString(16)}}" for t in _BY_KEY]
+    wheres += [f"{t} WHERE {at} AND doc_key8 = {{k8:UInt64}}" for t in POSTING_TABLES]
+    n = 0
+    for where in wheres:
+        row = await c.query_one(f"SELECT count() AS n FROM {where}", params)
+        n += int((row or {})["n"])
+    return n
+
+
+async def test_a_label_reach_ends_a_documents_versions_by_its_latest_and_the_masking_takes_them(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every version of a document whose latest version carries the label ends, and only the
+    labelled version of one whose latest version does not; a document of another label
+    stays, and a second run ends nothing. After the masking pass and its daily step none of
+    the tables it masks holds the ended versions' rows, and their erased heads keep no key,
+    title or person."""
+    # A masking run masks the heads inserted up to now.
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+    entry = await _namespace("ce-label")
+    org = entry.org
+    await _write_twice(entry, MINE, 0, REACHED, title="Labelled")
+    await _write_twice(entry, THEIRS, REACHED, 0, title="Public")
+    other = _write(entry, "doc://other", "kept", label_set_id=OTHER)
+    assert await cw.submit(entry, [other]) == [None]
+    whole = [v for v, _ in await _versions(entry, MINE)]
+    [(taken, _), (kept, _)] = await _versions(entry, THEIRS)
+    ended = [*((MINE, v) for v in whole), (THEIRS, taken)]
+    assert all([await _content_rows(entry, uri, v) for uri, v in ended])
+
+    assert await content_erasure.end_label_reached_on_shards(
+        entry, [REACHED], [], None, saga=SAGA
+    ) == (
+        3,
+        {},
+    )
+    assert [s for _, s in await _versions(entry, MINE)] == ["erased", "erased"]
+    assert await _versions(entry, THEIRS) == [(taken, "erased"), (kept, "live")]
+    assert [s for _, s in await _versions(entry, "doc://other")] == ["live"]
+    assert await _text(org, MINE) is None and await _text(org, THEIRS) == "v2 " + THEIRS
+    assert await content_erasure.left_on_shards(entry, [REACHED], [], None) == 0
+    assert await content_erasure.end_label_reached_on_shards(entry, [REACHED], [], None) == (0, {})
+
+    shard_id = entry.shard_of(doc_address(MINE))
+    c = await content_directory.writer_client(shard_id)
+    await content_masking.mask_shard(shard_id, content_masking.Result())
+    await content_masking.mask_postings(c, shard_id, await content_passes.now(c))
+    for uri, version in ended:
+        assert await _content_rows(entry, uri, version) == 0, (uri, version)
+        [head] = [h for h in await _heads(entry, uri) if h.content_version == version]
+        assert head.state == "erased"
+        assert {k: head.row[k] for k in cb.ERASED_COLUMNS} == cb.ERASED_COLUMNS
+    assert await _content_rows(entry, THEIRS, kept)
+    assert await _text(org, THEIRS) == "v2 " + THEIRS
+
+
+async def test_a_label_reach_strips_a_withdrawn_version_so_the_census_finds_it_ended(
+    shards: Shards,
+) -> None:
+    """A labelled withdrawn version above a live one the reach does not take is ended by its
+    writer as a `withdrawn` head that keeps no key, which the census and a second run no
+    longer read as reached; the live version stays."""
+    entry = await _namespace("ce-label-withdrawn")
+    assert await cw.submit(entry, [_write(entry, THEIRS, "bob's report")]) == [None]
+    # A batch over the document that did not land: its labelled `withdrawn` head, a content
+    # version above the live one.
+    [live] = await _heads(entry, THEIRS)
+    withdrawn = {
+        **live.row,
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "content_version": live.content_version + 1,
+        "state": "withdrawn",
+        "label_set_id": REACHED,
+    }
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    await shard_writes.insert(shard, "heads", [cb.head_row(withdrawn)])
+
+    assert await content_erasure.end_label_reached_on_shards(entry, [REACHED], [], None) == (1, {})
+    newest = (await _heads(entry, THEIRS))[-1]
+    assert (newest.content_version, newest.state) == (live.content_version + 1, "withdrawn")
+    assert {k: newest.row[k] for k in cb.ERASED_COLUMNS} == cb.ERASED_COLUMNS
+    assert await _versions(entry, THEIRS) == [
+        (live.content_version, "live"),
+        (live.content_version + 1, "withdrawn"),
+    ]
+    assert await content_erasure.left_on_shards(entry, [REACHED], [], None) == 0
+    assert await content_erasure.end_label_reached_on_shards(entry, [REACHED], [], None) == (0, {})
+
+
+async def test_a_label_reach_waits_on_a_held_document_until_the_release_ends_its_versions(
+    shards: Shards,
+) -> None:
+    """A held document's versions stay, with a wait of the label reach's scope per hold
+    naming them, which the census leaves to the release; once the hold is released the
+    release leg ends those versions."""
+    entry = await _namespace("ce-label-held")
+    org = entry.org
+    await _write_twice(entry, MINE, REACHED, REACHED, tags=[source_tag("drive")])
+    await pg.execute(
+        "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, placed_at, updated_at, "
+        "version, targets) VALUES ($1, 'docs', 1, 'active', now(), now(), 1, $2)",
+        org,
+        '[["source", "drive", ""]]',
+    )
+    versions = tuple(v for v, _ in await _versions(entry, MINE))
+    held = {doc_address(MINE): versions}
+    reached = await content_erasure.end_label_reached_on_shards(
+        entry, [REACHED], [], None, saga=SAGA
+    )
+    assert reached == (0, held)
+    assert [s for _, s in await _versions(entry, MINE)] == ["superseded", "live"]
+    c = await content_directory.writer_client(entry.shard_of(doc_address(MINE)))
+
+    async def waits() -> list[tuple[Any, ...]]:
+        rows = await c.query_all(
+            "SELECT hold, toString(erasure) AS erasure, done, scope_type, user_id, versions "
+            "FROM hold_waits FINAL WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}",
+            {"o": entry.org_id, "n": entry.ns_id},
+        )
+        return [
+            (int(r["hold"]), r["erasure"], int(r["done"]), r["scope_type"], r["user_id"])
+            + (tuple(r["versions"]),)
+            for r in rows
+        ]
+
+    assert await waits() == [(1, SAGA, 0, label_reach.WAIT_SCOPE, "-", versions)]
+    assert await content_erasure.left_on_shards(entry, [REACHED], [], None) == 0
+    assert await _text(org, MINE) == "v2 " + MINE
+
+    # While the hold is active the leg runs nothing.
+    result = content_holds.Released()
+    await content_erasure.finish_waits(result, FOREVER)
+    assert (result.waits, result.failed) == (0, [])
+    await pg.execute("UPDATE loom.legal_holds SET state = 'released' WHERE org = $1", org)
+    result = content_holds.Released()
+    await content_erasure.finish_waits(result, FOREVER)
+    assert (result.waits, result.failed) == (1, [])
+    assert await waits() == [(1, SAGA, 1, label_reach.WAIT_SCOPE, "-", versions)]
+    assert [s for _, s in await _versions(entry, MINE)] == ["erased", "erased"]
+    assert await _text(org, MINE) is None
+
+
+async def test_the_census_and_the_outside_count_read_the_versions_on_the_shard(
+    shards: Shards,
+) -> None:
+    """The census counts a labelled version stored after the step's read until the step
+    runs again; a reached version the plan does not admit stays, counted outside the plan
+    less the versions a held document's waits name, and none is outside a plan that admits
+    every set."""
+    entry = await _namespace("ce-label-census")
+    assert await cw.submit(entry, [_write(entry, MINE, "in the plan", label_set_id=REACHED)])
+    assert await cw.submit(entry, [_write(entry, THEIRS, "outside it", label_set_id=OTHER)])
+    sets, plan = [REACHED, OTHER], [REACHED]
+    assert await content_erasure.end_label_reached_on_shards(entry, sets, [], plan) == (1, {})
+    assert await content_erasure.outside_on_shards(entry, sets, [], plan, held={}) == 1
+    held = {doc_address(THEIRS): [v for v, _ in await _versions(entry, THEIRS)]}
+    assert await content_erasure.outside_on_shards(entry, sets, [], plan, held=held) == 0
+    assert await content_erasure.outside_on_shards(entry, sets, [], None, held={}) == 0
+
+    late = _write(entry, "doc://late", "stored after", label_set_id=REACHED)
+    assert await cw.submit(entry, [late]) == [None]
+    assert await content_erasure.left_on_shards(entry, sets, [], plan) == 1
+    assert await content_erasure.end_label_reached_on_shards(entry, sets, [], plan) == (1, {})
+    assert await content_erasure.left_on_shards(entry, sets, [], plan) == 0
+    assert [s for _, s in await _versions(entry, THEIRS)] == ["live"]

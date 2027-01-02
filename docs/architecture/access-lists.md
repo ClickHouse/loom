@@ -1151,13 +1151,14 @@ holds fewer.
 ## Memory readers
 
 A memory may name principal ids in `readers` on `memory.set` and `memory.bulk_set`.
-The list is stored on the memory row and on each later version. Left out, a later
-version keeps the stored list. Empty, or never set, the row keeps today's reach: the
+The list is stored on the memory row, on each later version, and on the embedding
+row a search reads. Left out, a later version keeps the stored list. Empty, or never set, the row keeps today's reach: the
 user it is filed under, or the whole namespace when that user is the shared one. A
 non-empty list replaces that reach. `memory.search`, `memory.get`, `memory.list` and
 `memory.ask` serve the row only to a caller the list names. A row they hold back is
 counted in `coverage.withheld` under `readers`, and the answer does not contain its
-text or its key. On a server that requires a token, the caller is the token's subject,
+text or its key. A search that names a user also returns open rows filed under the
+shared user, in that same query. On a server that requires a token, the caller is the token's subject,
 the user id that subject names, and its agent id. Loom Lite, and a server that does
 not require a token, uses the `user_id` the call declares.
 
@@ -1165,8 +1166,10 @@ not require a token, uses the `user_id` the call declares.
 `tag`. Each call writes an audit row that names the key or the tag and the principal.
 The memory's value does not change. A revoke is visible on the next read. The first
 grant on a row that names no readers keeps that row's user on the list, or one caller id when that user is the shared one. Revoking the
-last reader stores an empty list, which restores today's reach. A caller who cannot
-read the row cannot change its list, and the answer is the one for a missing key.
+last reader stores an empty list, which restores today's reach. On a non-empty
+list, a caller the list names may change it, and so may the row's user, and the
+shared identity on a row filed under it. A caller none of those admit gets the
+answer for a missing key.
 
 `memory.set` and `memory.bulk_set` answer 422 `UNKNOWN_ARGUMENT` for an unknown field,
 including an unknown key on a bulk entry, and store nothing. The retired field
