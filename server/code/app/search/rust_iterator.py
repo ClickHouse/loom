@@ -130,7 +130,11 @@ def _option_reader(
     fields: dict[str, str],
     options: frozenset[str],
 ) -> tuple[CodeUnit, int] | None:
-    if _has_macro(code) or re.search(rf"self\.{field}\b(?!\s*[,)])", code):
+    if (
+        _has_macro(code)
+        or re.search(rf"self\.{field}\b(?!\s*[,)])", code)
+        or re.search(rf"&\s*mut\s+self\.{field}\b", code)
+    ):
         return None
     calls = [
         m

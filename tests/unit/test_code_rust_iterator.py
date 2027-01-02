@@ -165,6 +165,7 @@ def test_direct_factory_without_explicit_options_needs_only_the_iterator() -> No
             "trace!(refill(&mut self.pending, self.rules));",
         ),
         (5, "refill(&mut", "self.rules.keep_empty = true; refill(&mut"),
+        (5, "refill(&mut", "let _ = std::mem::replace(&mut self.rules, Rules::new()); refill(&mut"),
         (5, "Option<Self::Item>", "Option<Other>"),
         (5, "self.pending, self.rules", "self.pending, self.other"),
         (6, "policy: Rules", "policy: Other"),

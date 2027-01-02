@@ -31,18 +31,28 @@ _COORDINATE = (
     r"(?:paths?|files?|links?|lines?(?: numbers?)?|(?:file|path) ?names?|"
     r"locations?|citations?|references?)\b"
 )
-_SOURCE_LOCATION = re.compile(
-    r"\b(?:file *: *line|files? (?:and|&|/) lines?|(?:code|source) (?:paths?|links?|lines?))\b|"
-    rf"\b(?:include|show|list|need|want|like|give|provide|tell me) {_COORDINATE}|"
-    r"\b(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
-    r"(?:code|snippets?|sources?|implementation)\b",
+# Check the request at the start of a clause. A directory with files
+# or a program that lists files is setup, even when it mentions source.
+_COORDINATE_CLAUSE = re.compile(
+    r"(?:^|[.?!;,] *)(?:please )?(?:"
+    rf"(?:(?:with|including|include|provide|show|list) {_COORDINATE}|"
+    rf"(?:I|we) (?:would )?(?:also )?(?:need|want|like) {_COORDINATE})"
+    r"(?=$|[.,;?!]| (?:and|or|to|for|of|please)\b)|"
+    rf"{_COORDINATE} (?:only|please)\b|"
+    r"(?:with |including )?file *: *line\b|"
+    r"(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
+    r"(?:code|snippets?|sources?|implementation)\b)",
     re.I,
 )
-# A clause asking for output coordinates differs from setup such as
-# "I have a directory with files" or "With paths containing spaces".
-_COORDINATE_CLAUSE = re.compile(
-    rf"(?:^|[.?!;,] *)(?:please )?(?:with|including) {_COORDINATE}"
-    r"(?=$|[.,;?!]| (?:and|or|to|for|of|please)\b)",
+_OUTPUT = (
+    r"(?:what|which)(?: (?:relative |absolute )?(?:results?|paths?|values?|items?|entries))? "
+    r"(?:(?:does|do|will|would) \w+\(\) yield|"
+    r"(?:do|will|would) (?:I|we) get (?:from|by) iterating (?:over|through) \w+\(\))"
+)
+_OUTPUT_ONLY = re.compile(rf"{_OUTPUT}(?:,? and {_OUTPUT})?\?", re.I)
+_CONTEXT = re.compile(
+    r"(?:I|we|my|our|it|the|this|there|in|on|inside|when|if|after|before|assuming|given|"
+    r"using|for|with (?:\w+ )?(?:containing|matching|named))\b",
     re.I,
 )
 _RESULTS_ONLY = re.compile(
@@ -73,7 +83,7 @@ def asks_for_iterator_locations(query: str) -> bool:
         lambda m: m[0][1:-1] if re.fullmatch(r"file *: *line", m[0][1:-1], re.I) else "input()",
         query,
     )
-    return bool(_SOURCE_LOCATION.search(text.replace("’", "'")) or _COORDINATE_CLAUSE.search(text))
+    return bool(_COORDINATE_CLAUSE.search(text.replace("’", "'")))
 
 
 def iterator_request(query: str) -> _Request | None:
@@ -137,10 +147,14 @@ def iterator_request(query: str) -> _Request | None:
         if not ask and "?" not in sentence:
             # After an output question, leave extra instructions to the
             # ordinary classifier unless they only restate the desired result.
-            if questions and not _RESULTS_ONLY.fullmatch(sentence):
+            if not (_RESULTS_ONLY.fullmatch(sentence) if questions else _CONTEXT.match(sentence)):
                 return None
             continue
-        if not ask or not sentence.endswith("?") or not _ITERATING.search(sentence[ask.start() :]):
+        if (
+            not ask
+            or (ask.start() and not _CONTEXT.match(sentence))
+            or not _OUTPUT_ONLY.fullmatch(sentence[ask.start() :])
+        ):
             return None
         questions.append(sentence[ask.start() :])
     subject = " ".join(questions)
