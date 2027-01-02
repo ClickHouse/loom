@@ -100,6 +100,33 @@ async def test_page_size_does_not_change_the_pool(k: int) -> None:
     assert [u.unit_id for u in st.result.units] == [u.unit_id for u in ranked[:k]]
 
 
+@pytest.mark.parametrize("arg", ["&src", "-1", '[]any{"x,y", 12}', "[]int{2, 3, 4}"])
+async def test_a_single_argument_can_contain_commas(arg: str) -> None:
+    rows, st = _rows(), _state()
+    _pin(st, rows[0])
+    order = await place_related(st, rows, _QUERY.replace("(src)", f"({arg})"), [])
+    assert tuple(u.unit_id for u in order[:4]) == _IDS
+
+
+@pytest.mark.parametrize("arg", ["src, &opts", "src, -1", "src, []int{1, 2}", "[]int{1, 2", ""])
+async def test_the_wrapper_requires_one_argument(arg: str) -> None:
+    rows, st = _rows(), _state()
+    _pin(st, rows[0])
+    assert await place_related(st, rows, _QUERY.replace("(src)", f"({arg})"), []) is rows
+
+
+@pytest.mark.parametrize(("index", "value"), [(-3, "result"), (-2, "v")])
+@pytest.mark.parametrize("step", ["if NAME, err = decode(x); err != nil", "if err != nil"])
+async def test_a_guard_cannot_replace_the_tracked_value(index: int, value: str, step: str) -> None:
+    rows, st = _rows(), _state()
+    _pin(st, rows[0])
+    replacement = step.replace("NAME", value)
+    if step == "if err != nil":
+        replacement = f"if failed {{ {value} = fallback }}; " + step
+    rows[index].body = rows[index].body.replace("if err != nil", replacement)
+    assert await place_related(st, rows, _QUERY, []) is rows
+
+
 @pytest.mark.parametrize(
     "case",
     [

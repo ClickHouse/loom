@@ -19,7 +19,7 @@ from server.code.app.search.go_callbacks import (
 )
 from server.code.app.search.go_evidence import _QUOTED, _subject, go_source, package_selector
 from server.code.app.search.go_method_path import _members
-from server.code.app.search.go_result import _ARGS, _arity, _package_bound
+from server.code.app.search.go_result import _package_bound
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
 from server.code.domain.anchor import unnumbered
@@ -47,10 +47,13 @@ def _returned_name(step: Any) -> str:
     return _text(values[0]) if values and values[0].type == "identifier" else ""
 
 
-def _loop_binding(loop: Any, name: str) -> bool:
-    for node in named_descendants(loop):
+def _writes_binding(block: Any, name: str) -> bool:
+    for node in named_descendants(block):
         if node.type in {"short_var_declaration", "assignment_statement", "range_clause"}:
-            if any(_text(n) == name for n in _parts(node, "left")):
+            if any(_text(n).strip("() ") == name for n in _parts(node, "left")):
+                return True
+        elif node.type in {"inc_statement", "dec_statement", "unary_expression"}:
+            if _text(_one(node)).strip("() ") == name:
                 return True
         elif node.type == "var_spec" and any(
             _text(n) == name for n in node.children_by_field_name("name")
@@ -69,7 +72,7 @@ def _reaches_result(call: Any) -> bool:
     if not names or (name := _text(names[0])) == "_" or step.parent.type != "statement_list":
         return False
     after = [s for s in _parts(step.parent) if s.start_byte > step.end_byte]
-    if not after or any(s.type != "if_statement" for s in after[:-1]):
+    if not after or any(s.type != "if_statement" or _writes_binding(s, name) for s in after[:-1]):
         return False
     last = after[-1]
     if _returned_name(last) == name:
@@ -92,7 +95,7 @@ def _reaches_result(call: Any) -> bool:
         target
         and following
         and _returned_name(following[0]) == target
-        and not _loop_binding(loop, target)
+        and not _writes_binding(loop, target)
     )
 
 
@@ -164,6 +167,24 @@ def _chain(
     return ()
 
 
+def _one_argument(text: str, start: int) -> bool:
+    """A comma inside a collection literal does not separate arguments."""
+    closing = {"(": ")", "[": "]", "{": "}"}
+    expected = [")"]
+    for i in range(start, len(text)):
+        token = text[i]
+        if token in closing:
+            expected.append(closing[token])
+        elif token in ")]}":
+            if token != expected.pop():
+                return False
+            if not expected:
+                return bool(text[start:i].strip())
+        elif token in ",;" and len(expected) == 1:
+            return False
+    return False
+
+
 async def generic_result(
     ranked: list[CodeUnit], query: str, hidden: Sequence[CodeUnit], deadline: Budget | None
 ) -> tuple[int, ...]:
@@ -184,11 +205,12 @@ async def generic_result(
     text = _QUOTED.sub("_", query).replace("`", "")
     package, name = subject
     if (
-        _package_bound(text, package)
+        any(mark in text for mark in ('"', "//", "/*"))
+        or _package_bound(text, package)
         or re.search(rf"\bimport\s+(?:\(|_|{re.escape(package)}\b)", text)
         or any(
-            _arity(call[1]) != 1
-            for call in re.finditer(rf"(?<![\w.]){re.escape(package + '.' + name)}{_ARGS}", text)
+            not _one_argument(text, call.end())
+            for call in re.finditer(rf"(?<![\w.]){re.escape(package + '.' + name)}\s*\(", text)
         )
     ):
         return ()
