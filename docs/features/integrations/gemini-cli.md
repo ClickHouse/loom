@@ -81,8 +81,8 @@ Support is experimental; the version it was checked with is in the
 The command copies the hook to `~/.loom/code-hook/<version>/` and adds `BeforeTool` and
 `SessionEnd` entries named `loom-code-hook` under `hooks` in `~/.gemini/settings.json`.
 They run that copy with the Node binary on `PATH`, which must be Node 18 or newer, on macOS
-or Linux. `loom install --remove --client gemini` takes out those entries and the MCP entry
-it wrote. [Code hook in other clients](../../guides/code-hook-in-other-clients.md) covers
+or Linux. `loom uninstall --client gemini` (or `loom install --remove --client gemini`) takes out
+those entries and the MCP entry it wrote. [Code hook in other clients](../../guides/code-hook-in-other-clients.md) covers
 what the hook records and how to turn it off.
 
 ## Tell the agent when to call Loom

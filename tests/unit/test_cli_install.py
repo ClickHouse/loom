@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -24,13 +26,47 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
     loom plugin; these tests run in an empty home so a developer machine with
     the plugin installed sees the same answers CI does."""
     home = tmp_path_factory.mktemp("home")
-    # Path.home() and expanduser() must follow the same home when a test changes it.
+    monkeypatch.setattr(
+        "server.cli.install_lock.receipt_lock_path",
+        lambda: home.with_name(home.name + ".install.lock"),
+    )
+    # Tests may relocate HOME again; Path.home must follow that same location.
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: cls(os.environ["HOME"])))
+    # The code hook's files (~/.loom/code-hook, ~/.loom/config.json) follow $HOME.
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("LOOM_CONFIG_FILE", raising=False)
     for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
+
+
+@pytest.mark.parametrize("profile", [None, "relative", "absolute"])
+def test_claude_paths_follow_home_changes_and_explicit_profiles(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, profile: str | None
+) -> None:
+    from pathlib import Path
+
+    first = common.claude_settings_path()
+    monkeypatch.setenv("HOME", str(tmp_path / "new-home"))
+    monkeypatch.chdir(tmp_path)
+    home = Path.home()
+    assert home == tmp_path / "new-home"
+    if profile is not None:
+        configured = "profile" if profile == "relative" else str(tmp_path / "profile")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", configured)
+    directory = home / ".claude" if profile is None else tmp_path / "profile"
+    settings = common.claude_settings_path()
+    mcp = common.claude_config_path()
+    assert settings == directory / "settings.json"
+    assert mcp == (home / ".claude.json" if profile is None else directory / ".claude.json")
+    assert settings.is_absolute() and mcp.is_absolute()
+    assert cli._install_claude_code_capture("https://h", "T", dry_run=False)
+    assert json.loads(settings.read_text())["env"]["LOOM_API_KEY"] == "T"
+    assert not first.exists()
+    if profile is not None:
+        assert not (home / ".claude/settings.json").exists()
+        assert common.install_cli_environment("claude")["CLAUDE_CONFIG_DIR"] == str(directory)
 
 
 def test_install_one_url_form_preserves_keys(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -378,7 +414,7 @@ def test_claude_code_install_target_is_not_claude_mcp_json(
     _no_claude_binary(monkeypatch)
     for key in ("darwin", "linux", "win32"):
         assert not common.INSTALL_CLIENTS["claude-code"][key].endswith("mcp.json")
-    assert cli._install_one(
+    assert not cli._install_one(
         "claude-code", token="T", server_url="https://h", name="loom", dry_run=False
     )
     assert not (tmp_path / ".claude" / "mcp.json").exists()
@@ -392,7 +428,7 @@ def test_claude_code_install_prints_command_and_project_block_when_claude_missin
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     _no_claude_binary(monkeypatch)
-    assert cli._install_claude_code_mcp(
+    assert not cli._install_claude_code_mcp(
         server_url="https://h/", name="loom", dry_run=False, toolset="coding"
     )
     out = capsys.readouterr().out
@@ -428,7 +464,12 @@ def test_claude_code_install_runs_claude_mcp_add_when_on_path(
     class _Done:
         returncode = 0
 
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: calls.append(argv) or _Done())
+    def register(argv, **kwargs):
+        calls.append(argv)
+        cli.claude_config_path().write_text(json.dumps({"mcpServers": {"loom": {"url": argv[6]}}}))
+        return _Done()
+
+    monkeypatch.setattr(subprocess, "run", register)
     assert cli._install_one(
         "claude-code", token="T", server_url="https://h", name="loom", dry_run=False
     )
@@ -525,11 +566,13 @@ def test_claude_code_install_skips_the_user_scope_entry_when_the_plugin_mounts_i
     (_no_plugin_home / ".claude" / "plugins" / "data" / "loom").mkdir(parents=True)
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/claude")
     ran: list[list[str]] = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda argv, check=False: ran.append(argv) or type("R", (), {"returncode": 0})(),
-    )
+
+    def register(argv, **kwargs):
+        ran.append(argv)
+        cli.claude_config_path().write_text(json.dumps({"mcpServers": {"loom": {"url": argv[6]}}}))
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr(subprocess, "run", register)
     assert cli._install_claude_code_mcp(
         server_url="https://h", name="loom", dry_run=False, toolset="coding"
     )
@@ -578,7 +621,7 @@ def test_install_reads_the_saved_token_and_the_shared_base_url(
     p = argparse.ArgumentParser()
     cli._add_install_flags(p)
     args = p.parse_args(["--client", "cursor", "--no-hook"])
-    assert args.server_url == "https://hosted.example"
+    assert args.server_url is None  # Defaults are resolved when the command runs.
     cfg = tmp_path / "cursor" / "mcp.json"
     monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     assert cli._cmd_install(args) == 0
@@ -638,8 +681,16 @@ def test_codex_manual_setup_uses_a_token_placeholder(
 
     monkeypatch.setattr(shutil, "which", lambda name: None)
     token = 'secret"token\\value'
-    assert cli._install_one(
-        "codex", token=token, server_url="https://h", name="loom", dry_run=dry_run, toolset="coding"
+    assert (
+        cli._install_one(
+            "codex",
+            token=token,
+            server_url="https://h",
+            name="loom",
+            dry_run=dry_run,
+            toolset="coding",
+        )
+        is dry_run
     )
     out = capsys.readouterr().out
     assert token not in out
@@ -2062,7 +2113,7 @@ def test_install_claude_code_with_the_flag_asks_nothing(
     cli._add_install_flags(p)
     assert p.parse_args([]).record_sessions is None
     args = p.parse_args(["--client", "claude-code", "--token", "T", "--record-sessions"])
-    assert cli._cmd_install(args) == 0
+    assert cli._cmd_install(args) == 1
     env = json.loads((tmp_path / ".claude" / "settings.json").read_text())["env"]
     assert env["LOOM_RECORD_SESSIONS"] == "true"
     assert '--config "record_sessions=true"' in capsys.readouterr().out
@@ -2182,7 +2233,8 @@ def test_an_install_without_a_token_writes_and_prints_no_bearer(
     """Fails when a client's entry for a server without sign-in names a token: a header,
     Codex's variable, or a placeholder in what is printed to paste."""
     asked = tokenless(200)
-    assert _run("--client", client, "--no-hook", "--server-url", _LOCAL) == 0
+    expected = 1 if client in ("claude-code", "codex") else 0
+    assert _run("--client", client, "--no-hook", "--server-url", _LOCAL) == expected
     assert asked == [(_LOCAL, "")]
     said = "".join(capsys.readouterr())
     assert "do nothing until a token is saved" in said
@@ -2298,7 +2350,7 @@ def test_claude_code_without_a_token_drops_the_key_of_an_earlier_install(
     settings.parent.mkdir()
     env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": "earlier", "OTHER": "kept"}
     settings.write_text(json.dumps({"env": env}))
-    assert _run("--client", "claude-code", "--server-url", _LOCAL) == 0
+    assert _run("--client", "claude-code", "--server-url", _LOCAL) == 1
     assert json.loads(settings.read_text())["env"] == {"LOOM_BASE_URL": _LOCAL, "OTHER": "kept"}
     out = capsys.readouterr().out
     assert "removed the LOOM_API_KEY of an earlier install" in out
@@ -2321,3 +2373,24 @@ def test_an_entry_to_paste_for_a_server_without_sign_in_asks_for_no_token(
     err = capsys.readouterr().err
     assert err.count(f"{_LOCAL}/mcp") == 2
     assert "Authorization" not in err and "<token>" not in err
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_fallback_printout_keeps_an_explicit_schema_profile(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str
+) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    cli._install_one(
+        client,
+        token="T",
+        server_url="https://h",
+        name="loom",
+        dry_run=True,
+        toolset="core",
+        schema_profile="standard",
+    )
+    out = capsys.readouterr().out
+    assert out.count("toolset=core&schema_profile=standard") == 2
+    assert 'toolset=core"' not in out

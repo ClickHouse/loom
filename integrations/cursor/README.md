@@ -21,8 +21,8 @@ so it needs Node 18 or newer on `PATH` and a passing hook self-test; when the co
 fails, it adds no capture. The steps by hand below need neither. Step 5 is still yours.
 `loom install --client cursor --no-record-sessions` takes the entry and the wrapper out,
 even when the code hook fails, and leaves the rest of `~/.cursor/hooks.json` as it is.
-`loom install --remove --client cursor` takes them out too, and also removes the MCP entry
-`loom install` wrote.
+`loom uninstall --client cursor` (or `loom install --remove --client cursor`) takes them
+out too, and also removes the MCP entry `loom install` wrote.
 
 For a custom setup, follow the steps by hand:
 
