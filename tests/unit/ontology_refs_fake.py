@@ -264,7 +264,9 @@ class Entries:
 
     async def stored_refs(self, org: str, ns: str, **_: Any) -> dict[tuple[str, str], Any]:
         return {
-            (r["kind"], r["name"]): (r["status"], tuple(r["code_refs"]))
+            (r["kind"], r["name"]): ontology_store.StoredRefs(
+                r["status"], tuple(r["code_refs"]), T0
+            )
             for (o, n, _, _), r in self.rows.items()
             if (o, n) == (org, ns) and r["code_refs"]
         }

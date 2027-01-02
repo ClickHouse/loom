@@ -1788,10 +1788,13 @@ and its last confirmation are served only for a repository the caller can read; 
 ref in another sets `stale_hidden` and nothing else, and a confirm of an entry with
 such a ref is refused, so no admin settles a change they cannot read. `unresolved` is
 served to an admin of the namespace alone; a viewer reads such a ref as `current`. The
-worklist's `stale_term` entry names the term, never a repository, path or symbol. The
-follow and reconcile passes resolve a stored ref with no caller (`resolve_stored`, which
-checks only that the repository is configured): they write the row of a ref an admin
-stored after the register's grant check, and answer no one with it.
+worklist's `stale_term` entry names the term, never a repository, path or symbol, and
+takes its state and time from the stale refs in repositories the caller can read, judged
+as the list judges them; a term whose stale refs are all in others reads `stale_hidden`
+at the term's last write, after the rest. The follow and reconcile passes resolve a
+stored ref with no caller (`resolve_stored`, which checks only that the repository is
+configured): they write the row of a ref an admin stored after the register's grant
+check, and answer no one with it.
 
 ### Session reach
 

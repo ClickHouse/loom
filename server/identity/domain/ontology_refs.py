@@ -8,7 +8,7 @@ Pure: no I/O.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -16,6 +16,7 @@ from typing import Any, Final
 from server.code.domain.anchor import Definition, bare_name
 from server.code.domain.declaration import has_grammar
 from server.code.domain.symbol_prints import Prints, clean, clean_lines, direct_children
+from server.identity.domain.code_refs import split_stored
 
 # The constant print of a file ref: a file ref follows its file's place, never its text.
 FILE_REF_PRINT: Final = "file"
@@ -26,6 +27,9 @@ FILE_REF_PRINT: Final = "file"
 TEXT_LEAF_KINDS: Final = frozenset({"table", "view", "model", "type", "section"})
 # The display states that flag an entry as possibly stale, worst first.
 STALE_SHOWN: Final = ("missing", "changed", "renamed")
+# The worklist state of an entry whose stale refs all lie in repositories its reader
+# cannot read.
+STALE_HIDDEN: Final = "stale_hidden"
 # not a setting: what a reviewer reads of a container's members, a table's columns or a
 # section's lines. A ref row keeps the list it was written with, so a list read under
 # another bound, or a line under another cut (`MEMBER_CHARS`), would differ from it where
@@ -105,23 +109,33 @@ def worst(states: Iterable[str]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Stale:
-    """One possibly stale entry: its worst state, and since when its oldest stale ref has
-    been flagged."""
+    """One possibly stale entry as a reader sees it: the worst state of its stale refs in
+    repositories the reader reads, and since when the oldest of those has been flagged;
+    `STALE_HIDDEN` and no time when every stale ref lies in another repository."""
 
     worst: str
-    since: datetime
+    since: datetime | None
 
 
-def by_entry(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], Stale]:
-    """Stale ref rows grouped by entry (kind, name): the worklist's grouping."""
-    states: dict[tuple[str, str], list[str]] = {}
-    since: dict[tuple[str, str], datetime] = {}
+def by_entry(
+    rows: Iterable[Mapping[str, Any]], readable: Collection[str]
+) -> dict[tuple[str, str], Stale]:
+    """Stale ref rows grouped by entry (kind, name), the worklist's grouping, as a reader
+    of the repositories `readable` (ids) sees them: a stale ref in another repository
+    tells only that the entry has one, never its state or time."""
+    shown: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
     for r in rows:
-        key = (str(r["kind"]), str(r["name"]))
-        states.setdefault(key, []).append(str(r["shown_state"]))
-        at = r["state_since"]
-        since[key] = min(since.get(key, at), at)
-    return {k: Stale(worst(v), since[k]) for k, v in states.items() if worst(v)}
+        if r["shown_state"] not in STALE_SHOWN:
+            continue
+        refs = shown.setdefault((str(r["kind"]), str(r["name"])), [])
+        if split_stored(str(r["declared"]))[0] in readable:
+            refs.append(r)
+    return {
+        key: Stale(worst(r["shown_state"] for r in refs), min(r["state_since"] for r in refs))
+        if refs
+        else Stale(STALE_HIDDEN, None)
+        for key, refs in shown.items()
+    }
 
 
 def direct_members(

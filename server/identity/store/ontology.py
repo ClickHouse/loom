@@ -10,6 +10,7 @@ caller's checked input; a namespace's reads add the `_org` range of its own org.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
@@ -162,19 +163,31 @@ async def vocabulary_namespaces(*, ch: _CHClient | None = None) -> list[tuple[st
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
+class StoredRefs(NamedTuple):
+    """An entry that stores code refs, as `stored_refs` reads it."""
+
+    status: str
+    refs: tuple[str, ...]
+    updated_at: datetime  # the entry's last write
+
+
 async def stored_refs(
     org: str, namespace: str, *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], tuple[str, tuple[str, ...]]]:
-    """(kind, name) -> (status, code refs) of each entry of the namespace that stores code
-    refs: what keeps a ref row counted (an accepted entry that still stores its ref)."""
+) -> dict[tuple[str, str], StoredRefs]:
+    """(kind, name) -> the status, code refs and last write of each entry of the
+    namespace that stores code refs: what keeps a ref row counted (an accepted entry that
+    still stores its ref)."""
     ch = ch or _default_client()
     rows = await ch.query_all(
-        f"SELECT kind, name, status, code_refs FROM {TABLE} FINAL "
+        f"SELECT kind, name, status, code_refs, updated_at FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND notEmpty(code_refs)",
         params={"org": org, "ns": namespace},
     )
     return {
-        (str(r["kind"]), str(r["name"])): (str(r["status"]), tuple(r["code_refs"])) for r in rows
+        (str(r["kind"]), str(r["name"])): StoredRefs(
+            str(r["status"]), tuple(r["code_refs"]), r["updated_at"]
+        )
+        for r in rows
     }
 
 

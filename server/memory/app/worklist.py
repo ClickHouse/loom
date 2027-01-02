@@ -609,10 +609,11 @@ LISTERS: dict[str, Lister] = {
 # condition admits and those of a private item's list they review, `DISCUSSION_DECISION`
 # and `DECISION_OWNER_UNADMITTED` count the private decisions the caller's item lists
 # admit, `LABEL_ITEM_GONE` lists a person the rows kept for them,
-# `KEPT_PERSON_INACTIVE` answers a bot's token nothing, and `SKILL_EVIDENCE_CHANGED`
+# `KEPT_PERSON_INACTIVE` answers a bot's token nothing, `SKILL_EVIDENCE_CHANGED`
 # judges each memory a skill cites under the caller's label scope of the namespace it is
 # cited in, which the label scope of the worklist's namespace in the read's key does not
-# hold.
+# hold, and `STALE_TERM` serves each entry's state and time from the refs into the
+# repositories the caller reads.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         ACCOUNTABLE_PERSON_NEEDED,
@@ -635,7 +636,6 @@ ANY_CALLER: frozenset[str] = frozenset(
         "suite_draft",
         "user_contradicted",
         STALE_SECTION,
-        STALE_TERM,
     }
 )
 

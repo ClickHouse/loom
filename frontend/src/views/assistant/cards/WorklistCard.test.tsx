@@ -1137,8 +1137,9 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
-  // Fails when a possibly stale term opens Structure without its row, or the arrival takes
-  // the focus to the page heading in place of the row.
+  // Fails when a possibly stale term opens Structure without its row, the arrival takes the
+  // focus to the page heading in place of the row, or a term whose stale refs the reader
+  // cannot read shows the wire word.
   it("opens a possibly stale term in Settings → Structure at its row", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -1146,7 +1147,7 @@ describe("Assistant: the worklist card", () => {
       ...WORKLIST,
       kinds: [
         ...WORKLIST.kinds,
-        kind("stale_term", 2, { settle_op: "namespace.confirm_ontology", settle_role: "admin" }),
+        kind("stale_term", 3, { settle_op: "namespace.confirm_ontology", settle_role: "admin" }),
       ],
       entries: [
         entry({
@@ -1167,11 +1168,21 @@ describe("Assistant: the worklist card", () => {
           state: "renamed",
           label: "works_at",
         }),
+        entry({
+          kind: "stale_term",
+          target_kind: "ontology",
+          target_key: "entity_type/Invoice",
+          ref: "entity_type/Invoice",
+          revision: null,
+          state: "stale_hidden",
+          label: "Invoice",
+        }),
       ],
     });
-    const [customer, worksAt] = rowsOf(card, "Possibly stale terms");
+    const [customer, worksAt, invoice] = rowsOf(card, "Possibly stale terms");
     expect(customer).toHaveTextContent("Missing · waiting since");
     expect(worksAt).toHaveTextContent("Renamed · waiting since");
+    expect(invoice).toHaveTextContent("In a repository you cannot read · waiting since");
     await userEvent.click(within(customer).getByRole("button", { name: "Open Customer in Structure" }));
     expect(navigate).toHaveBeenLastCalledWith("setup", {
       query: { tab: "structure", term: "entity_type/Customer", filter: "stale" },

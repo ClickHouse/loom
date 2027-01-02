@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, cast, get_args
+from typing import Any, NamedTuple, cast, get_args
 
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from server.assistant.app import feedback as feedback_app
 from server.assistant.store import feedback as feedback_store
 from server.auth import agents, field_access, namespace_labels
+from server.code.domain.index.repos import RegistryUnread
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -47,6 +48,8 @@ from server.identity.api.models_worklist import (
     WorklistItem,
 )
 from server.identity.app import (
+    code_refs,
+    namespace_ontology,
     namespace_validate,
     namespace_worklist,
     ontology_worklist,
@@ -1150,15 +1153,28 @@ def extractor_audits(monkeypatch: pytest.MonkeyPatch) -> _ExtractorAudits:
     return found
 
 
+class _StoredRefs(NamedTuple):
+    status: str
+    refs: tuple[str, ...]
+    updated_at: datetime
+
+
+# The entry's last write, before any flag.
+TERM_WRITTEN = AT - timedelta(days=9)
+
+
 class _StaleTerms:
     """The namespace's vocabulary entries that store code refs and its ref rows that read
     renamed, changed or missing, as the two reads answer them: none until a test flags
-    one. `reads` counts the calls of either read."""
+    one. `reads` counts the calls of either read. The refs lie in `repo1`, which the
+    caller reads, unless a test names another repository, such as `repo2`, which it reads
+    only once added to `readable`."""
 
     def __init__(self) -> None:
-        self.stored: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
+        self.stored: dict[tuple[str, str], _StoredRefs] = {}
         self.rows: list[dict[str, Any]] = []
         self.reads = 0
+        self.readable = {"repo1"}
 
     def flag(
         self,
@@ -1173,8 +1189,9 @@ class _StaleTerms:
         """A row of `name`'s ref that reads `state` since `since`, its entry at `status`,
         and storing the ref unless `stored` is False."""
         declared = ref or f"repo1:src/{name}.py#{name}"
-        status_now, refs = self.stored.get(("entity_type", name), (status, ()))
-        self.stored["entity_type", name] = (status_now, refs + ((declared,) if stored else ()))
+        held = self.stored.get(("entity_type", name), _StoredRefs(status, (), TERM_WRITTEN))
+        refs = held.refs + ((declared,) if stored else ())
+        self.stored["entity_type", name] = held._replace(refs=refs)
         self.rows.append(
             {
                 "kind": "entity_type",
@@ -1194,6 +1211,14 @@ class _StaleTerms:
         assert (org, namespace) == ("o", "n")
         self.reads += 1
         return self.rows
+
+    def by_id(self, org: str) -> dict[str, Any]:
+        assert org == "o"
+        return {rid: SimpleNamespace(name=f"acme/{rid}") for rid in ("repo1", "repo2")}
+
+    async def readable_ids(self, org: str, ids: Iterable[str]) -> frozenset[str]:
+        assert org == "o"
+        return frozenset(ids) & self.readable
 
 
 @pytest.fixture(autouse=True)
@@ -1220,6 +1245,8 @@ def stale_terms(monkeypatch: pytest.MonkeyPatch) -> _StaleTerms:
     found = _StaleTerms()
     monkeypatch.setattr(ontology_worklist.ontology_store, "stored_refs", found.stored_refs)
     monkeypatch.setattr(ontology_worklist.store, "stale_rows", found.stale_rows)
+    monkeypatch.setattr(namespace_ontology, "repositories_by_id", found.by_id)
+    monkeypatch.setattr(code_refs, "readable_repo_ids", found.readable_ids)
     return found
 
 
@@ -2569,6 +2596,72 @@ def test_a_possibly_stale_term_is_listed_to_an_admin_alone(
     assert "src/" not in str(out) and "repo1" not in str(out)
 
 
+def test_a_stale_term_reads_only_its_refs_in_repositories_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, stale_terms: _StaleTerms
+) -> None:
+    """Fails when a stale ref in a repository the caller cannot read gives its entry a
+    state or a time, or places it among the entries the caller can settle, or when the
+    entry is left out: an entry whose stale refs all lie in such repositories reads
+    `stale_hidden` at its term's last write, after the others, as `namespace.list_ontology`
+    sets `stale_hidden` alone."""
+    hidden = "repo2:src/billing.py#Billing"
+    stale_terms.flag("customer", "changed", since=AT + timedelta(hours=3))
+    stale_terms.flag("customer", "missing", since=AT, ref=hidden)
+    stale_terms.flag("invoice", "renamed", since=AT - timedelta(hours=1), ref=hidden)
+    stale_terms.flag("order", "renamed", since=AT + timedelta(hours=2))
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "admin")
+
+    def listed(limit: int = 50) -> tuple[int, list[tuple[str, str, datetime]]]:
+        out = _run(kinds=["stale_term"], limit=limit)
+        (kind,) = [k for k in out.kinds if k.kind == "stale_term"]
+        assert "repo2" not in str(out) and "billing" not in str(out).lower()
+        return kind.total, [(e.label, e.state, e.waiting_since) for e in out.entries]
+
+    assert listed() == (
+        3,
+        [
+            ("order", "renamed", AT + timedelta(hours=2)),
+            ("customer", "changed", AT + timedelta(hours=3)),
+            ("invoice", "stale_hidden", TERM_WRITTEN),
+        ],
+    )
+    assert listed(limit=1) == (3, [("order", "renamed", AT + timedelta(hours=2))])
+    # A caller who reads both repositories is told of every ref.
+    stale_terms.readable.add("repo2")
+    assert listed() == (
+        3,
+        [
+            ("invoice", "renamed", AT - timedelta(hours=1)),
+            ("customer", "missing", AT),
+            ("order", "renamed", AT + timedelta(hours=2)),
+        ],
+    )
+
+
+def test_a_stale_term_reads_hidden_while_the_repository_registry_is_unread(
+    monkeypatch: pytest.MonkeyPatch, stale_terms: _StaleTerms
+) -> None:
+    """Fails when an unread registry serves a ref's state or time, or fails the kind:
+    every ref counts as in a repository the caller cannot read, and the answer says it is
+    degraded."""
+    stale_terms.flag("customer", "changed", since=AT)
+
+    def unread(org: str) -> dict[str, Any]:
+        raise RegistryUnread("the registry was not read yet")
+
+    monkeypatch.setattr(namespace_ontology, "repositories_by_id", unread)
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "admin")
+    with degradations.scoped():
+        out = _run(kinds=["stale_term"])
+        noted = degradations.current()
+    assert [(e.label, e.state, e.waiting_since) for e in out.entries] == [
+        ("customer", "stale_hidden", TERM_WRITTEN)
+    ]
+    assert "repo_registry_unread" in str(noted)
+
+
 def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the skill read runs for a caller below writer, or when a viewer learns
     a draft or a count."""
@@ -2817,9 +2910,10 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     }
     assert worklist_app.LISTERS["upstream_changed"] is upstream_worklist.list_upstream_changed
     assert worklist_app.LISTERS["stale_section"] is knowledge_worklist.stale_sections
-    # The stale terms' read names no caller: every admin of the namespace reads the same.
+    # The stale terms' read serves each entry's state and time from the refs into
+    # repositories the caller reads.
     assert worklist_app.LISTERS["stale_term"] is ontology_worklist.stale_terms
-    assert "stale_term" in worklist_app.ANY_CALLER
+    assert "stale_term" not in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["skill_draft"] is skill_worklist.waiting_drafts
     assert worklist_app.LISTERS["suite_draft"] is knowledge_worklist.suite_drafts_waiting
     # The suite read names no caller: one read answers every admin's call.
@@ -2880,10 +2974,13 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # whatever its role, the kind of people who left with kept memories answers a bot's
     # token nothing, the decision kinds count the private decisions whose item's list
     # admits the caller, and the changed skill evidence is judged under the caller's
-    # label scope of each cited namespace. The kind of owners who left counts none of the
-    # namespace's own decisions below writer, so its stored count is shown from writer up.
+    # label scope of each cited namespace. The stale terms' kind reads the caller's
+    # repositories for each entry's state and time alone: its total is the namespace's
+    # whoever reads. The kind of owners who left counts none of the namespace's own
+    # decisions below writer, so its stored count is shown from writer up.
     by_reach = {
         "upstream_changed",
+        "stale_term",
         LINK_SUGGESTION,
         "change_request",
         "misleading_memory",
@@ -3784,7 +3881,6 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     suites_with_drafts: list[dict[str, Any]],
     decision_queue: _DecisionQueue,
     slack_sources: _SlackSources,
-    stale_terms: _StaleTerms,
     entity_suggestions: list[tuple[str, int, datetime]],
     answer_reports: list[dict[str, Any]],
 ) -> None:
@@ -3797,7 +3893,6 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     slack_sources.waiting("eng-slack", "C0API")
     slack_sources.proposed("ops-slack", "C0OPS")
     entity_suggestions.append(("person", 4, AT))
-    stale_terms.flag("customer", "changed")
     drafts.rows.append(_draft(1))
     operation_drafts.rows.append(_operation_draft(1))
     decision_queue.keys.append(_decision_key(1))
@@ -3844,7 +3939,6 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "review": 1,
         "skill_draft": 1,
         "stale_section": 0,
-        "stale_term": 1,
         "suite_draft": 1,
         "user_contradicted": 1,
     }

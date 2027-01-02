@@ -40966,6 +40966,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **A `stale_term` worklist entry takes its state and time from the stale refs in
+      repositories the caller reads** (no migration, no setting, no stored form, no wire
+      field; `ontology_worklist.stale_terms`). N serves an entry's `state` and
+      `waiting_since` from the stale refs in repositories the caller reads, lists an entry
+      whose stale refs all lie in other repositories as `stale_hidden` at the term's last
+      write after the others, and reads the caller's repositories for each call. N-1
+      serves the worst state and the oldest flag over every stale ref of the term, lists
+      the entries by that time, and shares one read among every admin of the namespace.
+      Both builds count the same terms. During the upgrade the same admin can read a
+      term's state, time and place in the list from N-1 and `stale_hidden` from N, by the
+      replica that answers; a client shows a state word it does not know as served. Both
+      builds read the same rows, and N reads `updated_at` beside the columns N-1 reads, so
+      a rollback needs no step. `tests/unit/test_namespace_worklist.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

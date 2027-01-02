@@ -123,6 +123,7 @@ export const DOCS_TEXT = {
   "ui.state.revised": "Source revised",
   "ui.state.deleted": "Source deleted",
   "ui.state.gone": "Source unavailable",
+  "ui.state.stale_hidden": "In a repository you cannot read",
   "ui.change.signature": "signature change",
   "ui.change.body": "body change",
   // A vocabulary code ref's change; a body edit is never one.

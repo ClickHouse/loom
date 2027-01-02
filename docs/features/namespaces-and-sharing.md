@@ -2380,16 +2380,21 @@ the classes cannot be read each reads `masked` whole, and `degraded` names
 
 The `stale_term` kind lists the namespace's accepted
 [team vocabulary](team-vocabulary.md#when-the-code-changes) terms with a code ref that
-reads renamed, changed or missing, to its admins, every admin answered the same, the
-oldest flag first. Each one is an entry: its `target_kind` is `ontology`, its
-`target_key` and `ref` are `<kind>/<name>`, `state` the worst state of its stale refs
-(`missing`, then `changed`, then `renamed`), `label` the term's name, and
-`waiting_since` when its first stale ref took its state. An entry names no repository,
-path or symbol; `namespace.list_ontology` serves those to a reader of the repository.
-Only the rows of a ref the accepted term still stores are counted, so a term retired or
-a ref removed leaves the list at once. The count stops at 1,000 and is then `capped`. An
+reads renamed, changed or missing, to its admins. Each one is an entry: its
+`target_kind` is `ontology`, its `target_key` and `ref` are `<kind>/<name>`, `label` the
+term's name, `state` the worst state of its stale refs in repositories you can read
+(`missing`, then `changed`, then `renamed`), and `waiting_since` when the first of those
+took its state, the oldest first. A term whose stale refs are all in repositories you
+cannot read reads `stale_hidden` at the term's last write, after the others, as
+`namespace.list_ontology` shows such a ref only as `stale_hidden`: nothing of those refs'
+states or times is served. So every admin counts the same terms, and each sees the
+states and the order of the repositories they read. An entry names no repository, path
+or symbol; `namespace.list_ontology` serves those to a reader of the repository. Only
+the rows of a ref the accepted term still stores are counted, so a term retired or a ref
+removed leaves the list at once. The count stops at 1,000 and is then `capped`. An
 admin settles a term by confirming it with `namespace.confirm_ontology` after reading
-the change, or by editing its refs with `namespace.register_ontology`. `loom worklist`
+the change, or by editing its refs with `namespace.register_ontology`; a term that reads
+`stale_hidden` is confirmed by an admin who reads its repository. `loom worklist`
 names `loom ontology show` to read one, and `loom ontology stale` lists them all with
 the command that confirms each.
 

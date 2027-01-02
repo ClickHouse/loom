@@ -510,7 +510,7 @@ async def _reconcile_namespace(org: str, ns: str, result: RefsReconcileResult) -
         stored = await ontology_store.stored_refs(org, ns)
         rows = await store.for_namespace(org, ns)
         kept = await store.for_namespace(org, ns, kept=True)
-    refs = [ref for _, held in stored.values() for ref in held]
+    refs = [ref for entry in stored.values() for ref in entry.refs]
     trunks = trunks_of(org, refs)
     cnss = set(trunks.values()) | {r["code_namespace"] for r in [*rows, *kept]}
     result.namespaces += 1
@@ -540,7 +540,7 @@ async def _reconcile_code_namespace(
         stored = await ontology_store.stored_refs(org, ns)
         live = await store.for_namespace(org, ns, code_namespace=cns)
         kept = await store.for_namespace(org, ns, code_namespace=cns, kept=True)
-    trunks = trunks_of(org, [ref for _, held in stored.values() for ref in held])
+    trunks = trunks_of(org, [ref for entry in stored.values() for ref in entry.refs])
     by_entry: dict[tuple[str, str], tuple[list[RefRow], list[RefRow]]] = defaultdict(
         lambda: ([], [])
     )
@@ -548,20 +548,20 @@ async def _reconcile_code_namespace(
         by_entry[(r["kind"], r["name"])][0].append(r)
     for r in kept:
         by_entry[(r["kind"], r["name"])][1].append(r)
-    for key, (_, held) in stored.items():
-        if any(trunks.get(ref) == cns for ref in held):
+    for key, entry in stored.items():
+        if any(trunks.get(ref) == cns for ref in entry.refs):
             by_entry.setdefault(key, ([], []))
     writes: list[RefRow] = []
     for (kind, name), (entry_live, entry_kept) in sorted(by_entry.items()):
-        status, held = stored.get((kind, name), ("", ()))
+        held = stored.get((kind, name))
         writes += await _entry_writes(
             org,
             ns,
             kind,
             name,
             cns,
-            status=status,
-            stored=list(held),
+            status=held.status if held else "",
+            stored=list(held.refs) if held else [],
             live=entry_live,
             kept=entry_kept,
             trunks=trunks,

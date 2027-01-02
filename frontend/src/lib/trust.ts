@@ -92,6 +92,8 @@ const STATE_WORD: Record<string, DocsTextKey> = {
   revised: "ui.state.revised",
   deleted: "ui.state.deleted",
   gone: "ui.state.gone",
+  // A possibly stale term whose stale refs are all in repositories the reader cannot read.
+  stale_hidden: "ui.state.stale_hidden",
 };
 
 /** An anchor's or a part's state in words; a state this build does not know, as served. */
