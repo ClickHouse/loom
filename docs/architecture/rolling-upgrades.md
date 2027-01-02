@@ -40160,7 +40160,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_history_fields_served_with_the_text.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1481. **A derive writes again each held extractor link that carries other label columns
+1482. **A derive writes again each held extractor link that carries other label columns
       than its owner head** (no migration, no setting, no wire field, no stored form;
       `item_links_write.plan`, `Owned.relabelled_held`). An extractor whose scan stopped at
       the item's budget, or one the build does not run, is held, and the derive keeps its
@@ -40170,12 +40170,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       takes a removal entry or a label set leaves the held links on the old label columns,
       until N derives the owner again. Every served link read judges the owner head, so
       both builds serve the same links; the entity suggestion pass reads a link's own label
-      columns and counts such an item as one every reader reads (rule 1482). N-1 never
+      columns and counts such an item as one every reader reads (rule 1483). N-1 never
       writes a held link back, so the builds do not undo each other, and a rollback needs
       no step. `tests/unit/test_source_profile_extractors.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1482. **The entity suggestion pass leaves out the copies a read of the namespace withholds, checks
+1483. **The entity suggestion pass leaves out the copies a read of the namespace withholds, checks
       its open suggestions again, and keeps no entity in its watermark** (no migration, no setting,
       no wire field; a stored form: the pass's watermark row; `copy_freshness.withheld`,
       `entity_suggest_pass._recheck`, `entity_pairs.OPEN_AFTER`, `entity_pairs.read_watermark`,
