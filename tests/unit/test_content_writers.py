@@ -600,7 +600,9 @@ def test_a_payloads_heads_are_read_alone_a_row_a_call(monkeypatch: pytest.Monkey
     before = cb.payload({t: rows for t, rows in _LOGGED_ROWS.items() if t <= "heads"})
     assert cb.heads_of(before[:-1] + ',"postings":[{"cut') == _LOGGED_ROWS["heads"]
     nested = {"document_parses": [{"counts": {"heads": [1]}}], "segments": [{"chunk": 0}]}
+    parsed.clear()
     assert cb.heads_of(cb.payload(nested)) == []
+    assert {"chunk": 0} not in parsed
     assert cb.heads_of("{}") == []
 
 

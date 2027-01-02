@@ -901,11 +901,11 @@ def heads_of(text: str) -> list[dict[str, Any]]:
     at = 1
     while text.startswith('"', at):
         table, at = _DECODER.raw_decode(text, at)
+        if table > "heads":
+            break
         found, at = _array_at(text, at + 1)
         if table == "heads":
             return _rows(found)
-        if table > "heads":
-            break
         at += 1
     return []
 

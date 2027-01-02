@@ -1981,7 +1981,8 @@ def _insert_data(
     if not timed and len(columns) > 1:
         get = itemgetter(*columns)
         return [get(r) for r in rows]
-    # Column by column: each timed column converts in one pass, and zip builds the tuples.
+    # One column, or any timed one: column by column (itemgetter of one key returns the
+    # value, not a tuple). Each timed column converts in one pass, and zip builds the tuples.
     values = [[r[c] for r in rows] for c in columns]
     for i in timed:
         values[i] = [as_utc_instant(v) for v in values[i]]
