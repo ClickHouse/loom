@@ -456,6 +456,26 @@ async def write_private_event(event: AgentEvent, *, token: str = "") -> None:
     )
 
 
+async def write_marked_worker_event(event: AgentEvent) -> None:
+    """Commit a marked worker row, visible on return: a decision mining run of a source
+    whose counts no caller is shown (`source_names.spend_marked`), whose spend goes where a
+    marked request's goes. Like every marked row it lands in loom.agent_events_private,
+    which the queue never writes; an unmarked, request or reserved namespace's event is
+    refused (ValueError). Raises what the insert raises."""
+    from server.core.naming import is_reserved_name
+
+    if event.kind != "worker" or event.mirror_marked is not True:
+        raise ValueError("marked worker events require a marked worker row")
+    if is_reserved_name(event.namespace):
+        raise ValueError("a reserved namespace's event is not written here")
+    await get_client().insert(
+        "loom.agent_events_private",
+        [for_this_cell(event).to_row()],
+        settings=batched_insert_settings(),
+        required_columns=frozenset({"mirror_marked"}),
+    )
+
+
 async def write_marked_request_event(event: AgentEvent) -> None:
     """Commit a captured marked request with the server clock, outside the queue. Like
     the queued rows, it is not held to the call's write deadline: the answer waits for
