@@ -133,7 +133,7 @@ skip index reads it. Four of the five that carry removals on the cell (`document
 out `label_set_id` and `reach_removed`: a shard serves their rows only through their head,
 which carries the label. A mark episode carries the label of the document version it
 describes, which a later head at its address need not carry, so `document_marks` keeps
-`label_set_id`, `reach_removed` and `withheld` (content migration `022_mark_labels.sql`),
+`label_set_id`, `reach_removed` and `withheld` (content migration `023_mark_labels.sql`),
 and a read of a derived shadow's open marks serves a row only where the reader's label
 condition admits its episode, as main's does (`shard_reads.served_open_term`). A table whose
 key puts other columns ahead of `doc_key` indexes `doc_key` with a bloom filter, so a
