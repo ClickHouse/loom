@@ -1407,15 +1407,18 @@ those of its new value. The read ends and deletes nothing: an edge row keeps its
 interval and its weight. With `as_of` the interval is tested at that time and the rows
 now: an observation with no recorded end needs the pair supported now, and one with a
 recorded end needs a row that named the pair, at any value, that is not deleted,
-rejected or an unaccepted proposal. A link at no value, which the relink worker writes
-for a pair a row's key names and the row does not hold, is no value of the row: another
-row of the key name would stand behind a pair it never named. So a pair that only a
-value written before rows were linked named is not read at a past time when that value
-was replaced before the worker linked its row. A namespace is read this way once a
-sweep of the relink worker that keys links has gone past it (`graph_support.applies`,
-read from the furthest of the worker's newest `loom.worker_status` rows and kept per
-process); before that it follows every open pair. A read of that row that fails fails the walk or the path, and the next
-one reads it again: a row that could not be read never answers as before the sweep.
+rejected or an unaccepted proposal. For both, a link of a version `loom.memory_versions`
+holds as redacted, or at or below its key's newest version an expiry anonymized, counts
+for nothing, by the read a relation's test makes of those versions (below). A link at no
+value, which the relink worker writes for a pair a row's key names and the row does not
+hold, is no value of the row: another row of the key name would stand behind a pair it
+never named. So a pair that only a value written before rows were linked named is not
+read at a past time when that value was replaced before the worker linked its row. A
+namespace is read this way once a sweep of the relink worker that keys links has gone
+past it (`graph_support.applies`, read from the furthest of the worker's newest
+`loom.worker_status` rows and kept per process); before that it follows every open pair.
+A read of that row that fails fails the walk or the path, and the next one reads it
+again: a row that could not be read never answers as before the sweep.
 A pass queues a status row with its cursor, dropped if its insert fails, and the table
 keeps a row for 30 days. A pass whose loop handed it no cursor reads the stored one
 before it starts a sweep at zero, and fails when that read fails: a cursor that could
@@ -1457,13 +1460,16 @@ now, or with `as_of` the rows that stated it. With `as_of` an observation with a
 recorded end needs a row that stated the triple, at any value, that is not deleted,
 rejected, an unaccepted proposal or `high`, and a link of a version
 `loom.memory_versions` holds as redacted, or at or below its key's newest version an
-expiry anonymized, counts for nothing. Those versions are read there by the links' sort
-keys, in the namespace itself and at a past time only: first the keys that hold a
-version with a redaction time or reason, each with its newest anonymized version by the
-aggregate the guards of a read at another time use (`ANONYMIZED_THROUGH_SQL`), then, of
-those keys, the versions a link names. `facts.list` and `facts.related` are sequential
-inside the replication window after the namespace's last graph write, as a walk is. A
-labeled `facts.path` reads every open triple.
+expiry anonymized, counts for nothing. That holds for a pair as for a triple, in every
+read with a date that places the test: `facts.list`, `facts.related`, a hop of
+`facts.traverse`, a frontier of `facts.path` over pairs and an expansion hop at the
+query's date. Those versions are read there by the links' sort keys, in the namespace
+itself and at a past time only: first the keys that hold a version with a redaction time
+or reason, each with its newest anonymized version by the aggregate the guards of a read
+at another time use (`ANONYMIZED_THROUGH_SQL`), then, of those keys, the versions a link
+names. `facts.list` and `facts.related` are sequential inside the replication window
+after the namespace's last graph write, as a walk is. A labeled `facts.path` reads every
+open triple and tests no row, at any time.
 
 The other readers of the graph place the same fragment, each in a statement of
 `server/memory/store/graph_reads.py` that also holds the form a namespace is read by
@@ -1475,7 +1481,8 @@ until `graph_support.applies` answers for it:
   and in the rows' sort key: a pair is tested in the namespace that stores it, and a
   pair of a namespace the sweep has not passed is followed on its interval. The search
   drops a hub from its seeds, so the pairs tested do not grow with the namespace. A hop
-  at the query's date tests a pair as a walk with `as_of` does.
+  at the query's date tests a pair as a walk with `as_of` does, against the versions of
+  the pair's own namespace.
 - The triple match (`triple_match_sql`) returns the keys of the rows that hold a
   matched relation at their current value, which the test's read of the rows gathers.
   A relation stored only as facet edges has no row and returns no key.
