@@ -263,9 +263,8 @@ _METADATA_KEYS = (DATE_KEY, "source_name", "repo_path", "ingested_format")
 
 
 async def list_chunk_count(org: str, namespace: str, source_uri: str, revision: int) -> int:
-    """Count the logical chunks of one admitted copy's revision, embedding stubs included:
-    every chunk ClickHouse reads as live, under either authority, as a count that serves no
-    chunk reads them, whatever chunk version the head records."""
+    """Count the logical chunks, embedding stubs included, of one admitted copy's revision
+    that ClickHouse reads as live (storage-authority.md, "Knowledge search")."""
     row = await get_client().query_one(
         "SELECT uniqExact(embedding_model, chunk_idx) AS chunk_count "
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "

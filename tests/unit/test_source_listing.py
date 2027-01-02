@@ -295,8 +295,9 @@ async def test_a_copy_lists_every_live_chunk_of_its_revision_under_either_author
 ):
     """Fails when a Postgres listing counts a copy by the chunk version its head records:
     a head that records none for the copy's revision counted 0, and a recorded one only that
-    version's chunks, where ClickHouse alone counts every live chunk of the revision, as an
-    ordinary row's count and `knowledge.inspect` do under both."""
+    version's chunks, where ClickHouse alone counts every live chunk of the revision. An
+    ordinary row's count and `knowledge.inspect` also read every live chunk under either
+    authority, with no head check."""
     state, plan, add = world
     key = add("gdrive:a", 100)
     state.docs[key]["revision"] = 3
