@@ -981,6 +981,171 @@ def _adapters(
     return _selection(ranked, duplicates, members, query=_call_subject(prose))
 
 
+_VECTOR = r"(?:vec! *\[[\w, .+-]*\]|Vec::new\(\))"
+_TUPLE = re.compile(rf"\blet mut ([a-z_]\w*) *= *\( *((?:{_VECTOR} *, *)+{_VECTOR}) *,? *\) *;")
+_MAPPED = re.compile(
+    rf"(?<![\w.])([a-z_]\w*)\.([a-z_]\w*)\( *(?:{_VECTOR}|[a-z_]\w*)\.into_iter\(\)\.map\( *"
+    r"(?:move )?\|([a-z_]\w*)\| *\3\.([a-z_]\w*)\([^(){};:]*\) *\) *\)"
+)
+_TRAIT_PATH = re.compile(r"(?<![\w.:])(?:[a-z_]\w*::)+[A-Z]\w*\b")
+
+
+def _declares(block: CodeUnit, outline: str, name: str) -> bool:
+    return (
+        _complete_impl(block)
+        and not re.search(r"#\s*\[\s*cfg(?:_attr)?\b", outline)
+        and len(re.findall(rf"\bfn\s+{name}\b", outline)) == 1
+    )
+
+
+def _tuple_consumer(
+    pool: _Pool, hits: list[CodeUnit], name: str, arity: int, item: str, count: int
+) -> CodeUnit | None:
+    # Different impls can spell the same tuple with different parameter names.
+    blocks = []
+    methods = []
+    for u in hits:
+        scope, _, member = unnumbered(u.symbol).rpartition("::")
+        if not u.path.endswith(".rs") or "::(" not in scope:
+            continue
+        owner = "(" + scope.partition("::(")[2]
+        # A simple tuple of a different arity cannot receive this call.
+        if re.fullmatch(r"\([\w, ]+\)", owner) and owner[1:-1].rstrip(", ").count(",") + 1 != arity:
+            continue
+        if member == name:
+            methods.append(u)
+        elif member.startswith("impl "):
+            if u.elided or len(u.body) > MAX_BODY_CHARS:
+                return None
+            if re.search(rf"\bfn\s+{name}\b", u.body):
+                blocks.append((owner, member, u))
+    if len(blocks) != 1 or len(methods) != 1:
+        return None
+    owner, role, block = blocks[0]
+    method = methods[0]
+    if (
+        method.via != "both"
+        or pool.one(f"{owner}::{role}") is not block
+        or pool.member(block, owner, name) is not method
+        or not (outline := _outline(block, r"\s*impl<"))
+        or not _declares(block, outline, name)
+    ):
+        return None
+    header = " ".join(outline.partition("{")[0].split())
+    trait = role.removeprefix("impl ")
+    impl = re.fullmatch(
+        rf"impl<([\w, ]+)> {re.escape(trait)}<({item}<([\w, ]+)>)> for {re.escape(owner)}"
+        r"(?: where (.+))?",
+        header,
+    )
+    if not impl:
+        return None
+    # Independent parameters must cover both the receiver and the whole
+    # mapped item. Each destination is a vector, so it can implement Extend.
+    fields = [v.strip() for v in owner[1:-1].rstrip(", ").split(",")]
+    args = [v.strip() for v in impl[3].split(",")]
+    declared = [v.strip() for v in impl[1].split(",")]
+    if (
+        len(fields) != arity
+        or len(args) != count
+        or len(set(declared)) != len(declared)
+        or sorted(declared) != sorted(fields + args)
+        or not all(v.isidentifier() for v in declared)
+    ):
+        return None
+    if impl[4]:
+        for clause in impl[4].rstrip(",").split(","):
+            bound = re.fullmatch(r"(\w+) *: *Extend<(\w+)>", clause.strip())
+            if not bound or bound[1] not in fields or bound[2] not in args:
+                return None
+    code = _function(method, leaf=True, receiver=True)
+    head = " ".join(code.partition("{")[0].split())
+    signature = (
+        rf"fn {name}<(\w+)>\(&mut self, *\w+ *: *\1\) where "
+        rf"\1 *: *IntoIterator<Item *= *{re.escape(impl[2])}>,?"
+    )
+    return method if re.fullmatch(signature, head) else None
+
+
+def _item_conflict(pool: _Pool, item: str, mapper: CodeUnit, consumer: CodeUnit) -> bool:
+    if item in pool.inline_types:
+        return True
+    # A private type is visible only in its own module and descendants.
+    # Both methods must be able to name the same declaration.
+    scopes = [module_scope_rust(u.path) + "::" for u in (mapper, consumer)]
+    found = False
+    for unit in pool.by_name.get(item, ()):
+        if _outline(unit, rf"\s*(?:enum|struct|union|type)\s+{item}\b"):
+            module = module_scope_rust(unit.path) + "::"
+            visible = [scope.startswith(module) for scope in scopes]
+            if not any(visible):
+                continue
+            if not all(visible):
+                return True
+        if found:
+            return True
+        found = True
+    return False
+
+
+def _mapped_tuple(
+    ranked: list[CodeUnit], duplicates: list[CodeUnit], prose: str
+) -> RustSelection | None:
+    binding = _TUPLE.search(prose)
+    if not binding or not (call := _MAPPED.search(prose, binding.end())) or call[1] != binding[1]:
+        return None
+    rest = prose[: binding.start()] + prose[binding.end() : call.start()] + prose[call.end() :]
+    paths = _TRAIT_PATH.findall(rest)
+    arity = len(re.findall(_VECTOR, binding[2]))
+    fields = re.compile(rf"\b{call[1]}\.(\d+)\b")
+    if (
+        len(paths) != 1
+        or set(fields.findall(rest)).difference(map(str, range(arity)))
+        or re.search(r"\blet\b|[(){}:=!]|\.\w", _TRAIT_PATH.sub(" ", fields.sub(" ", rest)))
+        or not re.search(rf"\b{call[1]}\b", _requests(rest))
+        or "//" in prose
+        or "/*" in prose
+    ):
+        return None
+    *modules, trait = paths[0].split("::")
+    hits = ranked + duplicates
+    pool = _Pool(ranked[0], hits)
+    if (
+        not (block := pool.one(trait))
+        or not _unique_name(hits, block, trait)
+        or not (outline := _outline(block, rf"\s*(?:pub )?trait {trait}(?: *: *Sized)?\s*{{"))
+        or not _declares(block, outline, call[4])
+        or not (mapper := pool.member(block, trait, call[4]))
+        or mapper not in ranked[:_FIRST_PAGE]
+        or mapper.via != "both"
+        or not _unique_name(hits, mapper, call[4])
+        or not _factory_scope(modules, mapper, trait)
+    ):
+        return None
+    # An inherent method takes precedence over a trait default. Its
+    # declaration can rank even when its body missed the pool.
+    for u in hits:
+        if u.path.endswith(".rs") and unnumbered(u.symbol).endswith(("::impl", f"::impl {trait}")):
+            if (
+                u.elided
+                or len(u.body) > MAX_BODY_CHARS
+                or re.search(rf"\bfn\s+(?:r#)?{call[4]}\b", u.body)
+            ):
+                return None
+    head = _function(mapper, leaf=True, receiver=True).partition("{")[0]
+    signature = re.split(r"\bwhere\b", head, maxsplit=1)[0]
+    result = re.search(r"\)\s*->\s*([A-Z]\w*)<([\w, ]+)>\s*$", signature)
+    if not result:
+        return None
+    consumer = _tuple_consumer(pool, hits, call[2], arity, result[1], result[2].count(",") + 1)
+    if not consumer or _item_conflict(pool, result[1], mapper, consumer):
+        return None
+    # The first hit is fixed. Keep a mapper already in the next slot
+    # ahead of the consumer so a short page still shows the original call.
+    pair = [mapper, consumer] if mapper in ranked[:2] else [consumer, mapper]
+    return _selection(ranked, duplicates, pair)
+
+
 def select_rust(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> RustSelection | None:
@@ -991,6 +1156,9 @@ def select_rust(
         or any(u.namespace or not u.unit_id for u in duplicates)
     ):
         return None
+    if "let mut " in prose and ".map(" in prose:
+        if pair := _mapped_tuple(ranked, duplicates, prose):
+            return pair
     first = ranked[0]
     calls = list(dict.fromkeys(_ASSOCIATED.findall(prose)))
     if (

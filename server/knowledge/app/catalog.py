@@ -86,6 +86,7 @@ from server.knowledge.app import (
     contract_view,
     mirrors,
     mode_advice,
+    served_counts,
     source_passes,
     sync_health,
 )
@@ -255,6 +256,17 @@ class _Want:
             wanted.append("count")
         return tuple(wanted)
 
+    def copy_figures(self, admin: bool) -> bool:
+        """Whether a part reads a figure taken over every copy of a source: the items'
+        counts, the progress, the spend, which books every copy's writes, to an admin, and
+        the mode advice, whose rules but `LIVE_RULES` read the spend and the copies' reads."""
+        return (
+            self.counts
+            or self.has("progress")
+            or self.has("mode_advice")
+            or (admin and self.has("cost_30d"))
+        )
+
 
 @dataclass(slots=True)
 class _Stats:
@@ -404,12 +416,16 @@ async def _stats(
     srcs: Sequence[KnowledgeSource],
     want: _Want,
     pin: datetime | None,
+    *,
+    counted: bool,
 ) -> _StatsRead | None:
-    """The namespace-wide sources' stats; None when they could not be read."""
+    """The namespace-wide sources' stats, with no count generation read for a reader whose
+    counts of them are withheld (`counted` false); None when they could not be read."""
     if not srcs or not want.stats:
         return _StatsRead()
+    kinds = [k for k in want.kinds if counted or k != "count"]
     try:
-        return await _read_stats(org, namespace, [s.source_id for s in srcs], want.kinds, pin)
+        return await _read_stats(org, namespace, [s.source_id for s in srcs], kinds, pin)
     except Exception as e:  # noqa: BLE001 — the stats must not fail the cards
         degradations.partial(OP, "stats_unread", e)
         return None
@@ -783,17 +799,26 @@ def _counted(n: int, word: str) -> str:
 class _Seen:
     """What one card's reader may see of its source's rows; `admin`: whether the reader
     administers the namespace, which shows why a capability word is unproven; `sets_modes`:
-    whether it may set a data set's mode, a verified admin grant on the namespace."""
+    whether it may set a data set's mode, a verified admin grant on the namespace;
+    `counts_withheld`: whether the copies of a source whose copies live in the namespace,
+    which its rows count whole, a hidden one's included, are withheld from the reader
+    (`served_counts.counts_whole`), given by every constructor."""
 
     stats: _Stats | None
     admitted: frozenset[AccessSet]
     viewer: Viewer
     admin: bool
     sets_modes: bool = False
+    counts_withheld: bool = field(kw_only=True)
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
         """Whether the reader may see a count row (`may_count`)."""
         return may_count(row, mirrored=mirrored, admitted=self.admitted)
+
+    def counted(self) -> bool:
+        """Whether the reader is shown the source's copies as its rows counted them: they
+        were counted under their items, and are not withheld from it."""
+        return self.stats is not None and self.stats.counted and not self.counts_withheld
 
 
 @dataclass(frozen=True, slots=True)
@@ -830,7 +855,7 @@ def _items(
     unless the request names that source alone (`_Want.one_source`)."""
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
-    counted = stats is not None and stats.counted
+    counted = seen.counted()
     by_item: dict[str, list[ShownStat]] = {}
     for r in visible:
         by_item.setdefault(r["item_key"], []).append(r)
@@ -886,7 +911,7 @@ def _card(
     stats, viewer = seen.stats, seen.viewer
     read = contract_choice.UNREAD if stored is None else stored
     clocks = _judged_clocks(src, stats, now, read.deletion_lag_action)
-    counted = stats is not None and stats.counted
+    counted = seen.counted()
     visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
     rows = _items(src, summary, seen, visible, clocks, want=want, now=now)
     state = source_state(
@@ -907,6 +932,7 @@ def _card(
         description=summary.description,
         tags=list(summary.tags),
         documents=sum(int(r["documents"]) for r in visible) if counted else None,
+        counts_withheld=seen.counts_withheld,
         facet_prefixes=_facet_prefixes(src),
         items=sorted(rows.items, key=_item_order),
         pending_notice=sorted(rows.pending, key=_pending_order),
@@ -934,6 +960,7 @@ def _card(
                 standing.data_set_modes(),
                 admin=seen.admin,
                 applicable=seen.sets_modes,
+                withheld=seen.counts_withheld,
             )
     if want.has("clocks"):
         card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
@@ -1017,6 +1044,17 @@ async def _namespace_cards(
     if not srcs:
         return out
     shared = [s for s in srcs if s.access == NAMESPACE_ACCESS]
+    # One decision for every figure over every copy of the namespace, made before any is
+    # read: the rows of a source whose copies live in the namespace count each copy, a
+    # hidden one's included, and its spend books every copy's writes, so the caller's label
+    # scope is loaded only for a namespace with such a source and a request for such a
+    # figure (`served_counts.counts_whole`). A withheld namespace reads none of them.
+    counted = (
+        not shared
+        or not want.copy_figures(viewer.admin)
+        or await served_counts.counts_whole(org, namespace, op=OP)
+    )
+    priced = [s for s in srcs if counted or s.access != NAMESPACE_ACCESS]
 
     async def admin() -> bool:  # the grants `_viewer` read
         return viewer.admin
@@ -1024,7 +1062,7 @@ async def _namespace_cards(
     cards, details, stats, newest, rates, costs = await asyncio.gather(
         catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
         _details(org, namespace, srcs),
-        _stats(org, namespace, shared, want, pin),
+        _stats(org, namespace, shared, want, pin, counted=counted),
         _newest(org, namespace, srcs, want),
         # The budgets, to an admin who asked for them: one read for the namespace. None of
         # a connected source, whose budget is its owner's account connection's.
@@ -1036,7 +1074,7 @@ async def _namespace_cards(
         ),
         # The spend, to an admin who asked for it: one ledger read for the namespace.
         catalog_costs.cost_views(
-            viewer, org, namespace, srcs if want.has("cost_30d") else [], op=OP
+            viewer, org, namespace, priced if want.has("cost_30d") else [], op=OP
         ),
     )
     if not cards.summaries:  # `cards_of` answers none for sources it could not read
@@ -1062,6 +1100,7 @@ async def _namespace_cards(
             item_viewer,
             viewer.admin,
             sets_modes=viewer.namespace_admin,
+            counts_withheld=src.access == NAMESPACE_ACCESS and not counted,
         )
         built = _card(
             src,
@@ -1075,6 +1114,7 @@ async def _namespace_cards(
             now=now,
         )
         built.card.rate = (rates or {}).get(src.source_id)
+        # The spend books every copy's writes: not read where the card's counts are withheld.
         built.card.cost_30d = (costs or {}).get(src.source_id)
         out.cards.append(built.card)
         if built.line is not None:
@@ -1087,7 +1127,7 @@ async def _namespace_cards(
             held,
             op=OP,
             sync_block_shown=(),  # a card carries no last good pass
-            counted=await source_passes.counts_decided(org, namespace, srcs, op=OP),
+            counted=counted,
             admitted={card.name: card.documents for card in out.cards},
         )
         for card in out.cards:

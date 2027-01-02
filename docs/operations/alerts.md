@@ -827,9 +827,12 @@ Causes and remedies:
    `rate budget`), and the pages left to a later pass; `--json` also answers the `listed`
    count.
 2. A source that grew past what its budget meets for the bound, an integration shared
-   with more pages, or a sync interval or sync pass raised past it: set the bound to at
-   least that smallest one, or, when the rate budget sets it, raise the source's rate
-   budget. Set the bound with
+   with more pages, a sync interval or sync pass raised past it, or a bound set by an
+   admin whose labels may hide a document of the namespace: the pages are counted over
+   every copy, so such an update is held to the sync turns' floor alone and can set a
+   bound the pages cannot hold, which fires the alert from the first pass after it. Set
+   the bound to at least that smallest one, or, when the rate budget sets it, raise the
+   source's rate budget. Set the bound with
    `loom knowledge source update --kind-option unshare_bound_s=<seconds>`.
 3. Pages left to a later pass: the search missed more of the source's pages than one pass
    looks up (4% of its pages), unshared at once or left out of the search. The passes look

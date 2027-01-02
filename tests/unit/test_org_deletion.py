@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -24,7 +25,17 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.auth import local_orgs, org_claims, tenancy
-from server.core import authority_copy, instances, org_registry, pg, replicas, rmt_carry
+from server.core import (
+    authority_copy,
+    control_state,
+    instances,
+    org_registry,
+    pg,
+    pg_control_state,
+    replicas,
+    rmt_carry,
+)
+from server.core import ch as core_ch
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -55,6 +66,7 @@ from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
 from tests.unit.test_ch_replica_bound_retry import _client
+from tests.unit.test_decision_moves import _Control
 from tests.unit.test_org_suspension import _Reads, _Suspending, _Table
 from tests.unit.test_org_suspension import local as local
 from tests.unit.test_org_suspension import router_directory as router_directory
@@ -789,6 +801,11 @@ class _Store:
     async def org_namespaces(self, org: str) -> list[str]:
         return []
 
+    @functools.cached_property
+    def control(self) -> _Control:
+        """The control state, whose keys of a decision move's stamp name an org."""
+        return _Control()
+
 
 class _Tables:
     """ClickHouse's org-keyed tables, each org's rows by table."""
@@ -848,6 +865,7 @@ def job(local: _Reads, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Store
         return None
 
     monkeypatch.setattr(authority_copy, "marker", _no_copy)  # no `loom authority migrate` copy
+    monkeypatch.setattr(control_state, "control_state", lambda ch=None: store.control)
     monkeypatch.setattr(org_scope, "object_residue", _no_objects)
     monkeypatch.setattr(org_scope, "delete_objects", _none)
     monkeypatch.setattr(org_delete, "drop_instance_transfers", _none)
@@ -902,6 +920,95 @@ async def test_nothing_is_erased_before_the_stop_wait_ends(job: tuple[_Store, _T
     await _passes(store, 4200)
     assert chs.deletes == [("loom.memory", ["acme"])]
     assert chs.rows["loom.memory"] == {"other": 2}  # another org is untouched
+
+
+async def test_the_control_state_keys_that_name_the_org_go_with_it(
+    job: tuple[_Store, _Tables],
+) -> None:
+    """A decision move keeps its stamp in the control state under a key naming the org
+    and the memory id (`decision_moves._keep_stamps`), and one a failed move left stays
+    until the decision moves again. Fails when the org's deletion leaves such a key, which
+    holds one of its namespace names, or closes while one its delete could not take is
+    left (one written again after each read), or deletes a key of another org, one whose
+    name starts with the org's and a `/` included, or of another feature. Under either
+    authority the keys go through the control state's own backend."""
+    store, chs = job
+    store.states = {"acme": "deleting", "beta": "deleting"}
+    chs.rows["loom.memory"] = {"acme": 1, "beta": 1}
+    control = store.control
+    body = {"from": "acl-000000000000000000000000", "since": 100}
+    kept = [
+        "decision_move_stamp:acme-two/33333333-3333-4333-8333-333333333333",
+        "decision_move_stamp:acme/team/44444444-4444-4444-8444-444444444444",
+        "run_reads:gate",
+    ]
+    held = "decision_move_stamp:beta/55555555-5555-4555-8555-555555555555"
+    for key in [
+        "decision_move_stamp:acme/11111111-1111-4111-8111-111111111111",
+        "decision_move_stamp:acme/22222222-2222-4222-8222-222222222222",
+        held,
+        *kept,
+    ]:
+        control.keys[key] = control_state.Versioned(key, 1, "g", "", body)
+    delete_if = control.delete_if
+
+    async def written_since(key: str, rev: int, gen: str) -> bool:
+        return False if key == held else await delete_if(key, rev, gen)
+
+    control.delete_if = written_since  # type: ignore[method-assign]
+    await _passes(store, 0, *(4200 + n * 100 for n in range(8)))
+    assert store.closed == ["acme"]
+    record = store.records["beta"]
+    assert (record.step, record.cursor) == ("stuck", {"left": {"loom.control_state": 1}})
+    assert sorted(control.keys) == sorted([held, *kept])
+
+
+class _KeeperTable:
+    """`loom.control_state` on Keeper as a ClickHouse client answers the statements of
+    `control_state.KeeperControlState`: its rows by key."""
+
+    def __init__(self, keys: list[str]) -> None:
+        body = json.dumps({"from": "acl-000000000000000000000000", "since": 100})
+        self.rows = {k: {"key": k, "rev": 1, "by": "b", "gen": "g", "body": body} for k in keys}
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert "FROM loom.control_state WHERE startsWith(key" in sql
+        return [r for k, r in sorted(self.rows.items()) if k.startswith(params["prefix"])]
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        assert "FROM loom.control_state WHERE key =" in sql
+        return self.rows.get(params["key"])
+
+    async def execute(self, sql: str, params: dict[str, Any]) -> None:
+        assert sql.startswith("ALTER TABLE loom.control_state DELETE")
+        held = self.rows.get(params["key"])
+        if held is not None and (held["rev"], held["gen"]) == (params["rev"], params["gen"]):
+            del self.rows[params["key"]]
+
+
+async def test_under_postgres_the_orgs_keys_the_clickhouse_control_state_holds_go_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the control state is a Postgres table, and a stamp a
+    decision move stored before the deployment moved there stays in the ClickHouse one
+    (`loom.control_state` on Keeper). Fails when the org's deletion neither deletes nor
+    counts such a key, which holds one of the org's namespace names after the org closed,
+    or takes another org's key there."""
+    acme = [
+        "decision_move_stamp:acme/11111111-1111-4111-8111-111111111111",
+        "decision_move_stamp:acme/22222222-2222-4222-8222-222222222222",
+    ]
+    kept = "decision_move_stamp:acme-two/33333333-3333-4333-8333-333333333333"
+    keeper = _KeeperTable([acme[0], kept])
+    postgres = _Control()
+    postgres.keys[acme[1]] = control_state.Versioned(acme[1], 1, "g", "", {"since": 100})
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_control_state, "PgControlState", lambda: postgres)
+    monkeypatch.setattr(core_ch, "get_client", lambda: keeper)
+    assert await org_scope.control_state_residue("acme") == 2
+    await org_scope.delete_control_state("acme")
+    assert await org_scope.control_state_residue("acme") == 0
+    assert (sorted(keeper.rows), postgres.keys) == ([kept], {})
 
 
 async def test_the_stop_wait_ends_with_the_deletions_governance_record(
