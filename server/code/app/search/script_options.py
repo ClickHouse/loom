@@ -11,6 +11,7 @@ from server.code.app.search.script_evidence import (
     _LOOKUP,
     _MAX_BODY,
     _MAX_READS,
+    _NON_CODE,
     _code,
     _only,
     _production,
@@ -31,7 +32,19 @@ from server.code.domain.units import CodeUnit
 _OPTION_KEY = re.compile(r"[,{]\s*([a-z]\w*)\s*:")
 _MEMBER_READ = re.compile(r"\.([a-z]\w*)")
 _CONDITION = re.compile(r"\bif\s*\(((?:[^();{}\n]|\([^();{}\n]*\))*)\)")
-_OPTIONS_TABLE = re.compile(r"\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*=\s*\{")
+_OPTIONS_TABLE = re.compile(
+    r"\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*"
+    r"(?::\s*[\w$]+(?:\.[\w$]+)*(?:<[^;={}]{1,256}>)?\s*)?=\s*\{"
+)
+
+
+def _table_fields(unit: CodeUnit) -> set[str]:
+    # An outline can omit lines from the original declaration. Its
+    # documentation and string literals can also contain example keys.
+    if unit.elided or not 0 < len(unit.body) <= _MAX_BODY:
+        return set()
+    code = _NON_CODE.sub(" ", unit.body)
+    return set(_OPTION_KEY.findall(code)) if _OPTIONS_TABLE.match(code) else set()
 
 
 def _checks_fields(unit: CodeUnit, names: set[str], *, min_reads: int) -> bool:
@@ -53,6 +66,7 @@ def prefer_option_checks(
     if not 1 <= len(names) <= 8 or not asks_for_behavior_source(query):
         return
     choices: dict[str, list[int]] = {}
+    tables: dict[str, set[str]] = {}
     reads = 0
     for i, (unit, score) in enumerate(scored):
         lead, best = scored[leaders[unit.path]]
@@ -66,15 +80,22 @@ def prefer_option_checks(
             or is_generated_file(unit.path)
         ):
             continue
-        if lead.kind == "class_skeleton" and _OPTIONS_TABLE.match(lead.body):
-            shared = names.intersection(_OPTION_KEY.findall(lead.body))
+        if lead.kind == "class_skeleton":
+            if lead.path not in tables:
+                tables[lead.path] = names.intersection(_table_fields(lead))
+            shared = tables[lead.path]
         elif (
             lead.kind == "function"
             and lead.symbol == unit.symbol
             and lead.end_line + 1 == unit.start_line
             and unit.body.startswith(continuation_prefixes())
         ):
-            shared = names.intersection(_MEMBER_READ.findall(lead.body))
+            # An earlier exit can depend on a local assigned from a supplied
+            # option, even if the condition never mentions the option again.
+            prefix = _code(lead)
+            if not prefix or re.search(r"\b(?:throw|return)\b", prefix):
+                continue
+            shared = names.intersection(_MEMBER_READ.findall(prefix))
         else:
             continue
         if not shared or not any(name in unit.body for name in shared):

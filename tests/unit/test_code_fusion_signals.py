@@ -365,13 +365,26 @@ def test_only_a_competing_source_function_displaces_a_minified_script(other: str
     assert ranked[0].score >= packed.score
 
 
-def test_script_answer_prefers_an_option_guard_to_a_table_of_defaults() -> None:
+@pytest.mark.parametrize(
+    ("extension", "declaration"),
+    [
+        ("js", "const config"),
+        ("js", "/** Parsed request options */\nconst config"),
+        ("ts", "export const config: RequestOptions"),
+        ("ts", "// Keep these defaults immutable\nconst config: Readonly<api.Options>"),
+    ],
+)
+def test_script_answer_prefers_an_option_guard_to_a_table_of_defaults(
+    extension: str, declaration: str
+) -> None:
     table = CodeUnit(
-        path="core/request.js",
+        path=f"core/request.{extension}",
         symbol="core.request::config",
         via="both",
         kind="class_skeleton",
-        body="const config = { limit: 1, truncate: false };",
+        start_line=1,
+        end_line=1,
+        body=declaration + " = { limit: 1, truncate: false };",
         score=0.030,
     )
     guard = CodeUnit(
@@ -446,6 +459,22 @@ def test_one_option_check_keeps_the_leading_function_part(query: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "check",
+    [
+        "if (t.limit === 0\n        || t.disabled) return [];",
+        "const n = t.limit; if (n === 0) return [];",
+        "if (empty(value(t.limit))) throw Error();",
+    ],
+)
+def test_a_continuation_does_not_hide_an_early_result(check: str) -> None:
+    head, tail = _split_script()
+    head.body = "function cap(t) {\n    " + check + "\n"
+    head.start_line = head.end_line - head.body.count("\n") + 1
+    ranked = _apply_fusion_signals([head, tail], "What does cap({limit: 0}) return?")
+    assert ranked[0].start_line == head.start_line
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"line": "// if (t.limit > 0) return t.limit;"},
@@ -472,6 +501,8 @@ def test_a_qualified_read_in_a_close_match_is_required(change: dict) -> None:
     "query,prose",
     [
         ("What does public/assets/main.mjs return?", True),
+        ("What does public/assets/main.mjs#L4 return?", True),
+        ("What does @public/assets/main.mjs return?", True),
         ("What does the generated code return?", True),
         ("How does the minified bundle handle an unset limit?", True),
         ("What does the loader return?", False),

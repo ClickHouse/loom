@@ -515,7 +515,14 @@ def _apply_fusion_signals(
     # A traceback can name both the source and the test that called it.
     penalize_test_files = implementation or any(_source_mention(name) for name in mentions)
     orient = implementation and _project_question(query)
-    script_query = query if implementation and q_tokens.isdisjoint(_BUNDLE_INTENT) else ""
+    # Attached file references can include an editor prefix or a line anchor.
+    script_query = (
+        query
+        if implementation
+        and q_tokens.isdisjoint(_BUNDLE_INTENT)
+        and not re.search(r"\.[mc]?[jt]sx?\b", query, re.I)
+        else ""
+    )
     minified = _minified_scripts(ranked) if script_query else set()
     # A preview chooses files before declarations. A common word matching one
     # symbol can otherwise displace a better match for the whole question.
