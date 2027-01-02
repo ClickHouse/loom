@@ -217,6 +217,29 @@ def test_a_visible_ancestor_can_intercept_the_call() -> None:
     assert not st.body_group
 
 
+def test_a_visible_inherited_helper_can_assign_the_second_method() -> None:
+    rows, st = _bus(), _state()
+    rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
+    rows[-3].body = rows[-3].body.replace("return self.check", "self.setup(); return self.check")
+    rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+    rows.extend(_type("Base", 100, ("setup", "(self): self.complete = self.values.index")))
+    assert place_python_operations(st, rows, _PAIR, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("qualifier", ["queue", "queue.legacy"])
+def test_a_nested_package_can_redirect_the_constructor(qualifier: str) -> None:
+    rows, st = _bus(), _state()
+    for row in rows:
+        if row.path == "src/queue.py":
+            row.path = "src/queue/legacy/__init__.py"
+            row.symbol = row.symbol.replace("src.queue::", "src.queue.legacy.__init__::")
+    rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+    query = _PAIR.replace("queue.Bus", qualifier + ".Bus")
+    assert place_python_operations(st, rows, query, []) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("hidden", [False, True])
 @pytest.mark.parametrize(
     "source",

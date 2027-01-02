@@ -189,15 +189,15 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
     ):
         return None
     if prefix:
-        package = prefix.rpartition(".")[2]
         folder, _, file = outline.path.rpartition("/")
+        # A second package boundary needs another export resolution.
+        if "." in prefix or file == "__init__.py":
+            return None
         units = ranked + hidden
         # An import in the package can select a different implementation.
-        if file != "__init__.py" and (
-            source == prefix or any(u.path == folder + "/__init__.py" for u in units)
-        ):
+        if source == prefix or any(u.path == folder + "/__init__.py" for u in units):
             related = frozenset({"__init__", *example.calls, *_DISPATCH_HOOKS})
-            if not _exported(outline, units, package, name, related):
+            if not _exported(outline, units, prefix, name, related):
                 return None
     return idx
 
@@ -226,18 +226,20 @@ def _direct(unit: CodeUnit, call: ast.Call | None) -> ast.FunctionDef | None:
     return fn
 
 
-def _base_hooks(header: str, rows: list[CodeUnit]) -> bool:
+def _base_hooks(header: str, rows: list[CodeUnit], unresolved: set[str]) -> bool:
     bases = set(re.findall(r"\w+", header.partition("(")[2]))
+    # An inherited helper can write the next method just like a dispatch hook.
+    hooks = _DISPATCH_HOOKS | unresolved
     seen: set[str] = set()
     for _ in range(3):
         parents: set[str] = set()
         for row in rows:
             owner, _, member = unnumbered(row.symbol).rpartition("::")
-            if member in _DISPATCH_HOOKS and bare_name(owner) in bases:
+            if member in hooks and bare_name(owner) in bases:
                 return True
             if row.kind != "class_skeleton" or member not in bases:
                 continue
-            if len(row.body) > MAX_BODY_CHARS or any(h in row.body for h in _DISPATCH_HOOKS):
+            if len(row.body) > MAX_BODY_CHARS or any(h in row.body for h in hooks):
                 return True
             parent = _outline_source(row).partition("\n")[0].partition("(")[2]
             parents.update(re.findall(r"\w+", parent))
@@ -306,11 +308,12 @@ def _members(
         if not (fn := _direct(local[methods[name]], call)):
             return None
         chain.append(fn)
+    helpers = set().union(*(_calls(fn, include_discarded=True) for fn in chain))
     header = _outline_source(outline).partition("\n")[0]
     if "(" in header and not header.endswith(("():", "(object):")):
         if (
             not _local_init(chain[0])
-            or _base_hooks(header, ranked + hidden)
+            or _base_hooks(header, ranked + hidden, helpers - methods.keys())
             or any(
                 isinstance(n, ast.Name) and n.id == "super" for fn in chain for n in ast.walk(fn)
             )
@@ -321,7 +324,6 @@ def _members(
     slots = {n: [i] for n, i in methods.items() if n != "__init__"}
     if not _unchanged(local, slots, chain, hidden, read_method=_local_method):
         return None
-    helpers = set().union(*(_calls(fn, include_discarded=True) for fn in chain))
     keep = {positions[methods[n]] for n in helpers & methods.keys()}
     return selected, {i for i in keep if i < _FIRST_PAGE}
 
