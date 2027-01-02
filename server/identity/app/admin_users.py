@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -13,7 +14,9 @@ from server.auth.context import (
     collections_where,
     current_auth,
     listing_hidden_from,
+    named_claims,
     readable_collections,
+    readable_named_claims,
 )
 from server.auth.login import platform_roles
 from server.auth.namespace_labels import LabelStateUnavailable
@@ -227,28 +230,42 @@ class _AccountScope(NamedTuple):
     collections: list[str] | None
 
     def where(self) -> tuple[str, dict[str, Any]]:
-        """The scope as an AND term over `namespace`, and its parameters."""
+        """The scope as a ClickHouse AND term over `namespace`, and its parameters."""
         # Always bound, empty included, as the listing binds it (`_narrow_and_note`).
         not_hidden, params = none_of("namespace", self.hidden, "ns_hidden")
         readable, bound = collections_where(self.collections)
         return f" AND {not_hidden}{readable}", {**params, **bound}
 
+    def pg_terms(self, column: str, bind: Callable[[Any], str]) -> list[str]:
+        """The same scope as Postgres terms over `column`, for a read of the rows the head
+        holds: `bind` binds a value and returns its placeholder."""
+        terms = [f"{column} <> ALL({bind(pg.storable(self.hidden))}::text[])"]
+        if self.collections is not None:
+            prefix, readable = bind(COLLECTION_PREFIX), bind(pg.storable(self.collections))
+            terms.append(
+                f"(NOT starts_with({column}, {prefix}::text) OR {column} = ANY({readable}::text[]))"
+            )
+        return terms
+
 
 async def _account_scope(org: str, hidden: list[str]) -> _AccountScope:
     """The namespaces of `org` whose rows give an account's contacts and last activity, as
-    an org-wide `audit.list` by the caller reads them: every one but the `hidden` names a
-    listing of the org leaves out (`listing_hidden_from`: the restricted namespaces the gate
-    refuses the caller and those whose default label the request does not hold) and the
-    repositories an org admin's own reach does not cover (`context.repositories_hidden`),
-    and of the collections those the caller reads (`readable_collections`). Raises
-    BackendUnavailableError (503) where the repository registry cannot be read, and
-    `LabelStateUnavailable` where the collections the caller reads cannot be told."""
+    an org-wide `audit.list` by the caller reads them (`context.every_namespace_scope`):
+    every one but the `hidden` names a listing of the org leaves out
+    (`listing_hidden_from`: the restricted namespaces the gate refuses the caller and those
+    whose default label the request does not hold), the repositories an org admin's own
+    reach does not cover (`context.repositories_hidden`) and the namespaces its claim names
+    that the gate refuses it (a claim capped at a revoked grant), and of the collections
+    those the caller reads (`readable_collections`). Raises BackendUnavailableError (503)
+    where the repository registry cannot be read, and `LabelStateUnavailable` where the
+    collections the caller reads cannot be told."""
     auth = current_auth()
-    repositories = [] if auth is None else await auth_context.repositories_hidden(auth, org)
-    if "*" in repositories:
-        raise BackendUnavailableError("the repositories of an org cannot be read yet")
-    if repositories:
-        hidden = sorted({*hidden, *repositories})
+    if auth is not None:
+        repositories = await auth_context.repositories_hidden(auth, org)
+        if "*" in repositories:
+            raise BackendUnavailableError("the repositories of an org cannot be read yet")
+        refused = set(named_claims(auth, org)) - set(await readable_named_claims(auth, org))
+        hidden = sorted({*hidden, *repositories, *refused})
     return _AccountScope(hidden, await readable_collections(org))
 
 
@@ -264,12 +281,13 @@ async def _contacts(
     request counts none of it, the org's own rows included, as with a grant fold; a failure
     still raises."""
     if pg.enabled():
-        readable, collections = "", list[Any]()
-        if scope.collections is not None:
-            readable = (
-                " AND (NOT starts_with(n.namespace, $5::text) OR n.namespace = ANY($6::text[]))"
-            )
-            collections = [COLLECTION_PREFIX, pg.storable(scope.collections)]
+        args: list[Any] = [org, pg.storable(subjects), PROVISIONED_NAMESPACE_PREFIX]
+
+        def bind(value: Any) -> str:
+            args.append(value)
+            return f"${len(args)}"
+
+        scoped = "".join(f" AND {term}" for term in scope.pg_terms("n.namespace", bind))
         return await pg.fetch_rows(
             """
             SELECT n.owner_email AS subject,
@@ -280,15 +298,10 @@ async def _contacts(
                    bool_or(n.contact_email <> '' OR n.password_hash <> ''
                            OR starts_with(n.namespace, $3)) AS person
             FROM loom.namespaces AS n
-            WHERE n.org = $1 AND n.owner_email = ANY($2::text[])
-              AND n.namespace <> ALL($4::text[]){readable}
+            WHERE n.org = $1 AND n.owner_email = ANY($2::text[]){scope}
             GROUP BY n.owner_email
-            """.replace("{verified}", pg_grants.VERIFIED_EMAIL).replace("{readable}", readable),
-            org,
-            pg.storable(subjects),
-            PROVISIONED_NAMESPACE_PREFIX,
-            pg.storable(scope.hidden),
-            *collections,
+            """.replace("{verified}", pg_grants.VERIFIED_EMAIL).replace("{scope}", scoped),
+            *args,
         )
     scoped, bound = scope.where()
     sql = (
@@ -412,13 +425,15 @@ async def last_active_by_subject(org: str) -> dict[str, datetime] | None:
     the subjects of a page (`_last_active`), read for every actor of the org at once,
     whatever number of people a reader then looks up, in the namespaces the listing reads
     it from (`_account_scope`). A subject with none is left out. None where the listing
-    withholds it (`ActivityUnjudged`), and where the namespaces it leaves out cannot be
-    told: the restricted set or the label state unread. Raises BackendUnavailableError
-    (503), as the listing does, where the repository registry cannot be read."""
+    withholds it: the rows not judged (`ActivityUnjudged`), or the label state, the
+    collections' included, unread. Raises BackendUnavailableError (503) where the
+    namespaces it leaves out cannot be told otherwise, the restricted set or the repository
+    registry unread, as the evidence pack's scope read (`compliance_sections.in_scope`)
+    refuses then."""
     try:
         hidden = await listing_hidden_from(org)
         if hidden == ["*"]:
-            return None
+            raise BackendUnavailableError("the restricted namespaces of an org cannot be read yet")
         scope = await _account_scope(org, hidden)
     except LabelStateUnavailable:
         return None
@@ -473,8 +488,13 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
 
     ch = get_client()
     platform_admins = sorted(_settings.platform_admins_set) if _sees_platform_admins() else []
-    scope = ("admin.users", input.org, input.namespace or "", str(input.include_service_accounts))
-    after = decode_bound_key(input.cursor, scope) if input.cursor else ""
+    cursor_scope = (
+        "admin.users",
+        input.org,
+        input.namespace or "",
+        str(input.include_service_accounts),
+    )
+    after = decode_bound_key(input.cursor, cursor_scope) if input.cursor else ""
     narrowed = await _narrow_and_note(input)
     if narrowed is None:
         # not a setting: `total` counts the users listed, none with the restricted set unread
@@ -500,28 +520,27 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     subjects = list(by_subject.keys())
     judged: tuple[dict[str, Any], set[str]] | None = ({}, set())
     contact_map: dict[str, dict[str, Any]] = {}
-    read = None
     if subjects:
         try:
-            read = await _account_scope(input.org, hidden)
+            account_scope = await _account_scope(input.org, hidden)
         except LabelStateUnavailable as e:
             # Which collections the rows may come from cannot be told: neither part is read.
             degradations.partial("identity", "last_active_unread", e)
             degradations.partial("identity", "contacts_unread", e)
             judged = None
-    if read is not None:
-        judged = await _last_active(ch, input.org, subjects, read)
-        # Contact emails, password presence and the namespace rows that show a person.
-        contact_rows = await _contacts(ch, input.org, subjects, read)
-        contact_map = {
-            str(r["subject"]): {
-                "contact_email": str(r.get("contact") or ""),
-                "has_pw": bool(r.get("has_pw") or False),
-                "verified_email": str(r.get("verified_email") or ""),
-                "person": bool(r.get("person") or False),
+        else:
+            judged = await _last_active(ch, input.org, subjects, account_scope)
+            # Contact emails, password presence and the namespace rows that show a person.
+            contact_rows = await _contacts(ch, input.org, subjects, account_scope)
+            contact_map = {
+                str(r["subject"]): {
+                    "contact_email": str(r.get("contact") or ""),
+                    "has_pw": bool(r.get("has_pw") or False),
+                    "verified_email": str(r.get("verified_email") or ""),
+                    "person": bool(r.get("person") or False),
+                }
+                for r in contact_rows
             }
-            for r in contact_rows
-        }
     last_active_map, people = judged or ({}, set())
 
     kept = org_admins.kept()
@@ -577,7 +596,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     )
     next_cursor = None
     if len(picked) > input.limit:
-        next_cursor = encode_bound_key(scope, page[-1])
+        next_cursor = encode_bound_key(cursor_scope, page[-1])
     return AdminUsersOutput(
         users=users,
         total=total,

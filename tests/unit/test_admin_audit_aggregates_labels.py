@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import context
 from server.auth.context import set_current_auth
+from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import audit_label, label_scope
@@ -263,7 +264,7 @@ async def test_a_platform_admin_summarises_another_org_under_that_orgs_label_sta
         _row(_ago(6), "memory.set", subject=READ, org=other),
         _row(_ago(7), "memory.get", subject=HIDDEN, org=other),
     )
-    ch = KeptCH(tmp_path, ddl("audit_log"), *_SUMMARY_ROWS, *rows)
+    ch = KeptCH(tmp_path, ddl("audit_log"), ddl("code_repos"), *_SUMMARY_ROWS, *rows)
     ops = AuthInfo(
         subject="ops",
         org=ORG,
@@ -319,7 +320,7 @@ _HIDING_ROWS = (
 
 @pytest.fixture
 def hiding_ch(tmp_path: Path) -> KeptCH:
-    return KeptCH(tmp_path, ddl("audit_log"), *_HIDING_ROWS)
+    return KeptCH(tmp_path, ddl("audit_log"), ddl("code_repos"), *_HIDING_ROWS)
 
 
 async def _hiding_summary(
@@ -329,13 +330,16 @@ async def _hiding_summary(
     unread_labels: Exception | None = None,
     unread_collections: Exception | None = None,
     repositories: dict[str, list[str]] | None = None,
+    admitted: list[str] | Exception = (),  # type: ignore[assignment]
     **body: Any,
 ) -> dict[str, int]:
     """Each event type's count a platform admin's summary of `_HIDING_ROWS` answers, naming
-    no org unless `body` does: a reader of `READ_SET` in `acme` and of no label set in
-    `OTHER`, hidden in each org the repositories `repositories` names there (none by
-    default). `unread_labels` and `unread_collections` are raised where the default labels
-    or the collections the caller reads are read."""
+    no org unless `body` does: a reader of `READ_SET` in `acme`, its token's own org, and
+    of no label set in `OTHER`. In `acme` it is hidden the repositories `repositories`
+    names (none by default); in `OTHER`, where its platform grants alone admit it to a
+    repository, it is admitted to those `admitted` names (or that is raised).
+    `unread_labels` and `unread_collections` are raised where the default labels or the
+    collections the caller reads are read."""
     from server.auth import namespace_labels, sharing
 
     ops = AuthInfo(
@@ -362,16 +366,25 @@ async def _hiding_summary(
         return [OPEN] if org == ORG else []
 
     async def repositories_hidden(auth: Any, org: str) -> list[str]:
+        assert org == ORG
         return (repositories or {}).get(org, [])
 
-    async def admitted(info: Any, orgs: Any) -> list[str]:
+    async def repositories_admitted(auth: Any, org: str) -> list[str] | None:
+        if org == ORG:
+            return None
+        if isinstance(admitted, Exception):
+            raise admitted
+        return list(admitted)
+
+    async def admitted_orgs(info: Any, orgs: Any) -> list[str]:
         return sorted(set(orgs))
 
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(namespace_labels, "hidden_names", labelled)
     monkeypatch.setattr(sharing, "readable", readable)
     monkeypatch.setattr(context, "repositories_hidden", repositories_hidden)
-    monkeypatch.setattr(admin_routes, "admitted_orgs", admitted)
+    monkeypatch.setattr(context, "repositories_admitted", repositories_admitted)
+    monkeypatch.setattr(admin_routes, "admitted_orgs", admitted_orgs)
     monkeypatch.setattr(admin_routes, "admit_org", AsyncMock())
     monkeypatch.setattr(admin_repo, "_default_client", lambda: ch)
     try:
@@ -543,7 +556,7 @@ async def test_the_summary_counts_no_row_of_a_repository_the_callers_reach_does_
 ) -> None:
     """Fails when a row of such a repository, or an erasure row under `-` that names it, is
     counted, whether the call names the repository or not."""
-    ch = KeptCH(tmp_path, ddl("audit_log"), *_REPOSITORY_ROWS)
+    ch = KeptCH(tmp_path, ddl("audit_log"), ddl("code_repos"), *_REPOSITORY_ROWS)
     hidden = {ORG: [REPO]}
     assert await _hiding_summary(ch, monkeypatch, repositories=hidden) == {
         "memory.set": 1,
@@ -564,10 +577,73 @@ async def test_the_summary_answers_503_when_the_repository_registry_cannot_be_re
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the summary counts an org whose repositories hidden from the caller
-    cannot be told (`repositories_hidden` answers `*`)."""
-    ch = KeptCH(tmp_path, ddl("audit_log"), *_REPOSITORY_ROWS)
+    cannot be told: in its token's own org `repositories_hidden` answers `*`, in another
+    the registry read of the repositories its platform grants name fails."""
+    ch = KeptCH(tmp_path, ddl("audit_log"), ddl("code_repos"), *_REPOSITORY_ROWS)
     with pytest.raises(BackendUnavailableError):
         await _hiding_summary(ch, monkeypatch, repositories={ORG: ["*"]})
+    unread = ClassificationUnavailable("the repository registry could not be read")
+    with pytest.raises(BackendUnavailableError):
+        await _hiding_summary(ch, monkeypatch, admitted=unread, org=OTHER)
+
+
+# In `OTHER`, another org than the caller's token's, `code-a`, `code-b` and `code-retired`
+# were registered from the page, `code-ops` is an operator's configured entry and `code-acl`
+# holds a maintainer's access row of one: the caller's platform grants admit it to `code-a`
+# alone. `plain` is no repository. In `acme`, its own org, `code-b` is a registered
+# repository its `*` claim covers.
+_REGISTRY_ROWS = (
+    "INSERT INTO loom.code_repos (org, namespace, repo, active, row_kind) VALUES"
+    f" ('{OTHER}', 'code-a', 'r/a', 1, 'page'),"
+    f" ('{OTHER}', 'code-b', 'r/b', 1, 'page'),"
+    f" ('{OTHER}', 'code-retired', 'r/c', 0, 'page'),"
+    f" ('{OTHER}', 'code-acl', 'r/d', 1, 'access'),"
+    f" ('{ORG}', 'code-b', 'r/b', 1, 'page')",
+    _row(_ago(5), "memory.set", org=OTHER, namespace="code-a"),
+    _row(_ago(5), "memory.get", org=OTHER, namespace="code-b"),
+    _row(_ago(5), "memory.get", org=OTHER, namespace="code-ops"),
+    _row(_ago(5), "memory.update", org=OTHER, namespace="code-retired"),
+    _row(_ago(5), "memory.update", org=OTHER, namespace="code-acl"),
+    _row(_ago(5), "memory.update", org=OTHER, namespace="plain"),
+    _row(_ago(5), "memory.set", namespace="code-b"),
+    _row(_ago(5), _SPEAKER_PREVIEW, subject={"namespaces": ["code-b"]}, org=OTHER, namespace="-"),
+    _row(_ago(6), _SPEAKER_PREVIEW, subject={"namespaces": ["code-a"]}, org=OTHER, namespace="-"),
+    _row(_ago(5), "erasure.request", subject=_NAMESPACE_REQUEST, org=OTHER, namespace="-"),
+)
+
+
+async def test_in_another_org_the_summary_counts_only_the_repositories_a_platform_grant_admits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, in an org where the caller's platform grants alone admit it to a
+    repository, the summary counts a row of a repository they do not admit it to (one
+    registered from the page, or an operator's entry), or an erasure row under `-` that
+    names one, or one whose names are kept only as a hash, or when it leaves out a row of
+    what is no repository there: a retired registration, an access row or a plain
+    namespace. Its own org's registry hides nothing its claim covers. The statements bind
+    the repositories it is admitted to, not the org's others, which they read from the
+    registry."""
+    from server.identity.app.directory import IdentityDirectory
+
+    def operator(self: Any, org: str) -> frozenset[str]:
+        return frozenset({"code-ops"}) if org == OTHER else frozenset()
+
+    monkeypatch.setattr(IdentityDirectory, "operator_repositories", operator)
+    ch = KeptCH(tmp_path, ddl("audit_log"), ddl("code_repos"), *_REGISTRY_ROWS)
+    sent: list[dict[str, Any]] = []
+
+    class Sent:
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            sent.append(dict(params or {}))
+            return list(await ch.query_all(sql, params, **kw))
+
+    counted = await _hiding_summary(Sent(), monkeypatch, admitted=["code-a"])
+    assert counted == {"memory.set": 2, "memory.update": 3, _SPEAKER_PREVIEW: 1}
+    bound = {repr(v) for params in sent for v in params.values()}
+    assert any("code-a" in v for v in bound)
+    assert not any("code-b" in v for v in bound)
+    # Admitted to none of them, it counts none.
+    assert await _hiding_summary(ch, monkeypatch, org=OTHER) == {"memory.update": 3}
 
 
 # ---- admin.users and the evidence pack ---------------------------------------------

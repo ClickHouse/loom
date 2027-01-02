@@ -40058,40 +40058,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1479. **`admin.users` reads an account's contact email, password flag and evidence of a
       person only from the namespaces its caller reads, and the admin audit aggregates
-      leave out the repositories an org admin's reach does not cover** (no migration, no
+      leave out the repositories the gate does not show their caller** (no migration, no
       setting, no stored form; `admin_users._account_scope`, `admin_users._contacts`,
-      `admin_routes._summary_hidden`). N reads an account's contact email, its password
-      flag, the verified email that decides its `is_platform_admin` and the evidence of a
-      person its namespace rows give only from the rows of namespaces an org-wide
-      `audit.list` by the caller reads: outside the restricted namespaces the gate refuses
-      it, the repositories an org admin's own reach does not cover
-      (`context.repositories_hidden`), the namespaces whose default label the request does
-      not hold and the collections it cannot read. `/v1/admin/audit.summary`, and the last
-      activity of `admin.users` and of an evidence pack's `grants` file, leave out the rows
-      of those repositories too, and an erasure row under `-` that names one. N-1 reads the
-      contacts from every namespace row the account owns and counts and dates the
-      repositories' rows. Where such rows exist the builds answer differently: N's
+      `admin_routes._summary_hidden`, `context.repositories_admitted`,
+      `admin_repo.audit_label_lists`, `admin_repo.audit_summary`). N reads an account's
+      contact email, its password flag, the verified email that decides its
+      `is_platform_admin` and the evidence of a person its namespace rows give only from
+      the rows of namespaces an org-wide `audit.list` by the caller reads: outside the
+      restricted namespaces the gate refuses it, the repositories an org admin's own reach
+      does not cover (`context.repositories_hidden`), the namespaces its claim names that
+      the gate refuses it, the namespaces whose default label the request does not hold and
+      the collections it cannot read. The last activity of `admin.users` and of an evidence
+      pack's `grants` file leaves out the rows of those repositories and named namespaces
+      too, and an erasure row under `-` that names one. `/v1/admin/audit.summary` leaves
+      out, in its token's own org, the repositories `repositories_hidden` names, and in
+      every other org each repository a platform grant there does not admit its platform
+      admin to: its two statements read that org's registry rows (`loom.code_repos`, the
+      head's mirror behind its barrier under the Postgres authority) as decision statements
+      at sequential consistency, and bind only the repositories it is admitted to. N-1
+      reads the contacts from every namespace row the account owns and counts and dates
+      every repository's rows. Where such rows exist the builds answer differently: N's
       `contact_email` can be empty, its `has_password_auth` and `is_platform_admin` false
-      and its `is_service_account` null where N-1's are set, and its counts lower and its
-      times earlier. Where the collections the caller reads cannot be told, N withholds
-      every account's contacts with its last activity and names
-      `identity: contacts_unread` in `degraded`, where N-1 answers them. N answers 503
-      where the repository registry of an org it reads cannot be read, where N-1 answers;
-      an evidence pack refuses then on either build. The
-      contacts statement gains a term over the namespace name; the statements of the
-      summary and of the last activity keep their text and bind the repositories with the
-      names they already leave out. On clickhouse-local (`max_threads` 8, five runs each,
-      the values written into the statement): on 1,150,000 namespace rows of 20 orgs,
-      200,000 of them in the org read, with 50,000 SSO links, 2,000 names left out and 50
-      of 10,000 collections read, a page of 200 accounts read 250,000 rows, 10.2 MiB (2.5
-      MiB compressed), in 71 to 87 ms with 36.6 MiB of memory, where N-1 read the same in
-      67 to 70 ms with 35.9 MiB. On 1,212,000 audit rows of 20 orgs, each statement of a
-      one-day summary of every org read 462,776 rows, 4.8 MiB (1.1 MiB compressed), whatever
-      the repositories hidden: in 80 to 102 ms with at most 12.7 MiB with none, in 91 to
-      112 ms with at most 13.8 MiB with 10 in each org, and in 196 to 221 ms with at most
-      35.7 MiB with 100 in each org. Neither build stores anything the other does not, so
-      an upgrade and a rollback need no step.
-      `tests/unit/test_admin_users_restricted_namespace.py` and
+      and its `is_service_account` null where N-1's are set, its counts lower, an event
+      type's `first_ts` later and its `last_ts` earlier, and a `last_active` earlier or
+      null. Where the collections the caller reads cannot be told, N withholds every
+      account's contacts with its last activity and names `identity: contacts_unread` in
+      `degraded`, where N-1 answers them. N answers 503 where the repository registry of an
+      org it reads cannot be read, where N-1 answers, and its read of the last activity for
+      an evidence pack answers 503 where the restricted set cannot be read, where N-1's
+      withholds it; the pack's scope read, made before it, refuses then on either build.
+      The contacts statement gains a term over the namespace name; the statements of the
+      last activity keep their text. On clickhouse-local (`max_threads` 8, five runs each):
+      on 1,150,000 namespace rows of 20 orgs, 200,000 of them in the org read, with 50,000
+      SSO links, 2,000 names left out and 50 of 10,000 collections read, a page of 200
+      accounts read 250,000 rows, 10.2 MiB (2.5 MiB compressed), in 71 to 87 ms with 36.6
+      MiB of memory, where N-1 read the same in 67 to 70 ms with 35.9 MiB. On 1,212,000
+      audit rows of 20 orgs with 2,000 registered repositories in each, a one-day summary
+      of every org by a platform admin admitted to five repositories in each other org read
+      573,413 rows, 3.6 MiB (1.3 MiB compressed), in 113 to 115 ms with at most 17.8 MiB in
+      each statement, where N-1 read 452,213 rows, 2.8 MiB, in 64 to 70 ms with 5.3 MiB;
+      the added rows are the registry's, read once by each of the three terms that take it.
+      Neither build stores anything the other does not, so an upgrade and a rollback need
+      no step. `tests/unit/test_admin_users_restricted_namespace.py` and
       `tests/unit/test_admin_audit_aggregates_labels.py` check N's side; the mixed-version
       gate does not check this rule.
 

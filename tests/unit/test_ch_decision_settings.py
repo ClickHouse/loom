@@ -172,6 +172,7 @@ from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers, namespace_census, public_previews
 from server.identity.store import namespaces as namespaces_repo
+from server.insights.store import admin as admin_store
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
@@ -5021,6 +5022,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "org in use": lambda c: namespace_census.org_in_use("acme", ch=c),  # type: ignore[arg-type]
+    # The admin audit summary's statements, which read the repository registry to leave out
+    # the repositories a platform admin is not admitted to.
+    "audit summary label lists": lambda c: admin_store.audit_label_lists(
+        3600,
+        orgs=["acme"],
+        repositories=admin_store.RegistryShown(["acme"], [("acme", "code")]),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "audit summary counts": lambda c: admin_store.audit_summary(
+        3600,
+        [("acme", "[]")],
+        orgs=["acme"],
+        repositories=admin_store.RegistryShown(["acme"], []),
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a name is registered and who owns it, which a claim reads before the in-use
     # check: a sign-up's and a first write's, an auto-claim's, JIT's, a workload trust's,
     # the directory row the other paths read, and the org admin row JIT reads.

@@ -878,6 +878,37 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
 
 
+async def repositories_admitted(auth: AuthInfo, org: str) -> list[str] | None:
+    """The repositories of `org` an org-wide view by `auth` shows where the gate decides
+    `auth` there by its platform grants alone (`authz.decided_by_platform_grants`): of the
+    namespaces a live platform grant names, those that are repositories and that the gate
+    admits at viewer. There the gate admits no repository a platform grant does not name
+    (`authz._check_other_org`), so no other is looked up, and a read that leaves out every
+    other repository of the org (the registry's, as the read itself takes them, and the
+    operator's entries, `directory.operator_repositories`) leaves out what
+    `repositories_hidden` would name. None where the gate decides `auth` otherwise:
+    `repositories_hidden` answers. Raises `ClassificationUnavailable` when the registry
+    cannot be read."""
+    from server.auth.authz import CachedGate, decided_by_platform_grants
+    from server.operations.base import Role
+
+    if not decided_by_platform_grants(auth, org):
+        return None
+    # An org-wide listing the caller did not scope, as in `repositories_hidden`.
+    gate = CachedGate(auth, org, hides_answer=False)
+    granted = sorted(ns for ns, rank in (await gate.grants()).ranks.items() if rank)
+    try:
+        names = [
+            ns
+            for ns in granted
+            if await directory().is_repository(org, ns, self_service_off_too=True)
+        ]
+    except ClassificationUnavailable:
+        note_answered_unverified()
+        raise
+    return [ns for ns in names if await gate.admits_without_reach(ns, Role.VIEWER)]
+
+
 async def org_wide_read_hidden(org: str) -> list[str]:
     """What an org-wide read by the current caller leaves out by name: the restricted
     namespaces hidden from it (`restricted_namespaces_hidden_from`), the repositories
@@ -1172,6 +1203,7 @@ __all__ = [
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",
+    "repositories_admitted",
     "repositories_hidden",
     "restricted_namespaces_hidden_from",
     "rollup_member_namespaces",

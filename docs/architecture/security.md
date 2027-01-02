@@ -994,17 +994,20 @@ shows when what the reach leaves out cannot be told. A rollup whose repository r
 cannot be read answers nothing. The counts of `/v1/admin/audit.summary`, and the last
 activity, contact email and password flag `admin.users` answers for an account with the
 evidence of a person they give, and the last activity of an evidence pack's `grants` file,
-leave out the same repositories, and answer 503 where the registry cannot be read.
-`ops.incidents`, and `ops.health` with no namespace, read
-only the whole org, since a caller that reads part of it could subtract the namespaces it
-reads from the org's counts: they answer `not_permitted` where a restricted namespace or a
-repository is left out and `unread` where the registry cannot be read. `ops.incidents`'
-`quota` entry is the exception: any viewer of the org gets it, since it names only the unit
-and the share of the limit the org holds, rounded down to a whole percent, with neither the
-count nor the limit, so a caller gets no count to subtract the namespaces it reads from.
-That is less than the 409 `QUOTA_EXCEEDED` any writer of the org gets at the limit, which
-names both. A request reads the org's repositories once
-(`directory.repositories_read_once`), then makes one gate check per repository.
+leave out the same repositories, and answer 503 where the registry cannot be read. The
+summary is a platform admin's: in an org other than its token's own it shows the
+repositories a platform grant there admits it to and no other, and its statements read that
+org's registry themselves, so they bind the repositories it is admitted to, not the org's
+others. `ops.incidents`, and `ops.health` with no namespace, read only the whole org, since
+a caller that reads part of it could subtract the namespaces it reads from the org's
+counts: they answer `not_permitted` where a restricted namespace or a repository is left
+out and `unread` where the registry cannot be read. `ops.incidents`' `quota` entry is the
+exception: any viewer of the org gets it, since it names only the unit and the share of the
+limit the org holds, rounded down to a whole percent, with neither the count nor the limit,
+so a caller gets no count to subtract the namespaces it reads from. That is less than the
+409 `QUOTA_EXCEEDED` any writer of the org gets at the limit, which names both. A request
+reads the org's repositories once (`directory.repositories_read_once`), then makes one gate
+check per repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,
@@ -2034,18 +2037,18 @@ exist:
   activity there or in an evidence pack's `grants` file, and its owner row gives no
   account a contact email, a password flag or the evidence of a person.
 - The platform-admin diagnostics that name a namespace, an agent or a request
-  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped
-  by namespace or agent), and the counts of `audit.summary`, leave the namespace's rows
-  out in their statements for each caller the gate refuses at viewer, before a group, a
-  sum or a limit, and `events.tail` or `audit.summary` naming it answers as for a
-  namespace with no rows. A number keyed by nothing inside a namespace is whole:
-  `fleet.cost` grouped by org includes its rows. When the restricted set of an org they
-  read cannot be read, the reads that leave rows out answer 503; `fleet.cost` grouped by
-  org does not ask for it. `audit.summary` also leaves out, as an org-wide `audit.list`
-  does, the rows of a namespace whose default label the request does not hold, of a
-  collection the caller cannot read and of a repository its reach as an org admin does
-  not cover (503 where the repository registry cannot be read), an erasure row under `-`
-  that names one, and a row
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped by
+  namespace or agent), and the counts of `audit.summary`, leave the namespace's rows out in
+  their statements for each caller the gate refuses at viewer, before a group, a sum or a
+  limit, and `events.tail` or `audit.summary` naming it answers as for a namespace with no
+  rows. A number keyed by nothing inside a namespace is whole: `fleet.cost` grouped by org
+  includes its rows. When the restricted set of an org they read cannot be read, the reads
+  that leave rows out answer 503; `fleet.cost` grouped by org does not ask for it.
+  `audit.summary` also leaves out, as an org-wide `audit.list` does, the rows of a
+  namespace whose default label the request does not hold, of a collection the caller
+  cannot read and of a repository the gate does not show it (in an org other than its
+  token's own, each one a platform grant there does not admit it to; 503 where the
+  repository registry cannot be read), an erasure row under `-` that names one, and a row
   that names a labelled row the caller's label scope does not admit. Such a row counts for
   no event type and moves no first or last time
   ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).

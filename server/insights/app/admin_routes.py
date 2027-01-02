@@ -460,11 +460,14 @@ async def admin_audit_summary(
     when one is named, and counts the rows of those that admit the caller alone. Whether
     the body names a namespace or not, it leaves out, as an org-wide `audit.list` does
     (`_summary_hidden`), the rows of a restricted namespace the gate refuses the caller,
-    of a repository its reach as an org admin does not cover, of a namespace whose
-    default label the request does not hold and of a collection it cannot read, and an
-    erasure row under `-` that names one of them. A call that names such a namespace
-    answers as for a namespace with no audit rows. It answers 503 when the restricted set
-    or the repository registry of an org it counts cannot be read.
+    of a repository the gate does not show it, of a namespace whose default label the
+    request does not hold and of a collection it cannot read, and an erasure row under
+    `-` that names one of them. In any org but its token's own, the gate shows the
+    operator only the repositories an org admin there gave its `platform:<subject>` a
+    grant on; in its own org, those its claim, a grant or org-wide readability admits. A
+    call that names such a namespace answers as for a namespace with no audit rows. It
+    answers 503 when the restricted set or the repository registry of an org it counts
+    cannot be read.
 
     A row counts, and moves its event type's first and last time, only where `audit.list`
     would serve it to the caller. The label lists of each org's rows are read first and
@@ -485,12 +488,13 @@ async def admin_audit_summary(
         from server.auth.context import set_current_auth
 
         set_current_auth(auth)  # the rows are judged by the caller's labels and collections
-        hidden, collections = await _summary_hidden(auth, orgs)
+        hidden, collections, repositories = await _summary_hidden(auth, orgs)
         lists = await admin_repo.audit_label_lists(
             input.since_seconds,
             orgs=orgs,
             hidden=hidden,
             collections=collections,
+            repositories=repositories,
             namespace=input.namespace,
         )
         if len(lists) > admin_repo.SUMMARY_LABEL_LISTS_MAX:
@@ -514,6 +518,7 @@ async def admin_audit_summary(
                 orgs=orgs,
                 hidden=hidden,
                 collections=collections,
+                repositories=repositories,
                 namespace=input.namespace,
             )
     return AuditSummaryOutput.model_validate(
@@ -535,29 +540,53 @@ async def admin_audit_summary(
 
 async def _summary_hidden(
     auth: AuthInfo | None, orgs: list[str] | None
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]] | None]:
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]] | None, admin_repo.RegistryShown | None]:
     """What the summary leaves out of `orgs`, as an org-wide `audit.list` by `auth` leaves
     it out: the `(org, namespace)` pairs of the restricted namespaces the gate refuses it
-    (`hidden_namespaces`), of the repositories its reach as an org admin does not cover
-    (`context.repositories_hidden`) and of the namespaces whose default label the request
-    does not hold (`namespace_labels.hidden_names`), and the pairs of the collections it
-    reads, each other collection left out (`sharing.readable`; None with auth off, which
-    reads every one). Raises BackendUnavailableError (503) when the repository registry of
-    an org cannot be read, and `LabelStateUnavailable` (503) when its label state cannot."""
+    (`hidden_namespaces`), of the namespaces whose default label the request does not hold
+    (`namespace_labels.hidden_names`) and of the repositories the gate would not show it,
+    and the pairs of the collections it reads, each other collection left out
+    (`sharing.readable`; None with auth off, which reads every one).
+
+    The repositories: in an org where the gate decides `auth` by its platform grants alone
+    (`authz.decided_by_platform_grants`: every org but the token's own), it is shown only
+    the repositories a platform grant admits it to (`context.repositories_admitted`), and
+    the summary leaves out every other one there: the registry's, which its statements read
+    themselves (`admin_repo.RegistryShown`), and the operator's configured entries, by
+    name. In the token's own org it is hidden those `context.repositories_hidden` names: a
+    `*` claim's, the repositories it names whose grant is not live, and a narrower claim's,
+    those no claim, grant or org-wide readability admits. Raises BackendUnavailableError
+    (503) when the repository registry of an org cannot be read, and
+    `LabelStateUnavailable` (503) when its label state cannot."""
     from server.auth import context, namespace_labels, sharing
+    from server.auth.directory import ClassificationUnavailable, directory
 
     hidden = await hidden_namespaces(auth, orgs)
     if auth is None or orgs is None:
-        return hidden, None
+        return hidden, None, None
     collections: list[tuple[str, str]] = []
+    shown_orgs: list[str] = []
+    admitted: list[tuple[str, str]] = []
+    unread = BackendUnavailableError("the repositories of an org cannot be read yet")
     for org in sorted(set(orgs)):
-        repositories = await context.repositories_hidden(auth, org)
-        if "*" in repositories:
-            raise BackendUnavailableError("the repositories of an org cannot be read yet")
-        hidden += [(org, name) for name in repositories]
+        try:
+            shown = await context.repositories_admitted(auth, org)
+        except ClassificationUnavailable as e:
+            raise unread from e
+        if shown is None:
+            repositories = await context.repositories_hidden(auth, org)
+            if "*" in repositories:
+                raise unread
+            hidden += [(org, name) for name in repositories]
+        else:
+            shown_orgs.append(org)
+            admitted += [(org, name) for name in shown]
+            operator = directory().operator_repositories(org)
+            hidden += [(org, name) for name in sorted(operator - set(shown))]
         hidden += [(org, name) for name in await namespace_labels.hidden_names(auth, org)]
         collections += [(org, name) for name in await sharing.readable(auth, org)]
-    return sorted(set(hidden)), collections
+    repositories_shown = admin_repo.RegistryShown(shown_orgs, admitted) if shown_orgs else None
+    return sorted(set(hidden)), collections, repositories_shown
 
 
 async def _served_lists(lists: list[dict[str, Any]]) -> list[tuple[str, str]]:

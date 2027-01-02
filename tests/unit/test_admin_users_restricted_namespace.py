@@ -23,7 +23,11 @@ from server.auth import authz, context, fail_closed
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.core import org_admins, request_work
-from server.identity.api.models_admin_users import AdminUsersInput, AdminUsersOutput
+from server.identity.api.models_admin_users import (
+    AdminUsersInput,
+    AdminUsersOutput,
+    UserSummary,
+)
 from server.identity.api.ops_admin_users import admin_users as admin_users_op
 from server.identity.app import admin_users
 from server.identity.app import namespace_classification as nc
@@ -440,14 +444,16 @@ async def test_a_restricted_namespaces_audit_rows_move_no_last_activity_it_hides
             context.set_current_auth(None)
 
 
-async def test_the_packs_last_activity_is_withheld_where_the_hidden_namespaces_are_unread(
+async def test_the_packs_last_activity_refuses_or_is_withheld_where_the_hidden_namespaces_are_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the evidence pack's read of every actor answers a last activity while the
-    namespaces a listing leaves out cannot be told: the restricted set or the label state
-    unread. No statement is sent."""
+    namespaces a listing leaves out cannot be told. With the restricted set unread it
+    answers 503, as the pack's scope read does; with the label state unread it is withheld,
+    as the listing withholds it. No statement is sent."""
     from server.auth import namespace_labels
     from server.auth.namespace_labels import LabelStateUnavailable
+    from server.core.errors import BackendUnavailableError
 
     class _Down:
         def restricted_code_namespaces(self, org: str) -> set[str]:
@@ -466,7 +472,9 @@ async def test_the_packs_last_activity_is_withheld_where_the_hidden_namespaces_a
         with monkeypatch.context() as down:
             down.setattr(context, "directory", lambda: _Down())
             request_work.begin()
-            assert await admin_users.last_active_by_subject("o") is None
+            with pytest.raises(BackendUnavailableError) as refused:
+                await admin_users.last_active_by_subject("o")
+            assert refused.value.status_code == 503
         monkeypatch.setattr(
             context, "restricted_namespaces_hidden_from", AsyncMock(return_value=[])
         )
@@ -578,10 +586,11 @@ async def test_on_postgres_the_listing_of_people_leaves_out_an_operator_in_any_c
 
 
 # eve owns `eve`, whose row holds no contact, and `cellar`, whose row holds her contact
-# email and a password; fay owns `fay` and `personal-fay`, restricted, the namespace Loom
-# provisions for a person's token. Each case hides `cellar` from the caller one way; the
-# collection case names it `col-cellar`.
-def _contact_rows(cellar: str, classification: str) -> tuple[str, ...]:
+# email and a password (`password`); fay owns `fay` and `personal-fay`, restricted, the
+# namespace Loom provisions for a person's token. Each case hides `cellar` from the caller
+# one way; the collection case names it `col-cellar`. A row with no password keeps a
+# verified email (`VERIFIED_EMAIL_SQL`). eve's audit rows are of `eve`, then of `cellar`.
+def _contact_rows(cellar: str, classification: str, password: str = "hash") -> tuple[str, ...]:
     return (
         ddl("namespaces"),
         ddl("namespace_grants"),
@@ -591,10 +600,13 @@ def _contact_rows(cellar: str, classification: str) -> tuple[str, ...]:
         "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
         " password_hash, classification, active, created_at, updated_at) VALUES"
         " ('o', 'eve', 'eve', '', '', 'standard', 1, now(), now()),"
-        f" ('o', '{cellar}', 'eve', 'eve@example.com', 'hash', '{classification}', 1,"
+        f" ('o', '{cellar}', 'eve', 'eve@example.com', '{password}', '{classification}', 1,"
         " now(), now()),"
         " ('o', 'fay', 'fay', '', '', 'standard', 1, now(), now()),"
         " ('o', 'personal-fay', 'fay', '', '', 'restricted', 1, now(), now())",
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES"
+        " ('2026-09-01 00:00:00', 'memory.get', 'o', 'eve', 'eve', '{}'),"
+        f" ('2026-09-05 00:00:00', 'memory.get', 'o', '{cellar}', 'eve', '{{}}')",
     )
 
 
@@ -602,22 +614,42 @@ def _contact_rows(cellar: str, classification: str) -> tuple[str, ...]:
 _Contact = tuple[str, bool, bool | None]
 
 
-async def _contacts_listed(
-    monkeypatch: pytest.MonkeyPatch, rows: tuple[str, ...], caller: AuthInfo | None
-) -> dict[str, _Contact]:
+async def _listed_users(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: tuple[str, ...],
+    caller: AuthInfo | None,
+    revoked: tuple[str, ...] = (),
+) -> list[UserSummary]:
+    """admin.users over `rows` as `caller`, whose subject holds no live grant: a row of a
+    grant it no longer holds on each of `revoked`, and no other grant row."""
+    from server.core import grant_cache
+
     monkeypatch.setattr(admin_users, "get_client", lambda: LocalCH(*rows))
     monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*rows))
     install_grant_map(monkeypatch, {})
+    if revoked:
+
+        async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+            return grant_cache.GrantMap(ranks=dict.fromkeys(revoked, 0))
+
+        monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
     monkeypatch.setattr(settings, "restricted_serve", True)
     nc.reset()
     try:
-        out = await _users(caller)
+        return (await _users(caller)).users
     finally:
         nc.reset()
-    return {
-        u.subject: (u.contact_email, u.has_password_auth, u.is_service_account) for u in out.users
-    }
+
+
+async def _contacts_listed(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: tuple[str, ...],
+    caller: AuthInfo | None,
+    revoked: tuple[str, ...] = (),
+) -> dict[str, _Contact]:
+    users = await _listed_users(monkeypatch, rows, caller, revoked)
+    return {u.subject: (u.contact_email, u.has_password_auth, u.is_service_account) for u in users}
 
 
 @needs_clickhouse
@@ -645,6 +677,67 @@ async def test_a_contact_on_a_namespace_row_the_caller_may_not_read_is_not_answe
         monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[cellar]))
     listed = await _contacts_listed(monkeypatch, rows, _caller("boss", "*"))
     assert listed == {"eve": ("", False, None), "fay": ("", False, None)}
+
+
+@needs_clickhouse
+async def test_a_verified_email_only_a_row_the_caller_may_not_read_holds_marks_no_platform_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `is_platform_admin` is read from a verified email that only the row of a
+    namespace the caller may not read holds: eve, whom the platform-admin list names by
+    that email, is marked although `cellar` is restricted and the gate refuses it the
+    caller. With auth off the row is read and marks her."""
+    listed = {"eve@example.com"}
+    monkeypatch.setattr(type(settings), "platform_admins_set", property(lambda _s: listed))
+    rows = _contact_rows("cellar", "restricted", password="")
+    for caller, marked in ((None, True), (_caller("boss", "*"), False)):
+        users = await _listed_users(monkeypatch, rows, caller)
+        assert {u.subject: u.is_platform_admin for u in users} == {"eve": marked, "fay": False}
+
+
+@needs_clickhouse
+async def test_a_claim_capped_at_a_revoked_grant_gives_no_contact_and_no_last_activity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a token that also names `cellar`, where its subject's grant was revoked,
+    reads eve's contact, password flag or last activity from `cellar` although the gate
+    refuses it there, as an org-wide `audit.list` by it hides `cellar`
+    (`every_namespace_scope`): an org admin's `*` token of a third-party client's session,
+    which reads the org whole by its claim and holds no org admin's reach. The listing and
+    the evidence pack's read of every actor answer only `eve`'s row. An org admin's own
+    token that names `cellar` alone reads it, as its reach, which no grant caps, admits it
+    there, and `audit.list` reads it."""
+    monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[]))
+    rows = _contact_rows("cellar", "standard")
+    session = AuthInfo(
+        subject="boss",
+        org="o",
+        namespaces=("*", "cellar"),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+        session_id="s1",
+    )
+    assert context.reads_every_namespace(session, "o") and not authz.org_reach(session, "o")
+    users = await _listed_users(monkeypatch, rows, session, revoked=("cellar",))
+    assert {u.subject: (u.contact_email, u.has_password_auth) for u in users} == {
+        "eve": ("", False),
+        "fay": ("", False),
+    }
+    assert {u.subject: str(u.last_active)[:10] for u in users if u.last_active} == {
+        "eve": "2026-09-01"
+    }
+    context.set_current_auth(session)
+    try:
+        found = await admin_users.last_active_by_subject("o")
+    finally:
+        context.set_current_auth(None)
+    assert {s: str(at)[:10] for s, at in (found or {}).items()} == {"eve": "2026-09-01"}
+    minted = _caller("boss", "cellar")
+    users = await _listed_users(monkeypatch, rows, minted, revoked=("cellar",))
+    assert {u.subject: str(u.last_active)[:10] for u in users if u.last_active} == {
+        "eve": "2026-09-05"
+    }
+    assert {u.subject: u.contact_email for u in users}["eve"] == "eve@example.com"
 
 
 @needs_clickhouse

@@ -252,6 +252,12 @@ def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
     return auth.org == org or _spans_orgs(auth)
 
 
+def decided_by_platform_grants(auth: AuthorizationClaims, org: str) -> bool:
+    """Whether the gate decides `auth` in `org` by its platform grants there alone
+    (`_check_other_org`): a token of another org that acts for no subject."""
+    return org != auth.org and not auth.impersonated_by
+
+
 def another_org_refusal(auth: AuthorizationClaims, org: str) -> str:
     """Why `may_act_in_org` refuses `auth` in `org`, naming the org the caller may act in:
     the token's, or on an org host the host's. Never `org`, which a plane may have filled
@@ -676,7 +682,7 @@ async def _check_branch_claims(
     if auth is None:
         return False
 
-    if org is not None and org != auth.org and not auth.impersonated_by:
+    if org is not None and decided_by_platform_grants(auth, org):
         return await _check_other_org(auth, required_role, org, namespace, grants)
     await _check_token(auth, required_role, org, namespace, grants=grants, **kw)
     return False

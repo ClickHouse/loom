@@ -1130,7 +1130,16 @@ def _rows_of_two_orgs(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[st
             f" VALUES (now(), '{org}', '{org}-ns', '{org}-bot', 'opened_file')",
         )
     ]
-    tables = ("agent_events", "agent_events_private", "audit_log", "events", "code_search_outcome")
+    # The summary reads the repository registry of each org where a platform grant alone
+    # admits the admin to a repository (`admin_repo.RegistryShown`).
+    tables = (
+        "agent_events",
+        "agent_events_private",
+        "audit_log",
+        "events",
+        "code_search_outcome",
+        "code_repos",
+    )
     counted = _Counted(KeptCH(tmp_path, *(ddl(t) for t in tables), *rows))
     monkeypatch.setattr(admin_repo, "_default_client", lambda: counted)
     return counted.statements

@@ -101,6 +101,12 @@ class NamespaceDirectory(Protocol):
         `ClassificationUnavailable` when the registry cannot be read."""
         ...
 
+    def operator_repositories(self, org: str) -> frozenset[str]:
+        """The operator's configured code-plane entries of `org`, which `repositories`
+        names beside the registry's rows and no registry row lists as a repository. No
+        I/O."""
+        ...
+
     async def repositories_of(self, orgs: Sequence[str]) -> dict[str, frozenset[str]]:
         """`repositories` of each of `orgs`, the registry read in one statement that forces
         no consistency: for a copy whose own refresh interval bounds its staleness (an

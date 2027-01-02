@@ -222,6 +222,13 @@ class IdentityDirectory:
             read[org] = registered
         return frozenset(configured) | registered
 
+    def operator_repositories(self, org: str) -> frozenset[str]:
+        return frozenset(
+            cfg.namespace
+            for cfg in repos.config_entries()
+            if cfg.org == org and cfg.source == "config"
+        )
+
     async def repositories_of(self, orgs: Sequence[str]) -> dict[str, frozenset[str]]:
         from server.code.app.index import repo_registry
 

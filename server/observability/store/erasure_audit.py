@@ -109,21 +109,26 @@ def erasure_rows_shown_by_org(
     orgs: Sequence[str],
     hidden: Sequence[tuple[str, str]],
     collections: Sequence[tuple[str, str]] | None,
+    hidden_read: tuple[str, dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """`erasure_rows_shown` for a read of the rows of several `orgs` in one statement: the
-    reader is hidden the `(org, namespace)` pairs `hidden` and reads of each org's
-    collections only the pairs `collections` names (None: every one). An erasure row under
-    `-` shows as `erasure_rows_shown` decides it for its own org's hidden names and
-    collections, and a row of no kind it lists shows only in an org where the reader is
-    hidden no name. No pair in `hidden` stands for every name, as `"*"` does for
-    `erasure_rows_shown`: a hidden set that could not be read answers 503 before this term
-    is built (`admin_routes._summary_hidden`)."""
-    if not hidden and collections is None:
+    reader is hidden the `(org, namespace)` pairs `hidden`, and those the statement
+    `hidden_read` selects (with its parameters), and reads of each org's collections only
+    the pairs `collections` names (None: every one). An erasure row under `-` shows as
+    `erasure_rows_shown` decides it for its own org's hidden names and collections, and a
+    row of no kind it lists shows only in an org where the reader is hidden no name. No
+    pair in `hidden` stands for every name, as `"*"` does for `erasure_rows_shown`: a hidden
+    set that could not be read answers 503 before this term is built
+    (`admin_routes._summary_hidden`)."""
+    if not hidden and collections is None and hidden_read is None:
         return "", {}
     in_orgs, bound = one_of("org", list(orgs), "erasure_orgs")
     params: dict[str, Any] = {**bound, "erasure_saga_events": list(SAGA_EVENTS)}
     hiding, bound = none_of("org", sorted({org for org, _ in hidden}), "erasure_hiding")
     params.update(bound)
+    if hidden_read is not None:
+        params.update(hidden_read[1])
+        hiding += f" AND org NOT IN (SELECT org FROM ({hidden_read[0]}))"
     readable = ""
     if collections is not None:
         params["erasure_col_prefix"] = COLLECTION_PREFIX
@@ -150,6 +155,8 @@ def erasure_rows_shown_by_org(
         )
         params.update(bound)  # every term binds the one set
         terms = [named]
+        if hidden_read is not None:
+            terms.append(f"arrayExists(n -> (org, n) IN ({hidden_read[0]}), {names})")
         if speaker and collections is not None:
             terms.append(unreadable(names))
         return f"({' OR '.join(terms)})"

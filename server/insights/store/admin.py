@@ -7,11 +7,12 @@ dicts; the handler builds the wire Pydantic shape on top.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import audit_label, pg, pg_registry
+from server.core import audit_label, pg, pg_mirrors, pg_registry
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.ch_params import columns_file, none_of, one_of
 from server.core.event_source import ALL_EVENTS, not_egress_sql
@@ -72,6 +73,36 @@ async def list_loom_tables(*, ch: _CHClient | None = None) -> list[str]:
 # ----------------------------------------------------------------------
 
 
+class RegistryShown(NamedTuple):
+    """The repositories of the `orgs` a read shows: those the `admitted` pairs name. The
+    read leaves out every other repository the registry holds of those orgs, as it reads
+    them itself (`_REGISTERED`), so what it binds grows with what its caller is admitted to,
+    not with the orgs' repositories. The operator's configured entries, which no registry
+    row lists, its caller leaves out by name, among the hidden pairs."""
+
+    orgs: Sequence[str]
+    admitted: Pairs
+
+
+# The registry's repositories, as `CodeRepo.registered_repository_namespaces` reads them:
+# under the Postgres authority the head's mirror, read behind its barrier
+# (`pg_mirrors.orgs`). Each read that takes it is a decision statement at sequential
+# consistency, as that read is: a repository another replica just registered is left out.
+_REGISTERED = (
+    "SELECT org, namespace FROM loom.code_repos FINAL WHERE active AND row_kind != 'access'"
+)
+
+
+def _registry_hidden(registered: str, shown: RegistryShown) -> tuple[str, dict[str, Any]]:
+    """The statement of the `(org, namespace)` pairs of the repositories `registered` holds
+    of `shown`'s orgs that it does not admit, and its parameters."""
+    in_orgs, params = one_of("org", list(shown.orgs), "repo_orgs")
+    not_admitted, pairs = none_of(
+        "(org, namespace)", list(shown.admitted), "repo_admitted", of="Tuple(String, String)"
+    )
+    return f"{registered} AND {in_orgs} AND {not_admitted}", {**params, **pairs}
+
+
 # not a setting: bounds the label lists one summary judges; the docs state it. The read
 # answers each org and label list the window's rows carry in the namespaces the caller
 # reads (`_summary_where`), and at most one more than this, which tells that the bound was
@@ -87,12 +118,15 @@ def _summary_where(
     hidden: Pairs,
     collections: Pairs | None,
     namespace: str | None,
+    repositories: RegistryShown | None = None,
+    registered: str = "",
 ) -> tuple[str, dict[str, Any]]:
     """The summary's rows: the window's, of `orgs` alone (None: every org), without the
     `hidden` namespaces and the reserved ones, of each org's collections only those the
-    `collections` pairs name (None: every one), without the erasure rows under `-` that
-    name what that leaves out (`erasure_rows_shown_by_org`), and of `namespace` alone when
-    given."""
+    `collections` pairs name (None: every one), of the registry's repositories of
+    `repositories`' orgs only those it admits (`registered` reads them), without the
+    erasure rows under `-` that name what that leaves out (`erasure_rows_shown_by_org`),
+    and of `namespace` alone when given."""
     extra_where, params = _orgs_filter(orgs, hidden)
     params = {**params, "since": int(since_seconds)}
     if collections is not None:
@@ -101,8 +135,13 @@ def _summary_where(
         )
         extra_where += f" AND (NOT startsWith(namespace, {{col_prefix:String}}) OR {readable})"
         params.update({**bound, "col_prefix": COLLECTION_PREFIX})
+    registry: tuple[str, dict[str, Any]] | None = None
+    if repositories is not None:
+        registry = _registry_hidden(registered, repositories)
+        extra_where += f" AND (org, namespace) NOT IN ({registry[0]})"
+        params.update(registry[1])
     if orgs is not None:
-        erasures, bound = erasure_rows_shown_by_org(orgs, hidden, collections)
+        erasures, bound = erasure_rows_shown_by_org(orgs, hidden, collections, registry)
         extra_where += erasures
         params.update(bound)
     if namespace:
@@ -121,18 +160,24 @@ async def audit_label_lists(
     orgs: Sequence[str] | None = None,
     hidden: Pairs = (),
     collections: Pairs | None = None,
+    repositories: RegistryShown | None = None,
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Each org and label list (`audit_label.COUNTED_LABELS_SQL`) the summary's rows carry
     (`_summary_where`), at most `SUMMARY_LABEL_LISTS_MAX` and one more: the caller judges
-    them and counts the rows of those it is served (`audit_summary`)."""
-    where, params = _summary_where(since_seconds, orgs, hidden, collections, namespace)
-    return await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT org, {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
-        f" WHERE {where} LIMIT {{lists:UInt32}}",
-        params={**params, "lists": SUMMARY_LABEL_LISTS_MAX + 1},
+    them and counts the rows of those it is served (`audit_summary`). A decision statement,
+    as the registry read it takes is (`_REGISTERED`)."""
+    where, params = _summary_where(
+        since_seconds, orgs, hidden, collections, namespace, repositories, _REGISTERED
     )
+    registry_orgs = () if repositories is None else repositories.orgs
+    with pg_mirrors.reading(pg_mirrors.orgs(registry_orgs)), sequential_reads(), decision_reads():
+        return await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT org, {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
+            f" WHERE {where} LIMIT {{lists:UInt32}}",
+            params={**params, "lists": SUMMARY_LABEL_LISTS_MAX + 1},
+        )
 
 
 async def audit_summary(
@@ -142,25 +187,31 @@ async def audit_summary(
     orgs: Sequence[str] | None = None,
     hidden: Pairs = (),
     collections: Pairs | None = None,
+    repositories: RegistryShown | None = None,
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Each event type's count of the summary's rows (`_summary_where`) whose org and label
     list are among `served`, with its first and last time, the largest count first. The
-    pairs travel as an external table, so none is written into the query log."""
-    where, params = _summary_where(since_seconds, orgs, hidden, collections, namespace)
-    return await (ch or _default_client()).query_all(
-        f"""
-        SELECT event_type, count() AS cnt, min(ts) AS first_ts, max(ts) AS last_ts
-        FROM loom.audit_log
-        WHERE {where}
-          AND (org, {audit_label.COUNTED_LABELS_SQL}) IN (SELECT org, labels FROM served)
-        GROUP BY event_type
-        ORDER BY cnt DESC, event_type
-        """,
-        params=params,
-        external_data=ExternalData(**columns_file("served", ("org", "labels"), served)),
+    pairs travel as an external table, so none is written into the query log. A decision
+    statement, as `audit_label_lists` is."""
+    where, params = _summary_where(
+        since_seconds, orgs, hidden, collections, namespace, repositories, _REGISTERED
     )
+    registry_orgs = () if repositories is None else repositories.orgs
+    with pg_mirrors.reading(pg_mirrors.orgs(registry_orgs)), sequential_reads(), decision_reads():
+        return await (ch or _default_client()).query_all(
+            f"""
+            SELECT event_type, count() AS cnt, min(ts) AS first_ts, max(ts) AS last_ts
+            FROM loom.audit_log
+            WHERE {where}
+              AND (org, {audit_label.COUNTED_LABELS_SQL}) IN (SELECT org, labels FROM served)
+            GROUP BY event_type
+            ORDER BY cnt DESC, event_type
+            """,
+            params=params,
+            external_data=ExternalData(**columns_file("served", ("org", "labels"), served)),
+        )
 
 
 async def audit_orgs(

@@ -42,6 +42,10 @@ class UserSummary(BaseModel):
     # (`identity: contacts_unread`).
     contact_email: str
     grants: list[UserNamespaceGrant]
+    # Named in the deployment's platform-admin list by its subject, or by a verified email
+    # on a namespace it owns that the caller may read. False where only a namespace the
+    # caller may not read holds that email, and where the contacts are withheld
+    # (`identity: contacts_unread`).
     is_platform_admin: bool
     # Holds a live org admin row of this org: an owner claim it redeemed, or an org admin or
     # platform admin made it one. A member of the org sign-in connection's admin group is an
@@ -57,7 +61,8 @@ class UserSummary(BaseModel):
     # namespace Loom provisions for a person's token (`personal-…`), or an audit row a
     # person's token wrote (as for `last_active`). None without evidence either way, as for
     # a person granted before their first call, or where such a row was the only evidence
-    # and the last activity is withheld.
+    # and the last activity is withheld, or the contacts are (`identity: contacts_unread`,
+    # which withholds both).
     is_service_account: bool | None = None
     # The person's email aliases, pending and verified, by address; listed on the row of
     # the person's login handle.

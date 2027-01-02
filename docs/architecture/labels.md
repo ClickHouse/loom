@@ -7299,32 +7299,37 @@ row's own key names. A statement that reads the distinct labels of its rows read
 label that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads
 of per-item decisions, whose labels each name their own item, make one label list and not
 one each. The admin summary and the last activity leave out, as an org-wide `audit.list`
-does, the rows of a restricted namespace the gate refuses the caller, of a repository an
-org admin's own reach does not cover (`context.repositories_hidden`), of a namespace whose
-default label the request does not hold and of a collection it cannot read, and an erasure
-row under `-` that names one (`erasure_audit.erasure_rows_shown`, and
-`erasure_rows_shown_by_org` for the summary's orgs at once). Of the rows left each reads
+does, the rows of a restricted namespace the gate refuses the caller, of a repository the
+gate does not show it (`context.repositories_hidden`), of a namespace whose default label
+the request does not hold and of a collection it cannot read, and an erasure row under `-`
+that names one (`erasure_audit.erasure_rows_shown`, and `erasure_rows_shown_by_org` for the
+summary's orgs at once). The last activity also leaves out a namespace the caller's claim
+names that the gate refuses it, such as a claim capped at a revoked grant. In an org other
+than its token's own the summary, a platform admin's, is shown only the repositories a
+platform grant there admits it to (`context.repositories_admitted`): its statements read
+that org's repository registry themselves and bind only those. Of the rows left each reads
 the label lists first, then counts or dates, in a second statement, only the rows whose
 list is served. Both bound the same unit, the label lists of that first read, at 50,000:
-the summary's pairs of an org and a label list in its window, and the last activity's
-lists of the actors it answers for, a page's in `admin.users` and the org's in the
-evidence pack. Each bound counts every list of the rows read, served or not, so a read
-passes it or not whatever labels the caller is served, and a row of a namespace the caller
-does not read counts toward no bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`,
-`admin.users` answers no last activity and no count of active users and names
+the summary's pairs of an org and a label list in its window, and the last activity's lists
+of the actors it answers for, a page's in `admin.users` and the org's in the evidence pack.
+Each bound counts every list of the rows read, served or not, so a read passes it or not
+whatever labels the caller is served, and a row of a namespace the caller does not read
+counts toward no bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users`
+answers no last activity and no count of active users and names
 `identity: last_active_unread` in `degraded`, and the evidence pack writes each grant's
 `last_active` null with `last_active_withheld` true. A label state that cannot be read
 answers the summary's 503, and withholds the listing's and the pack's last activity the
-same way. `admin.users` reads an account's contact email, password flag and the evidence
-of a person its namespace rows give from the same namespaces alone
-(`admin_users._account_scope`); where the collections the caller reads cannot be told it
-withholds them with the last activity and also names `identity: contacts_unread`. The
-retirements that gap counts beside the restore records
+same way; a restricted set or a repository registry that cannot be read answers the pack's
+503, as its scope read does. `admin.users` reads an account's contact email, password flag
+and the evidence of a person its namespace rows give from the namespaces its last activity
+is read from alone (`admin_users._account_scope`); where the collections the caller reads
+cannot be told it withholds them with the last activity and also names
+`identity: contacts_unread`. The retirements that gap counts beside the restore records
 (`loom.chunk_supersessions`, which holds no label column) are read under the names the
 request reads, its target and the shadows it may read, and count the same way: one counts
-only when the first chunk of the ingestion it retired passes the request's label
-condition, in the statement, as the document reads judge that ingestion, and one whose
-chunks are gone or stamped by an erasure counts for no caller.
+only when the first chunk of the ingestion it retired passes the request's label condition,
+in the statement, as the document reads judge that ingestion, and one whose chunks are gone
+or stamped by an erasure counts for no caller.
 
 ### Legal hold counts
 
