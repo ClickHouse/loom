@@ -434,6 +434,10 @@ async def test_preview_keeps_limits_passed_or_bound_by_shorthand(binding: str, g
     [
         ("var mode", "if (settings.max < 7) return [];\n    var mode"),
         ("var mode", "data = data.slice(0, settings.max);\n    var mode"),
+        (
+            "var mode",
+            "data = data.filter(function (item) { return item < settings.max; });\n    var mode",
+        ),
         ("i<data.length", "i<settings.max"),
         ("return out;", "return out.slice(0, settings.max);"),
     ],
@@ -451,6 +455,40 @@ async def test_a_wrapper_can_use_an_option_even_when_the_caller_omits_it(
     assert page
     assert "max: opts.max || 5," in page[0][0].body
     assert consumer in page[0][2].body
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        "for (const n of opts.weights) total += n;",
+        "while (total !== opts.limit) total++;",
+        "if (!opts.limit) { do { total++; } while (total !== opts.limit); }",
+    ],
+)
+async def test_iteration_can_prevent_the_worker_from_running(loop: str) -> None:
+    rows = _rows(large=True)
+    _replace(rows[0], "var seed", f"var total = 0;\n    {loop}\n    var seed")
+    _replace(rows[0], "return { fold:", "return {\n        total: total,\n        fold:")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=770,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    check, worker, wrapper = st.result.units[:3]
+    assert check.granularity == "preview"
+    assert "var total = 0;" in check.body and loop in check.body
+    assert worker.body and wrapper.body
+    assert st.result.tokens_returned <= 770
 
 
 @pytest.mark.parametrize(

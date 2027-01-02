@@ -33,6 +33,14 @@ from server.code.domain.extract.ts_call_sites import _FUNCTIONS
 from server.code.domain.units import CodeUnit
 
 _EXITS = {"return_statement", "throw_statement"}
+_CONTROL_FLOW = _EXITS | {
+    "break_statement",
+    "continue_statement",
+    "do_statement",
+    "for_in_statement",
+    "for_statement",
+    "while_statement",
+}
 _SHORTHAND = {"shorthand_property_identifier", "shorthand_property_identifier_pattern"}
 _LOCAL_NAMES = {"identifier", *_SHORTHAND}
 # Object literals inherit these members even when the caller omits them.
@@ -76,11 +84,12 @@ def _member_read(site: Any) -> bool:
     return bool(member.parent.child_by_field_name("function") != member)
 
 
-def _exits(step: Any) -> bool:
+def _controls_flow(step: Any) -> bool:
+    """Iteration can throw on a missing option or prevent the worker from running."""
     pending = [step]
     while pending:
         node = pending.pop()
-        if node.type in _EXITS:
+        if node.type in _CONTROL_FLOW:
             return True
         if node.type not in _FUNCTIONS:
             pending.extend(_children(node))
@@ -110,7 +119,7 @@ class _Procedure(NamedTuple):
     params: list[Any]
     start: int
 
-    def uses(self, binding: Any, *, local_reads: bool = False) -> list[Any]:
+    def uses(self, binding: Any, *, properties: set[bytes] | None = None) -> list[Any]:
         from server.code.app.search.continued_hit import _write
 
         name = binding.child_by_field_name("name") or binding
@@ -121,12 +130,16 @@ class _Procedure(NamedTuple):
                 return []
             if site.type != "identifier" or site == name:
                 continue
-            if _write(site) or (local_reads and not _member_read(site)):
+            if _write(site):
                 return []
+            if properties is not None:
+                if not _member_read(site):
+                    return []
+                # A callback can capture the options. Keep its fields even
+                # when the local binding check stops at the function boundary.
+                properties.add(site.parent.child_by_field_name("property").text)
             if calls._binding(site) != binding:
-                # A nested function can read unrelated options. Only the
-                # verified local reads may feed the projected fields.
-                if local_reads:
+                if properties is not None:
                     continue
                 return []
             uses.append(site)
@@ -230,13 +243,14 @@ def _argument(
     params = wrapper.params
     arg = _only(checks[0])
     binding = checks[0].parent.parent
+    normalized: set[bytes] = set()
     if (
         len(params) != 2
         or not arg
         or wrapper.uses(params[-1]) != [arg]
         or binding.type != "variable_declarator"
         or binding.parent.parent != wrapper.function.body
-        or not (source := wrapper.uses(binding, local_reads=True))
+        or not (source := wrapper.uses(binding, properties=normalized))
     ):
         return None
     if binding.child_by_field_name("name").type != "identifier":
@@ -256,9 +270,6 @@ def _argument(
             and (keys := _projected_keys(local, source, fields))
             and wrapper.uses(local) == [actual]
         ):
-            # A field can also limit a loop, transform the input or change
-            # the final value after the worker has returned.
-            normalized = {s.parent.child_by_field_name("property").text for s in source}
             matches.append(_Argument(i, keys, _first_effect(wrapper, binding, local), normalized))
     return matches[0] if len(matches) == 1 else None
 
@@ -544,7 +555,7 @@ def _validation_lines(
                     from_table.add(node)
         if (
             (pair and key in mentioned | normalized and node not in from_table)
-            or (not pair and _exits(node))
+            or (not pair and _controls_flow(node))
             or _may_throw(node, reads, defaults)
             or any(node.start_byte <= r.start_byte < node.end_byte for r in wanted)
         ):
