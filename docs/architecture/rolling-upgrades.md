@@ -39703,7 +39703,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_cascade_legs.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1468. **A narrowing's purge of a key where a decision move's copy stands beside other
+1469. **A narrowing's purge of a key where a decision move's copy stands beside other
       decisions' leftovers deletes no change request filed on the copy** (no migration, no
       setting, no wire field). This rule and **A decision move's purge deletes no change
       request the other store lacks** ship in the same release, so N-1 has neither: it
