@@ -302,10 +302,11 @@ class _World:
     )
     # The versions of the key the collection holds, each with its content hash and whether
     # it deletes the key or a redaction scrubbed it; the source's records, as a redaction
-    # pairs them with their versions; the values the collection's code links hold a
-    # suggestion from; and the chunks of the source head's value.
+    # pairs them with their versions, and the collection's; the values the collection's
+    # code links hold a suggestion from; and the chunks of the source head's value.
     target_history: list[Version] = field(default_factory=list)
     source_stamps: list[RecordStamp] = field(default_factory=list)
+    target_stamps: list[RecordStamp] = field(default_factory=list)
     suggested: set[str] = field(default_factory=set)
     value_chunks: frozenset[tuple[int, str]] = frozenset()
     # What each copy of the records was told to leave out, and each copy of the keyed rows
@@ -683,8 +684,8 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
         return list(w.target_history)
 
     async def kind_records(key: Any, schemas: Any) -> list[RecordStamp]:
-        assert key[:2] == (ORG, MIRROR) and list(schemas) == [SCHEMA_NAME]
-        return list(w.source_stamps)
+        assert key[:2] in ((ORG, MIRROR), (ORG, COLLECTION)) and list(schemas) == [SCHEMA_NAME]
+        return list(w.source_stamps if key[1] == MIRROR else w.target_stamps)
 
     async def suggested_inputs(org: str, namespace: str, ids: Any) -> set[str]:
         assert namespace == COLLECTION
@@ -2327,8 +2328,9 @@ def test_the_source_records_a_redaction_there_took_are_paired_as_the_target_pair
     source wrote it at, or with a version the target never held, not as the redaction in
     the target paired the copy's record: a copy writes every record at one version drawn
     after the versions it copies. Fails too when a record the source wrote since the copy
-    or one the target's versions pair with none is named, or the record of the newest
-    version the copy wrote, or one an erasure scrubbed, is not."""
+    or one the target's versions pair with none is named, the record of the newest version
+    the copy wrote is not, or one an erasure scrubbed is paired other than by the text of
+    the version its stamp falls on."""
     assert decision_moves._records_gone(held, stamps, source) == named
 
 
@@ -2469,6 +2471,84 @@ def test_a_copy_whose_source_holds_no_record_landed_when_a_redaction_took_each_t
         )
     )
     assert found == took
+
+
+@pytest.mark.parametrize(
+    ("history", "stamps", "kept"),
+    [
+        # The redaction ran while a later version restated the copy's earlier text, whose
+        # run kept the copy's record; the erasure at the source scrubbed the record since.
+        (
+            [
+                Version(40, FIRST),
+                Version(41, EARLIER, redacted=True),
+                Version(42, NOW),
+                Version(50, EARLIER),
+            ],
+            [RecordStamp(_OLD, 45, _EARLIER_JSON, SCHEMA_NAME)],
+            [RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME)],
+        ),
+        # A history record of another text than any version's, which no redaction takes,
+        # that an erasure at the source scrubbed: erased, it reads as a version's record.
+        (
+            _EARLIER_SCRUBBED,
+            [RecordStamp(_OLD, 45, '{"outcome": "v", "scope": "ch-1"}', SCHEMA_NAME)],
+            [RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME)],
+        ),
+    ],
+)
+def test_a_record_the_target_still_holds_is_never_left_out(
+    world: _World, history: list[Version], stamps: list[RecordStamp], kept: list[RecordStamp]
+) -> None:
+    """The collection holds a copy's record that a redaction there kept, and a person
+    erasure at the source scrubbed the record since, so it states no text. Fails when the
+    move leaves the record out as one a redaction took, which keeps the collection's
+    unerased copy over the erasure's rewrite: a redaction deletes every record it takes, so
+    one the collection holds no redaction took."""
+    world.target_history = list(history)
+    world.target_stamps = list(stamps)
+    world.source_stamps = list(kept)
+    versions = decision_moves._Versions([], 42, {ID}, [], frozenset({40, 41, 42}))
+    there = _row(namespace=COLLECTION, content_sha256=NOW)
+    found = asyncio.run(
+        decision_moves._target_redacted(
+            ORG,
+            _row(content_sha256=NOW),
+            there,
+            versions,
+            from_store=MIRROR,
+            to_store=COLLECTION,
+            to_key=KEY,
+        )
+    )
+    assert found.scrubbed and found.records == frozenset()
+
+
+def test_a_repeat_writes_an_erasures_rewrite_over_a_copy_the_target_still_holds(
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key left `purging` with the source's head standing. A redaction in the collection
+    scrubbed the copy's earlier version while a later version restated its text, so it
+    kept the copy's record, and a person erasure at the source then rewrote that record at
+    a newer version. Fails when the next assignment's move leaves the record out as one the
+    redaction took: the collection keeps the unerased copy."""
+    monkeypatch.setattr(records, "copy_records", _COPY_RECORDS)
+    _left_purging(world, monkeypatch, "clickhouse")
+    copied = {str(r["record_id"]): int(r["version"]) for r in held.inserted}
+    _earlier_redacted(world)
+    world.target_history = [*world.target_history, Version(50, EARLIER)]
+    world.source_stamps = [
+        RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME),
+        RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
+    ]
+    world.target_stamps = [
+        RecordStamp(_OLD, 3, _EARLIER_JSON, SCHEMA_NAME),
+        RecordStamp(_RID, copied[_RID], _NOW_JSON, SCHEMA_NAME),
+    ]
+    world.records_there = True
+    held.there, held.inserted = {_RID: copied[_RID], _OLD: 3}, []
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert [str(r["record_id"]) for r in held.inserted] == [_OLD]
 
 
 def test_a_copy_adds_the_chunks_the_planner_writes_for_the_source_heads_value() -> None:

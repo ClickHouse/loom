@@ -1354,29 +1354,28 @@ def _upto(held: Sequence[Version], source: Collection[int]) -> int | None:
 def _records_gone(
     held: Sequence[Version], stamps: Sequence[RecordStamp], source: Collection[int]
 ) -> dict[str, bool]:
-    """The source's records of `stamps` an earlier copy could have written to the target
-    and the versions `held` there pair with, each with whether a redaction of the copy
-    there deleted it with the versions it scrubbed, paired as that redaction paired the
-    copy's records (`redaction_lineage.records_of_versions`, the target's live head's run
-    of copies keeping its own). A record written with a memory version is stamped after it
+    """The source's records of `stamps` an earlier copy could have written to the target and
+    the versions `held` there pair with, each with whether a redaction of the copy there
+    deleted it with the versions it scrubbed, paired as that redaction paired the copy's
+    records (`redaction_lineage.records_of_versions`, the target's live head's run of copies
+    keeping its own). A record written with a memory version is stamped after it
     (`records.write_record` draws its own), so one stamped below the first version the
     source holds above the newest the target holds of its versions (`_upto`), or at any
     stamp where it holds none above, was there for that copy; one stamped at or above that
-    version was not, and is not named. A record with no version of its own, a history
-    record (`records.write_closed_record`), may have been written at any time: one the
-    target's versions pair with none, as for another text than theirs, no redaction there
-    takes, and it is not named. A copy writes every record at one version drawn after the
-    versions it copies (`records.copy_records`), so each is paired at that newest version,
-    not at the source's own stamp: a later version repeating the record's text, such as a
-    pin, pairs it at the target and not at the source. A record an erasure scrubbed
-    states no text and is paired by its stamp alone, so it is paired as if it stated the
-    text of the version its own stamp falls on (`_paired_at`). Not counted: a version
-    written in the target while a copy ran, between its versions and its records; a
-    version written there after its redaction ran, which repeating a taken record's text
-    after another text pairs that record with a version no redaction scrubbed; and a
-    record's own copy stamp once a later repeat copied versions the source wrote since
-    that copy, where the record is paired at the newest of those. Empty where the target
-    holds no version of the source's."""
+    version was not, and is not named. A record with no version of its own, a history record
+    (`records.write_closed_record`), may have been written at any time: one the target's
+    versions pair with none, as for another text than theirs, no redaction there takes, and
+    it is not named. A copy writes every record at one version drawn after the versions it
+    copies (`records.copy_records`), so each is paired at that newest version, not at the
+    source's own stamp: a later version repeating the record's text, such as a pin, pairs it
+    at the target and not at the source. A record an erasure scrubbed states no text and is
+    paired by its stamp alone, at the newest version up to `upto` holding the text of the
+    version its own stamp falls on (`_paired_at`). Not counted: a version written in the
+    target while a copy ran, between its versions and its records; a version written there
+    after its redaction ran, which repeating a taken record's text after another text pairs
+    that record with a version no redaction scrubbed; and a record's own copy stamp once a
+    later repeat copied versions the source wrote since that copy, where the record is
+    paired at the newest of those. Empty where the target holds no version of the source's."""
     upto = _upto(held, source)
     if upto is None:
         return {}
@@ -1402,9 +1401,14 @@ def _paired_at(held: Sequence[Version], stamp: RecordStamp, upto: int) -> int:
     the earlier copy wrote every record. A record an erasure scrubbed states no text, and
     one paired by its stamp alone goes with the newest version at or below it, so it is
     stamped at the newest version at or below `upto` holding the text of the version its
-    own stamp falls on (the newest non-tombstone version the target holds at or before the
-    older of its stamp and `upto`), the version the redaction paired the copy by that text
-    with: a later version repeating it, such as a pin, pairs it as for any record."""
+    own stamp falls on, the newest non-tombstone version the target holds at or before the
+    older of its stamp and `upto`. Only a copy the target no longer holds is decided by
+    this pairing (`_target_redacted` keeps every record the target holds), and both steps
+    are needed for it: its own version's text, where a redaction of that version took the
+    copy though the newest version stands, and the newest version up to `upto` holding
+    that text, where a pin of it took the copy with the pin. A version above `upto` that
+    repeats the text after another text is not counted: the redaction kept a copy such a
+    version stood for, and that copy the target still holds."""
     if not record_is_scrubbed(stamp.record_json):
         return upto
     marks = [v for v in held if not v.tombstoned and v.version <= upto]
@@ -1456,9 +1460,12 @@ async def _target_redacted(
     `to_key` (`_Redacted`), read before the move writes: nothing where the target holds no
     head there (`there`), as for a first move. The versions the target holds
     (`key_versions`, under the Postgres authority the journal's too), with those the copy
-    adds (`versions`), tell whether one is scrubbed and which is the live head once the
-    copy lands; the source's records and the target's code links are read only where one
-    is."""
+    adds (`versions`), tell whether one is scrubbed and which is the live head once the copy
+    lands; the source's records, the target's records at `to_key` and the target's code
+    links are read only where one is. A record the target still holds is one no redaction
+    there took, since a redaction deletes each record it takes, so it is never left out,
+    whatever the pairing (`_records_gone`) names: the source's state of it, such as an
+    erasure's rewrite, is copied over it."""
     if there is None:
         return _NOTHING_REDACTED
     ids = sorted(versions.ids | {str(there.memory_id)})
@@ -1473,8 +1480,10 @@ async def _target_redacted(
         stamps = await kind_records(
             (org, *extractor_key(from_store, head.memory_key)), [SCHEMA_NAME]
         )
+        kept = await kind_records((org, *extractor_key(to_store, to_key)), [SCHEMA_NAME])
         suggested = await store.suggested_inputs(org, to_store, ids)
     gone = {r for r, taken in _records_gone(held, stamps, versions.source).items() if taken}
+    gone -= {s.record_id for s in kept}
     found = _Redacted(True, live_sha, frozenset(gone), frozenset(suggested))
     live_value = same_text(hash_text(row_content_sha256(head)), live_sha)
     return replace(found, head=head) if live_value else found
@@ -2687,12 +2696,11 @@ async def _records_redacted(
     whole, told by the target's versions read under the memory ids `ids` names for the key
     and the source's (`key_versions`, with the journal's under the Postgres authority, so a
     version not in ClickHouse yet still bounds the records the earlier copy could have
-    written): for a key
-    of `sourced`, whose source holds records, it holds one the earlier copy could have
-    written that the target's versions pair with, and each of those belongs to a version
-    the target holds scrubbed (`_records_gone`); for one whose source holds none, as a
-    purge of the source that deleted its records but was not confirmed leaves it, each
-    version a copy's record could pair with is scrubbed (`_texts_taken`)."""
+    written): for a key of `sourced`, whose source holds records, it holds one the earlier
+    copy could have written that the target's versions pair with, and each of those belongs
+    to a version the target holds scrubbed (`_records_gone`); for one whose source holds
+    none, as a purge of the source that deleted its records but was not confirmed leaves it,
+    each version a copy's record could pair with is scrubbed (`_texts_taken`)."""
 
     async def took(memory_key: str) -> bool:
         with decision_reads(), own_write_reads():

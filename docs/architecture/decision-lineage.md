@@ -3205,10 +3205,14 @@ what an earlier one left.
   there for the earlier copy; one stamped at or above that version was written since, and
   is copied. A record with no version of its own, a history record, may have been written
   at any time: one the namespace's versions pair with none, as for another text than
-  theirs, no redaction there takes, and it is copied. A record an erasure scrubbed states
-  no text: it is paired as if it stated the text of the version its own stamp falls on,
-  the newest the namespace holds at or before it, so it goes with that version or a later
-  one repeating its text, such as a pin. A redaction that runs after that read, while the
+  theirs, no redaction there takes, and it is copied. A record the namespace still holds
+  is one no redaction there took, since a redaction deletes each record it takes, so it is
+  never left out: the mirror's later state of it, such as an erasure's rewrite, is copied
+  over it. A record an erasure scrubbed states no text, so one the namespace no longer
+  holds is paired by its stamp, at the newest version up to the namespace's newest of the
+  mirror's that holds the text of the version its own stamp falls on (the newest the
+  namespace holds at or before it): it goes with that version or a later one repeating its
+  text, such as a pin. A redaction that runs after that read, while the
   move copies, is not seen: the rows it deletes may be written again. Nor does the pairing
   count a version written in the namespace while a copy ran, between its versions and its
   records; a version written there after its redaction ran, which, repeating a taken

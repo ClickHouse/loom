@@ -39816,8 +39816,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       holds none above, is paired at that newest version, as the earlier copy wrote its
       records, and one stamped at or above that version was written since and is copied; a
       record with no version of its own, a history record, that the target's versions pair
-      with none no redaction there takes, and it is copied; a record an erasure scrubbed
-      is paired as if it stated the text of the version its own stamp falls on), none of
+      with none no redaction there takes, and it is copied; a record an erasure scrubbed,
+      which states no text, is paired at the newest version up to that newest one holding
+      the text of the version its own stamp falls on; and a record the target still holds
+      is never left out, since a redaction deletes each record it takes, so the source's
+      later state of it, such as an erasure's rewrite, is copied over it), none of
       the proposals built on them, no search document but a fence and one holding the live
       head's text once the copy lands, no chunk but one the target holds at the same index
       and text and a live one of the source head's value where that value is the live
