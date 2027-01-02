@@ -39804,6 +39804,70 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_entity_pairs_served_items.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1472. **A search at a past time counts a key a hidden version leaves out as the caller's
+      readable head today answers** (no migration, no setting, no stored form, no wire
+      field). Under a label scope that can leave a version out, N's as-of set, in the
+      statement for a caller who reads no shadow of the namespace and in the one that
+      judges each name apart (`past_time_search._by_name`), still ranks a key it leaves
+      out for a hidden version, a deciding, `high` or anonymized one or a consolidation at
+      or before the record time, where the versions the caller may read pass the set's
+      tests alone and a readable head today is a live head above every version of its name
+      the caller may read, or one the retention window removes: the head check counts it
+      `pending` or `retention_window`, where N-1 leaves the key out and counts no gap for
+      it. The coverage gaps, the hits' `rank_score`, `candidates_total` and the statements
+      a request counts can then differ between builds. With a retention window in force, N
+      refuses such a search with the retryable 503 `BACKEND_UNAVAILABLE`, reason
+      `search_outlived_horizon`, when its guards judge after the second the set tested the
+      window at, its build second plus a margin, a leg's deadline but 30 s at least, which
+      N-1 never answers; a client resends it to either build. A search has no cursor, so
+      each request answers whole on the build that serves it. For such a caller N's as-of
+      set also reads the scope's heads today from `loom.memory FINAL`, with more rows,
+      bytes, memory and time (measured in the change), taking a head from the history
+      below another person's kept version on ClickHouse as the guards take it, and binds
+      `now_s`, `w_ns` and `w_fallback` outside the Postgres authority; for a caller with
+      nothing to leave out it is N-1's statement. A rollback needs no step.
+      `tests/unit/test_past_time_search_hidden_versions.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1473. **A search at a past time ranks a key by the name a read by key serves, and counts a
+      key deleted since as its head today answers** (no migration, no setting, no stored
+      form, no wire field). For a caller who reads the namespace's shadow, N's as-of set
+      (`past_time_search._by_name`) ranks a key first by its version under a name whose
+      readable head today the head check serves and whose version at the record time
+      passes the set's tests, is of a life the retention window has not passed and, under
+      `stated_dates_only`, states its start, as a read by key finds and serves it, before
+      one under a name whose head the retention window removes, that is a delete the
+      history does not hold, that the history lacks, or, under the Postgres authority,
+      whose head today is another person's kept version, and tests the anonymizing expiry
+      against the highest head of the names that count. Under the Postgres authority that
+      holds for the pick alone: a read by key leaves such a name out whole, and both
+      builds still count its `high` and consolidated versions, its anonymizing expiry and
+      its deletes. N-1 ranks by the version a read by key would pick at the time asked,
+      whatever each name's head today, the life of its version and its stated start are,
+      and tests that version against the anonymizing expiry, so where the window removes
+      the namespace's head or has passed the life of its version then, where the
+      namespace's version then states no start under `stated_dates_only`, or, under the
+      Postgres authority, where the shadow's head today is another person's kept version,
+      the guards serve the other name's version, the matched text differs, and N-1 answers
+      no hit where N serves one. N also ranks a key a delete ended after the record time
+      where the head check answers for it before the rule reads that delete: for a caller
+      whose labels read label columns where a readable head today is one the history lacks
+      or the window removes, and for a caller with nothing to leave out where the window
+      removes each such delete as a head by the set's horizon, with no refusal past it;
+      the guards count it `retention_window` or `pending`, where N-1 leaves the key out
+      and counts no gap for it. The hits, the coverage gaps, the hits' `rank_score`,
+      `candidates_total` and the statements a request counts can then differ between
+      builds. A search has no cursor, so each request answers whole on the build that
+      serves it. N's statement for a shadow reader joins the heads today onto each name's
+      rows before it groups them by key and reads the window's days where it reduces each
+      name, and for a caller with nothing to leave out reads the window's days and binds
+      `now_s`, `w_ns` and `w_fallback` outside the Postgres authority, at the cost
+      measured in the change. A rollback needs no step.
+      `tests/unit/test_past_time_search_hidden_versions.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

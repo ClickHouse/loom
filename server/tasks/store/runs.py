@@ -19,7 +19,12 @@ from datetime import datetime
 from typing import Any
 
 from server.core import ch_errors, governance_journal, label_scope, pg, request_work, session_sql
-from server.core.ch import caller_shaped, class_timeout_s, sequential_reads, statement_ceilings
+from server.core.ch import (
+    caller_shaped,
+    caller_shaped_read_deadline_s,
+    sequential_reads,
+    statement_ceilings,
+)
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendTimeoutError
 from server.core.leases import key_exists
@@ -1032,13 +1037,6 @@ def request_label(
     )
 
 
-def _receipts_time_bound() -> float:
-    """The seconds the receipt read of `receipted_items` may run: the lower of the read
-    deadline and the caller-shaped time ceiling, each 0 meaning none (0: no bound)."""
-    bounds = (class_timeout_s("read"), float(settings.ch_caller_shaped_max_execution_s))
-    return min((b for b in bounds if b > 0), default=0.0)
-
-
 async def receipted_items(
     ch: Any,
     org: str,
@@ -1137,7 +1135,7 @@ async def receipted_items(
     except Exception as e:  # narrowed to the statement's time limit, re-raised otherwise
         if not ch_errors.timed_out(e):
             raise
-        bound = _receipts_time_bound()
+        bound = caller_shaped_read_deadline_s()
         raise BackendTimeoutError(
             f"ClickHouse read statement exceeded {bound:g} s",
             statement_class="read",

@@ -403,6 +403,7 @@ as `audience_not_permitted`, come only in its OAuth error body and name no step.
 | `derivation_pending` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `rate_limiter_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `evidence_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
+| `search_outlived_horizon` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `screen_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `screen_text_too_long` | 422 | `VALIDATION_FAILED` | no | Screen the text in parts, or post nothing. | - |
 | `rollout_incomplete` | 503 | `OVERLOADED` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
