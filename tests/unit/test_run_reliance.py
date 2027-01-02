@@ -741,7 +741,7 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
-        shown, _ = _item_now(holder, VersionsRead(asked, {holder: {"n": head}}, {}, None), at)
+        shown, _, _ = _item_now(holder, VersionsRead(asked, {holder: {"n": head}}, {}, None), at)
         return shown.found, shown.version
 
     held = KeyAnswer(Decision("no_recorded_assertion"))
@@ -789,46 +789,47 @@ async def test_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_todays_text_of_many_identities_is_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """Items that changed under several identities read today's text in one read, each
-    by the identity its head was judged under. Fails when each identity costs a read,
-    when the read opens an identity axis, when a row labelled high or a row at another
-    version than the head's fills an item, or when a key the read does not answer
-    gains a text."""
+    at the name, identity and version its head was judged at, from the history. Fails
+    when each identity costs a read, when the read opens an identity axis, when it asks
+    another version or name than the head's, when a row labelled high fills an item, or
+    when a key the read does not answer gains a text."""
     from types import SimpleNamespace
 
     from server.memory.app import past_time
     from server.tasks.api.models_run import RunRelianceNow
     from server.tasks.app import run_as_served
 
-    def row(version: int, value: str, sensitivity: str = "") -> Any:
-        return SimpleNamespace(version=version, value=value, sensitivity=sensitivity)
+    def row(value: str, sensitivity: str = "") -> Any:
+        return SimpleNamespace(value=value, sensitivity=sensitivity)
 
     def key_id(agent: str, key: str) -> tuple[str, str, str, str]:
         return (agent, "-", "-", key)
 
-    reads: list[list[tuple[str, str, str, str]]] = []
-    # Every agent holds one key of its own, and agent a0 a second one, labelled since,
-    # and a third, written again after its head was judged. Agent a3's key is gone.
-    today = {key_id(f"a{i}", f"k{i}"): row(5, f"text {i}") for i in range(3)}
-    today[key_id("a0", "labelled")] = row(5, "a text labelled high", "high")
-    today[key_id("a0", "rewritten")] = row(9, "a later text")
+    reads: list[list[tuple[str, tuple[str, str, str, str], int]]] = []
+    # Every agent holds one key of its own at version 5 under the namespace's name, and
+    # agent a0 a second one, labelled since, and a third judged under the shadow at
+    # version 9. The history no longer holds agent a3's version.
+    held = {("n", key_id(f"a{i}", f"k{i}"), 5): row(f"text {i}") for i in range(3)}
+    held[("n", key_id("a0", "labelled"), 5)] = row("a text labelled high", "high")
+    held[("n-shadow", key_id("a0", "shadowed"), 9)] = row("the shadow's text")
 
-    async def rows_today(_org: str, _ns: str, ids: Any) -> dict[Any, Any]:
-        reads.append(list(ids))
-        return {i: today[i] for i in ids if i in today}
+    async def rows_at(_org: str, _ns: str, versions: Any) -> dict[Any, Any]:
+        reads.append(list(versions))
+        return {v: held[v] for v in versions if v in held}
 
-    monkeypatch.setattr(past_time, "rows_today", rows_today)
+    monkeypatch.setattr(past_time, "rows_at", rows_at)
     content = run_as_served.Content()
-    changed = [*today, key_id("a3", "k3")]
-    for *_, key in changed:
-        content.now[(MEMORY, key)] = RunRelianceNow(found=True, version="5")
-    await run_as_served._todays_values("o", "n", changed, content)
+    asked = [*held, ("n", key_id("a3", "k3"), 5)]
+    for _, (*_, key), version in asked:
+        content.now[(MEMORY, key)] = RunRelianceNow(found=True, version=str(version))
+    await run_as_served._todays_values("o", "n", [(n, k) for n, k, _ in asked], content)
 
-    assert reads == [changed]
+    assert reads == [asked]
     now = {key: (item.value, item.withheld) for (_, key), item in content.now.items()}
     assert now == {
         **{f"k{i}": (f"text {i}", "") for i in range(3)},
         "labelled": (None, "high"),
-        "rewritten": (None, ""),
+        "shadowed": ("the shadow's text", ""),
         "k3": (None, ""),
     }
 

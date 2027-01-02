@@ -7,7 +7,7 @@ seo:
 
 # ClickHouse Loom vs Letta
 
-_Updated December 30, 2026. ClickHouse makes ClickHouse Loom. Letta's facts are from the letta-code repository and its license, read on that date._
+_Updated January 1, 2027. ClickHouse makes ClickHouse Loom. Letta's facts are from the letta-code repository and its license, read on that date._
 
 Letta Code is a harness for stateful agents. The agents rewrite their own memory, and Letta Cloud stores them by default. ClickHouse Loom is the server to run when a lesson has to stay attached to indexed code and agents share it under separate credentials.
 
@@ -62,7 +62,7 @@ Letta fits when the job matches that README:
 
 ## Where ClickHouse Loom fits
 
-ClickHouse Loom fits when coding agents share a deployment you run, and a lesson has to stay attached to a function or file in an indexed repository ([memory linked to code](../use-cases/memory-linked-to-code.md)). The license is Apache-2.0 ([license](../../LICENSE)). One person on one machine runs the full server until [Loom Lite](../use-cases/loom-lite.md) is published.
+ClickHouse Loom fits when coding agents share a deployment you run, and a lesson has to stay attached to a function or file in an indexed repository ([memory linked to code](../use-cases/memory-linked-to-code.md)). The license is Apache-2.0 ([license](../../LICENSE)). One person on one machine runs Loom Lite with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper ([Loom Lite](../use-cases/loom-lite.md)).
 
 ## Sources
 

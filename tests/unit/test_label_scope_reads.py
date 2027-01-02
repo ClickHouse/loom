@@ -173,8 +173,8 @@ _ORPHANED = (
     "and its keys read again before the mark, for an admin of the collection, never a value"
 )
 _MOVE = (
-    "a decision's move between the stores of its collection, which copies every version, "
-    "record, search document and chunk of its key with its labels, whoever may read them, "
+    "a decision's move between the stores of its collection, which copies a version, "
+    "record, search document or chunk of its key with its labels, whoever may read them, "
     "and serves none"
 )
 _CUTOVER = (
@@ -547,6 +547,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_authority_heads_taken",
             "server.memory.store.past_time:_heads_taken",
             "server.memory.store.past_time:_newest_per_asked",
             "server.memory.store.past_time:_readable_per_key",
@@ -1285,6 +1286,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "parked flag, never row content"
     ),
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
+    "server.memory.store.pg_memory:heads_with_undelivered": (
+        "the label set of a past-time read's shadow heads under the Postgres authority, with "
+        "the label columns of the revisions their history lacks, which tell another person's "
+        "kept head from any other (`past_time._authority_kept`): none is served, the history's "
+        "head taken in its place is judged under the label condition, and a revision the "
+        "history lacks is judged by `label_scope.admits` before it stands as the head"
+    ),
+    "server.memory.store.pg_memory:kept_heads_at_keys": (
+        "the ladder's shadow heads at the asked keys under the kept sets a request does not "
+        "read, under the Postgres authority, with the label columns of the revisions their "
+        "history lacks (`upstream_reads.pg_kept_heads`): no head is served or counted, each "
+        "only tells another person's kept head from any other, and a revision stands in its "
+        "place only once `label_scope.admits` judged it"
+    ),
     "server.memory.store.pg_records:kind_heads": (
         f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
         "(`_WRITER_LABEL`) gives the run's record the label each head is judged by"
@@ -1534,11 +1549,26 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "answer only leaves more of a trace's hits that name no row out "
         "(`key_holders.trace_hits_read`)"
     ),
+    "server.memory.store.reads:memory_shadows_holding_other_sets": (
+        "which derived shadows hold a memory row of a label set outside each one's live sets, "
+        "past the label condition: it reads label set ids alone and serves no row, and its "
+        "answer only makes a coding session's receipts in more namespaces judged "
+        "(`key_holders.reads_every_memory_set_in`)"
+    ),
+    "server.memory.store.receipt_reads:_every_row_served": (
+        "the memory keys a coding session's receipts name that the caller is served every row "
+        "of: it reads the rows of both names of each namespace where the caller's label "
+        "condition may hide one, at the keys the receipts name, those the condition leaves out "
+        "too, and tests the condition on each, since a receipt names a key and not the row that "
+        "served it; a key with a row the condition leaves out, or with none, keeps its receipts "
+        "out of the count and the list, and no row is served"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:chunk_rows",
             "server.memory.store.decision_moves:embedding_rows",
             "server.memory.store.decision_moves:memory_versions",
+            "server.memory.store.record_rewrites:record_states",
             "server.memory.store.record_rewrites:versions",
             "server.memory.store.records:writer_record_ids",
         ),
@@ -1613,6 +1643,7 @@ LABEL_ORDERED: frozenset[str] = frozenset(
         "server.memory.store.reads:live_heads_of_key",
         "server.memory.store.reads:read_chunks",
         "server.memory.store.reads:read_entity_summaries",
+        "server.memory.store.receipt_reads:_every_row_served",
     }
 )
 

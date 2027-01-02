@@ -25,32 +25,34 @@ costs the namespace's change rate, whatever number of its keys a caller watches.
 The namespace condition comes from `label_scope`. The statements read the namespace by its
 names alone: the ladder judges each version it reads by its label columns
 (`ladder_versions`), and the states and the reads that name identities or keys only name
-what the ladder then judges. The oldest version of each row that
-`memory.chain`'s ladder reads beside it (`ladder_versions_by_name`), the check that
-decides whether a state leg runs (`holds_state_rows`) and the change reads
-(`changed_upstreams`) take the whole condition, each version judged by its own label
-columns and writer: a row the request may not read lists no key and adds no leg. The rule
-reads a key's versions as a run in time, so a version the request may not read is not
-dropped from the run, which would give its time to the version below it: the identity's
-list ends above it and reads as cut there, and the rule answers unknown where it would
-need the versions below. An identity's list under the target and its list under the
-derived shadow are judged apart, as the live read resolves a head under each name. Another
-person's kept version is left out before a list is judged (`label_scope.unkept_and`), so
-beside the shared version or over the shared line under the shadow it decides nothing for a
-reader who does not read its set. A list whose newest version is hidden answers as missing
-and leaves the other as it reads alone, so another writer's own row in the shadow decides
-nothing for a reader who may not read it. A hidden version below a readable one ends its
-list there. It cuts the identity under both names, the versions of both at or below it left
-out, only when the run of its name below it is not known: a version the request may read is
-below it there, or the list was read to its limit. With nothing readable below it, its name
-held no head the request may read at its time, as the live read then served the other
-name's head, so it cuts nothing. A version left out under a label state read short is
-judged as any other the condition leaves out: a read serves fewer rows. Under the Postgres
-authority the heads read beside the ladder are judged the same way, each name's apart, so a
-list whose head is hidden keeps no version even before the history holds that head, though
-a cut the ladder made under that name below it stands until then (`upstream.read_ladder`);
-they are read under the whole condition (`pg_head_versions`), so another person's kept
-version stored as an identity's head under the shadow is such a head. The ladder, the
+what the ladder then judges. The oldest version of each row that `memory.chain`'s ladder
+reads beside it (`ladder_versions_by_name`), the check that decides whether a state leg
+runs (`holds_state_rows`) and the change reads (`changed_upstreams`) take the whole
+condition, each version judged by its own label columns and writer: a row the request may
+not read lists no key and adds no leg. The rule reads a key's versions as a run in time,
+so a version the request may not read is not dropped from the run, which would give its
+time to the version below it: the identity's list ends above it and reads as cut there,
+and the rule answers unknown where it would need the versions below. An identity's list
+under the target and its list under the derived shadow are judged apart, as the live read
+resolves a head under each name. Another person's kept version is left out before a list
+is judged (`label_scope.unkept_and`), so beside the shared version or over the shared line
+under the shadow it decides nothing for a reader who does not read its set. A list whose
+newest version is hidden answers as missing and leaves the other as it reads alone, so
+another writer's own row in the shadow decides nothing for a reader who may not read it. A
+hidden version below a readable one ends its list there. It cuts the identity under both
+names, the versions of both at or below it left out, only when the run of its name below
+it is not known: a version the request may read is below it there, or the list was read to
+its limit. With nothing readable below it, its name held no head the request may read at
+its time, as the live read then served the other name's head, so it cuts nothing. A
+version left out under a label state read short is judged as any other the condition
+leaves out: a read serves fewer rows. Under the Postgres authority the heads read beside
+the ladder are judged the same way, each name's apart, so a list whose head is hidden
+keeps no version even before the history holds that head, though a cut the ladder made
+under that name below it stands until then (`upstream.read_ladder`). Another person's kept
+version stored as an identity's head under the shadow is no head: the newer of the newest
+revision of its row key the history lacks and the history's newest version of it, each
+under no set the request leaves out, stands in its place (`heads_beside`), else nothing,
+so the identity's shared versions stand as where it was never written. The ladder, the
 change reads and the Postgres heads read the versions a label leaves out too, so a request
 holds its store figures back by its scope (`request_work.withhold_store_parts_under`).
 """
@@ -63,7 +65,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple, cast
 from uuid import UUID
 
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, naming, pg, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
@@ -235,6 +237,26 @@ def _version(r: dict[str, Any]) -> Version:
     )
 
 
+class StandIn(NamedTuple):
+    """A version of a shadow row key that stands for another person's kept head there, as
+    the head a namespace that never held the kept version holds: its memory id, its version
+    and whether the request may read it."""
+
+    memory_id: str
+    version: int
+    admitted: bool
+
+
+class Ladder(NamedTuple):
+    """`ladder_versions`' answer: each key's versions, the identities whose list of a key
+    was cut, and each identity's newest version under the derived shadow that the statement
+    read, listed or not (`NamedLadder.shadow_newest`)."""
+
+    versions: dict[str, list[Version]]
+    cut: set[KeyId]
+    shadow_newest: dict[KeyId, StandIn]
+
+
 async def ladder_versions(
     org: str,
     namespace: str,
@@ -244,12 +266,14 @@ async def ladder_versions(
     label: LabelScope | None = None,
     states: bool = True,
     ch: _CHClient | None = None,
-) -> tuple[dict[str, list[Version]], set[KeyId]]:
+) -> Ladder:
     """The versions of each of `keys` inside `scope`, every identity's newest
     `LADDER_VERSIONS` under each name, with no value, each kind version with its state
     unless `states` is False; and the identities whose list of a key was cut, so a version
     older than its oldest listed one may be held. A key the history holds no version of
-    maps to an empty list.
+    maps to an empty list. Each identity's newest version under the shadow that the
+    statement read comes beside them, which `heads_beside` weighs for another person's kept
+    head there.
 
     Each version is judged under `label` in the statement, the request's label scope of
     the namespace unless a write passes the plain filter of the one it rewrites
@@ -285,7 +309,7 @@ async def ladder_versions(
     read = await _ladder(
         org, namespace, keys, scope=scope, label=label, states=states, ch=ch, by_name=False
     )
-    return read.versions, {key_id for _, key_id in read.cut}
+    return Ladder(read.versions, {key_id for _, key_id in read.cut}, read.shadow_newest)
 
 
 class OldestVersion(NamedTuple):
@@ -302,11 +326,14 @@ class NamedLadder(NamedTuple):
     """`ladder_versions_by_name`'s answer: each key's versions, each with its label
     columns; each name's list of an identity cut short, by (namespace, identity); and the
     oldest version of each row the request's label scope admits, by (namespace,
-    memory_id), from a read of every version (`_OLDEST_ADMITTED_SQL`)."""
+    memory_id), from a read of every version (`_OLDEST_ADMITTED_SQL`). `_ladder` fills
+    `oldest` by name alone, and `shadow_newest`, each identity's newest version under the
+    shadow as the statement judged it, for `ladder_versions` alone."""
 
     versions: dict[str, list[Version]]
     cut: set[tuple[str, KeyId]]
     oldest: dict[tuple[str, str], OldestVersion]
+    shadow_newest: dict[KeyId, StandIn]
 
 
 async def ladder_versions_by_name(
@@ -385,6 +412,17 @@ def _ended_lists(rows: Sequence[dict[str, Any]], per: int) -> _Ended:
     return _Ended(lists, ends, unknown, stated)
 
 
+def _shadow_newest(rows: Sequence[dict[str, Any]], shadow: str) -> dict[KeyId, StandIn]:
+    """Each identity's newest version under `shadow` among the ladder's `rows`, newest first
+    by key, whether its list reached it or not, judged as the statement judged it."""
+    newest: dict[KeyId, StandIn] = {}
+    for r in rows:
+        key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
+        if r["namespace"] == shadow and key_id not in newest:
+            newest[key_id] = StandIn(str(r["memory_id"]), int(r["version"]), bool(r["readable"]))
+    return newest
+
+
 async def _ladder(
     org: str,
     namespace: str,
@@ -407,7 +445,7 @@ async def _ladder(
     labelled row."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
-        return NamedLadder(out, set(), {})
+        return NamedLadder(out, set(), {}, {})
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -474,7 +512,8 @@ async def _ladder(
         for read in firsts
         for r in read
     }
-    return NamedLadder(out, cut, oldest)
+    newest = {} if by_name else _shadow_newest(rows, naming.shadow_of(namespace))
+    return NamedLadder(out, cut, oldest, newest)
 
 
 async def version_states(
@@ -515,6 +554,16 @@ async def version_states(
     }
 
 
+class PgHeads(NamedTuple):
+    """`pg_head_versions`' answer, each by the name it is under and its identity: the heads
+    the history must hold, the heads the request's label scope hides, and, by identity,
+    each shadow head that is another person's kept version, as `(memory_id, version)`."""
+
+    heads: dict[tuple[str, KeyId], tuple[str, int]]
+    hidden: set[tuple[str, KeyId]]
+    kept: dict[KeyId, tuple[str, int]]
+
+
 async def pg_head_versions(
     org: str,
     namespace: str,
@@ -522,11 +571,11 @@ async def pg_head_versions(
     *,
     scope: ReadFilters,
     label: LabelScope | None = None,
-) -> tuple[dict[tuple[str, KeyId], tuple[str, int]], set[tuple[str, KeyId]]]:
+) -> PgHeads:
     """Under the Postgres authority, the `(memory_id, version)` of each head at `keys`
     inside `scope` that `label` admits, and each head it hides, both by the name the head
     is under and its identity: an identity can hold a head under the target and under its
-    derived shadow, and the history must hold each (`upstream.lagging_ids`). Both are
+    derived shadow, and the history must hold each (`upstream.lagging_ids`). All are
     empty under ClickHouse. `label` defaults to the request's label scope of the
     namespace; a write that decides on every row passes the plain filter of the names it
     decides on (`label_scope.every_row`). A caller reads the identity's list under a
@@ -534,16 +583,22 @@ async def pg_head_versions(
     on label state read whole or short, whatever version of it the history holds yet: one
     the history has not received would otherwise leave its older version standing for the
     key. The heads are judged after they are read, so the read holds the request's store
-    figures back by `label` (`request_work.withhold_store_parts_under`)."""
+    figures back by `label` (`request_work.withhold_store_parts_under`).
+
+    A head in the shadow under a kept set that `ladder_versions` leaves out
+    (`label_scope.kept_unread`) is another person's kept version: it is no head here
+    either, and goes in `kept`, for `heads_beside` to put the head a namespace that never
+    held it holds in its place."""
     if not pg.enabled():
-        return {}, set()
+        return PgHeads({}, set(), {})
     if label is None:
         label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
+    shadow = naming.shadow_of(namespace)
+    unread = label_scope.kept_unread(label, namespace, table="loom.memory_versions") or frozenset()
     # The heads the history's versions are of: not a version a publication request lets in.
     label = label_scope.without_requested(label)
-    heads: dict[tuple[str, KeyId], tuple[str, int]] = {}
-    hidden: set[tuple[str, KeyId]] = set()
+    found = PgHeads({}, set(), {})
     for r in await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope, label=label):
         key_id: KeyId = (
             str(r["agent"]),
@@ -552,11 +607,108 @@ async def pg_head_versions(
             str(r["memory_key"]),
         )
         named = (str(r["namespace"]), key_id)
-        if label_scope.admits(r, label, table="loom.memory"):
-            heads[named] = (str(r["memory_id"]), int(r["version"]))
+        head = (str(r["memory_id"]), int(r["version"]))
+        if r["namespace"] == shadow and int(r["label_set_id"] or 0) in unread:
+            found.kept[key_id] = head
+        elif label_scope.admits(r, label, table="loom.memory"):
+            found.heads[named] = head
         else:
-            hidden.add(named)
-    return heads, hidden
+            found.hidden.add(named)
+    return found
+
+
+class KeptHead(NamedTuple):
+    """Another person's kept head in the shadow, as `(memory_id, version)`, and the newest
+    revision of its row key that the history lacks and the request does not leave out
+    (None for none)."""
+
+    head: tuple[str, int]
+    lacking: StandIn | None
+
+
+async def pg_kept_heads(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    label: LabelScope,
+) -> dict[KeyId, KeptHead]:
+    """Under the Postgres authority, by identity, each head of the shadow at `keys` inside
+    `scope` under a kept set that `ladder_versions` leaves out (`label_scope.kept_unread`),
+    with the revisions of its row key the history lacks, owed or parked
+    (`pg_memory.kept_heads_at_keys`): one statement for each `pg_memory.KEPT_KEYS_MAX` of
+    `keys`, sent whatever the shadow holds for a request that reads a set of it, which
+    reads the journal rows of its keys inside `scope` and the delivery of each whenever the
+    request has such a set, whatever `keys` hold. Of those revisions, the newest under no
+    such set stands beside the head, judged by `label` as `pg_head_versions` judges a head.
+    Nothing for a request that reads no set of the shadow. The kept heads are read by the
+    names alone and judged after, so the read holds the request's store figures back by
+    `label` (`request_work.withhold_store_parts_under`)."""
+    unread = label_scope.kept_unread(label, namespace, table="loom.memory_versions")
+    if unread is None:
+        return {}
+    await request_work.withhold_store_parts_under(org, label)
+    shadow = naming.shadow_of(namespace)
+    judged = label_scope.without_requested(label)
+    found: dict[KeyId, KeptHead] = {}
+    for r in await pg_memory.kept_heads_at_keys(org, shadow, keys, sorted(unread), scope=scope):
+        key_id: KeyId = (
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+        )
+        lacking = [u for u in r["undelivered"] if int(u["label_set_id"] or 0) not in unread]
+        newest = max(lacking, key=lambda u: int(u["version"]), default=None)
+        stand_in = None
+        if newest is not None:
+            row = {**newest, "namespace": shadow}
+            admitted = label_scope.admits(row, judged, table="loom.memory")
+            stand_in = StandIn(str(newest["memory_id"]), int(newest["version"]), admitted)
+        found[key_id] = KeptHead((str(r["memory_id"]), int(r["version"])), stand_in)
+    return found
+
+
+class Beside(NamedTuple):
+    """`heads_beside`' answer, as `upstream.KeysRead` takes it."""
+
+    heads: dict[tuple[str, KeyId], tuple[str, int]]
+    hidden: set[tuple[str, KeyId]]
+    unknown: set[KeyId]
+
+
+def heads_beside(
+    namespace: str, pg_heads: PgHeads, kept: Mapping[KeyId, KeptHead], ladder: Ladder
+) -> Beside:
+    """The heads the ladder is checked against, the heads hidden from the request, and the
+    identities read as cut, from the Postgres heads (`pg_head_versions`), the kept heads
+    read before the ladder (`pg_kept_heads`) and the ladder itself. In place of another
+    person's kept head stands the newer of the newest revision of its row key the history
+    lacks and the history's newest version of it the ladder read (`Ladder.shadow_newest`),
+    as the head a namespace that never held the kept version holds: a head where the
+    request may read it, which reports the identity as lagging if the history lacks it
+    (`upstream.lagging_ids`), and a hidden one where it may not, which leaves its list
+    under the shadow missing. With neither, the kept head leaves the identity's versions as
+    they are. A kept head the first read did not find, or found at another version, was
+    written between the two reads, so what its row key lacked is not known: its identity
+    reads as cut."""
+    shadow = naming.shadow_of(namespace)
+    found = Beside(dict(pg_heads.heads), set(pg_heads.hidden), set())
+    for key_id, head in pg_heads.kept.items():
+        seen = kept.get(key_id)
+        if seen is None or seen.head != head:
+            found.unknown.add(key_id)
+            continue
+        stood = [s for s in (seen.lacking, ladder.shadow_newest.get(key_id)) if s is not None]
+        if not stood:
+            continue
+        top = max(stood, key=lambda s: s.version)
+        if top.admitted:
+            found.heads[(shadow, key_id)] = (top.memory_id, top.version)
+        else:
+            found.hidden.add((shadow, key_id))
+    return found
 
 
 # Whether the namespace holds a requirement, hypothesis or experiment row, or a decision row

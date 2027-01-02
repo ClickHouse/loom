@@ -2759,6 +2759,11 @@ two other models on `bedrock` read as one family. While the sample rate is above
 the judge is not ready, Health shows `answer_judge_unready` with the reason and its fix.
 The `answer_judge` block of `/v1/health` gives whether the judge is on and ready, the
 reason, the fingerprint in force, the sample rate and this process's queue and counts.
+The queue and the counts of answers judged and skipped count every org's answers, so they
+go to a platform admin's token and, with auth off, to every caller; any other caller
+reads `failures_seen` (an answer lost to an error, a full queue or shutdown since the
+process started) and `figures`
+`withheld` in their place.
 `loom.answer_judge.judgments` counts answers by `outcome` and the `reason` one was
 skipped.
 

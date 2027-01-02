@@ -466,12 +466,13 @@ async def admin_audit_summary(
     the restricted set of an org it counts cannot be read.
 
     A row counts, and moves its event type's first and last time, only where `audit.list`
-    would serve it to the caller. The label lists of each org's rows are read first and
-    judged by the caller's label scope, each once (`_served_lists`); the rows are then
-    counted by event type among those whose org and list are served. It answers 503 when
+    would serve it to the caller. The label lists of each org's rows, and the namespaces
+    of its rows of one document, which carry no label, are read first and judged by the
+    caller's label scope, each once (`_served_lists`); the rows are then counted by event
+    type among those whose org and list or namespace are served. It answers 503 when
     the label state of an org it counts cannot be read, and 422 `SCOPE_TOO_LARGE` when the
     rows it reads carry more than `admin.SUMMARY_LABEL_LISTS_MAX` pairs of an org and a
-    label list, served or not."""
+    label list or namespace, served or not."""
     _refuse_unserved(input.namespace)
     orgs = await _orgs_to_read(
         auth,
@@ -500,7 +501,8 @@ async def admin_audit_summary(
             narrower += [] if input.namespace else ["a namespace"]
             raise ScopeTooLargeError(
                 "The audit rows this summary counts carry more pairs of an org and a label"
-                f" list than one summary judges ({admin_repo.SUMMARY_LABEL_LISTS_MAX:,})."
+                " list or namespace than one summary judges"
+                f" ({admin_repo.SUMMARY_LABEL_LISTS_MAX:,})."
                 f" Send {', or '.join(narrower)}.",
                 field="since_seconds",
                 ceiling=admin_repo.SUMMARY_LABEL_LISTS_MAX,
@@ -555,19 +557,20 @@ async def _summary_hidden(
 
 
 async def _served_lists(lists: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """The summary's `(org, label list)` pairs whose list the request is served
-    (`audit_label.served_labels`, under its label scope in each org). A label state that
-    cannot be read raises, as its loader does (503 `label_state_unavailable`), and no count
-    is answered."""
+    """The summary's `(org, key)` pairs the request is served, under its label scope in
+    each org (`audit_label.served_keys`): a label list it is served, and the namespace of
+    rows of one document only where that scope leaves no row of the namespace out, as
+    `audit.list` serves such rows. A label state that cannot be read raises, as its loader
+    does (503 `label_state_unavailable`), and no count is answered."""
     from server.core import audit_label
 
     by_org: dict[str, list[str]] = {}
     for r in lists:
         by_org.setdefault(str(r["org"]), []).append(str(r["labels"]))
     served: list[tuple[str, str]] = []
-    for org, labels in sorted(by_org.items()):
-        shown = await audit_label.served_labels(org, labels)
-        served += [(org, label) for label in labels if label in shown]
+    for org, keys in sorted(by_org.items()):
+        shown = await audit_label.served_keys(org, keys)
+        served += [(org, key) for key in keys if key in shown]
     return served
 
 
@@ -1364,21 +1367,19 @@ async def admin_fleet_cost(
     input: FleetCostInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> FleetCostOutput:
     """Top-N tenants by attributed cost over a window, over the orgs the caller may read
-    and, grouped by namespace or agent, the namespaces the caller may read.
+    and the namespaces the caller may read there.
 
-    Grouped by namespace or agent, the events of a restricted namespace the caller may
-    not read are left out before any sum or `top_n`, and a restricted set that cannot be
-    read in an org the call reads answers 503. Grouped by org, each row is the org's
-    whole cost, its restricted namespaces included, and no restricted set is asked for."""
+    In every grouping the events of a restricted namespace the caller may not read are
+    left out before any sum or `top_n`, and a restricted set that cannot be read in an org
+    the call reads answers 503. An org's row is the cost of its namespaces the caller may
+    read: one that took the others would tell their cost beside its namespace rows."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by
     # An org's agents and namespaces, with their cost, are its data as much as its own
     # row, so a refused org's events are left out before any grouping.
     orgs = await _orgs_to_read(auth, None, "", lambda: admin_repo.event_orgs(since_seconds))
-    # An org's own row is its whole cost: a total that lacked some namespaces would be a
-    # wrong number. A namespace's or an agent's row is the namespace's data.
-    hidden = [] if group_by == "org" else await hidden_namespaces(auth, orgs)
+    hidden = await hidden_namespaces(auth, orgs)
     rows = await admin_repo.fleet_cost(
         since_seconds,
         top_n,

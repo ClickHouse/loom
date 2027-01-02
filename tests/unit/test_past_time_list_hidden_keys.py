@@ -21,6 +21,7 @@ of the versions its ladder lists."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,8 +40,8 @@ from server.memory.app import past_time, past_time_list
 from server.memory.app.search import past_time as past_search
 from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.read_receipts import MEMORY
-from server.memory.store import Identity, history, past_time_search, pg_memory
-from server.memory.store.rows import key_in_namespace
+from server.memory.store import Identity, history, past_time_search
+from server.memory.store.rows import identity_key
 from server.settings import settings
 from server.tasks.app import run_as_served
 from server.tasks.domain.reliance import Served, reliance
@@ -59,6 +60,7 @@ from tests.unit._past_time_labels import (
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl
 from tests.unit.clock_fake import ManualClock
+from tests.unit.test_past_time_kept_heads_pg import _authority, _stored
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -1463,74 +1465,72 @@ async def test_a_key_left_out_for_a_hidden_version_counts_the_gap_of_a_head_belo
     assert runs[0] == runs[1]
 
 
-async def test_under_postgres_a_key_left_out_for_a_hidden_version_counts_no_gap_of_a_kept_head(
-    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+# The namespace's head of the key `m` beside a shadow line under a kept head: the hidden
+# version that decides at the time asked, or a version the reader reads that the history
+# lacks, as a write cut off between the head and its history row leaves.
+_NAMESPACE_HEADS = {
+    "hidden": _values(NS, "m", SHARED, (REMOVAL,), at=_BETWEEN),
+    "behind": _values(NS, "m", SHARED, at=_LATER),
+}
+
+
+@pytest.mark.parametrize("namespace_head", list(_NAMESPACE_HEADS))
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_under_postgres_a_list_counts_a_key_below_a_kept_head_as_a_read_by_key(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool, namespace_head: str
 ) -> None:
-    """Under the Postgres authority a read by key checks the authority's heads, read under
-    the whole condition (the stub reads the stored heads under it; the history holds every
-    committed revision and no refusal matches). A key whose version under the namespace
-    that decides at the time asked carries a removal the reader lacks, and whose shared
-    line in the shadow ends before that time in a delete with another person's kept
-    version stored over it, then has no head the reader may read, so a read by key drops
-    it, and the list counts no gap for it. The list reads the stored heads of the keys it
-    reads for a hidden version under the whole condition there too, and takes no head
-    from the history (`_heads_taken`). No answer tells the two apart: Postgres applies no
-    retention window, and a head taken from the history is never above the readable
-    version the statement compares it with, so it counts no gap either. Fails when that
-    statement takes heads from the history under the Postgres authority as on ClickHouse."""
-    monkeypatch.setattr(pg, "enabled", lambda: True)
+    """Under the Postgres authority, where no memory window applies, a key whose version
+    under the namespace that decides at the time asked carries a removal the reader lacks,
+    and whose shared line in the shadow ends in a delete before that time with another
+    person's kept version stored over it as the shadow row key's authority head, answers a
+    read by key as in the namespace without the kept version, by the same statements: the
+    authority's shadow head is taken from the history below the kept version. A list
+    leaves the key out and counts it as that read answers it, as in that namespace: once
+    as `pending` where the namespace's head is a version the history lacks, and not at all
+    where that head is the hidden version. Fails when a read by key reads the authority's
+    kept head under the whole condition alone, so the shadow answers nothing where the
+    namespace without the kept version answers its delete, or when a list's gap count and
+    a read by key's part."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return replace(_KEPT_READER, targets=targets)
 
-    async def stored_heads(
-        org: str, ids: Any, *, label: LabelScope, scope: Any
-    ) -> dict[tuple[str, Any], Any]:
-        params: dict[str, Any] = {"org": org}
-        sql = "SELECT * FROM loom.memory FINAL WHERE org = {org:String} AND /*label*/"
-        sql = label_scope.fill(sql, label, params, table="loom.memory")
-        rows = await ch_module.get_client().query_all(sql, params)
-        asked = set(ids)
-        return {
-            (str(r["namespace"]), key): r for r in rows if (key := key_in_namespace(r)) in asked
-        }
-
-    async def admitted(*_: Any) -> None:
-        return None
-
-    async def unrefused(*_: Any) -> set[Any]:
-        return set()
-
     monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(pg_memory, "key_heads_by_name", stored_heads)
-    monkeypatch.setattr(past_time, "_admit", admitted)
-    monkeypatch.setattr(past_time, "_refused_postgres", unrefused)
-    taken: list[Any] = []
-    heads_taken = past_time.store._heads_taken
 
-    def from_history(*args: Any) -> str:
-        taken.append(args)
-        return heads_taken(*args)
+    def authority(setup: list[str]) -> Any:
+        ch = clickhouse(setup)
+        _authority(ch, monkeypatch)
+        return ch
 
-    monkeypatch.setattr(past_time.store, "_heads_taken", from_history)
     target = (_values(NS, "m", SHARED), _values(NS, "m", SHARED, (REMOVAL,), at=_BETWEEN))
     line = (
         _values(SHADOW, "m", _LINE_SET),
         _values(SHADOW, "m", _LINE_SET, at=_BETWEEN, deleted=True),
     )
     kept = _values(SHADOW, "m", THEIRS, at=_LATER)
-    versions, heads = (*target, *line, kept), (target[-1], kept)
-    read, _ = await _read_key(clickhouse, versions, heads, _ASKED)
-    assert (read[0], read[6]) == ("no_recorded_assertion", True)
-    pages, _ = await _list(
-        clickhouse,
-        _setup(*_READABLE, *versions, heads=(*_READABLE, *heads)),
-        world_time=False,
-        limit=10,
-    )
-    assert _listed(pages) == ["a", "z"]
-    assert _behind(pages) == []
-    assert taken == []
+    head = _NAMESPACE_HEADS[namespace_head]
+    worlds = (((*target, *line, kept), (head, kept)), ((*target, *line), (head, line[-1])))
+    world = _ASKED if world_time else None
+    reads = [
+        await _read_key(authority, versions, heads, _ASKED, world) for versions, heads in worlds
+    ]
+    runs = [
+        await _list(
+            authority,
+            _setup(*_READABLE, *versions, heads=(*_READABLE, *heads)),
+            world_time=world_time,
+            limit=10,
+        )
+        for versions, heads in worlds
+    ]
+    # The statements alike: the authority's kept heads are bound as values.
+    for (kept_world, kept_sent), (never_world, never_sent) in (reads, runs):
+        assert kept_world == never_world
+        assert [sql for sql, _ in kept_sent] == [sql for sql, _ in never_sent]
+    assert _listed(runs[0][0]) == ["a", "z"]
+    gaps = reads[0][0][5]
+    assert ("pending" in gaps) == (namespace_head == "behind")
+    assert _behind(runs[0][0]) == ([("pending", 1)] if "pending" in gaps else [])
 
 
 async def _both_worlds(
@@ -2966,13 +2966,28 @@ def receipts(clickhouse: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     a namespace whose history holds `versions` (`_receipts_db`): the lowest version
     listed of each key whose ladder is cut, every field of the item's revisions and of
     its `now`, the gaps of the answer's coverage and whether a revision was matched by
-    the nearest version; and the statements the request counted."""
+    the nearest version; the statements the request counted; and, with `postgres`, the
+    Postgres authority's head reads it made, in order, the authority played by the rows of
+    `loom.memory` for the past-time store (`_authority`, and today's rows by key,
+    `heads_by_keys`), else none."""
     monkeypatch.setattr(run_as_served, "utc_now", lambda: _NOW)
 
     async def read(
-        versions: tuple[tuple[str, str], ...], seen: tuple[tuple[str, int], ...]
-    ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
+        versions: tuple[tuple[str, str], ...],
+        seen: tuple[tuple[str, int], ...],
+        *,
+        postgres: bool = False,
+    ) -> tuple[Any, list[tuple[str, dict[str, Any]]], list[str]]:
         ch = clickhouse(_receipts_db(versions))
+        calls: list[str] = []
+        if postgres:
+            calls = _authority(ch, monkeypatch)
+
+            async def heads_by_keys(keys: Sequence[Any]) -> dict[Any, dict[str, Any]]:
+                calls.append("heads_by_keys")
+                return {identity_key(r): r for r in await _stored(ch) if identity_key(r) in keys}
+
+            monkeypatch.setattr("server.memory.store.pg_memory.heads_by_keys", heads_by_keys)
         triples = [(sha, version, False) for sha, version in seen]
         items = reliance([Served(NS, MEMORY, "m", triples, _ASKED)], [], NS)
         label = runs_store.run_label("r", (_WRITTEN, _LATER))
@@ -2987,12 +3002,16 @@ def receipts(clickhouse: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         )
         item = (MEMORY, "m")
         return (
-            floors,
-            [revision.model_dump() for revision in content.revisions[item]],
-            content.now[item].model_dump(),
-            [(gap.kind, gap.reason, gap.count) for gap in coverage.gaps],
-            content.nearest,
-        ), ch.counted()
+            (
+                floors,
+                [revision.model_dump() for revision in content.revisions[item]],
+                content.now[item].model_dump(),
+                [(gap.kind, gap.reason, gap.count) for gap in coverage.gaps],
+                content.nearest,
+            ),
+            ch.counted(),
+            calls,
+        )
 
     return read
 
@@ -3068,7 +3087,7 @@ async def test_a_run_s_receipts_read_as_without_the_hidden_versions_of_their_key
     readable, hidden, seen = _ladder_shape(way, shape)
     with_hidden = await receipts((*readable, *hidden), seen)
     without = await receipts(readable, seen)
-    (floors, revisions, now, gaps, _), _ = without
+    (floors, revisions, now, gaps, _), _, _ = without
     [revision] = revisions
     assert floors == {} and ("memory", "cut", None) not in gaps
     if shape in ("guard", "holder"):
@@ -3079,6 +3098,60 @@ async def test_a_run_s_receipts_read_as_without_the_hidden_versions_of_their_key
     if shape == "between":
         assert revision["served"]["superseded_at"] == bound_time(_LONG_FROM + 2 * _MICROSECOND)
     assert with_hidden == without
+
+
+# The content hashes of two versions of a shared line.
+_FIRST_SHA, _SECOND_SHA = "a" * 64, "b" * 64
+
+
+@pytest.mark.parametrize("since", ["current", "changed"])
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_receipt_of_a_shared_version_under_a_kept_head_reads_as_without_it(
+    receipts: Any, monkeypatch: pytest.MonkeyPatch, postgres: bool, since: str
+) -> None:
+    """A receipt of a version of the shared line in the shadow, over which another person's
+    kept version is stored as the row key's head, answers every field of the item, the
+    floor and the gaps as in the namespace without the kept version, by the same
+    statements and the same Postgres reads, under either authority: the served version,
+    matched by its hash, and today's head of the line, with its text where the line
+    changed since (`changed`: a newer shared version with another hash lies between the
+    served version and the kept one). The ladder leaves the kept version out, the read of
+    the served version takes the row key's head from the history below it, whether
+    ClickHouse's stored heads or the Postgres authority's hold the kept version, the
+    item's `now` is judged at that head, and its text is that head's row in the history.
+    Fails when the read of the versions reads the kept head under the whole condition
+    alone: the row key has no head, so the served version is not read; and, where the
+    line changed, when today's text is read from the stored row, which is the kept
+    version, so `now` has no value."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(_KEPT_READER, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    served = _LONG_FROM
+    top = served + (_STEP if since == "changed" else 0)
+    line = [(_values(SHADOW, "m", _LINE_SET, version=served), _FIRST_SHA)]
+    if since == "changed":
+        line.append((_values(SHADOW, "m", _LINE_SET, version=top), _SECOND_SHA))
+    kept = (_values(SHADOW, "m", THEIRS, version=top + _STEP, at=_BETWEEN), "")
+    seen = ((_FIRST_SHA, served),)
+    with_kept, kept_sent, kept_calls = await receipts((*line, kept), seen, postgres=postgres)
+    without, never_sent, never_calls = await receipts(tuple(line), seen, postgres=postgres)
+    (floors, revisions, now, gaps, nearest) = without
+    [revision] = revisions
+    assert revision["match"] == "hash"
+    assert (revision["served"]["version"], revision["served"]["since"]) == (str(served), since)
+    assert floors == {} and not gaps and not nearest
+    assert (now["found"], now["version"]) == (True, str(top))
+    assert now["value"] == ("v" if since == "changed" else None)
+    assert with_kept == without
+    # The authority's kept heads are bound as values, so only the text is alike there.
+    assert [sql for sql, _ in kept_sent] == [sql for sql, _ in never_sent]
+    if postgres:
+        reads = ["heads_with_undelivered", "key_heads_by_name", "head_versions_at_keys"]
+        assert kept_calls == never_calls == reads
+    else:
+        assert kept_sent == never_sent and kept_calls == never_calls == []
 
 
 @pytest.mark.parametrize("shape", ["another_identity", "between", "named"])
@@ -3102,8 +3175,8 @@ async def test_a_receipt_a_hidden_version_may_stand_for_answers_none_beside_toda
     else:
         hidden = ((_hidden(way, version=served + _STEP), ""),)
         seen = (("", served + (2 if shape == "between" else 1) * _STEP),)
-    (floors, revisions, now, gaps, nearest), _ = await receipts((*readable, *hidden), seen)
-    (_, revisions_without, now_without, _, _), _ = await receipts(readable, seen)
+    (floors, revisions, now, gaps, nearest), _, _ = await receipts((*readable, *hidden), seen)
+    (_, revisions_without, now_without, _, _), _, _ = await receipts(readable, seen)
     [revision], [without] = revisions, revisions_without
     assert without["match"] == "nearest_version"
     assert without["served"]["version"] == str(served)
@@ -3197,12 +3270,12 @@ async def test_a_run_s_receipt_below_a_list_its_rows_cut_answers_none(
         (_readable("under-a-removal", version=low), ""),
     )
     monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
-    (floors, [revision], now, gaps, _), _ = await receipts(versions, (("", low),))
+    (floors, [revision], now, gaps, _), _, _ = await receipts(versions, (("", low),))
     assert floors == {"m": hidden[1]} and ("memory", "cut", None) in gaps
     assert revision["match"] == "none" and revision["served"] is None
     assert (now["found"], now["version"]) == (True, str(top))
     monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 6)
-    (floors, [revision], now, gaps, _), _ = await receipts(versions, (("", low),))
+    (floors, [revision], now, gaps, _), _, _ = await receipts(versions, (("", low),))
     assert floors == {} and ("memory", "cut", None) not in gaps
     assert revision["match"] == "version" and revision["served"]["version"] == str(low)
 
