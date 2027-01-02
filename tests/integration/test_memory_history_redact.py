@@ -14,6 +14,8 @@ Covered:
   - a redact deletes the operands stated beside its version's text, unless the live head
     holds that text, and the aggregate counts the rest
   - a redact of a version an expiry anonymized keeps the reason the expiry stamped
+  - under the ClickHouse authority the history scrub redacts the versions below the one
+    an `anonymize` expiry wrote, in the store, and no version of another key
 """
 
 from __future__ import annotations
@@ -903,3 +905,70 @@ async def test_redact_retry_purges_without_a_pending_row() -> None:
     assert await _suggestions_left(ORG, ns, [s["id"]]) == 1
     assert await link_suggestions.scrub_redacted(ORG, ns, "k", redacted.memory_id, "c" * 64) == 0
     assert await _suggestions_left(ORG, ns, [s["id"]]) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_history_scrub_redacts_the_versions_below_an_anonymized_one_in_the_store(
+    control_plane_url,
+    mint_test_token,
+) -> None:
+    """A key written three times, the last under an `anonymize` timer, and a key written
+    twice under none. Once the expiry has anonymized the first key, the passes of the
+    history scrub redact each version below the one the expiry wrote, in the history the
+    store keeps, with the history reason, and leave both versions of the other key as
+    written."""
+    from loom import Agent
+
+    from server.core import pg
+    from server.memory.workers import anonymized_history as worker
+
+    if pg.authority() == "postgres":
+        pytest.skip("the history scrub runs under the ClickHouse authority")
+    ns = f"history-scrub-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        drafts = [
+            await a.memory.set("k", f"a private note, draft {i}", memory_type="semantic")
+            for i in range(2)
+        ]
+        await a.memory.set(
+            "k",
+            "a private note, final",
+            memory_type="semantic",
+            ttl_seconds=1,
+            on_expire="anonymize",
+        )
+        kept = [
+            await a.memory.set("other", f"a note that stays, draft {i}", memory_type="semantic")
+            for i in range(2)
+        ]
+
+        async def _anonymized() -> dict[str, Any] | None:
+            # The sweep takes the key once its expiry has passed and its scan sees the row.
+            await a.call("memory.sweep_expired")
+            rows = await a.memory.history("k")
+            return next((r for r in rows if r["redaction_reason"] == "expired:anonymize"), None)
+
+        await eventually(
+            _anonymized, max_wait=30.0, interval=1.0, description="the expiry anonymized the key"
+        )
+
+        # A lap from the epoch, whatever lap an earlier run left on the status row; the
+        # passes after it go on from where it stands, and rest after each stamp.
+        await worker._pass(None)
+
+        async def _scrubbed() -> list[tuple[str, str]] | None:
+            await worker.run_pass()
+            stamps = [await _stamp(ns, d["memory_id"], int(d["version"])) for d in drafts]
+            done = all(s is not None and s[1] == "expired:history" for s in stamps)
+            return [s for s in stamps if s is not None] if done else None
+
+        stamps = await eventually(
+            _scrubbed, max_wait=120.0, interval=1.0, description="the scrub stamped the drafts"
+        )
+        assert not any("draft" in value for value, _ in stamps), stamps
+        for i, row in enumerate(kept):
+            value, reason = await _stamp(ns, row["memory_id"], int(row["version"])) or ("", "-")
+            assert (json.loads(value), reason) == (f"a note that stays, draft {i}", ""), (i, reason)
