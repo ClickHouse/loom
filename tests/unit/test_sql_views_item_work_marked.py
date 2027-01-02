@@ -29,7 +29,6 @@ from tests.unit.clickhouse_local import (
     SURFACE_SOURCES,
     VIEWER,
     ddl,
-    migration,
     schema_view,
 )
 
@@ -45,12 +44,9 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 
 def _views() -> list[str]:
-    """Both ledger views as the latest migration defines them."""
-    return [
-        s
-        for s in migration("564_ledger_row_labels.sql")
-        if any(f"VIEW loom.{name}\n" in s for name in ("sql_v1_agent_events", "sql_v1_usage_daily"))
-    ]
+    """Both ledger views as schemas/schema.sql defines them, which holds each view's latest
+    definition."""
+    return [schema_view(name) for name in ("sql_v1_agent_events", "sql_v1_usage_daily")]
 
 
 def _spend() -> None:

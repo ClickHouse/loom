@@ -869,8 +869,12 @@ fails, though what the handler wrote has landed. So a source worker's call that 
 turn of a mirrored source waits on that write as an upload into the mirror does, and a
 commit whose turn state was written answers an error when the write fails. A claim that
 started a turn gives its turn lease and its budget share back when its response ends
-undelivered (`source_worker_turns._given_back_untold`), that write's failure among the
-causes: a claim carries no idempotency key, so no worker holds a claim nobody received.
+undelivered (`source_worker_turns._given_back_untold`): that write failed, the status is
+not 2xx, or the server cancelled the response before its last frame. A claim carries no
+idempotency key, so no worker holds a claim nobody received. A client that drops the
+connection reads as delivered, and so does a handler error the MCP tool channel answers in
+a response of status 200: such a claim keeps both until they lapse. A claim that takes a
+per-item source's turn lease is marked from then on, whichever source's turn it answers.
 
 The decision mining worker books each run of a per-item source, mirrored or observed, as a
 marked row as well, and the re-derivation worker each call it books to such a source, so

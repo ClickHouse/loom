@@ -33,7 +33,7 @@ from server.settings import settings
 from tests.unit.nesting_transports import wire
 
 # No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
-pytestmark = pytest.mark.usefixtures("no_mined_source")
+pytestmark = pytest.mark.usefixtures("no_item_work_cut")
 
 
 FROM, TO = date(2026, 3, 1), date(2026, 3, 30)

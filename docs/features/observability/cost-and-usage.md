@@ -204,15 +204,15 @@ bench by label.
   re-derivation is booked in the decision's namespace to a source of the namespace its
   documents are in, which may be another, so the summary reads which sources the window's
   re-derivation rows book to and keeps those booked to a source whose counts are shown,
-  wherever it is registered, or to a namespace's uploads. It reads
-  those rows from the ledger in a statement leg of their own, while the roll-up answers
-  the rest, so its rows keep the roll-up's fields. An org-wide summary whose scope lists
-  no namespaces first reads which namespaces the window's rows of those operations are
-  in, reading no row's source. A summary that may leave such rows out, which its request
-  alone decides, holds its store figures out of `Server-Timing` and its ledger row
-  whether or not it does, as every summary does, so neither its answer nor its figures
-  tell whether a per-item source was worked on. While the source registry cannot be read, such a summary fails,
-  whatever its window holds.
+  wherever it is registered, or to a namespace's uploads. It reads those rows from the
+  ledger in a statement leg of their own, while the roll-up answers the rest, so its rows
+  keep the roll-up's fields. An org-wide summary whose scope lists no namespaces first
+  reads which namespaces the window's rows of those operations are in, reading no row's
+  source. A summary that may leave such rows out, which its request alone decides, holds
+  its store figures out of `Server-Timing` and its ledger row whether or not it does, as
+  every summary does, so neither its answer nor its figures tell whether a per-item source
+  was worked on. It sends the source registry one statement whatever its window holds,
+  for no namespace too, so while the registry cannot be read such a summary fails.
 - **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
   its ledger row: the calls that state a decision again from its remaining sources after
   a removal took one (`worker.decision_rederive`,

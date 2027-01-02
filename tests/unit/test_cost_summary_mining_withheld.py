@@ -451,7 +451,8 @@ def test_past_the_namespaces_read_every_row_of_the_operations_is_left_out(
     out, held = _summary(monkeypatch, ["operation"], namespace=None)
     assert {r.operation: r.cost_usd for r in out.rows} == {"memory.search": 3.0}
     assert held
-    assert registry == []
+    # The registry statement is sent all the same, for no namespace.
+    assert registry == [[]]
 
 
 @sql_test
@@ -464,6 +465,30 @@ def test_an_unread_registry_fails_the_summary(
     monkeypatch.setattr(source_names.store, "registered_in", unread)
     with pytest.raises(BackendUnavailableError):
         _summary(monkeypatch, ["source", "day"], operation=MINING)
+
+
+@sql_test
+@pytest.mark.parametrize("worked", ["none", "past_the_bound"])
+def test_an_unread_registry_fails_an_org_wide_summary_whatever_its_window_holds(
+    monkeypatch: pytest.MonkeyPatch, registry: list[list[str]], worked: str
+) -> None:
+    """Fails when an org-wide summary whose scope lists no namespace answers while the
+    registry cannot be read because its window holds no row of the operations, or holds
+    them in more namespaces than it reads: whether it fails would tell whether a source's
+    items were worked on."""
+
+    async def unread(org: str, namespaces: Sequence[str], **_: Any) -> list[KnowledgeSource]:
+        raise BackendUnavailableError("registry down")
+
+    monkeypatch.setattr(auth_context, "resolve_org_scope", _whole_org)
+    monkeypatch.setattr(source_names.store, "registered_in", unread)
+    rows = LEDGER
+    if worked == "none":
+        rows = tuple(r for r in LEDGER if r["operation"] == "memory.search")
+    else:
+        monkeypatch.setattr(cost_store, "WORKED_NAMESPACES_MAX", 1)
+    with pytest.raises(BackendUnavailableError):
+        _summary(monkeypatch, ["operation"], namespace=None, ch=_Recording(rows))
 
 
 @sql_test

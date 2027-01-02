@@ -325,7 +325,8 @@ async def selection_rows(
 
 async def judged_rows(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
     """Every row of `namespaces`, active or not, by namespace and name, with the columns
-    `sources.registered_in` reads: no config, secret, item, option or approval."""
+    `sources.registered_in` reads: no config, secret, item, option or approval. The
+    statement is sent for no namespace too, as `registered_in` sends its own."""
     return await _judged(org, "namespace = ANY($2::text[])", namespaces)
 
 
@@ -337,9 +338,10 @@ async def judged_by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, A
 
 async def _judged(org: str, where: str, values: Sequence[str]) -> list[dict[str, Any]]:
     """The org's rows `where` keeps for `values` ($2), with the columns a source's spend is
-    judged by; none for no storable value."""
+    judged by, in one statement, sent for no storable value too; none without one for an
+    org no row can hold."""
     held = _names(values)
-    if not held or not _held(org):
+    if not _held(org):
         return []
     found = await pg.fetch(
         "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "

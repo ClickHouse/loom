@@ -831,10 +831,14 @@ def test_a_delivered_claim_keeps_its_lease_and_share(
 ) -> None:
     """Fails when a claim whose answer was delivered gives its lease or its share back."""
     from server.core import request_tail, request_work
+    from server.core.upstream_budget import BudgetKey
     from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerClaimInput
+    from server.knowledge.app import source_draw
     from tests.unit.principals import acting_as
 
-    _mirrored(world)
+    src = _mirrored(world)
+    credential, upstream = source_draw.key_parts(world.rows[src.name])
+    key = BudgetKey(ops.ORG, credential, upstream)
 
     async def run() -> Any:
         request_work.begin()
@@ -857,4 +861,158 @@ def test_a_delivered_claim_keeps_its_lease_and_share(
         return claimed
 
     assert asyncio.run(run()).status == "claimed"
-    assert world.leases
+    assert world.leases and upstream_budgets.holds(key)
+
+
+def test_a_per_item_claim_that_starts_no_turn_leaves_the_request_marked(
+    world: ops._World, mirror: _Mirrors, claims: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim that took a per-item source's lease, worked on its copies and
+    started no turn of it, then started a shared source's turn, files an ordinary row booked
+    to the shared source: the row keeps the per-item attempt's timing and reads."""
+    from server.core import request_work
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerClaimInput
+    from server.knowledge.domain.source_controls import ControlsUnreadable
+    from tests.unit.principals import acting_as
+
+    world.assign("alpha", access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    world.assign("wiki")
+    tried: list[str] = []
+
+    async def item_floor(src: Any) -> str:
+        tried.append(src.name)
+        if src.access == MIRRORED_ACCESS:
+            raise ControlsUnreadable("bad row")
+        return ""
+
+    monkeypatch.setattr(turns, "_item_floor", item_floor)
+
+    async def run() -> tuple[Any, bool]:
+        request_work.begin()
+        with acting_as(ops._worker()):
+            claimed = await turns.handle_knowledge_source_worker_claim(
+                KnowledgeSourceWorkerClaimInput(
+                    org=ops.ORG, readers=["pages"], profile_digests=[ops.DIGEST]
+                )
+            )
+        return claimed, request_work.mirror_marked()
+
+    claimed, marked = asyncio.run(run())
+    assert tried == ["alpha", "wiki"]
+    assert (claimed.status, claimed.source.name) == ("claimed", "wiki")
+    assert marked
+
+
+def test_a_claim_answered_as_a_tool_error_over_mcp_keeps_its_lease_until_it_lapses(
+    world: ops._World, claims: Any, upstream_budgets: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the MCP tool channel a handler error is answered as a JSON-RPC error in a
+    response of status 200, which reads as delivered: a claim that started a turn and then
+    failed keeps its turn lease and its budget share until they lapse, and the source's
+    next claim finds it busy. Over the HTTP route the same failure answers 503, which gives
+    both back. Fails when either channel's claim does otherwise."""
+    from unittest.mock import AsyncMock
+
+    from server.core.upstream_budget import BudgetKey
+    from server.knowledge.api.ops_source_worker import knowledge_source_worker_claim as op
+    from server.knowledge.app import source_draw
+    from server.transport import mcp
+    from tests.unit.nesting_transports import wire
+
+    src = world.assign()
+    credential, upstream = source_draw.key_parts(world.rows[src.name])
+    key = BudgetKey(ops.ORG, credential, upstream)
+    wired = wire(monkeypatch, [op], tail=True)
+    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=ops._worker()))
+    monkeypatch.setattr(
+        "server.auth.bearer.authenticate_token", AsyncMock(return_value=ops._worker())
+    )
+
+    def failed(*_a: Any, **_k: Any) -> Any:
+        raise BackendUnavailableError("the answer could not be built")
+
+    monkeypatch.setattr(turns, "_claimed", failed)
+    body = {
+        "org": ops.ORG,
+        "readers": ["pages"],
+        "profile_digests": [ops.DIGEST],
+        "budget_want_rps": 1.0,
+    }
+    answered = wired.frames(op, body, batch=False)
+    # A JSON-RPC error frame, in a response of status 200.
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["error"]["data"]["status"] == 503
+    ((name, (holder, _, ttl_s)),) = world.leases.items()
+    assert list(upstream_budgets.holds(key)) == [holder]
+    # The source is busy for the next claim, over either channel, until the lease lapses.
+    assert wired.frames(op, body, batch=False).status_code == 200
+    assert world.leases[name][0] == holder
+    world.tick(ttl_s + 1)
+    refused = wired.post(op, body)
+    assert refused.status_code == 503, refused.text
+    assert world.leases == {}
+    assert list(upstream_budgets.holds(key)) == [holder]
+
+
+def test_a_marked_claim_over_mcp_whose_ledger_row_fails_gives_its_lease_and_share_back(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    upstream_budgets: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over the MCP tool channel a marked claim's answer waits on its ledger row's
+    required write as over HTTP: when that write fails no result is sent, and the claim
+    gives its turn lease and budget share back. Fails when it keeps either."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from server.core.upstream_budget import BudgetKey
+    from server.knowledge.api.ops_source_worker import knowledge_source_worker_claim as op
+    from server.knowledge.app import source_draw
+    from server.observability import events, ledger
+    from server.transport import mcp
+    from tests.unit.nesting_transports import tool, wire
+
+    src = _mirrored(world)
+    credential, upstream = source_draw.key_parts(world.rows[src.name])
+    key = BudgetKey(ops.ORG, credential, upstream)
+    dispatch = ledger._dispatch_event
+    wired = wire(monkeypatch, [op], [], tail=True)
+    # The marked row goes where it goes in service; the stand-in keeps every other row.
+    monkeypatch.setattr(
+        ledger, "_dispatch_event", lambda event: event.mirror_marked and dispatch(event)
+    )
+    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=ops._worker()))
+    written: list[Any] = []
+
+    async def failed(event: Any) -> None:
+        written.append(event.operation)
+        raise RuntimeError("the private ledger did not answer")
+
+    monkeypatch.setattr(events, "write_marked_request_event", failed)
+    body = {
+        "org": ops.ORG,
+        "readers": ["pages"],
+        "profile_digests": [ops.DIGEST],
+        "budget_want_rps": 1.0,
+    }
+    frame = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": tool(op), "arguments": body},
+    }
+
+    async def post() -> httpx.Response:
+        transport = httpx.ASGITransport(app=wired.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await client.post("http://test/mcp", json=frame)
+
+    answered = asyncio.run(post())
+    assert written == [op.name]
+    assert answered.status_code >= 500, answered.text
+    assert "claim" not in answered.text
+    assert world.leases == {} and not upstream_budgets.holds(key)

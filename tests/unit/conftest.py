@@ -124,7 +124,7 @@ def no_blacklisted_values(monkeypatch):
 
 
 @pytest.fixture
-def no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_item_work_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cost summary leaves no row of work on a source's items out
     (`test_cost_summary_item_work_withheld.py` checks which it does): its cut keeps every
     row of the operations, and the registry, the namespaces and the re-derivations' sources

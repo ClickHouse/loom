@@ -419,12 +419,16 @@ def source_cut(
     pairs, bound = ch_params.one_of(
         "(namespace, args['source_id'])", list(kept), "kept_src", of="Tuple(String, String)"
     )
-    ids, more = ch_params.one_of("args['source_id']", list(rederived or ()), "kept_rederived")
-    rederive = f"({ids})" if rederived is not None else "false"
+    more: dict[str, list[str]] = {}
+    if rederived is None:
+        rederive = "false"
+    else:
+        ids, more = ch_params.one_of("args['source_id']", list(rederived), "kept_rederived")
+        rederive = f"({ids})"
     return SourceCut(
         f"((operation != {{rederive_op:String}} AND {pairs})"
         f" OR (operation = {{rederive_op:String}} AND {rederive}))",
-        {**params, **bound, **(more if rederived is not None else {})},
+        {**params, **bound, **more},
     )
 
 

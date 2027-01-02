@@ -124,8 +124,14 @@ def _typed(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _summary(ch: LocalCH, **kw: Any) -> Any:
+    """A viewer's summary of `NS`, whose source registry holds no source: the registry is
+    not on `ch`, and the window holds no row of work on a source's items."""
     from server.insights.api.models_cost import CostSummaryInput
     from server.insights.app import cost
+    from server.knowledge.app import source_names
+
+    async def no_source(*_a: Any, **_k: Any) -> list[Any]:
+        return []
 
     today = datetime.now(UTC).date()
     inp = CostSummaryInput(
@@ -133,6 +139,7 @@ def _summary(ch: LocalCH, **kw: Any) -> Any:
     )
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(cost, "get_client", lambda: ch)
+        mp.setattr(source_names.store, "registered_in", no_source)
         return asyncio.run(cost.handle_cost_summary(inp))
 
 

@@ -867,6 +867,12 @@ async def _first_started(
         if not claim:
             busy.add(key)
             continue
+        if source_names.spend_marked(src):
+            # From the lease on the claim reads a per-item source's copies under it, and its
+            # row keeps that work's timing and reads whether or not this source's turn
+            # starts: marked, the row goes where a marked request's goes, even when another
+            # source's turn is the one the claim answers. Marking only withholds more.
+            request_work.mark_mirrored()
         started = await start(found, claim)
         if started is not None:
             booked_to(src)
@@ -883,12 +889,15 @@ async def _first_started(
 
 def _given_back_untold(claim: str, started: _Started, kind: TurnKind) -> None:
     """Leave the turn lease `claim` took, and the turn's budget share, to the claim's
-    response: both are given back when it ends undelivered (`request_tail.after_response`).
-    A claim carries no idempotency key, so nobody replays an answer nobody received, and
-    no worker holds the claim to commit: a claim of a per-item source waits on its marked
-    ledger row's required write, and a write that fails, like a response that fails or is
-    cut off, would otherwise hold the source's turns until the lease lapses and its share
-    until the budget's lease ends. Outside a response's tail nothing is registered."""
+    response: both are given back when it ends undelivered (`request_tail.after_response`):
+    a required step that failed, a status other than 2xx, or the server cancelling the
+    response before its last frame. A claim carries no idempotency key, so nobody replays an
+    answer nobody received, and no worker holds the claim to commit: a claim of a per-item
+    source waits on its marked ledger row's required write, and a write that fails would
+    otherwise hold the source's turns until the lease lapses and its share until the
+    budget's lease ends. A client that drops the connection reads as delivered, and so does
+    a handler error the MCP tool channel answers in a response of status 200: such a claim
+    keeps both until they lapse. Outside a response's tail nothing is registered."""
     src, holder = started.found.src, _holder(claim)
 
     async def ended(delivered: bool) -> None:

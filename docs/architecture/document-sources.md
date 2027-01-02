@@ -3922,13 +3922,19 @@ same code for any cause. The exceptions are these:
      grant to marked work, models or outcome fields.
    - Its work figures (statements, rows and bytes read, chunks injected, `llm_calls`,
      `response_tokens`, the stored duration) and the outcome fields a model call can
-     change (`success`, `error_code`, `status_class`) go to a platform admin only, in the
-     deployment's event views. Who called, which operation and when (`subject`,
-     `operation`, `ts`, `request_id`) show in the event reads and the SQL surface's events
-     view, so the marked calls of a worker subject that serves one per-item source show
-     when its turns ran; that residual is accepted. Its `model`, and the unpriced count
-     that tells of it, go only to an org admin of the org on a token it uses itself, in
-     `cost.summary` and `cost.budget_status`. The error-rate and model metrics leave marked requests out.
+     change (`success`, `error_code`, `status_class`) go to a platform admin only, in
+     the deployment's event views. Who called, which operation and when (`subject`,
+     `operation`, `ts`, `request_id`) show in the event reads and the SQL surface's
+     events view (`sql_v1_agent_events`), which list each marked call of a source
+     worker. Where a worker subject serves a single per-item source, a viewer can
+     therefore count that subject's calls per turn, such as its `put` calls between a
+     claim and its commit: a per-turn count of the items it wrote or listed, which
+     `counts_shown` withholds from every caller elsewhere. That residual is accepted:
+     with the operation and the agent masked the rows would stay countable by subject
+     and time, and leaving them out would remove the audit trail. Its `model`, and the
+     unpriced count that tells of it, go only to an org admin of the org on a token it
+     uses itself, in `cost.summary` and `cost.budget_status`. The error-rate and model
+     metrics leave marked requests out.
      The answer's `Server-Timing` header carries `app`, `handler` and `provider`, and
      neither store part (`ch`, `pg`).
      The stored argument map keeps only numeric statement/read/injection work fields,

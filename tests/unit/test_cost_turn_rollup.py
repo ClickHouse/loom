@@ -30,7 +30,7 @@ from tests.fixtures.ledger_rows import event_row, insert_sql, n1_event_row
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 # No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
-pytestmark = pytest.mark.usefixtures("no_mined_source")
+pytestmark = pytest.mark.usefixtures("no_item_work_cut")
 
 
 FROM = date(2026, 9, 1)

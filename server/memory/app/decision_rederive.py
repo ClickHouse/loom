@@ -801,8 +801,10 @@ async def _call(
 async def _record_spend(
     org: str, row: Rederivation, source: KnowledgeSource | None, spend: _Spend
 ) -> None:
-    """The call's spend on its source's spend rows, kind `rederive`, under the removal;
-    a call of no registered source, or of none spent, writes none."""
+    """The call's spend on its source's spend rows, kind `rederive`, under the removal: a
+    registered source's, or a namespace's uploads' under the uploads id
+    (`mining.uploads_source`), where their mining spend goes; a call booked to no source,
+    or of none spent, writes none."""
     from server.knowledge.app.mining_budget import record_rederive
 
     if source is None or not spend.calls:

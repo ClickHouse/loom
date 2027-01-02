@@ -758,10 +758,9 @@ async def registered_in(
     with only `_JUDGED_COLUMNS`: its config, secrets, items and options are left empty. An
     id whose name was assigned again since is absent, as `latest_by_id` has it. One
     statement on the registry's sorting-key prefix (org, namespace), whose namespaces bind
-    in parameters that each fit one form field (`ch_params.one_of`); none for no
-    namespace."""
-    if not namespaces:
-        return []
+    in parameters that each fit one form field (`ch_params.one_of`), sent for no namespace
+    too, so a caller that must fail while the registry cannot be read does whatever it
+    asks for."""
     if pg.enabled():
         return [_source(r) for r in await pg_sources.judged_rows(org, namespaces)]
     within, bound = ch_params.one_of("namespace", namespaces, "names")

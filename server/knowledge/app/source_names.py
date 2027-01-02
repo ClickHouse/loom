@@ -56,16 +56,16 @@ def spend_marked(src: KnowledgeSource) -> bool:
 
 async def spend_kept(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
     """(namespace, source id) of each source among `namespaces` whose rows of
-    `mining.ITEM_WORK_OPERATIONS` a summary reads when its caller is not an org admin: each source
-    the registry holds as one of theirs, active or not, whose counts are shown (not
+    `mining.ITEM_WORK_OPERATIONS` a summary reads when its caller is not an org admin: each
+    source the registry holds as one of theirs, active or not, whose counts are shown (not
     `spend_marked`), and each namespace's uploads, which the mining worker mines as a source
     of their own. Every other row of those operations goes only where marked spend goes:
     one booked to a per-item source, whose copies each item's list lets some readers read,
     since a row booked before its rows were marked is unmarked; to an id the registry does
     not hold as that namespace's source, such as one whose name a newer source took; or to
     no source, as a row booked before the ledger named sources and a source worker's call
-    that proved no turn are. One read of the registry, whatever the ledger holds; a failed
-    read raises."""
+    that proved no turn are. One read of the registry, whatever the ledger holds and for no
+    namespace too (`sources.registered_in`); a failed read raises."""
     held = await store.registered_in(org, namespaces)
     kept = {(ns, mining.uploads_source_id(org, ns)) for ns in namespaces}
     kept |= {(src.namespace, src.source_id) for src in held if not spend_marked(src)}

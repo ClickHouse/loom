@@ -52,6 +52,7 @@ from tests.unit.test_source_worker_mirrored import MIRROR
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import (
     BOUND,
+    DIGEST,
     HOME,
     INTERVAL,
     ORG,
@@ -271,6 +272,44 @@ def test_an_identity_turn_comes_first_and_draws_on_its_own_method_class(
     assert not upstream_budgets.holds(_key(world, "default"))
     # The source's one turn lease is held: no document turn starts beside it.
     assert _claim().status == "none"
+
+
+def test_an_identity_claim_answered_undelivered_gives_its_lease_and_share_back(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """Fails when the claim of an identity turn whose answer did not reach the worker keeps
+    the turn lease or the share of its own method class, `identity`: a release that ended
+    the documents' share would leave the identity one held until its lease ends."""
+    from server.core import request_tail, request_work
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerClaimInput
+
+    _identity_source(world, mirrored=False)
+
+    async def run() -> Any:
+        request_work.begin()
+        tail = request_tail._Tail(ends_response=True)
+        token = request_tail._tail.set(tail)
+        try:
+            with acting_as(_worker()):
+                answer = await turns.handle_knowledge_source_worker_claim(
+                    KnowledgeSourceWorkerClaimInput(
+                        org=ORG,
+                        readers=["pages"],
+                        profile_digests=[DIGEST],
+                        kinds=["documents", "identities"],
+                        budget_want_rps=1.0,
+                    )
+                )
+            assert world.leases and upstream_budgets.holds(_key(world, "identity"))
+        finally:
+            request_tail._tail.reset(token)
+        await request_tail._response_ended(tail, False)
+        return answer
+
+    answer = asyncio.run(run())
+    assert (answer.status, answer.turn_kind) == ("claimed", "identities")
+    assert world.leases == {}
+    assert not upstream_budgets.holds(_key(world, "identity"))
 
 
 def test_an_identity_claim_names_the_page_step_the_settings_hold(

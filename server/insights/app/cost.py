@@ -157,9 +157,11 @@ async def _source_cut(
     summary of one namespace, or of the namespaces its scope lists, reads the registry of
     those namespaces; an org-wide summary whose scope lists none first reads which
     namespaces the window's rows of those operations are in
-    (`cost_store.namespaces_worked`), which reads no row's source. One that may hold a
-    re-derivation row reads the sources the window's re-derivation rows book to
-    (`cost_store.sources_rederived`) and their registry rows. A summary the roll-up answers
+    (`cost_store.namespaces_worked`), which reads no row's source, and past that read's
+    bound keeps none of those rows. One that may hold a re-derivation row reads the sources
+    the window's re-derivation rows book to (`cost_store.sources_rederived`) and their
+    registry rows. It sends one registry statement for its namespaces whatever they are,
+    none or past the bound included. A summary the roll-up answers
     keeps its shape (`_rollup_summary_sql`), and its store parts are held back whatever the
     cut leaves out, so neither the answer's fields nor `Server-Timing` tells whether a
     per-item source was worked on. The label judgement (`cost_store.served_labels`) holds
@@ -186,18 +188,26 @@ async def _source_cut(
         namespaces = list(scope.names)
     else:
         namespaces = None
+    # The ids the window's re-derivation rows book to, then those of them the cut keeps.
+    booked: list[str] | None = []
     rederived: list[str] | None = []
     with decision_reads():
         if namespaces is None:
             namespaces = await cost_store.namespaces_worked(
                 where, params, operations=ITEM_WORK_OPERATIONS, ch=ch
             )
-        if input.operation in (None, REDERIVE):
-            rederived = await cost_store.sources_rederived(where, params, operation=REDERIVE, ch=ch)
+        # Past the namespaces' bound the cut keeps no row of the operations.
+        if namespaces is not None and input.operation in (None, REDERIVE):
+            booked = await cost_store.sources_rederived(where, params, operation=REDERIVE, ch=ch)
         with uncounted_in_request():
-            kept = None if namespaces is None else await spend_kept(input.org, namespaces)
-            if rederived:
-                rederived = await rederive_kept(input.org, rederived)
+            # One registry statement, for no namespace too, so that the summary fails while
+            # the registry cannot be read, whatever its window holds.
+            held = await spend_kept(input.org, namespaces or [])
+            if booked:
+                rederived = await rederive_kept(input.org, booked)
+            elif booked is None:
+                rederived = None
+    kept = None if namespaces is None else held
     return cost_store.source_cut(
         ITEM_WORK_OPERATIONS, kept, rederive_op=REDERIVE, rederived=rederived
     )
