@@ -886,6 +886,71 @@ async def test_a_call_booked_to_a_per_item_source_writes_a_marked_row(
     assert spend.calls == 1
 
 
+# The source a call is booked to, found from its edges: the `tried` fixture books every
+# call to none.
+_SOURCE_OF_EDGES = app._source
+
+
+async def test_a_call_that_reads_a_per_item_source_among_others_is_booked_to_it_marked(
+    tried: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a version that a source shown to every reader and a per-item source both
+    support, the shared one's document sorting first, is stated again from both sources'
+    quotes in an ordinary row booked to the shared source: every reader of the namespace's
+    spend would read the cost, tokens and timing of a call that read the per-item source's
+    words. The call's row is marked and booked to the per-item source, and so is its
+    spend."""
+    from server.core import source_context
+    from server.knowledge.app import mining_budget
+    from server.knowledge.store import sources as sources_store
+    from server.observability import cost_accumulator
+    from server.workers import cost_event
+
+    per_item_id = "5f0c1d2e-0000-4000-8000-0000000000a1"
+    held = {
+        "handbook": KnowledgeSource(
+            ORG, "team-docs", "handbook", "linear", "5f0c1d2e-0000-4000-8000-0000000000a2"
+        ),
+        "tickets": KnowledgeSource(
+            ORG, "team-docs", "tickets", "linear", per_item_id, access=MIRRORED_ACCESS
+        ),
+    }
+    edges = [
+        replace(_edge(MEETING, ("v2",), f"bo: {SAID}"), source_name="handbook"),
+        replace(_edge(TICKET, ("v2",), f"ana: {SAID}"), source_name="tickets"),
+    ]
+    booked: list[tuple[bool, dict[str, str]]] = []
+    spent: list[str] = []
+
+    async def complete(*_a: Any, **_k: Any) -> Any:
+        cost_accumulator.report_llm("gpt-4.1-mini", 2000, 300)
+        return SimpleNamespace(text="not JSON")
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        return held.get(name)
+
+    async def marked_row(**_k: Any) -> None:
+        booked.append((True, source_context.ledger_args()))
+
+    async def record(org: str, src: KnowledgeSource, *_a: Any) -> None:
+        spent.append(src.source_id)
+
+    _model(complete, monkeypatch)
+    monkeypatch.setattr(app, "_source", _SOURCE_OF_EDGES)
+    monkeypatch.setattr(decision_current, "key_edges", _async(edges))
+    monkeypatch.setattr(sources_store, "get_source", get_source)
+    monkeypatch.setattr(
+        cost_event,
+        "emit_worker_cost_event_for",
+        lambda **_k: booked.append((False, source_context.ledger_args())),
+    )
+    monkeypatch.setattr(cost_event, "write_marked_cost_event_for", marked_row)
+    monkeypatch.setattr(mining_budget, "record_rederive", record)
+    assert await app.run_one(ORG, _row(), deadline=1e12) == rd.PROVIDER
+    assert booked == [(True, {"source_id": per_item_id, "removal_id": "rm-1"})]
+    assert spent == [per_item_id]
+
+
 async def test_no_call_starts_without_the_time_to_finish_and_a_slow_one_is_the_provider_s(
     tried: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

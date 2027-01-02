@@ -86,7 +86,7 @@ def test_by_source_a_viewer_reads_no_per_item_source_s_other_work(
     # The shared source's one `stored` call is the slowest of its rows.
     assert max(r.latency_p99_ms for r in out.rows if r.source == SHARED) <= 30
     assert held
-    assert registry == [sorted([PER_ITEM, SHARED, GONE])]
+    assert registry == [["team-a"]]
 
 
 @sql_test

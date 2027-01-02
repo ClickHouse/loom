@@ -23,16 +23,14 @@ async def cost_views(
     viewer: Viewer, org: str, namespace: str, sources: Sequence[KnowledgeSource], *, op: str
 ) -> dict[str, CostView] | None:
     """{source id: its spend} of `namespace`'s `sources` for an admin, {} for anyone else,
-    who reads none. None when the ledger did not answer, noted `cost_unread` on `op`: the
-    line reads null, never a partial figure."""
+    who reads none. Only the sources whose counts are shown are read (`counts_shown`); a
+    per-item source's line reads zero. None when the ledger did not answer, noted
+    `cost_unread` on `op`: the line reads null, never a partial figure."""
     if not viewer.admin or not sources:
         return {}
     try:
         home = await catalog_store.source_costs(
-            org,
-            namespace,
-            [s.source_id for s in sources],
-            per_item=[s.source_id for s in sources if not counts_shown(s)],
+            org, namespace, [s.source_id for s in sources if counts_shown(s)]
         )
     except Exception as e:  # noqa: BLE001 — the spend line must not fail the catalogue
         degradations.partial(op, "cost_unread", type(e).__name__)

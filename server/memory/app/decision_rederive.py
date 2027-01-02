@@ -693,14 +693,21 @@ async def _label(org: str, namespace: str, edges: Sequence[LineageEdge]) -> Labe
 
 
 async def _source(org: str, edges: Sequence[LineageEdge]) -> KnowledgeSource | None:
-    """The registered source of the first remaining document that has one: the ledger and
-    the spend table book the call to it."""
-    from server.knowledge.app.source_names import source_named
+    """The source the ledger and the spend table book the call to: of the remaining
+    documents, by address, the first whose registered source is per item
+    (`source_names.spend_marked`), else the first that has a registered source. The call
+    reads every remaining edge's quotes, so when any of them is a per-item source's words
+    its row is marked (`_call`) and its spend is that source's."""
+    from server.knowledge.app.source_names import source_named, spend_marked
 
+    found: dict[tuple[str, str], KnowledgeSource | None] = {}
     for e in sorted(edges, key=lambda e: e.address):
-        if src := await source_named(org, e.doc_namespace, e.source_name):
+        named = (e.doc_namespace, e.source_name)
+        if named not in found:
+            found[named] = await source_named(org, *named)
+        if (src := found[named]) is not None and spend_marked(src):
             return src
-    return None
+    return next((src for src in found.values() if src is not None), None)
 
 
 @dataclass(slots=True)

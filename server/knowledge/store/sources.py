@@ -746,6 +746,27 @@ async def latest_by_id(
     return [_source(r) for r in rows]
 
 
+async def registered_in(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The latest row of each name `namespaces` hold, active or not, by namespace and name:
+    an id whose name was assigned again since is absent, as `latest_by_id` has it. One
+    statement on the registry's sorting-key prefix (org, namespace), whose namespaces bind
+    in parameters that each fit one form field (`ch_params.one_of`); none for no
+    namespace."""
+    if not namespaces:
+        return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.in_namespaces(org, namespaces, active=False)]
+    within, bound = ch_params.one_of("namespace", namespaces, "names")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND {within} ORDER BY namespace, name",
+        params={"org": org, **bound},
+    )
+    return [_source(r) for r in rows]
+
+
 async def active_sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:

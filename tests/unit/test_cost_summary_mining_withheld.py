@@ -101,24 +101,25 @@ class _Recording(LocalCH):
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> list[list[str]]:
     """The registry: the per-item source (mirrored unless the test asks for observed) and
-    the shared one, both in team-a; each source named by its id."""
+    the shared one, both in team-a; each source named by its id. Each read keeps the
+    namespaces it asked for."""
     access = getattr(request, "param", MIRRORED_ACCESS)
     asked: list[list[str]] = []
 
-    async def latest_by_id(org: str, ids: list[str], **_: Any) -> list[KnowledgeSource]:
-        asked.append(list(ids))
+    async def registered_in(org: str, namespaces: Sequence[str], **_: Any) -> list[Any]:
+        asked.append(list(namespaces))
         held = [
             KnowledgeSource("acme", "team-a", "tickets", "linear", PER_ITEM, access=access),
             KnowledgeSource("acme", "team-a", "wiki", "notion", SHARED),
         ]
-        return [src for src in held if src.source_id in ids]
+        return [src for src in held if src.namespace in namespaces]
 
     async def names_of(
         org: str, ids: list[str], *, namespace: str | None, scope: OrgScopeFilter | None
     ) -> dict[str, str]:
         return {i: i for i in ids}
 
-    monkeypatch.setattr(source_names.store, "latest_by_id", latest_by_id)
+    monkeypatch.setattr(source_names.store, "registered_in", registered_in)
     monkeypatch.setattr(source_names, "names_of", names_of)
     return asked
 
@@ -174,8 +175,8 @@ def test_by_source_a_viewer_reads_no_per_item_source_s_mining(
     assert {r.source: r.cost_usd for r in out.rows} == {SHARED: 0.25, UPLOADS: 0.125}
     assert (out.total_ops, out.total_cost_usd) == (2, 0.375)
     assert held
-    # The uploads id is no registered source's, so the registry is not asked for it.
-    assert registry == [sorted([PER_ITEM, SHARED, GONE])]
+    # One read of the summary's namespace's registry, whatever the ledger holds.
+    assert registry == [["team-a"]]
 
 
 @sql_test
@@ -382,7 +383,7 @@ def test_an_org_admin_reads_every_source_s_mining(
 def test_an_org_wide_viewer_summary_leaves_each_namespace_s_rows_out(
     monkeypatch: pytest.MonkeyPatch, registry: list[list[str]]
 ) -> None:
-    """The probe reads the rows of every namespace the caller's org scope admits."""
+    """The registry is read for the namespaces the caller's org scope lists."""
 
     async def member_of(org: str, **_: Any) -> OrgScopeFilter:
         return OrgScopeFilter(
@@ -400,16 +401,43 @@ def test_an_org_wide_viewer_summary_leaves_each_namespace_s_rows_out(
         ("team-b", "memory.search"): 2.0,
     }
     assert held
-    assert registry == [sorted([PER_ITEM, SHARED, GONE, GONE_B])]
+    assert registry == [["team-a", "team-b"]]
+
+
+async def _whole_org(org: str, **_: Any) -> OrgScopeFilter:
+    """A scope that admits the org and lists no namespace."""
+    return OrgScopeFilter(accessible=True, where="", params={}, names=None)
 
 
 @sql_test
-def test_past_the_sources_read_every_mining_row_is_left_out(
+def test_an_org_wide_summary_whose_scope_lists_no_namespace_reads_the_worked_ones(
     monkeypatch: pytest.MonkeyPatch, registry: list[list[str]]
 ) -> None:
-    monkeypatch.setattr(cost_store, "BOOKED_SOURCES_MAX", 3)
-    out, held = _summary(monkeypatch, ["operation"])
-    assert {r.operation: r.cost_usd for r in out.rows} == {"memory.search": 1.0}
+    """Fails when an org-wide summary whose scope lists no namespace reads no registry, or
+    reads a row's source to find which: it reads which namespaces hold the operations' rows,
+    then their registry."""
+    monkeypatch.setattr(auth_context, "resolve_org_scope", _whole_org)
+    ch = _Recording(LEDGER)
+    out, held = _summary(monkeypatch, ["namespace", "operation"], namespace=None, ch=ch)
+    assert {(r.namespace, r.operation): r.cost_usd for r in out.rows} == {
+        ("team-a", "memory.search"): 1.0,
+        ("team-a", MINING): 0.375,
+        ("team-b", "memory.search"): 2.0,
+    }
+    assert held
+    assert sorted(registry[0]) == ["team-a", "team-b"]
+    (probe,) = [sql for sql in ch.sent if "SELECT DISTINCT namespace" in sql]
+    assert "args" not in probe
+
+
+@sql_test
+def test_past_the_namespaces_read_every_row_of_the_operations_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, registry: list[list[str]]
+) -> None:
+    monkeypatch.setattr(auth_context, "resolve_org_scope", _whole_org)
+    monkeypatch.setattr(cost_store, "WORKED_NAMESPACES_MAX", 1)
+    out, held = _summary(monkeypatch, ["operation"], namespace=None)
+    assert {r.operation: r.cost_usd for r in out.rows} == {"memory.search": 3.0}
     assert held
     assert registry == []
 
@@ -418,10 +446,10 @@ def test_past_the_sources_read_every_mining_row_is_left_out(
 def test_an_unread_registry_fails_the_summary(
     monkeypatch: pytest.MonkeyPatch, registry: list[list[str]]
 ) -> None:
-    async def unread(org: str, ids: list[str], **_: Any) -> list[KnowledgeSource]:
+    async def unread(org: str, namespaces: Sequence[str], **_: Any) -> list[KnowledgeSource]:
         raise BackendUnavailableError("registry down")
 
-    monkeypatch.setattr(source_names.store, "latest_by_id", unread)
+    monkeypatch.setattr(source_names.store, "registered_in", unread)
     with pytest.raises(BackendUnavailableError):
         _summary(monkeypatch, ["source", "day"], operation=MINING)
 
@@ -464,14 +492,10 @@ def test_complete_totals_leave_the_rows_out_of_their_compute_alone(
         computed.append((where, params))
         return [], 0.0
 
-    async def booked(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
-        return [("team-a", PER_ITEM), ("team-a", SHARED), ("team-a", "")]
-
     async def logged(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(h, "_summary_reads", _reads(spend))
-    monkeypatch.setattr(cost_store, "sources_booked", booked)
     monkeypatch.setattr(usage_measures, "compute_rows", compute_rows)
     monkeypatch.setattr(usage_measures, "compute_from", logged)
     out, held = _summary(
@@ -482,15 +506,15 @@ def test_complete_totals_leave_the_rows_out_of_their_compute_alone(
     assert held
     ((where, params),) = computed
     if org_admin:
-        assert "withheld_src" not in params
+        assert "kept_src" not in params
         assert registry == []
     else:
         assert where.endswith(cost_store.source_cut(ITEM_WORK, []).term)
-        assert (params["cut_ops"], params["withheld_src"]) == (
+        assert (params["cut_ops"], params["kept_src"]) == (
             list(ITEM_WORK),
-            sorted([PER_ITEM, ""]),
+            sorted([("team-a", SHARED), ("team-a", UPLOADS)]),
         )
-        assert registry == [[PER_ITEM, SHARED]]
+        assert registry == [["team-a"]]
 
 
 def _reads(rows: Any) -> Any:

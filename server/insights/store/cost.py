@@ -275,42 +275,43 @@ def summary_where(
     return where, params
 
 
-# The most sources `sources_booked` names; past it a summary leaves out every row of the
-# operations (`source_cut`).
-BOOKED_SOURCES_MAX: Final = 10_000
+# The most namespaces `namespaces_worked` names; past it a summary leaves out every row of
+# the operations (`source_cut`).
+WORKED_NAMESPACES_MAX: Final = 10_000
 
 
-async def sources_booked(
+async def namespaces_worked(
     where: str,
     params: dict[str, Any],
     *,
     operations: Sequence[str],
     ch: _CHClient | None = None,
-) -> list[tuple[str, str]] | None:
-    """(namespace, source id) of each source the window's rows of `operations` that `where`
-    admits book to (`args['source_id']`, '' on a row of no source); None past
-    `BOOKED_SOURCES_MAX` of them."""
+) -> list[str] | None:
+    """Each namespace `where` admits that holds a row of `operations` in the window, for an
+    org-wide summary whose scope lists no namespaces; None past `WORKED_NAMESPACES_MAX` of
+    them. It reads the rows' `operation` and `namespace`, not their `args`."""
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT namespace, args['source_id'] AS source
+        SELECT DISTINCT namespace
         FROM {ALL_EVENTS}
         WHERE org = {{org:String}}
           AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-          AND operation IN {{booked_ops:Array(String)}}
+          AND operation IN {{worked_ops:Array(String)}}
           {where}
-        LIMIT {BOOKED_SOURCES_MAX + 1}
+        LIMIT {WORKED_NAMESPACES_MAX + 1}
         """,
-        params={**params, "booked_ops": list(operations)},
+        params={**params, "worked_ops": list(operations)},
     )
-    if len(rows) > BOOKED_SOURCES_MAX:
+    if len(rows) > WORKED_NAMESPACES_MAX:
         return None
-    return [(str(r["namespace"]), str(r["source"])) for r in rows]
+    return [str(r["namespace"]) for r in rows]
 
 
 @dataclass(frozen=True)
 class SourceCut:
     """The rows of the operations bound as `cut_ops` that a summary leaves out: those
-    `kept`, a term over `args['source_id']`, does not keep. `params` bind both."""
+    `kept`, a term over `namespace` and `args['source_id']`, does not keep. `params` bind
+    both."""
 
     kept: str
     params: dict[str, Any]
@@ -321,20 +322,22 @@ class SourceCut:
         return f" AND (operation NOT IN {{cut_ops:Array(String)}} OR {self.kept})"
 
 
-def source_cut(operations: Sequence[str], withheld: Sequence[str] | None) -> SourceCut:
-    """The cut that leaves out the rows of `operations` booked to one of `withheld`, or
-    every row of `operations` for None. The term reads `args`, which only the events hold:
-    the roll-up reads of a summary leave the operations out and read their rows from the
-    events in a leg of their own (`_rollup_summary_sql`). The events take the ledger's
-    retention and the roll-up keeps every day, so a summary that takes the cut counts the
-    operations' rows only while the ledger keeps them, and counts a row the roll-up never
-    folded too. An empty `withheld` binds an empty list in the same statement text, which
-    keeps every row."""
+def source_cut(operations: Sequence[str], kept: Sequence[tuple[str, str]] | None) -> SourceCut:
+    """The cut that keeps, of the rows of `operations`, those booked to one of `kept`
+    ((namespace, source id)), and leaves out every other, every one for None. The term
+    reads `args`, which only the events hold: the roll-up reads of a summary leave the
+    operations out and read their rows from the events in a leg of their own
+    (`_rollup_summary_sql`). The events take the ledger's retention and the roll-up keeps
+    every day, so a summary that takes the cut counts the operations' rows only while the
+    ledger keeps them, and counts a row the roll-up never folded too. An empty `kept` binds
+    an empty list, which keeps no row."""
     params: dict[str, Any] = {"cut_ops": list(operations)}
-    if withheld is None:
+    if kept is None:
         return SourceCut("false", params)
-    kept, bound = ch_params.none_of("args['source_id']", list(withheld), "withheld_src")
-    return SourceCut(kept, {**params, **bound})
+    term, bound = ch_params.one_of(
+        "(namespace, args['source_id'])", list(kept), "kept_src", of="Tuple(String, String)"
+    )
+    return SourceCut(f"({term})", {**params, **bound})
 
 
 def _unpriced(include_marked: bool) -> str:
@@ -711,10 +714,10 @@ def _unpriced_leg(where: str, *, dims: Sequence[str], unpriced_marked: bool) -> 
 
 def _cut_leg(where: str, cut: SourceCut, *, unpriced_marked: bool) -> str:
     """The roll-up statement's leg of the cut's operations: the window's rows from the
-    events, those the cut keeps, at the roll-up's grain, with their unpriced count. Past
-    the scope's `operation` column it reads only the granules that hold the operations'
-    rows, which a worker books under its own agent (`-`) and a source worker under its
-    subject's, so they sort together."""
+    events, those the cut keeps, at the roll-up's grain, with their unpriced count.
+    `operation` is in neither the sort key nor a skip index, so the leg reads the
+    `operation` column of every row the scope and the window admit, and the rest of a
+    row, its `args` among them, only for the operations' rows (PREWHERE)."""
     return f"""
             UNION ALL
             SELECT org, namespace, agent, toDate(ts) AS day, operation, {TAIL_STATES},

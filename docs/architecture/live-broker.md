@@ -841,8 +841,11 @@ whether or not anything was admitted. These mark it:
   of a mirrored copy or of a connected account;
 - connecting an account, and the MCP source worker's resource setup and protected reads;
 - a source worker's upload whose copy lands in the namespace's mirror, and each of its
-  calls that proves a turn of a source whose copies live there (`knowledge.source.worker.*`
-  of a source assigned with mirrored access), from the proof on;
+  calls that proves a turn of a source whose copies live there, from the proof on:
+  `knowledge.source.worker.*` of a source assigned with mirrored access, and a file sent
+  to `POST /v1/knowledge.upload` with the turn's claim;
+- the replay of a stored answer whose first call was marked, which carries the mark's
+  `mirrored` flag (`gates.idempotency_check`), as no handler runs to mark it;
 - an operation on a connected, crawl or worker source that checks its owner or operator,
   such as adding, checking, updating, rotating, pausing, removing or syncing it;
 - `knowledge.source.list` and `knowledge.source.inspect` when a source they show is
@@ -859,6 +862,13 @@ request, a later entry of an MCP batch included, fails the check private work fa
 host labels that check gates, and a span that ends after the mark, the request's own
 included, is not exported, nor is a Langfuse score posted. A log line or metric written
 before the mark is kept.
+
+A marked request's ledger row is a required write to `agent_events_private`
+(`request_tail.defer_required`): the request's answer waits on it, and is an error when it
+fails, though what the handler wrote has landed. So a source worker's call that proves a
+turn of a mirrored source waits on that write as an upload into the mirror does, and a
+claim whose lease was taken, or a commit whose turn state was written, answers an error
+when the write fails.
 
 The decision mining worker books each run of a per-item source, mirrored or observed, as a
 marked row as well, and the re-derivation worker each call it books to such a source, so

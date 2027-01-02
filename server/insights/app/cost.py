@@ -128,36 +128,40 @@ async def _source_cut(
     ch: CHClient,
     *,
     include_marked: bool,
+    scope: OrgScopeFilter | None = None,
 ) -> cost_store.SourceCut | None:
     """The rows of a source's work on its items (`source_names.ITEM_WORK_OPERATIONS`: a
     decision mining run, a re-derivation's call, a source worker's call that proves a
-    turn) the summary leaves out: those of the sources whose spend goes only where marked
-    spend goes (`source_names.spend_withheld`). A per-item source's copies are each read by
-    the people its item's list admits, so what work on them spent, and how long it took,
-    goes to an org admin of the org, and into complete namespace-day totals, as marked
-    spend does (`_marked_costs_allowed`); any other summary leaves the rows out of its rows
-    and its totals alike. Their compute goes to an org admin alone, as a marked call's
-    does, so complete totals that measure compute take the cut for their compute. None
-    for an org admin, for an operation filter that holds no such row, and for complete
-    totals that do not measure compute.
+    turn) the summary reads: those of the sources whose counts are shown, and of the
+    namespaces' uploads (`source_names.spend_kept`). Every other row of those operations
+    goes only where marked spend goes: a per-item source's copies are each read by the
+    people its item's list admits, so what work on them spent, and how long it took, goes
+    to an org admin of the org, and into complete namespace-day totals, as marked spend
+    does (`_marked_costs_allowed`); any other summary leaves the rows out of its rows and
+    its totals alike. Their compute goes to an org admin alone, as a marked call's does,
+    so complete totals that measure compute take the cut for their compute. None for an
+    org admin, for an operation filter that holds no such row, and for complete totals
+    that do not measure compute.
 
     The worker marks such a run's row and a source worker's call of such a turn is marked
     (`source_names.spend_marked`), which the roll-up then folds as marked spend; the cut is
     for the rows booked before they were, which the roll-up folded as any other. The
     roll-up holds no source, so the cut leaves every row of those operations out of it and
-    reads their rows from the events (`cost_store.source_cut`): such a summary counts them
-    only while the ledger keeps its rows.
+    reads the rows it keeps from the events (`cost_store.source_cut`): such a summary
+    counts them only while the ledger keeps its rows.
 
-    Whether the cut applies follows the request alone, and so does what it changes: a
-    summary the roll-up answers keeps its shape (`_rollup_summary_sql`), and one that takes
-    the cut holds its store parts back before the ledger is read, whatever the cut leaves
-    out, so neither the answer's fields nor `Server-Timing` tells whether a per-item source
-    was worked on. The rows' sources are read and judged as decision statements, since
-    their answer decides which rows the caller reads; the registry read counts in no
-    figure. It runs only when the ledger names a source, so while the registry cannot be
-    read, whether the summary fails can turn on whether a source was worked on in its
-    window."""
-    from server.knowledge.app.source_names import ITEM_WORK_OPERATIONS, spend_withheld
+    Whether the cut applies follows the request alone, and so does what it reads: a
+    summary of one namespace, or of the namespaces its scope lists, reads the registry of
+    those namespaces and no ledger row before its statement; an org-wide summary whose
+    scope lists none first reads which namespaces the window's rows of those operations
+    are in (`cost_store.namespaces_worked`), which reads no row's source. A summary the
+    roll-up answers keeps its shape (`_rollup_summary_sql`), and one that takes the cut
+    holds its store parts back before the ledger is read, whatever the cut leaves out, so
+    neither the answer's fields nor `Server-Timing` tells whether a per-item source was
+    worked on. Both reads are decision statements, since their answer decides which rows
+    the caller reads; the registry read counts in no figure, and while the registry cannot
+    be read such a summary fails, whatever its window holds."""
+    from server.knowledge.app.source_names import ITEM_WORK_OPERATIONS, spend_kept
 
     if _org_admin(input.org):
         return None
@@ -166,15 +170,21 @@ async def _source_cut(
     if include_marked and "compute" not in input.measures:
         return None
     request_work.withhold_store_parts()
+    namespaces: Sequence[str] | None
+    if input.namespace:
+        namespaces = [input.namespace]
+    elif scope is not None and scope.names is not None:
+        namespaces = list(scope.names)
+    else:
+        namespaces = None
     with decision_reads():
-        booked = await cost_store.sources_booked(
-            where, params, operations=ITEM_WORK_OPERATIONS, ch=ch
-        )
+        if namespaces is None:
+            namespaces = await cost_store.namespaces_worked(
+                where, params, operations=ITEM_WORK_OPERATIONS, ch=ch
+            )
         with uncounted_in_request():
-            withheld = None if booked is None else await spend_withheld(input.org, booked)
-    return cost_store.source_cut(
-        ITEM_WORK_OPERATIONS, None if withheld is None else sorted(withheld)
-    )
+            kept = None if namespaces is None else await spend_kept(input.org, namespaces)
+    return cost_store.source_cut(ITEM_WORK_OPERATIONS, kept)
 
 
 def _summary_row(
@@ -592,7 +602,7 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
         },
     )
     include_marked = _marked_costs_allowed(input)
-    cut = await _source_cut(input, where, params, ch, include_marked=include_marked)
+    cut = await _source_cut(input, where, params, ch, include_marked=include_marked, scope=scope)
     if cut is not None:
         params = {**params, **cut.params}
     # Complete totals count the rows the cut leaves out; their compute does not count them.

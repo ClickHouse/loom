@@ -16,11 +16,20 @@ from server.core.errors import BackendUnavailableError
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
+from server.knowledge.app import source_names
 from server.operations.base import Role
 
-# No row of work on a source's items books to a source
-# (`test_cost_summary_item_work_withheld.py`).
-pytestmark = pytest.mark.usefixtures("no_mined_source")
+
+@pytest.fixture(autouse=True)
+def _no_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace's registry holds no source, so a viewer's summary keeps, of the rows
+    of work on a source's items, only those booked to the namespace's uploads
+    (`test_cost_summary_item_work_withheld.py`)."""
+
+    async def none(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(source_names.store, "registered_in", none)
 
 
 THIS_MONTH = date(2026, 9, 1)
@@ -125,7 +134,10 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     # items the caller reads (`_cut_leg`), UNION ALL the window's ops with an
     # unpriced call (each events leg reads the ordinary/private source union) ...
     assert sql.count("UNION ALL") == 6
-    assert "AND operation IN {cut_ops:Array(String)} AND args['source_id'] NOT IN" in sql
+    assert (
+        "AND operation IN {cut_ops:Array(String)} AND ((namespace, args['source_id']) IN "
+        "{kept_src:Array(Tuple(String, String))})"
+    ) in sql
     assert "FROM loom.agent_events UNION ALL" in sql
     assert "AND ts > {since:DateTime64(3)}" in sql
     assert "ingested_at > {last_mark:DateTime64(3)}" in sql

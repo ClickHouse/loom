@@ -192,21 +192,24 @@ bench by label.
   request, whose row names no source: the roll-up folds them as marked spend and every
   reader that masks a marked row masks them. A marked row's latency and errors count in
   no summary row, for an org admin too. A row booked before these were marked is an
-  ordinary row, so a summary that may leave such rows out first reads which sources the
-  window's rows of those operations book to, then reads the operations' rows from the
-  ledger in a statement leg of their own, while the roll-up answers the rest, so its
-  rows keep the roll-up's fields. A summary that may leave such rows out, which its
-  request alone decides, holds its store figures out of `Server-Timing` and its ledger
-  row whether or not it does, so neither its answer nor its figures tell whether a
-  per-item source was worked on. While the source registry cannot be read, such a
-  summary fails only when the window's rows of those operations name a source: it reads
-  the registry only then.
+  ordinary row, so a summary that may leave such rows out reads the registry of its
+  namespaces, active sources and removed ones, and keeps the rows of those operations
+  booked to a source there whose counts are shown or to a namespace's uploads. It reads
+  those rows from the ledger in a statement leg of their own, while the roll-up answers
+  the rest, so its rows keep the roll-up's fields. An org-wide summary whose scope lists
+  no namespaces first reads which namespaces the window's rows of those operations are
+  in, reading no row's source. A summary that may leave such rows out, which its request
+  alone decides, holds its store figures out of `Server-Timing` and its ledger row
+  whether or not it does, so neither its answer nor its figures tell whether a per-item
+  source was worked on. While the source registry cannot be read, such a summary fails,
+  whatever its window holds.
 - **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
   its ledger row: the calls that state a decision again from its remaining sources after
   a removal took one (`worker.decision_rederive`,
   [re-derivation](../../architecture/decision-lineage.md#re-derivation)), each booked to
-  the remaining source it reads, and left out of a summary as `source` leaves out a
-  per-item source's. Every other row reads `''`.
+  a per-item source among the remaining sources it reads when one is, else to the first
+  of them, and left out of a summary as `source` leaves out a per-item source's. Every
+  other row reads `''`.
 - **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
   member of when the summary runs, as grants read them. Group history is not kept, so
   a member who left a group no longer counts in it, back to the start of the window.

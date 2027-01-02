@@ -4119,22 +4119,24 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
 
 
 async def _viewer_mined_sources(client: _SettingsRecorder) -> None:
-    """A summary by a caller who does not read a mirror's spend: the read of the sources its
-    rows of work on a source's items book to, whose answer decides which of them the caller
-    reads."""
+    """An org-wide summary by a caller who does not read a mirror's spend, whose scope lists
+    no namespace: the read of the namespaces its rows of work on a source's items are in,
+    whose answer decides which registry it reads and so which of those rows the caller
+    reads. The recorder answers none, so no registry is read."""
+    from server.auth.context import OrgScopeFilter
     from server.insights.api.models_cost import CostSummaryInput
     from server.insights.app import cost as cost_app
     from server.insights.store import cost as cost_store
 
     day = date(2026, 3, 30)
-    inp = CostSummaryInput(org="acme", namespace="team-a", from_date=day, to_date=day)
-    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    inp = CostSummaryInput(org="acme", from_date=day, to_date=day)
+    scope = OrgScopeFilter(accessible=True, where="", params={}, names=None)
     where, params = cost_store.summary_where(
-        "acme", day, day, scope_where=scope_where, scope_params=scope_params, filters={}
+        "acme", day, day, scope_where="", scope_params={}, filters={}
     )
-    await cost_app._source_cut(inp, where, params, client, include_marked=False)  # type: ignore[arg-type]
+    await cost_app._source_cut(inp, where, params, client, include_marked=False, scope=scope)  # type: ignore[arg-type]
     ((sql, _),) = client.sent
-    assert "AS source" in sql
+    assert "DISTINCT namespace" in sql
 
 
 # A text longer than `refusals.ANCHOR` tokens, which carries an anchor: the hash of its

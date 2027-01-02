@@ -39,8 +39,8 @@ class _Ledger:
         self.fails = False
         monkeypatch.setattr(catalog_store, "source_costs", self._home)
 
-    async def _home(self, org: str, namespace: str, ids: Any, *, per_item: Any) -> Any:
-        self.reads.append(("home", list(ids), list(per_item)))
+    async def _home(self, org: str, namespace: str, ids: Any) -> Any:
+        self.reads.append(("home", list(ids)))
         if self.fails:
             raise RuntimeError("the ledger did not answer")
         return {"s-chat": (0.3, 0.05)}
@@ -68,7 +68,8 @@ def test_a_namespace_admin_reads_the_namespaces_rows_alone(
         "s-chat": CostView(embedding_usd=0.3, extraction_usd=0.05, includes_mirrors=True),
         "s-dm": CostView(embedding_usd=0.0, extraction_usd=0.0, includes_mirrors=False),
     }
-    assert ledger.reads == [("home", ["s-chat", "s-dm"], ["s-dm"])]
+    # The per-item source's rows are not read.
+    assert ledger.reads == [("home", ["s-chat"])]
 
 
 # Fails when a failed read raises, shows a figure, or is not noted.
@@ -99,14 +100,10 @@ def test_the_statement_binds_every_value_and_filters_the_keys_prefix() -> None:
     ((home, home_params),) = recorder.sent
     assert "WHERE org = {org:String} AND namespace = {ns:String} AND ts >=" in home
     assert home_params["ids"] == ["s-chat", "s-dm"]
-    # A per-item source's rows are not read; with none other, nothing is.
+    # No source asked for reads nothing.
     ch: Any = recorder
-    asyncio.run(catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], per_item=["s-dm"], ch=ch))
-    assert recorder.sent[1][1]["ids"] == ["s-chat"]
-    assert (
-        asyncio.run(catalog_store.source_costs(ORG, NS, ["s-dm"], per_item=["s-dm"], ch=ch)) == {}
-    )
-    assert len(recorder.sent) == 2
+    assert asyncio.run(catalog_store.source_costs(ORG, NS, [], ch=ch)) == {}
+    assert len(recorder.sent) == 1
     for sql, params in recorder.sent:
         assert params["days"] == COST_WINDOW_DAYS and params["n"] == len(params["ids"])
         assert set(re.findall(r"\{(\w+):", sql)) == set(params)
@@ -148,8 +145,8 @@ def _insert(table: str, *rows: str) -> str:
 
 # Fails when the statement does not run, counts a row its source's turns or operations did
 # not book, counts one outside the window or the namespace, a mirror's private row or a row
-# booked to a per-item source, or splits a row's spend otherwise than by its model entries
-# (a row with none by whether it called a model).
+# booked to a source not asked for, or splits a row's spend otherwise than by its model
+# entries (a row with none by whether it called a model).
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
     ch = LocalCH(
@@ -165,8 +162,8 @@ def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
             _row("s-chat", "0.9", namespace="finance"),
             _row("s-other", "0.4"),
             _row("s-dm", "0"),
-            # Mining and a re-derivation book in the namespace: a shared source's run counts,
-            # a per-item one's not.
+            # Mining and a re-derivation book in the namespace: the runs of a source asked
+            # for count, those of a per-item source, which no card asks for, do not.
             _row("s-chat", "0.03", operation=MINING, llm_calls=1),
             _row("s-dm", "0.6", operation=MINING, llm_calls=1),
             _row("s-dm", "0.2", operation=REDERIVE, llm_calls=1),
@@ -184,7 +181,7 @@ def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
         ),
     )
     home = asyncio.run(
-        catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], per_item=["s-dm"], ch=ch)  # type: ignore[arg-type]
+        catalog_store.source_costs(ORG, NS, ["s-chat"], ch=ch)  # type: ignore[arg-type]
     )
     assert home.keys() == {"s-chat"}
     assert home["s-chat"] == pytest.approx((0.4, 0.1))
