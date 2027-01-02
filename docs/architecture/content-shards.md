@@ -991,9 +991,10 @@ cell has content namespaces. A namespace embeds with the models its directory ro
 never the configured one: a search with its serving model, a chunk with each model it is
 queued under (`server/embedding/content.py`). A search over memories and documents embeds
 its query once and cuts the document query from the same vector at the serving model's
-width. Memories keep the full width; no float copy of a content vector is kept. A
-deployment may embed content with a model of its own
-([the content embedder](#the-content-embedder)).
+width. The prefix embedder cuts a batch off the event loop, on its one thread, and a query's
+one vector on the loop. Memories keep the full width; no float copy of a content vector is
+kept. A deployment may embed content with a model of its own ([the content
+embedder](#the-content-embedder)).
 
 A chunk version's vector under a model is one `vectors` row
 (`server/knowledge/domain/content_vectors.py`, `server/knowledge/store/content_vectors.py`):
@@ -2925,13 +2926,14 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    its write embedded ([segments](#segments)), so its input digest is the write's, and sends
    each chunk once to each provider call its models need, in a call of each org
    (`customer.groups`): the served embedder once for every prefix model, each cut from that
-   one vector, and the endpoint once for its model. Each call's tokens are metered and
-   charged to its org's budget as the call returns. An input the embedder refuses as too
-   long (`length_refusal`), found by sending that call's inputs again one at a time, is that
-   chunk's alone: it keeps its count and stays lexical. Its row under the serving model is
-   deleted; its row under the model a switch moves to is parked, inserted again at queued
-   time zero and then deleted, so no read of the drain reaches it and the switch counts the
-   chunk as done in the new space rather than queue it again ([a change of
+   one vector, and the endpoint once for its model. The cuts and their int8 codes are built
+   off the event loop, on the drain's one thread, a batch at a time. Each call's tokens are
+   metered and charged to its org's budget as the call returns. An input the embedder
+   refuses as too long (`length_refusal`), found by sending that call's inputs again one at
+   a time, is that chunk's alone: it keeps its count and stays lexical. Its row under the
+   serving model is deleted; its row under the model a switch moves to is parked, inserted
+   again at queued time zero and then deleted, so no read of the drain reaches it and the
+   switch counts the chunk as done in the new space rather than queue it again ([a change of
    model](#a-change-of-model));
 4. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
    chunk's vectors under both models of a switch land in one insert, except where an org's

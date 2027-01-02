@@ -71,7 +71,7 @@ import {
   type AuditItem,
   type SourceKinds,
 } from "./auditGroups";
-import { CHECK_DOCUMENT, CheckDocument, type CheckSource } from "./CheckDocument";
+import { CHECK_DOCUMENT, CheckDocument, WITHHELD, type CheckSource } from "./CheckDocument";
 import { ORG_ONTOLOGY_EVENTS, ontologySentence, parseTerm, termWords } from "./ontologyAudit";
 
 export { eventLabel };
@@ -566,6 +566,9 @@ export function Audit() {
   const [actorIgnored, setActorIgnored] = useState(false);
   // The same for `term_kind`: the list holds every event of the namespace, with no time bound.
   const [termIgnored, setTermIgnored] = useState(false);
+  // The server left out deletion rows that name the namespace's documents
+  // (`documents_withheld`), as the caller's labels may hide one.
+  const [withheld, setWithheld] = useState(false);
 
   // Whether the server counts audit rows it could not write: one read of the health answer
   // the app already holds, never polled. The banner's notice points the way while it draws
@@ -629,6 +632,7 @@ export function Audit() {
     setOlder(null);
     setActorIgnored(false);
     setTermIgnored(false);
+    setWithheld(false);
   }
   // What the first page asked for; older pages ask for the same.
   const asked = useRef<SentFilters>({});
@@ -664,6 +668,7 @@ export function Audit() {
           setOlder(r.next_cursor ?? null);
           if (sent.actor && r.ignored_args?.includes("actor")) setActorIgnored(true);
           if (sent.term_kind && r.ignored_args?.includes("term_kind")) setTermIgnored(true);
+          if (r.documents_withheld === true) setWithheld(true);
         })
         .catch((e) => {
           if (live()) setError(e);
@@ -696,6 +701,7 @@ export function Audit() {
       // Replicas of two builds can answer the pages of one list.
       if (sent.actor && r.ignored_args?.includes("actor")) setActorIgnored(true);
       if (sent.term_kind && r.ignored_args?.includes("term_kind")) setTermIgnored(true);
+      if (r.documents_withheld === true) setWithheld(true);
     } catch (e) {
       if (gen === scopeGen.current) toastError("Loading older events failed", e, { read: true });
     } finally {
@@ -1032,6 +1038,7 @@ export function Audit() {
           {termIgnored && (
             <Alert state="warning" size="small" role="status" className="mb-3" text={words.TERM_FILTER_IGNORED} />
           )}
+          {withheld && <Alert state="info" size="small" role="status" className="mb-3" text={WITHHELD} />}
 
           {!!error && (
             <ListState kind="error" things="audit events" error={error} onRetry={() => setReload((n) => n + 1)} />

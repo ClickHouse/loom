@@ -1880,7 +1880,7 @@ tabs beside **Files**:
   holds also says the least role a call needs ("needs writer"), carries **Not served over
   MCP** when MCP does not serve it, and names the toolsets that list it after "in
   toolsets:".
-- **History** lists every act on the skill, newest first: each save, publish, sending
+- **History** lists every act on the skill, newest first: each save, publish, restore, sending
   back, archive and delete, with who did it, when, and the note. **Compare** on a revision
   opens **Changes** between it and the latest one.
 
@@ -1914,7 +1914,7 @@ Use **Decision** to review a draft.
   dropped, the server refuses the note) keeps its dialog open with the error and the note,
   to send again.
 - **Publish** is available to a signed-in administrator or to an author with an
-  administrator’s approval. You can publish only the latest draft. A service account
+  administrator’s approval. **Publish** serves the latest draft. On a superseded revision, or an earlier withdrawn revision, **Restore** serves that revision again and asks why. A revision that was never published has no **Restore**. A service account
   that administers the namespace can still use **Send back**.
 - With **Independent review** enabled, another administrator who did not contribute
   must approve or publish the revision. Choose **Settings…** to inspect the rule.

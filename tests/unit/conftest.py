@@ -1974,8 +1974,9 @@ _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
 # the export reader's steps, the reply fit's measures, the content writers' builds, the
-# content replays' steps, a local embedder's loads and a budgeted or large one's
-# inferences) outlive every test by design.
+# content replays' steps, a prefix embedder's cuts, the embedding drain's vectors, the code
+# index's twin rows, a local embedder's loads and a budgeted or large one's inferences)
+# outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
@@ -1990,6 +1991,9 @@ _SHARED_THREAD_PREFIXES = (
     "loom-reply-measure",
     "loom-content-build",
     "loom-content-restore",
+    "loom-prefix-cut",
+    "loom-drain-vectors",
+    "loom-twin-cut",
     "loom-embed-inference",
     "loom-embed-load",
 )

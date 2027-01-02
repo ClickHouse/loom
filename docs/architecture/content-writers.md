@@ -28,7 +28,8 @@ lease itself (`content_writer.submit`). A process without a listener holds no le
 no live holder its changes answer `writer_starting`. A synchronous write and an erasure
 step are each a batch of their own, at once, ahead of the queued changes; any other change
 waits for the bucket's next batch, `content_writer_batch_seconds` after the first change
-queued since the last one.
+queued since the last one. A change queued while a batch runs waits for the batch after it,
+`content_writer_batch_seconds` after that one, with no later change needed to start it.
 
 A call that writes documents of several buckets, or inserts vectors of several, starts the
 writer of each bucket this process runs before any bucket writes, so a `writer_starting` from

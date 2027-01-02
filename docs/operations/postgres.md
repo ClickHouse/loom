@@ -37,18 +37,19 @@ ClickHouse.
   org. Past that the rewrite that takes erased keys out of the table's file may not copy it
   within its 150 ms bound, and an erasure's `keys_retired` stays false ([content
   keys](../architecture/storage-authority.md#content-keys)).
-- A lock table with room for 5 × P + 200 locks for each connection Loom holds at once, where
-  P is the memory journal's partition count, about 100 with the default settings: a
-  statement on the journal that does not prune its hourly partitions locks each one with its
-  four indexes, and the content keys' 64 partitions with theirs, and its transaction holds
-  them until it ends
+- A lock table with room for 6 × P + 200 locks for each connection Loom holds at once, where
+  P is the memory journal's partition count, about 100 with the default settings and about
+  390 with weekly backups: a statement on the journal that does not prune its hourly
+  partitions locks each one with its five indexes, and the content keys' 64 partitions with
+  theirs, and its transaction holds them until it ends
   ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
   Postgres sizes the table as `max_locks_per_transaction` times `max_connections`, so
-  `max_locks_per_transaction = 1024` covers any connection count with the default settings.
-  An absorb's copy (`loom instance absorb`) holds more on its one connection, about 1,200 by
-  default: its one transaction reads the journal, the published document copies (three
-  locks a partition) and every other table it carries whole. The table is shared by every
-  connection, so that fits while the others stay within their own.
+  `max_locks_per_transaction = 1024` covers any connection count with the default settings;
+  weekly backups need about 2,540 a connection. An absorb's copy (`loom instance absorb`)
+  holds more on its one connection, about 1,300 by default: its one transaction reads the
+  journal, the published document copies (three locks a partition) and every other table
+  it carries whole. The table is shared by every connection, so that fits while the others
+  stay within their own.
 
 ## Settings
 
@@ -518,7 +519,10 @@ Loom counts. Loom's sessions do not read the server's own `timezone`.
 (each source's pending and parked deliveries, `task_outbox`'s task events among them,
 counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the
 reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements left out of the
-default answer. `pg_ok` is false when a query on the request pool got no
+default answer. The counts cover every org's deliveries, so they go to a platform admin's
+token and, with auth off, to every caller; any other caller gets `standby`, each source's
+`oldest_age_s` and `reading_age_s`, and `figures` `withheld`, and no `parked_*` count is
+read for it. `pg_ok` is false when a query on the request pool got no
 answer within two seconds, every pooled connection busy included. `/v1/health/ready` does
 not wait for Postgres: a replica that cannot reach it still serves the planes that do not
 use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op that
