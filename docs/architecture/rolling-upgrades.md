@@ -41149,7 +41149,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_proposal_decide_hidden.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1505. **The lineage worker purges the rows a purge under the erasure cause of the
+1507. **The lineage worker purges the rows a purge under the erasure cause of the
       namespace's name alone left in its derived shadow, found by the erasure's records**
       (no migration, no setting, no wire field; `decision_residue.recorded_by_erasures`,
       `ledger_reads.decisions_erased`, `ledger_reads.decisions_released`,
