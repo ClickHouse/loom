@@ -18,8 +18,9 @@
 -- the words a person gave when setting the row aside, which a redaction drops with the
 -- value it scrubs (`redaction._NOTE_DROPPED`); and the two labels a write sets from the
 -- text, the `sensitivity:` and `attribute:` tags (`sensitivity.SENSITIVITY_TAG_PREFIX`,
--- `sensitivity.ATTRIBUTE_TAG_PREFIX`). A tag is compared in lower case, as a write
--- compares a caller's tag with the label it would set. Each view tests them by the
+-- `sensitivity.ATTRIBUTE_TAG_PREFIX`). A write takes a caller's tag for the label it
+-- would set whatever its case and the whitespace around it, so a view drops a tag that
+-- holds one of the three prefixes anywhere, in lower case. Each view tests them by the
 -- condition it serves `value` and `content_sha256` by, and serves the version's other
 -- tags as it did. Each view is otherwise the one its last migration left, with the same
 -- columns, sources and scope: the memories view is migration 549's and the history view
@@ -43,9 +44,8 @@ SELECT
         AS value_withheld,
     version, status, confidence, pinned,
     if(redacted_at IS NULL AND sensitivity != 'high', tags,
-       arrayFilter(t -> NOT (startsWith(lowerUTF8(t), 'set-aside-note:')
-               OR startsWith(lowerUTF8(t), 'sensitivity:')
-               OR startsWith(lowerUTF8(t), 'attribute:')),
+       arrayFilter(t -> NOT multiSearchAny(lowerUTF8(t),
+               ['set-aside-note:', 'sensitivity:', 'attribute:']),
            if(sensitivity = 'high',
                arrayFilter(t -> NOT (startsWith(lowerUTF8(t), 'decision:owner:')
                    OR startsWith(lowerUTF8(t), 'decision:maker:')), tags), tags))) AS tags,
@@ -80,9 +80,8 @@ SELECT
         ever_high, 'sensitive', '') AS value_withheld,
     version, status, confidence, pinned,
     if(redacted_at IS NULL AND NOT ever_high AND version > anonymized_through, tags,
-       arrayFilter(t -> NOT (startsWith(lowerUTF8(t), 'set-aside-note:')
-               OR startsWith(lowerUTF8(t), 'sensitivity:')
-               OR startsWith(lowerUTF8(t), 'attribute:')),
+       arrayFilter(t -> NOT multiSearchAny(lowerUTF8(t),
+               ['set-aside-note:', 'sensitivity:', 'attribute:']),
            if(ever_high,
                arrayFilter(t -> NOT (startsWith(lowerUTF8(t), 'decision:owner:')
                    OR startsWith(lowerUTF8(t), 'decision:maker:')), tags), tags))) AS tags,

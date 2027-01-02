@@ -39940,18 +39940,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       columns, sources and scope. Each leaves out a row whose `reach_removed` is not empty,
       and the history also every version of a key whose newest version carries a removal; a
       version it leaves out still counts for the key's `high` label and for its newest
-      `anonymize` expiry. Both serve `tags` without a `set-aside-note:`, `sensitivity:` or
-      `attribute:` tag, compared in lower case, on a row or a version whose `value` is
-      NULL; N's `memory.history` compares those tags in lower case too, where N-1's
-      compares them as stored, so while both builds serve, a version listed without its
-      text keeps a label tag spelled in capitals on N-1 alone. Every SQL user reads the
-      replaced views from the moment the migration applies, whichever build serves, and a
-      grant on a view stays. `sql_v1_conversations` is not replaced: a turn is stored with
-      no removal. No build parses a view, or states one outside its migration and
-      `mode_views`: a server reads the views only in the Postgres authority's login check
-      (`sql_surface_pg.view_counts`), which counts their rows. Both builds read and write
-      the same stored rows, so a rollback needs no step: N-1's SQL users read N's views.
-      `tests/unit/test_sql_views_label_removals.py` and
+      `anonymize` expiry. On a row or a version whose `value` is NULL, both serve `tags`
+      without a tag that holds `set-aside-note:`, `sensitivity:` or `attribute:` in any
+      case; N's `memory.history` drops the same tags from a version it lists without its
+      text, where N-1's drops a tag that starts with one of the three as stored, so while
+      both builds serve, `memory.history` answers as the build that serves it. Every SQL
+      user reads the replaced views from the moment the migration applies, whichever build
+      serves, and a grant on a view stays. `sql_v1_conversations` is not replaced: a turn
+      is stored with no removal. No build parses a view, or states one outside its
+      migration and `mode_views`: a server reads the views only in the Postgres
+      authority's login check (`sql_surface_pg.view_counts`), which counts their rows.
+      Both builds read and write the same stored rows, so a rollback needs no step: N-1's
+      SQL users read N's views. `tests/unit/test_sql_views_label_removals.py` and
       `tests/unit/test_history_fields_served_with_the_text.py` check N's side; the
       mixed-version gate does not check this rule.
 

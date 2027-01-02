@@ -5979,10 +5979,11 @@ its isolation lives in ClickHouse:
   rejected and deleted rows are absent. The two memory views also serve a row or a version
   whose value they withhold without the tags about its text: its set-aside note, the words
   a person gave when setting the memory aside, which a redaction drops with the value it
-  scrubs, and the `sensitivity:` and `attribute:` tags a write set from the text, compared
-  in lower case. The `sensitivity` column still names the row's level. A conversation turn
-  has no sensitivity label and is served as written, as `conversation.get` serves it. The
-  memory and conversation views read the tables erasure deletes from, which the
+  scrubs, and the `sensitivity:` and `attribute:` tags a write set from the text; a tag
+  that holds one of the three prefixes, in any case, is one of them. The `sensitivity`
+  column still names the row's level. A conversation turn has no sensitivity label and is
+  served as written, as `conversation.get` serves it. The memory and conversation views
+  read the tables erasure deletes from, which the
   [residue census](memory-architecture.md#erasure-saga) counts; the ledger views keep their
   rows with the erased user's identity scrubbed.
 - Neither memory view lists a row that carries a label removal. A Loom read hides such a

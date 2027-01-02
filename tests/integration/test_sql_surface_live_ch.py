@@ -398,14 +398,14 @@ async def test_no_memory_view_lists_a_row_that_carries_a_label_removal(ch: Any) 
     on an older version too, and an older version that carries one is left out alone. A
     caller's filter that raises on a row a view leaves out never reads that row. A version
     served without its value is served without its set-aside note and without a label tag,
-    one a caller spelled in capitals too, and one served with its value keeps them. The
-    views read ClickHouse's rows under either authority."""
+    one a caller spelled in capitals or after a space too, and one served with its value
+    keeps them. The views read ClickHouse's rows under either authority."""
     raw = ch_client_from_env()
     org = unique_org("sqlrem")
     removed = [Removal("ns", "source", 1, "everyone").entry]
     aside = with_set_aside(["deploy"], "scope", "not this quarter", _T.date())
     no_note = [t for t in aside if not t.startswith(SET_ASIDE_NOTE)]
-    spelled = [*aside, "Sensitivity:High", "Attribute:Health"]
+    spelled = [*aside, "Sensitivity:High", " Attribute:Health"]
 
     def version(key: str, number: int, *, drawn: bool = False, **kw: Any) -> list[Any]:
         """A version of `key`, with the removal when `drawn`."""

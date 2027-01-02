@@ -26,6 +26,7 @@ import pytest
 from server.core.label_scope import Removal
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import sorted_migrations, split_statements
+from server.knowledge.store import conversations
 from server.knowledge.store.conversations import MessageInsert
 from server.memory.app import curation
 from server.memory.domain.decision_schema import OWNER_TAG, TAGS_WITHOUT_VALUE_SQL
@@ -38,6 +39,7 @@ from server.memory.domain.record_kinds import SET_ASIDE_NOTE, with_set_aside
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from tests.unit import clickhouse_local
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import (
     CLICKHOUSE,
     SURFACE_SOURCES,
@@ -72,6 +74,8 @@ ABOUT_THE_TEXT = curation._ABOUT_THE_TEXT
 # before its test of a deleted head, and the last aggregate over a key with the window the
 # aggregates share.
 _ROW_FILTER = "WHERE status != 'rejected' AND NOT (head_deleted"
+# The test of a tag that holds one of the prefixes that follow it, in lower case.
+_HOLDS = "multiSearchAny(lowerUTF8(t), "
 _OVER_A_KEY = "OVER ( PARTITION BY org, namespace, agent, user_id, session_id, memory_key)"
 _LAST_AGGREGATE = f"{_OVER_A_KEY} AS anonymized_through"
 
@@ -108,10 +112,10 @@ def _tags_before(name: str) -> str:
 
 def _tags_now(name: str) -> str:
     """`tags` as the view `name` selects them: whole where it serves the value, and
-    elsewhere what it selected before, less the tags about the row's text, each compared
-    in lower case."""
-    about = " OR ".join(f"startsWith(lowerUTF8(t), '{prefix}')" for prefix in ABOUT_THE_TEXT)
-    dropped = f"arrayFilter(t -> NOT ({about}), {_tags_before(name)})"
+    elsewhere what it selected before, less the tags that hold a prefix of the tags about
+    the row's text, in lower case."""
+    about = ", ".join(f"'{prefix}'" for prefix in ABOUT_THE_TEXT)
+    dropped = f"arrayFilter(t -> NOT {_HOLDS}[{about}]), {_tags_before(name)})"
     return f"if({SERVED[name]}, tags, {dropped})"
 
 
@@ -122,10 +126,27 @@ def test_the_migration_replaces_the_two_memory_views_alone() -> None:
     ]
 
 
-def test_a_turn_is_stored_with_no_removal() -> None:
-    """Fails when a turn's insert takes a removal: `sql_v1_conversations` tests none, so it
-    would list a turn row a Loom read hides from a reader who does not hold the removed
-    namespace."""
+async def test_a_turn_is_stored_with_no_removal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the row a turn's insert sends holds a removal, for a turn of a namespace
+    or for one drawn from per-item reads into a derived shadow: `sql_v1_conversations`
+    tests none, so it would list a turn row a Loom read hides from a reader who does not
+    hold the removed namespace."""
+
+    async def no_erasure(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(conversations.erasure_hold, "hold", no_erasure)
+    ch = RecordingCH()
+    turn = {"org": "o", "agent": "a", "thread_id": "t", "role": "user", "content": "hello"}
+    drawn = {"input_namespaces": ("eng", "source"), "label_set_id": 7}
+    await conversations.append(MessageInsert(namespace="eng", msg_id="m1", **turn), ch=ch)  # type: ignore[arg-type]
+    await conversations.append(
+        MessageInsert(namespace="eng~derived", msg_id="m2", **turn, **drawn),
+        ch=ch,  # type: ignore[arg-type]
+    )
+    plain, labelled = ch.inserted("loom.conversations")
+    assert (plain["namespace"], labelled["label_set_id"]) == ("eng", 7)
+    assert "reach_removed" not in plain | labelled
     assert "reach_removed" not in MessageInsert.model_fields
 
 
@@ -166,13 +187,13 @@ def test_a_memory_view_tests_the_prefixes_the_tags_about_a_text_are_stored_under
     """Fails when the prefixes a view drops a tag by are not the ones the tags about a
     row's text are stored under (a set-aside note, which a redaction drops from the version
     it scrubs, and the two labels a write sets from the text), when a prefix holds a
-    capital, which a tag in lower case never starts with, or when the view tests them under
-    a test of its own beside the one it serves the value and its hash by."""
+    capital, which a tag in lower case never holds, or when the view tests them under a
+    test of its own beside the one it serves the value and its hash by."""
     statement = _statement(NOW, name)
-    about, people = statement.split("arrayFilter(t -> NOT (", 2)[1:]
-    assert re.findall(r"startsWith\(lowerUTF8\(t\), '([^']*)'\)", about) == list(ABOUT_THE_TEXT)
+    (about,) = re.findall(re.escape(_HOLDS) + r"\[([^\]]*)\]\)", statement)
+    assert re.findall(r"'([^']*)'", about) == list(ABOUT_THE_TEXT)
     assert all(prefix == prefix.lower() for prefix in ABOUT_THE_TEXT)
-    assert people.count("startsWith(lowerUTF8(t), 'decision:") == 2
+    assert statement.count("startsWith(lowerUTF8(t), 'decision:") == 2
     assert statement.count(SERVED[name]) == 3
 
 
@@ -201,8 +222,9 @@ ASIDE = with_set_aside(["deploy", *LABELS], "scope", "not this quarter", date(20
 NOTE = f"{SET_ASIDE_NOTE}not this quarter"
 NO_NOTE = [t for t in ASIDE if t != NOTE]
 WITHOUT_TEXT = [t for t in ASIDE if not t.startswith(ABOUT_THE_TEXT)]
-# The labels as a caller spelled them, beside which a write sets none of its own.
-SPELLED = [label.title() for label in LABELS]
+# The labels as a caller spelled them, in capitals and after a space, beside which a write
+# sets none of its own.
+SPELLED = [LABELS[0].title(), f" {LABELS[1].title()}"]
 OWNER = f"{OWNER_TAG}ka"
 
 
@@ -247,7 +269,8 @@ def _scrubbed(key: str, version: int, **columns: Any) -> str:
 # between two versions that carry none. `aside`: set aside with a note. `aside-secret`:
 # the same, `high`, with a people tag. `aside-lapsed`: set aside, anonymized by an expiry,
 # then written again with the note. `aside-scrubbed`: a redacted version whose tags hold
-# a note. `aside-spelled`: a redacted version whose labels a caller spelled in capitals.
+# a note. `aside-spelled`: a redacted version whose labels a caller spelled in capitals,
+# one of them after a space.
 MEMORY_ROWS = [
     _version("plain", 1),
     _version("plain", 2),
@@ -351,8 +374,8 @@ _ASIDE = "startsWith(memory_key, 'aside')"
 def test_the_history_serves_the_tags_about_a_text_only_with_the_versions_value() -> None:
     """Fails when the history serves the note or a label tag of a version it withholds the
     value of (a `high` key's, one at or below an expiry's, a redacted one), a label a
-    caller spelled in capitals among them, drops another tag of it, serves a people tag of
-    a `high` key, or drops a tag of a version it serves the value of."""
+    caller spelled in capitals or after a space among them, drops another tag of it, serves
+    a people tag of a `high` key, or drops a tag of a version it serves the value of."""
     assert _read(_stated(HISTORY), _TAGS, _ASIDE) == [
         ("aside", 1, "", ASIDE),
         ("aside-lapsed", 1, "redacted", WITHOUT_TEXT),
@@ -367,8 +390,9 @@ def test_the_history_serves_the_tags_about_a_text_only_with_the_versions_value()
 @needs_clickhouse
 def test_the_memories_view_serves_the_tags_about_a_text_only_with_the_rows_value() -> None:
     """Fails when the view serves the note or a label tag of a `high` or a redacted head,
-    a label a caller spelled in capitals among them, drops another tag of it, serves a
-    people tag of a `high` head, or drops a tag of a head it serves the value of."""
+    a label a caller spelled in capitals or after a space among them, drops another tag
+    of it, serves a people tag of a `high` head, or drops a tag of a head it serves the
+    value of."""
     assert _read(_stated(MEMORIES), _TAGS, _ASIDE) == [
         ("aside", 1, "", ASIDE),
         ("aside-lapsed", 3, "", ASIDE),

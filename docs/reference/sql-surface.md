@@ -45,7 +45,7 @@ its `expires_at` is listed with its value until the expiry sweep acts on it, as
 | `value_withheld`                                                   | `''` when `value` is served, `sensitive` for a `high` row, `redacted` for a redacted version and, in the history, for each version of a key at or below an `anonymize` expiry's |
 | `content_sha256`                                                   | the SHA-256 of the value, NULL whenever `value` is: a short secret's hash can be guessed                                                                                        |
 | `version`, `status`, `confidence`, `pinned`                        | as on `memory.get`                                                                                                                                                              |
-| `tags`                                                             | as on `memory.get`; of a `high` row, without the tags that name its owner and decision maker; where `value` is NULL, without the tags about its text                            |
+| `tags`                                                             | as on `memory.get`; of a `high` row, without the tags that name its owner and decision maker; where `value` is NULL, without [those about its text](#what-the-views-never-show) |
 | `sensitivity`, `source_class`, `actor`                             | the label, the provenance class, the token subject that wrote it                                                                                                                |
 | `created_at`, `updated_at`, `expires_at`, `valid_at`, `invalid_at` | when it was written and last changed, when it expires, when the fact became and stopped being true                                                                              |
 
@@ -71,14 +71,14 @@ the same value unlabelled. `tags` holds no people tag on any version of such a k
 NULL too, with `value_withheld` `redacted`, for every version of a key at or below the
 newest version an `anonymize` expiry wrote, as
 [`memory.history`](../features/memory/history-and-provenance.md#versions-memoryhistory)
-lists such a version. A version written after the expiry is served as any other. `tags`
-holds none of the tags about its text on a version whose `value` is NULL. A version that
-carries a label removal is absent, and so is every version of a key whose newest version
-carries one ([what the views never show](#what-the-views-never-show)). An absent version
-still counts for its key: one labelled `high`, or written by an `anonymize` expiry,
-withholds the values of the listed versions as above. A key whose current version is stored
-in its namespace's derived shadow, with no live version left in the namespace, shows none
-of its versions
+lists such a version. A version written after the expiry is served as any other. On a
+version whose `value` is NULL, `tags` holds no set-aside note and no `sensitivity:` or
+`attribute:` label. A version that carries a label removal is absent, and so is every
+version of a key whose newest version carries one
+([what the views never show](#what-the-views-never-show)). An absent version still counts
+for its key: one labelled `high`, or written by an `anonymize` expiry, withholds the values
+of the listed versions as above. A key whose current version is stored in its namespace's
+derived shadow, with no live version left in the namespace, shows none of its versions
 ([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
 
 ### `sql_v1_conversations`
@@ -184,9 +184,11 @@ turn as `conversation.get` does, above. None of them shows:
 - the tags about the text of a row or a version whose value is withheld, in the current
   view and in the history: its set-aside note (a `set-aside-note:` tag, the words a person
   gave when setting the memory aside) and the labels a write set from the text (its
-  `sensitivity:` and `attribute:` tags, compared in lower case); its other tags are shown,
-  and a version served with its value keeps them all. The `sensitivity` column still names
-  the row's level;
+  `sensitivity:` and `attribute:` tags). A tag that holds one of these three prefixes, in
+  any case, is left out: a write takes a caller's tag for the label it would set whatever
+  its case and the whitespace around it. The row's other tags are shown, and a version
+  served with its value keeps them all. The `sensitivity` column still names the row's
+  level;
 - a rejected memory, a deleted or erased memory, and a deleted conversation turn;
 - a memory or a version whose row carries a label removal (`reach_removed`, the namespaces
   a write read that its label left out): once the grant or the setting a removal rests on

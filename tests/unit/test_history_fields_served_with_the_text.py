@@ -107,12 +107,15 @@ def test_a_version_without_its_text_of_a_high_key_serves_no_people_tag_either() 
     assert row.tags == OTHERS
 
 
-def test_a_label_a_caller_spelled_in_capitals_is_dropped_as_the_one_a_write_sets() -> None:
+@pytest.mark.parametrize(
+    "label", ["Sensitivity:Medium", " sensitivity:medium", "\tSENSITIVITY:MEDIUM "]
+)
+def test_a_label_as_a_caller_spelled_it_is_dropped_as_the_one_a_write_sets(label: str) -> None:
     """Fails when a version listed without its text keeps a label tag the caller sent in
-    another case: a write sets no label tag beside one that differs from it in case alone,
-    so that tag is the row's label."""
+    another case or with whitespace around it: a write sets no label tag beside one that
+    differs from it in those alone, so that tag is the row's label."""
     over, guard = WITHOUT_TEXT["redacted"]
-    spelled = [*OTHERS, "Sensitivity:Medium", "Attribute:Health"]
+    spelled = [*OTHERS, label, " Attribute:Health"]
     assert sensitivity_tags("medium", spelled) == []
     assert history_row(_version(tags=spelled, **over), guard, set()).tags == OTHERS
 
