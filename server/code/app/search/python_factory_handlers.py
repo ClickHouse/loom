@@ -127,6 +127,32 @@ def _targets(data: ast.expr, table: ast.Dict) -> list[tuple[str, str]]:
     return list(dict.fromkeys(found))
 
 
+def _handler_table(options: list[ast.keyword]) -> ast.Dict | None:
+    if any(not k.arg for k in options) or len({k.arg for k in options}) != len(options):
+        return None
+    dynamic = [k for k in options if not isinstance(k.value, ast.Constant)]
+    if len(dynamic) == 1 and isinstance(dynamic[0].value, ast.Dict):
+        return dynamic[0].value
+    # A literal dictionary can be defaults for a different, computed map.
+    # With more than one option, require an explicit role and no competing mapping.
+    roles = {"handlers", "callbacks", "validators", "processors", "rules", "routes", "dispatch"}
+    tables = [k for k in dynamic if k.arg and k.arg.rsplit("_", 1)[-1] in roles]
+    if len(tables) != 1 or not isinstance(tables[0].value, ast.Dict):
+        return None
+    for option in dynamic:
+        if option is tables[0] or isinstance(option.value, ast.Attribute):
+            continue
+        value = option.value
+        if not (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and not value.keywords
+            and all(isinstance(arg, ast.Constant) for arg in value.args)
+        ):
+            return None
+    return tables[0].value
+
+
 def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict] | None:
     package = units[0].path.removeprefix("src/").partition("/")[0]
     assignment = re.compile(rf"(?m)^{re.escape(name)}\s*(?:[:=]|[|+]=)")
@@ -156,15 +182,10 @@ def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict]
                 value=ast.Call(func=ast.Name(), args=args, keywords=options),
             )
         ] if target == name:
-            tables = [kw.value for kw in options if isinstance(kw.value, ast.Dict)]
-            # A positional map can select the handlers and leave only defaults in the keywords.
-            if (
-                len(tables) == 1
-                and all(isinstance(arg, ast.Constant) for arg in args)
-                and all(kw.arg and not isinstance(kw.value, ast.DictComp) for kw in options)
-                and len({kw.arg for kw in options}) == len(options)
+            if all(isinstance(arg, ast.Constant) for arg in args) and (
+                table := _handler_table(options)
             ):
-                return unit, tables[0]
+                return unit, table
     return None
 
 
@@ -200,7 +221,7 @@ def _sibling_imports(tree: ast.Module, package: str) -> list[ast.alias]:
 
 
 def _exports_module(
-    units: list[CodeUnit], path: str, package: str, alias: str, imported: str
+    units: list[CodeUnit], path: str, package: str, alias: str, imported: str, names: set[str]
 ) -> bool:
     """The package can export another object under its submodule's name."""
     directory = path.rpartition("/")[0]
@@ -215,7 +236,7 @@ def _exports_module(
         symbol = unnumbered(u.symbol)
         if symbol.count("::") == 1 and (u.path, bare_name(symbol)) in shadows:
             return False
-    pieces = _statements(units, init, {imported})
+    pieces = _statements(units, init, {imported, *names})
     if pieces is None:
         return False
     for _, tree in pieces:
@@ -225,7 +246,9 @@ def _exports_module(
             for item in _sibling_imports(tree, package)
             if item.name == imported and item.asname in (None, imported)
         )
-        if binding_counts(_binding_nodes(tree))[imported] != direct:
+        if binding_counts(_binding_nodes(tree))[imported] != direct or writes_attribute(
+            ast.walk(tree), names
+        ):
             return False
     return True
 
@@ -236,7 +259,7 @@ def _imported(
     """Require a single earlier import from the package containing the registration."""
     package = module_scope(registration.path).rpartition(".")[0]
     imported = ""
-    pieces = _statements(units, registration.path, {registry, alias}, registration)
+    pieces = _statements(units, registration.path, {registry, alias, *names}, registration)
     if not pieces:
         return ""
     for u, tree in pieces:
@@ -252,7 +275,9 @@ def _imported(
                 imported = item.name
         if not imported:
             return ""
-    if not imported or not _exports_module(units, registration.path, package, alias, imported):
+    if not imported or not _exports_module(
+        units, registration.path, package, alias, imported, names
+    ):
         return ""
     return f"{package}.{imported}"
 
