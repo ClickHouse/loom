@@ -80,8 +80,9 @@ class Kept:
 
 
 def kept(results: Mapping[str, Any]) -> Kept | None:
-    """The services a run's results name as kept, None where it kept none or a drop took
-    any of them (`content_scale_hosted.drop_kept`)."""
+    """The services a run's results name as kept, None where it kept none, a drop took
+    every one (`content_scale_hosted.drop_kept`), or the record holds only what the run's
+    own drop left standing, which names no endpoints."""
     found = results.get("kept") or {}
     if not all(found.get(k) for k in ("writer", "search", "database")):
         return None
@@ -89,17 +90,22 @@ def kept(results: Mapping[str, Any]) -> Kept | None:
 
 
 def refusal(args: argparse.Namespace) -> str | None:
-    """Why suite `args.name` may not start: no kept services in `--results`, no Postgres
-    authority, and what the suite itself needs."""
+    """Why suite `args.name` may not start: no kept services in `--results`, a spend over
+    its estimated hours that would pass what is left of the run's cap (`cap_refusal`), no
+    Postgres authority, and what the suite itself needs."""
     try:
-        services = kept(json.loads(Path(args.results).read_text()))
+        results = json.loads(Path(args.results).read_text())
+        others = hosted.spend_files(args.spend_file or ())
     except (OSError, ValueError) as e:
         return str(e)
+    services = kept(results)
     if services is None:
         return (
             "the suites run on the services a run kept: --results names a run with "
             "--keep-services whose services are not dropped yet"
         )
+    if why := cap_refusal(results, others, args.hours, time.time()):
+        return why
     if not pg.enabled():
         return "the content shards run under the Postgres authority: set LOOM_PG_DSN"
     if args.name == "migration":
@@ -108,6 +114,25 @@ def refusal(args: argparse.Namespace) -> str | None:
         return migration_refusal(services)
     if args.name == "leakage":
         return leakage_refusal(services)
+    return None
+
+
+def cap_refusal(
+    results: Mapping[str, Any], others: Sequence[Mapping[str, Any]], hours: float, now: float
+) -> str | None:
+    """Why a suite of `hours` may not start on a run's kept services: no cap recorded, or
+    those hours at the kept services' prices past what the cap leaves of the run's spend,
+    its kept hours so far and the spend in `others` (`content_scale_hosted.metered`)."""
+    cap = (results.get("spend_cap") or {}).get("usd")
+    if cap is None:
+        return "the run recorded no spend cap: --results names a run of --spend-cap-usd"
+    left = cap - hosted.metered(results, others, now)
+    price = sum(results["kept"]["services"].values())
+    if hours * price > left:
+        return (
+            f"its {hours:g} h at the kept services' ${price:,.2f} an hour, "
+            f"${hours * price:,.2f}, pass the ${max(left, 0.0):,.2f} left of the spend cap"
+        )
     return None
 
 
@@ -677,7 +702,9 @@ async def copy_vectors(
     service that holds both, as many documents a statement as a parameter field holds the
     keys of."""
     cell = ch.get_client()
-    # The stamps a write of the namespace's rows takes (`ch.insert`), read as it reads them.
+    # The stamps a write of the namespace's rows takes (`ch.insert`), read once. The send-by
+    # deadline stamp_rows answers goes unchecked: it guards against a retention change after
+    # the read, and the bench org's retention does not change during a suite.
     stamped: dict[str, Any] = {"org": main.org, "namespace": namespace}
     await retention_stamps.stamp_rows(cell, "loom.chunk_ivf", [stamped])
     stamps = {c: int(stamped.get(c) or 0) for c in retention_stamps.STAMP_COLUMNS}

@@ -48,23 +48,37 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   points in F's .npz, each saved as it is measured. It
                                   starts only on rung L's results files (--rung-l) and
                                   sections read whole (--rung-l-section NAME=F) that pass as
-                                  judge judges them with M
+                                  judge judges them with M. Its load runs over --loaders
+                                  processes, a writer bucket's documents in one, and
+                                  --resume continues it from each bucket's record
     run    --rung H2 ... --peak-rate R
                                   rung H2's, a shard a namespace and neighbour orgs beside
                                   its own: the filtered-rows, whole-org, latency at the 3x
                                   peak and victim, cost and spend sections, and the growth
                                   points; the cost section prices each component at M's cost
-                                  rates
-    drop   --results F            the services a run kept for the rung's suites
-                                  (`--keep-services`) stopped and deleted, and the hours
-                                  they were kept added to F's spend
-    suite  permissions|migration|leakage --results F --out S
+                                  rates. Its load runs and resumes as H1's
+    drop   --results F [--service ID...]
+                                  the services a run kept, or each ID alone, stopped and
+                                  deleted, and the hours they were kept added to F's spend
+                                  at their prices. A run keeps them for the rung's suites
+                                  (`--keep-services`), when its drop leaves them standing,
+                                  or when it is killed before it logs its spend. Refused
+                                  while a run writes F
+    guard  --results F [--spend-file S...]
+                                  the kept services' hours read every minute with F's spend
+                                  and each S's, the answers' model dollars among them, and
+                                  every kept service dropped at the cap the run recorded
+                                  (`--spend-cap-usd`). Refused while a run writes F; a
+                                  reading skips while a resumed run writes it
+    suite  permissions|migration|leakage --results F --hours H [--spend-file S...] --out O
                                   a suite of rung H1 on the services its run kept
                                   (`content_scale_suites`): the permission feed's drain,
                                   gaps and listing; the cutover copy of the loaded corpus
                                   written into main's tables; or the leakage suite against
-                                  a server on them. Each writes its section to S, which
-                                  judge reads with --section NAME=S
+                                  a server on them. Each writes its section to O, which
+                                  judge reads with --section NAME=O, and refuses to start
+                                  when H hours at the kept services' prices pass what the
+                                  cap leaves of the guard's meter
     growth --points P... [--rig F] --out F
                                   the vector-growth section from every source's points: the
                                   shared-slope fit, the generator pooled only if the rig's
@@ -92,7 +106,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
-until rung L passes, so a fault rung L can find costs nothing. This harness runs rungs
+until rung L passes, so a fault rung L can find costs nothing. It stops and drops its
+services once its spend reaches `--spend-cap-usd`. This harness runs rungs
 L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run, on its
 growth leg alone, take it whether its check passed or not, and rung L records the figures
 that read its neighbourhoods without judging them. The harness judges rung H3, which runs on
@@ -113,10 +128,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import fcntl
 import itertools
 import json
+import math
+import os
 import sys
-from collections.abc import Callable, Collection, Mapping, Sequence
+import time
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import asdict
 from operator import itemgetter
 from pathlib import Path
@@ -148,8 +168,24 @@ RIG_QUERIES = 400
 # 2% of a full shard to the one the ladder fills.
 NEIGHBOUR_DOCUMENTS = 10**6
 # A run's record of itself, which no gate reads, so the judge leaves it out: H1's runs on
-# the real corpus and on the generator each record their own corpus and load.
-RUN_RECORD = frozenset({"rung", "corpus", "shards", "loaded", "drawn", "kept"})
+# the real corpus and on the generator each record their own corpus, load and spend cap, and
+# a hosted run its start and what it runs on until its spend is logged and the versions its
+# erasure leg ends.
+RUN_RECORD = frozenset(
+    {
+        "rung",
+        "corpus",
+        "shards",
+        "loaded",
+        "drawn",
+        "kept",
+        "deal",
+        "spend_cap",
+        "started_at",
+        "running",
+        "erasure_ends",
+    }
+)
 TARGET_RECALLS = (0.95, 0.90)
 # The figures a size's records give, by name, with the records each reads: the IVF path's
 # rows scanned for each target recall, and the codes' recall at each top N.
@@ -744,9 +780,14 @@ def _refused(args: argparse.Namespace) -> str | None:
     # corpus whole.
     why = why or gates.refusal(rung)
     if why is None and rung.hosted:
-        from bench import content_scale_hosted
+        from bench import content_scale_hosted as hosted
 
-        why = content_scale_hosted.refusal(args)
+        why = hosted.refusal(args)
+        # Last, as it reads each service from the Cloud API.
+        if why is None:
+            why = asyncio.run(
+                hosted.service_refusal(args.cloud_org, list(args.service), args.writer, args.search)
+            )
     return why
 
 
@@ -770,18 +811,48 @@ def run(args: argparse.Namespace) -> int:
         return 2
     if args.rung == "L":
         return _rung_l(args)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with run_lock(out) as held:
+        if not held:
+            print(f"refused: another run, or a drop, writes {args.out}", file=sys.stderr)
+            return 2
+        return _hosted(args, out)
+
+
+def _hosted(args: argparse.Namespace, out: Path) -> int:
+    """The hosted rung `args` names, its results saved to `out` and its points beside it."""
     from bench import content_scale_hosted
 
-    out, points = Path(args.out), points_path(args.out)
-    asyncio.run(
-        content_scale_hosted.rung(args, saver(out), lambda found: save_points(points, found))
-    )
+    points = points_path(args.out)
+    earlier: dict[str, Any] = {}
+    found: list[tuple[fits.Point, dict[str, Any]]] = []
+    if args.resume:
+        # What the run it resumes measured, which this one keeps: its refusal read the file.
+        earlier = json.loads(out.read_text())
+        found = load_points(points) if points.exists() else []
+    try:
+        asyncio.run(
+            content_scale_hosted.rung(
+                args,
+                saver(out),
+                lambda measured: save_points(points, measured),
+                earlier=earlier,
+                points=found,
+            )
+        )
+    except content_scale_hosted.CapReached as e:
+        print(f"stopped at the spend cap: {e}; wrote {args.out} and {points}", file=sys.stderr)
+        return 1
     print(f"wrote {args.out} and {points}")
     return 0
 
 
 def _rung_l(args: argparse.Namespace) -> int:
     from bench import content_scale_run
+
+    if args.in_flight is None:
+        args.in_flight = 8
 
     try:
         spec, generator = content_scale_run.rig_generator(args.rig)
@@ -813,31 +884,147 @@ def _rung_l(args: argparse.Namespace) -> int:
     return 0
 
 
+@contextlib.contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """`path` held against another `drop` or `guard` of it until the block ends: each reads
+    the results, drops services and writes them back."""
+    with path.with_name(path.name + ".lock").open("w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def run_lock(path: Path) -> Iterator[bool]:
+    """Takes the lock a hosted run holds on its results at `path` while it lives, without
+    waiting, and yields whether it got it. The kernel releases it when the holder dies,
+    however it dies."""
+    with path.with_name(path.name + ".run").open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except BlockingIOError:
+            held = False
+        yield held
+
+
+# Why `drop` and `guard` leave the results of a run that holds its lock.
+RUN_LIVE = "the run is still running: it drops or keeps its services as it ends"
+
+
+@contextlib.contextmanager
+def ended_run_results(out: Path) -> Iterator[dict[str, Any] | None]:
+    """The results at `out`, held against another `drop`, `guard` or run until the block
+    ends; None while a run holds its lock (`run_lock`). A killed run's services are kept
+    from now, and the results saved so (`adopt`)."""
+    from bench import content_scale_hosted
+
+    with locked(out), run_lock(out) as held:
+        if not held:
+            yield None
+            return
+        results = json.loads(out.read_text())
+        if "running" in results:
+            content_scale_hosted.adopt(results)
+            saver(out)(results)
+        yield results
+
+
 def drop(args: argparse.Namespace) -> int:
-    """The services a run kept for its rung's suites stopped and deleted, and the hours
-    they were kept added to its results' spend."""
+    """The services a run kept, or those `--service` names, stopped and deleted, and the
+    hours they were kept added to its results' spend. A run keeps them for its rung's
+    suites, when its drop leaves them standing, or when it is killed before it logs its
+    spend (`ended_run_results`)."""
     from bench import content_scale_hosted
 
     out = Path(args.results)
-    results = json.loads(out.read_text())
-    why = content_scale_hosted.drop_refusal(results)
+    services = args.service or ()
+    with ended_run_results(out) as results:
+        if results is None:
+            print(f"refused: {RUN_LIVE}", file=sys.stderr)
+            return 2
+        if why := content_scale_hosted.drop_refusal(results, services):
+            print(f"refused: {why}", file=sys.stderr)
+            return 2
+        left = asyncio.run(content_scale_hosted.drop_kept(results, services))
+        saver(out)(results)
+    if left:
+        print(f"services NOT dropped, kept for the next drop: {', '.join(left)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def guard(args: argparse.Namespace) -> int:
+    """The services a run kept, metered every minute against the cap it recorded, with the
+    spend of each `--spend-file`, and all dropped once the meter reaches it, the dollars it
+    reached saved first (`reached`, which the answers stop on); one a drop leaves standing
+    is dropped again at the next reading. Each reading holds the results and the run's lock
+    (`ended_run_results`), so it takes a killed run's services, and skips while a resumed
+    run writes them, as that run meters itself. Exit 0 once a `drop` took every one before
+    the cap, 1 once they are gone past it."""
+    from bench import content_scale_hosted as hosted
+
+    out = Path(args.results)
+    spend = args.spend_file or ()
+    with ended_run_results(out) as results:
+        why = _guard_refusal(results)
     if why is not None:
         print(f"refused: {why}", file=sys.stderr)
         return 2
-    left = asyncio.run(content_scale_hosted.drop_kept(results))
+    hosted.name_unwritten(spend)
+    while True:
+        with ended_run_results(out) as results:
+            ended = None if results is None else _guard_reading(out, results, spend)
+        if ended is not None:
+            return ended
+        time.sleep(hosted.METER_S)
+
+
+def _guard_refusal(results: dict[str, Any] | None) -> str | None:
+    """Why `guard` may not meter a run's results: a run holds them (None), `drop` may not
+    take its services, or it recorded no spend cap."""
+    from bench import content_scale_hosted as hosted
+
+    if results is None:
+        return RUN_LIVE
+    if why := hosted.drop_refusal(results):
+        return why
+    if "usd" not in (results.get("spend_cap") or {}):
+        return "the run recorded no spend cap: drop its services with `drop`"
+    return None
+
+
+def _guard_reading(out: Path, results: dict[str, Any], spend: Sequence[str]) -> int | None:
+    """One reading of `guard` on the results at `out`: its exit code once no service is kept
+    or the drop at the cap took them all, else None."""
+    from bench import content_scale_hosted as hosted
+
+    cap = results["spend_cap"]
+    if "kept" not in results:
+        print("no service is kept", file=sys.stderr)
+        return 1 if "reached" in cap else 0
+    dollars = hosted.metered(results, hosted.spend_files(spend), time.time())
+    if dollars < cap["usd"]:
+        return None
+    cap.setdefault("reached", round(dollars, 2))
+    # Saved before the drop, whose waits on Cloud leave the services kept: the answers read
+    # `reached` and stop on it.
+    saver(out)(results)
+    print(f"stopped at the spend cap: {hosted.cap_reached(dollars, cap['usd'])}", file=sys.stderr)
+    left = asyncio.run(hosted.drop_kept(results))
     saver(out)(results)
     if left:
-        print(f"services NOT dropped, drop them by hand: {', '.join(left)}", file=sys.stderr)
-        return 1
-    return 0
+        print(f"services NOT dropped, tried again in a minute: {', '.join(left)}", file=sys.stderr)
+        return None
+    return 1
 
 
 def suite(args: argparse.Namespace) -> int:
     """A suite of rung H1 on the services its run kept (`content_scale_suites`), its
     section written to `--out`."""
-    from bench import content_scale_suites
+    from bench import content_scale_hosted, content_scale_suites
     from server.wiring import wire
 
+    content_scale_hosted.name_unwritten(args.spend_file or ())
     why = content_scale_suites.refusal(args)
     if why is not None:
         print(f"refused: {why}", file=sys.stderr)
@@ -848,6 +1035,37 @@ def suite(args: argparse.Namespace) -> int:
 
 def _checkpoints(value: str) -> tuple[int, ...]:
     return tuple(int(float(x)) for x in value.split(","))
+
+
+class _Services(argparse.Action):
+    """Each `--service ID=USD` into one dict of the services' prices an hour."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        service, price = values
+        services = getattr(namespace, self.dest) or {}
+        if service in services:
+            parser.error(f"{option_string} {service}: each service is named once")
+        setattr(namespace, self.dest, {**services, service: price})
+
+
+def _service(value: str) -> tuple[str, float]:
+    """A service id and its price an hour, `ID=USD`."""
+    service, _, usd = value.partition("=")
+    try:
+        price = float(usd)
+    except ValueError:
+        price = math.nan
+    if not (service and math.isfinite(price) and price > 0):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not ID=USD, a service and its price an hour"
+        )
+    return service, price
 
 
 def parser() -> argparse.ArgumentParser:
@@ -903,20 +1121,28 @@ def parser() -> argparse.ArgumentParser:
         "--batch",
         type=int,
         default=200,
-        help="documents a write holds, all of one namespace, split over its writer buckets",
+        help=(
+            "documents a write holds at rung L, all of one namespace, split over its writer"
+            " buckets; at a hosted rung, the documents of a loader's batch, over every"
+            " namespace"
+        ),
     )
     s.add_argument(
         "--in-flight",
         type=int,
-        default=8,
-        help="writes run at once: of one namespace at rung L, of a batch's namespaces at H1",
+        help=(
+            "writes run at once: of one namespace at rung L (8 by default), of a batch's"
+            " namespaces at a hosted rung (by default floor(half the Postgres statement"
+            " timeout / (4 x the longest loop block of the loader's second batch)), from 1"
+            " to 8)"
+        ),
     )
     s.add_argument(
         "--resume",
         action="store_true",
         help=(
             "continue a run on its stack: written documents, saved rows and the statements"
-            " section are kept"
+            " section are kept; at a hosted rung, its load from each writer bucket's record"
         ),
     )
     s.add_argument("--queries", type=int, default=RIG_QUERIES)
@@ -961,12 +1187,38 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument(
         "--embed-concurrency", type=int, default=8, help="embedding calls at once a batch"
     )
+    h.add_argument(
+        "--loaders",
+        type=int,
+        # One core for the run's own process and one for the rest of the host.
+        default=max(1, (os.cpu_count() or 3) - 2),
+        help="a hosted rung's loader processes, each writing its writer buckets' documents",
+    )
+    h.add_argument(
+        "--deal-dir",
+        help="a hosted rung's folder of the load's deal by writer bucket, the buckets' "
+        "records and the load's figures, beside --out by default",
+    )
     h.add_argument("--latency-queries", type=int, default=40)
     h.add_argument("--burst-concurrency", type=int, default=64)
     h.add_argument("--burst-seconds", type=float, default=300.0)
-    h.add_argument("--hourly-usd", type=float, help="the services' and the embedder's price")
+    h.add_argument(
+        "--hourly-usd", type=float, help="the run's price an hour: its services' and its embedder's"
+    )
+    h.add_argument(
+        "--spend-cap-usd",
+        type=float,
+        help="the spend at which the run stops and drops its services, kept or not",
+    )
     h.add_argument("--cloud-org", help="the ClickHouse Cloud organization of the services")
-    h.add_argument("--service", action="append", help="a service id dropped on exit")
+    h.add_argument(
+        "--service",
+        action=_Services,
+        type=_service,
+        help="ID=USD: a service id dropped on exit, and its price an hour within --hourly-usd; "
+        "the insert service, --writer's and the warehouse's first, is named first, then "
+        "--search's",
+    )
     h.add_argument("--peak-rate", type=float, help="H2: searches a second at the 3x peak")
     h.add_argument("--peak-seconds", type=float, default=600.0, help="H2: each mix's pass")
     h.add_argument(
@@ -999,6 +1251,18 @@ def parser() -> argparse.ArgumentParser:
     )
     s = sub.add_parser("drop")
     s.add_argument("--results", required=True, help="the results of a run that kept them")
+    s.add_argument(
+        "--service",
+        action="append",
+        help="a kept service's id, dropped while the others stay kept; every one by default",
+    )
+    s = sub.add_parser("guard")
+    s.add_argument("--results", required=True, help="the results of a run that kept them")
+    s.add_argument(
+        "--spend-file",
+        action="append",
+        help="another results file whose spend counts toward the cap, such as the answers'",
+    )
     s = sub.add_parser("suite")
     s.add_argument("name", choices=("permissions", "migration", "leakage"))
     s.add_argument("--results", required=True, help="the results of a run that kept them")
@@ -1017,6 +1281,17 @@ def parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--batch", type=int, default=200, help="documents a write")
     s.add_argument("--in-flight", type=int, default=8, help="writes at once")
+    s.add_argument(
+        "--hours",
+        type=float,
+        required=True,
+        help="the hours it keeps the services, estimated: refused past the cap's remainder",
+    )
+    s.add_argument(
+        "--spend-file",
+        action="append",
+        help="another results file whose spend counts toward the cap, such as the answers'",
+    )
     s = sub.add_parser("growth")
     s.add_argument("--points", action="append", required=True)
     s.add_argument("--rig", help="the rig's results, whose generator check decides pooling")
@@ -1042,6 +1317,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "transitions": transitions,
         "run": run,
         "drop": drop,
+        "guard": guard,
         "suite": suite,
         "growth": growth,
         "judge": judge,

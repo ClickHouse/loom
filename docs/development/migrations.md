@@ -137,11 +137,16 @@ names its own user, which another server may not have), under the Postgres autho
 out the partition key of the memory tables and of the tenant-partitioned tables without a
 vector index ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)), and waits
 for every mutation a file issues before recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
-Under the Postgres authority a view of `server/core/schema/mode_views.py` gets its variant
-after a file that redefines it and at the end of every run
-([conversation state](../architecture/storage-layout.md#conversation-state)): a migration
+Under the Postgres authority the runner sends the variant of a view of
+`server/core/schema/mode_views.py` in the place of a file's statement that creates or
+replaces the view, so such a statement does not store the file's ClickHouse-only text in a
+view whose tables exist, and the variant takes none of the errors the file tolerates. A
+statement that runs before a table the variant reads exists is sent as written, and the end
+of a run that applied its files puts the variant into a view that lacks it
+([conversation state](../architecture/storage-layout.md#conversation-state)). A migration
 that changes such a view's columns changes the variant too, which
-`tests/unit/test_mode_views.py` checks.
+`tests/unit/test_mode_views.py` checks, and replaces the view after the statements of the
+same file that the variant needs, since the variant is sent at the view's statement.
 
 Under the Postgres authority a run that is not dry, with files pending or not, ends by
 dropping `memory_code_link_queue_mv` once the code-link worker's first pass has run. The
@@ -334,6 +339,25 @@ letters, digits, `_`, `(`, `)`, `<`, `>`, `=`, `'`, `:` and `->>` between single
 spaces. Other expressions, included columns and additional statements are
 refused before the ledger changes. This is not a general escape from
 transactional migrations.
+
+A partitioned table takes no concurrent build, so the runner builds such a table's
+declared index in steps (`218_memory_journal_by_key.sql`, on the journal). It builds the
+index on each partition concurrently, under the name `<index>_<partition oid>`, where
+`<index>` is the index's name cut to 40 characters, dropping an incomplete one of that
+name first and passing over a partition dropped meanwhile. Two declared indexes on one
+table whose names share those 40 characters are refused before the ledger changes. Then it
+creates the index on the table in one short transaction, under the session's
+`lock_timeout` and retried as an ordinary file is: Postgres adopts each partition's index
+and builds one only on a partition attached since, which the partition worker adds ahead
+of its hour, and empty. That transaction holds back the table's writers, which answer 503
+after `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` as behind an ordinary file's `CREATE INDEX`
+([upgrades](../operations/upgrades.md#how-migrations-run)). A partition attached later
+gets the index as it is attached. The catalog check takes the table's index as a
+partitioned one. Postgres drops no partitioned index concurrently, so an incomplete one
+found at a build, and one a drop file names, is dropped with its partitions' indexes in a
+short transaction under `ACCESS EXCLUSIVE` on the table and every partition. The table's
+readers queue behind it as well as its writers, for up to the 5 s `lock_timeout` a try,
+five tries.
 
 An online index is retired by a later file of this form alone, which drops it
 concurrently (`063_drop_memory_current_newest_live.sql`):

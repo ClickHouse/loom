@@ -2072,6 +2072,10 @@
               "body",
               "options"
             ],
+            "grant": [
+              "body",
+              "options"
+            ],
             "health": [
               "body",
               "options"
@@ -2217,6 +2221,10 @@
               "options"
             ],
             "restore": [
+              "body",
+              "options"
+            ],
+            "revoke": [
               "body",
               "options"
             ],
@@ -4651,6 +4659,7 @@
           "tags_soft",
           "tag_boost",
           "include_superseded",
+          "citations",
           "timeout_s"
         ],
         "assign_category": [
@@ -4867,7 +4876,8 @@
           "labels",
           "derived_from_run",
           "stage",
-          "only_for"
+          "only_for",
+          "readers"
         ],
         "promote": [
           "memory_key",
@@ -5004,6 +5014,7 @@
           "user_id",
           "session_id",
           "run_id",
+          "seq",
           "agent_id",
           "confidence",
           "ttl_seconds",
@@ -5026,7 +5037,8 @@
           "labels",
           "derived_from_run",
           "stage",
-          "only_for"
+          "only_for",
+          "readers"
         ],
         "set_from_messages": [
           "messages",

@@ -75,6 +75,15 @@ class RefsResult:
     # repositories left alone (no mirror here, a held lease, an erasure), each with why
     skipped: list[str] = field(default_factory=list)
 
+    def skip(self, org: str, cns: str, why: str) -> None:
+        """A repository left alone: counted in the pass's outcome, named once in the log,
+        and no failure of the pass. The outcome is stored and served as the worker's pass
+        text, so it names no repository."""
+        entry = f"{org}/{cns}: {why}"
+        if entry not in self.skipped:
+            self.skipped.append(entry)
+            log.info("vocabulary refs: %s/%s skipped: %s", org, cns, why)
+
     def failed(self, error: str, e: BaseException, leg: str) -> None:
         """A repository that raised: `error` joins the errors and `e` is noted on the
         worker's pass under `leg`, so the pass counts as partial."""
@@ -83,7 +92,7 @@ class RefsResult:
 
     def as_dict(self) -> dict[str, Any]:
         counts = {k: v for k, v in vars(self).items() if isinstance(v, int)}
-        return counts | {"skipped": self.skipped[:5], "errors": len(self.errors)}
+        return counts | {"skipped": len(self.skipped), "errors": len(self.errors)}
 
 
 async def follow_all(result: RefsResult, *, until: float) -> None:
@@ -165,7 +174,7 @@ async def _repository(
     or an owed item."""
     gap = await code.mirror_gap(org, cns)
     if gap:
-        result.skipped.append(f"{org}/{cns}: {gap}")
+        result.skip(org, cns, gap)
         return False
     result.repositories += 1
     try:
@@ -175,7 +184,7 @@ async def _repository(
     except leases.LeaseBusy:
         if raise_busy:
             raise
-        result.skipped.append(f"{org}/{cns}: busy")
+        result.skip(org, cns, "busy")
         return None
     result.backlog += int(left)
     return left
@@ -183,7 +192,7 @@ async def _repository(
 
 async def _under_lease(org: str, cns: str, result: RefsResult, until: float) -> bool:
     if await erasing.being_erased(org, cns):  # its rows are being deleted
-        result.skipped.append(f"{org}/{cns}: being erased")
+        result.skip(org, cns, "being erased")
         return False
     slice_end = min(until, time.monotonic() + REPO_SLICE_S)
     files = RepoReads(org, cns, limits=MIRROR_LIMITS, label="vocabulary refs")

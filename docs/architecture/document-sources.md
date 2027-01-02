@@ -671,7 +671,7 @@ The pass says the same of itself: `cut_reason` beside `cut` in its outcome is th
 bound that stopped it, stored in the `detail` of its `loom.worker_status` row and
 printed by `loom knowledge sync` as the limit the pass stopped at. A pass that touched
 private work records a code and no outcome, and a worker row read by anyone but a
-platform administrator keeps the outcome's numbers and flags only, so the source's
+platform administrator keeps at most the outcome's numbers and flags, so the source's
 reason is the one to act on.
 
 ### A source's containers
@@ -2377,7 +2377,9 @@ own. When that turn started with a request that still waits, the stamp it claime
 is kept, since its commits read from it whether the turn is full, and the state records
 `full_again` beside it: the turn's last commit clears its own request and writes the
 other as a full request stamped then, which the next turn answers. The op's own audit
-row carries the source and the counts, never an address, an upstream id or a title. A
+row carries the source and the counts, never an address, an upstream id or a title, and
+keys the entries it lists, an email thread at its first part's address; a mirrored
+source's row holds no count and no hash ([labels](labels.md#counts-over-every-document)). A
 caller without the writer role on the namespace is refused by the namespace gate (403),
 whether or not the source exists.
 
@@ -3583,14 +3585,16 @@ item:
 - its `outcome` is null where `extend` or `keep_reason` is sent, since `only_here` decides
   it, and who loses reach counts such a registration as one the confirm may retire;
 - nothing the copies decide refuses it (`not_extendable`, `labels_not_repointable`, the
-  readiness's `copies_per_item`), and no `preview_sha256` is answered.
+  readiness's `copies_per_item`), and no `preview_sha256` is answered but for the
+  retirement without counts below.
 
-The decisions are counted for every caller, each judged by its own row. Such a caller's
-confirm answers `VALIDATION_FAILED` (422) before any count is read: with `reason:
-read_per_item` while a registration counted is read per item, which no request with a
-principal passes, so the consolidation is finished by hand (below); with `reason:
-labels_leave_rows_out` otherwise. Where the removals cannot be judged, no caller is
-served the counts, and `copies_served` reads the scope's flags in the order
+The decisions are counted for every caller, each judged by its own row. Where its labels
+may hide a copy, such a caller's confirm answers `VALIDATION_FAILED` (422, `reason:
+labels_leave_rows_out`) before any count is read. Where a registration counted is read
+per item, the caller's label state is not read, so neither that refusal nor the ones
+below for a label state that cannot be judged apply: the confirm runs without counts or
+is refused, as below. Where the removals cannot be judged, no caller is served the
+counts, and `copies_served` reads the scope's flags in the order
 `namespace_labels.short_scope` does. Removals that went unread, or a gate check that
 holds a lapsed entry that could not verify (`removals_unverified`), or a scope that could
 not be read at all, withhold the dry run's counts with `knowledge.source.consolidate:
@@ -3616,7 +3620,38 @@ whether any labelled row of the org carries a per-item copy a collection-wide su
 holds, runs only for a request that reads every copy: a retiring registration read per
 item withholds the counts from any other.
 
-A consolidation withheld for `read_per_item` is finished by hand with the writes it makes
+Where a registration counted is read per item, a request with a principal, or narrowed to
+an audience, still retires the registrations named when it sends neither `extend` nor
+`keep_reason` (`consolidate._uncounted_refusal`). With no option every registration named
+retires whatever its copies hold (`_outcome`), and `preview_sha256` covers no count, so
+the dry run answers it, the same hash a request that reads every copy is answered, and the
+confirm runs without reading a count. The survivor's readiness counts no copy
+(`copies_per_item`), as a removal by hand checks none; its permission clock is still
+checked. The steps are the consolidation's: `repoint` re-points the labels and edges
+citing every copy, and the removal removes every copy, since both are the request of the
+registrations' admin, not a read; the answer holds no count. How long the confirm runs,
+and whether a label that a write moved meanwhile answers `labels_moving`, follow the
+copies it acts on, as a removal by hand's do. The decision to run it reads the options
+and the registrations' `access` alone, no copy, no count and not the caller's label
+state: a caller whose labels may hide a collection-wide copy, or whose label state cannot
+be read, confirms it too, as it may remove the duplicate by hand, and is answered no
+count. Two cases stay refused before any count is read, in this order, and their dry runs
+answer no hash:
+
+- a registration read per item retiring into a survivor read collection-wide, whatever
+  options are sent: 422 `per_item_into_collection_wide`. A label entry names only a
+  per-item copy, since one naming the survivor's copy would widen who reads the row to
+  every reader of its namespace, so the consolidation refuses while a labelled row carries
+  the retiring copy of an item the survivor holds (`labels_not_repointable`, below), and
+  whether one does turns on copies each item's list decides. Pick a survivor read per
+  item, or finish by hand;
+- otherwise `extend` or `keep_reason`, whose outcome `only_here` decides: 422
+  `read_per_item`.
+
+The dashboard's dialog offers this confirm where a dry run with `read_per_item` answers a
+hash, and otherwise the steps by hand.
+
+A consolidation the confirm above refuses is finished by hand with the writes it makes
 itself, and its dialog gives these steps. First grant the readers who lose reach, through
 the grants the dry run still offers. To keep the duplicate's items, add the entries
 of its item list the survivor's lacks to the survivor (`knowledge.source.update` with
@@ -3643,11 +3678,13 @@ through the grants the dry run still offers.
 
 Where neither the survivor nor a retiring registration is read per item, the counts are
 withheld for another registration of the upstream kept without a reason, one the
-consolidation does not name. Finish that one first: remove it by hand as above, or record
-its `duplicate_reason` if it stays. It then leaves the registrations the consolidation
-counts, and the op runs for an admin whose labels hide no copy, with its checks and
-re-points. The answer does not name the registration that withheld the counts;
-`knowledge.source.list` answers each registration's `access`.
+consolidation does not name, and the retirement without counts above runs. To send
+`extend` or `keep_reason`, or to have the survivor's readiness counted, finish that one
+first: remove it by hand as above, or record its `duplicate_reason` if it stays. It then
+leaves the registrations the consolidation counts, and the op runs for an admin whose
+labels hide no copy, with its counts and checks. The answer does not name the
+registration that withheld the counts; `knowledge.source.list` answers each
+registration's `access`.
 
 A label entry names a per-item copy by its mirror, whose list the item check reads, and a
 collection-wide copy has no list to name. So a per-item retiring copy whose survivor is
@@ -3673,9 +3710,10 @@ the same id and adds nothing. The confirm is a person's act over HTTP
 before any read (`preview_required`). It runs under the cluster lease of the org and
 tenant and reads the registrations inside it, so a confirm that waited on another finds
 what that one retired as retired. It checks the survivor's readiness, reads each retiring
-registration's counts, checks the hash, and only then reads the rest of what the dry run
-shows and every page of the labels check. Then for each retiring registration it records
-each step before running it as a `source_consolidation` evidence record
+registration's counts where it is answered them, checks the hash, and only then reads the
+rest of what the dry run shows and every page of the labels check. Then for each retiring
+registration it records each step before running it as a `source_consolidation` evidence
+record
 (`governance_journal.EVIDENCE_KINDS`, which `loom reconcile` reads and never makes again),
 with a record id every attempt at the same confirm shares
 (`governance_journal.evidence_change`). Only the reads of copies in a mirror run as
@@ -4184,7 +4222,19 @@ Search discovers chunk keys and scores without returning chunk text. Each leg ch
 candidates in batches of at most 64 until its admitted pool fills or its stream ends;
 denied candidates consume no pool position or fusion rank. Content reads bind the
 exact admitted namespace, address, chunk index, version and revision under the requested
-embedding model. A missing key is omitted without substituting a later version.
+embedding model. A missing key is omitted without substituting a later version. A copy's
+chunks are admitted by its document's revision under both authorities: a chunk of another
+revision holds that revision's text, written with the list it held, and is never served.
+Under the Postgres authority the head says which chunks of its revision it serves, as for
+every document ([knowledge search](storage-authority.md#knowledge-search)): those of the
+version it records while it records that revision's chunks, every live one otherwise (a
+head `loom authority migrate` copied, one a reconcile moved onto ClickHouse's row, or one
+whose revision an older build numbered), as the ClickHouse authority serves a copy's.
+Either way the copy's current list admits them. Such a head also serves the chunks a
+refused write of its revision left live under its own list, until the source's next write
+that inserts chunks, as the ClickHouse authority serves them: only writes that take no
+source claim number one revision twice, and the refused one's chunks hold the text and
+list it fetched.
 Duplicate or unexpected rows discard all mirrored legs. Permissions are checked again
 after content is fetched. Listing evidence and any group membership relied on must
 still be fresh before the content leaves the checked leg. Independent email, owner, domain or public grants
@@ -4420,10 +4470,12 @@ the public fallback. No reranking provider receives the provisional pools.
   ledger rows out whole: until the fold below carries a marked request's spend, a
   mirror's spend is in no fleet or consumer total.
 - **Private events have separate physical storage.** Ordinary events stay in
-  `agent_events`; marked requests and mirror workers write `agent_events_private`.
-  The ordinary table's CHECK excludes marked rows and mirror namespaces. Analysts
-  read ordinary events through a signed, namespace-scoped view. Their grants cover
-  neither physical event table, so its storage metadata is also private.
+  `agent_events`; marked requests, mirror workers and the decision mining worker's
+  runs of a per-item source, a marked row in the source's namespace, write
+  `agent_events_private`. The ordinary table's CHECK excludes marked rows and mirror
+  namespaces. Analysts read ordinary events through a signed, namespace-scoped view.
+  Their grants cover neither physical event table, so its storage metadata is also
+  private.
   `loom ch-setup --apply-analyst-sql` verifies the native policy definitions in
   Loom's database before granting access to the views.
 - **Private event reads are folded and masked.** The analytics export and
@@ -5169,10 +5221,12 @@ stored preview only at an admitted live document version and revision. Under Pos
 the current head supplies these fields and computes only the first 220 content bytes
 in the database, including for encoded text; no full body crosses into the list reader.
 Chunk counts belong to that same storage copy and revision. They count distinct
-embedding-model and section-index pairs, including sections awaiting embeddings. A
-Postgres count also requires the head's recorded chunk version; a current revision
-without recorded chunks counts zero. Permission and serving-state proofs must remain
-current through the list's final read before any count or lookahead is returned.
+embedding-model and section-index pairs, including sections awaiting embeddings, among
+every chunk of the revision ClickHouse reads as live. A count serves no chunk, so it is
+the same statement under both authorities, whatever chunk version the head records
+([knowledge search](storage-authority.md#knowledge-search)). Permission and
+serving-state proofs must remain current through the list's final read before any count
+or lookahead is returned.
 Metadata discovery groups complete public address families before a public cursor or
 limit. Postgres reads internal pages of 64 rows, releasing the connection before
 permission checks; it reads every page without a candidate cutoff. Ordinary shadow

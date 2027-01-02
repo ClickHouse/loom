@@ -16257,7 +16257,7 @@ export interface KnowledgeSourceInspectOutput {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
-  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and… */
   mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
@@ -16448,7 +16448,7 @@ export interface KnowledgeSourceEntry {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
-  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and… */
   mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   repo?: string;
@@ -20856,6 +20856,7 @@ export interface MemoryAskInput {
   recent_messages?: RecentMessage[];
   observation_date?: string;
   gh_items_fallback?: boolean | null;
+  citations?: "inline" | "none";
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21252,6 +21253,8 @@ export interface MemoryGetOutput {
   redacted_at?: string | null;
   redaction_reason?: string | null;
   withheld?: "refused" | null;
+  /** Position of this memory in its run, omitted when none was stored. */
+  seq?: number | null;
   found: boolean;
   next?: string;
   searched?: string;
@@ -21450,6 +21453,8 @@ export interface BulkSetEntry {
   /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other… */
   derived_from_complete?: boolean;
   memory_key: string;
+  /** Position of this memory in its run. Omit it to keep the stored position on a revision, and to store none on a new row. */
+  seq?: number | null;
   memory_type?: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean;
   confidence?: number;
@@ -21458,6 +21463,8 @@ export interface BulkSetEntry {
   evidence_class?: "" | "firsthand" | "reported" | "inferred";
   ttl_seconds?: number | null;
   tags?: string[];
+  /** Principal ids allowed to read this memory: left out keeps the stored list, empty keeps today's reach, and any other list replaces that reach so only these ids… */
+  readers?: string[] | null;
   stage?: "" | "decided" | "undecided";
   only_for?: "" | "session" | "branch";
   entities?: string[];
@@ -22911,6 +22918,24 @@ export interface MemoryGetByIdOutput {
   entity_types?: Record<string, string> | null;
 }
 
+export interface MemoryReadersInput {
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  memory_key?: string | null;
+  tag?: string | null;
+  principal: string;
+}
+
+export interface MemoryReadersOutput {
+  updated?: number;
+  readers?: string[];
+  memory_keys?: string[];
+}
+
 export interface MemoryHealthInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -24030,9 +24055,13 @@ export interface MemorySetInput {
   /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other… */
   derived_from_complete?: boolean;
   memory_key: string;
+  /** Position of this memory in its run. Omit it to keep the stored position on a revision, and to store none on a new row. */
+  seq?: number | null;
   memory_type?: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean;
   tags?: string[];
+  /** Principal ids allowed to read this memory: left out keeps the stored list, empty keeps today's reach, and any other list replaces that reach so only these ids… */
+  readers?: string[] | null;
   /** `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. */
   stage?: "" | "decided" | "undecided";
   /** Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. Default everywhere. */
@@ -24827,6 +24856,16 @@ export interface MemorySearchInput {
   auto_touch?: boolean;
   user_id?: string | null;
   run_id?: string | null;
+  /** Keep only rows stored at this position. */
+  seq?: number | null;
+  /** Keep rows whose position is at least this. */
+  seq_from?: number | null;
+  /** Keep rows whose position is at most this. */
+  seq_to?: number | null;
+  /** Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. */
+  near_seq?: number | null;
+  /** Positions either side of `near_seq` to keep; 1 when omitted. Requires `near_seq`. */
+  window?: number | null;
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
@@ -24993,6 +25032,16 @@ export interface MemorySearchTraceInput {
   auto_touch?: boolean;
   user_id?: string | null;
   run_id?: string | null;
+  /** Keep only rows stored at this position. */
+  seq?: number | null;
+  /** Keep rows whose position is at least this. */
+  seq_from?: number | null;
+  /** Keep rows whose position is at most this. */
+  seq_to?: number | null;
+  /** Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. */
+  near_seq?: number | null;
+  /** Positions either side of `near_seq` to keep; 1 when omitted. Requires `near_seq`. */
+  window?: number | null;
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
@@ -27274,6 +27323,7 @@ export interface SnapshotMemoryRow {
   source_class?: string;
   evidence_class?: string;
   source_resource_id?: string;
+  seq?: number | null;
   verified_by?: string;
   verified_at?: string | null;
   verified_sha256?: string;
@@ -27344,6 +27394,7 @@ export interface SnapshotLabelledRow {
   source_class?: string;
   evidence_class?: string;
   source_resource_id?: string;
+  seq?: number | null;
   verified_by?: string;
   verified_at?: string | null;
   verified_sha256?: string;
@@ -34078,6 +34129,7 @@ export type OpName =
   | "memory.for_file"
   | "memory.get"
   | "memory.get_by_id"
+  | "memory.grant"
   | "memory.health"
   | "memory.history"
   | "memory.import"
@@ -34115,6 +34167,7 @@ export type OpName =
   | "memory.related"
   | "memory.resolve_orphan_duplicates"
   | "memory.restore"
+  | "memory.revoke"
   | "memory.search"
   | "memory.search_trace"
   | "memory.search_trace_log"
@@ -34732,6 +34785,7 @@ export interface OpMap {
   "memory.for_file": { input: MemoryForFileInput; output: MemoryForFileOutput };
   "memory.get": { input: MemoryGetInput; output: MemoryGetOutput };
   "memory.get_by_id": { input: MemoryGetByIdInput; output: MemoryGetByIdOutput };
+  "memory.grant": { input: MemoryReadersInput; output: MemoryReadersOutput };
   "memory.health": { input: MemoryHealthInput; output: MemoryHealthOutput };
   "memory.history": { input: MemoryHistoryInput; output: MemoryHistoryOutput };
   "memory.import": { input: MemoryImportInput; output: MemoryImportOutput };
@@ -34769,6 +34823,7 @@ export interface OpMap {
   "memory.related": { input: MemoryRelatedInput; output: MemoryRelatedOutput };
   "memory.resolve_orphan_duplicates": { input: MemoryResolveOrphanDuplicatesInput; output: MemoryResolveOrphanDuplicatesOutput };
   "memory.restore": { input: MemoryRestoreInput; output: MemoryRestoreOutput };
+  "memory.revoke": { input: MemoryReadersInput; output: MemoryReadersOutput };
   "memory.search": { input: MemorySearchInput; output: MemorySearchOutput };
   "memory.search_trace": { input: MemorySearchTraceInput; output: MemorySearchTraceOutput };
   "memory.search_trace_log": { input: MemorySearchTraceLogInput; output: MemorySearchTraceLogOutput };
@@ -35386,6 +35441,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"include_documents": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage", appliedFields: {"include_embedding_models": "", "with_entity_types": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"with_entity_types": "", "reply_offset": "", "audience": "audience"} },
+  { name: "memory.grant", group: "memory", method: "grant", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied", "per_item_outcome": "", "entries[].valid_to": "valid_to_written"}, storesContent: true },
@@ -35423,10 +35479,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.related", group: "memory", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.resolve_orphan_duplicates", group: "memory", method: "resolveOrphanDuplicates", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "memory.restore", group: "memory", method: "restore", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "memory.revoke", group: "memory", method: "revoke", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "memory.search", group: "memory", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"entity_type": "", "exclude_tags": "", "since": "", "tags_every": "", "until": "", "audience": "audience"} },
   { name: "memory.search_trace", group: "memory", method: "searchTrace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, appliedFields: {"exclude_tags": "", "tags_every": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.search_trace_log", group: "memory", method: "searchTraceLog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": "", "disclosure": "", "preview_sha256": "", "entity_types": "", "only_for": "", "private": "", "stage": "", "audience": "audience", "char_limit": "", "citations": "", "classify": "", "clear_expiry": "", "confidence": "", "dry_run": "", "entities": "", "evidence_class": "", "expire_reason": "", "files": "", "if_match_sha256": "", "include_per_item": "", "memory_key": "", "memory_type": "", "on_expire": "", "pinned": "", "proposed": "", "relations": "", "sensitivity": "", "source_class": "", "source_resource_id": "", "source_trace": "", "tags": "", "ttl_seconds": "", "valid_at": "", "valid_to": "", "value": ""}, storesContent: true },
+  { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": "", "disclosure": "", "preview_sha256": "", "entity_types": "", "only_for": "", "private": "", "stage": "", "audience": "audience", "char_limit": "", "citations": "", "classify": "", "clear_expiry": "", "confidence": "", "dry_run": "", "entities": "", "evidence_class": "", "expire_reason": "", "files": "", "if_match_sha256": "", "include_per_item": "", "memory_key": "", "memory_type": "", "on_expire": "", "pinned": "", "proposed": "", "readers": "", "relations": "", "sensitivity": "", "seq": "", "source_class": "", "source_resource_id": "", "source_trace": "", "tags": "", "ttl_seconds": "", "valid_at": "", "valid_to": "", "value": ""}, storesContent: true },
   { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1050, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": "", "per_item_outcome": "", "audience": "audience"} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
@@ -35933,6 +35990,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_for_file": "memory.for_file",
   "loom_memory_get": "memory.get",
   "loom_memory_get_by_id": "memory.get_by_id",
+  "loom_memory_grant": "memory.grant",
   "loom_memory_health": "memory.health",
   "loom_memory_history": "memory.history",
   "loom_memory_import": "memory.import",
@@ -35965,6 +36023,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_related": "memory.related",
   "loom_memory_resolve_orphan_duplicates": "memory.resolve_orphan_duplicates",
   "loom_memory_restore": "memory.restore",
+  "loom_memory_revoke": "memory.revoke",
   "loom_memory_schema_approve": "memory_schema.approve",
   "loom_memory_schema_list": "memory_schema.list",
   "loom_memory_schema_propose": "memory_schema.propose",

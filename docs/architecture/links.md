@@ -1219,7 +1219,10 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   extractor whose outputs are all keys does not run there. An extractor whose scan stops
   at the scan budget or the reads reads nothing more of the item: it is counted
   `read_in_part` once, plain and under its label, and its asserter is held, so the write
-  keeps the live links it did not state again as stored.
+  keeps the live links it did not state again as stored. A held link written under other
+  label columns than the owner head's is written again with the head's, at a new version
+  and counted nowhere, so a derive that relabels its owner leaves no held link on the
+  old ones.
 - **Keys.** A write whose stored row names the sync as its author, as the derive's
   `written_by_source` reads it (the sync's own, or a rechunk or reindex of a synced
   item's unchanged text, which `writes._author_for` leaves to the sync), keys its

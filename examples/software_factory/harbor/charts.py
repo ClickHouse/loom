@@ -179,7 +179,7 @@ def chart_data(protocol, entries, views_manifest):
         "model": protocol.get("model_id"),
         "attempt_budget_usd": protocol["attempt_budget_usd"],
         "study_role": protocol.get("public_reproduction", {}).get("study_role"),
-        "loom_schema_profile": protocol.get("loom_mcp", {}).get("schema_profile"),
+        "loom_plugin_version": protocol.get("loom_plugin", {}).get("version"),
         "memory_treatment": protocol.get("public_reproduction", {}).get("memory_treatment", {}),
         "reporting_implementation": reporting_identity(),
         "run_id": hashlib.sha256(str(output).encode()).hexdigest()[:16],

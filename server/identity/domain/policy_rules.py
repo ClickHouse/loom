@@ -53,7 +53,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from server.core.event_source import ALL_EVENTS, ARGS_WITHHELD
+from server.core.event_source import ARGS_WITHHELD, LABELLED_EVENTS, served_sql, unlabelled_sql
 
 log = logging.getLogger(__name__)
 
@@ -337,6 +337,12 @@ class CallContext:
     # three as `-` (`compile_breadth`), and reads the marked calls recorded under the
     # label it counts and under the three above.
     exposed_as: tuple[str, str, str] | None = None
+    # The hashes of the labels of the ledger rows a dry run lists to its caller
+    # (`policy.check`), which its reads take alone of the rows that carry labels
+    # (`event_source.served_sql`): a row filed through a row the caller may not read
+    # changes no count, time or protected-history mark the check answers. None for the
+    # gate, whose verdict counts every row.
+    served_labels: tuple[int, ...] | None = None
 
     def key_clause(self, key: KeyKind) -> tuple[str, dict[str, Any]]:
         """The pin: which slice of the trace this leaf may see."""
@@ -353,6 +359,24 @@ class CallContext:
             clause += " AND user_id = {p_user:String}"
             params["p_user"] = self.user_id
         return clause, params
+
+    def served_clause(self, params: dict[str, Any]) -> list[str]:
+        """The term that leaves out the rows whose labels the caller is not served, for a
+        dry run (`served_labels`); none for the gate."""
+        if self.served_labels is None:
+            return []
+        params["p_ledger_labels"] = list(self.served_labels)
+        return [served_sql("", "p_ledger_labels")]
+
+    def shown(self, aggregate: str, condition: str, alias: str) -> str:
+        """For the gate, whose verdict counts every row, `aggregate` (a template of one
+        `{}`) over the rows that meet `condition` and carry no labels, as `alias`: the
+        value its decision shows, in the 403 and the decision row, judges no caller, so a
+        row filed through a row some caller may not read changes no value it shows. '' for
+        a dry run, whose rows are judged (`served_clause`)."""
+        if self.served_labels is not None:
+            return ""
+        return f", {aggregate.format(f'({condition}) AND {unlabelled_sql()}')} AS {alias}"
 
     def now_clause(self, params: dict[str, Any]) -> str:
         """The decision instant in SQL: the pinned `now` as a parameter, else the
@@ -408,6 +432,7 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
         _NOT_WORKER,
         f"ts <= {now}",
         f"ts >= {now} - INTERVAL {{p_secs:UInt32}} SECOND",
+        *ctx.served_clause(params),
     ]
     predicates = ["mirror_marked = 0"]
     unresolved = False
@@ -444,12 +469,14 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
         where.append(
             "(operation IN {p_left:Array(String)} OR operation IN {p_anchor:Array(String)})"
         )
+        anchored = f"({ordinary}) AND operation IN {{p_anchor:Array(String)}}"
+        left = f"({ordinary}) AND operation IN {{p_left:Array(String)}}"
         sql = (
             "SELECT max(mirror_marked) AS protected_history, "
-            f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_anchor:Array(String)}})"
-            " AS anchor_ts, "
-            f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_left:Array(String)}}) AS left_ts"
-            f"{counted} FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
+            f"maxOrNullIf(ts, {anchored}) AS anchor_ts, maxOrNullIf(ts, {left}) AS left_ts"
+            f"{ctx.shown('maxOrNullIf(ts, {})', anchored, 'anchor_shown')}"
+            f"{ctx.shown('maxOrNullIf(ts, {})', left, 'left_shown')}"
+            f"{counted} FROM {LABELLED_EVENTS} WHERE " + " AND ".join(where)
         )
         return CompiledLeaf(
             sql=sql, params=params, kind="not_since", unresolved=unresolved, withheld=withheld
@@ -457,8 +484,9 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
     params["p_ops"] = list(leaf.operation)
     where.append("operation IN {p_ops:Array(String)}")
     sql = (
-        f"SELECT max(mirror_marked) AS protected_history, countIf({ordinary}) AS n{counted} "
-        f"FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
+        f"SELECT max(mirror_marked) AS protected_history, countIf({ordinary}) AS n"
+        f"{ctx.shown('countIf({})', ordinary, 'n_shown')}{counted} "
+        f"FROM {LABELLED_EVENTS} WHERE " + " AND ".join(where)
     )
     return CompiledLeaf(
         sql=sql, params=params, kind=leaf.op, unresolved=unresolved, withheld=withheld
@@ -522,11 +550,11 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
     if leaf.operation:
         common.append("operation IN {p_ops:Array(String)}")
         params["p_ops"] = list(leaf.operation)
-    history = " AND ".join([*common, history_pin, _NOT_WORKER])
+    history = " AND ".join([*common, history_pin, _NOT_WORKER, *ctx.served_clause(params)])
     where = " AND ".join([*common, pin])
     sql = (
         "SELECT uniqExact(k) AS n, "
-        f"(SELECT max(mirror_marked) FROM {ALL_EVENTS} WHERE "
+        f"(SELECT max(mirror_marked) FROM {LABELLED_EVENTS} WHERE "
         f"{history}) AS protected_history "
         f"FROM {EXPOSURES_TABLE} ARRAY JOIN returned_keys AS k WHERE {where}"
     )

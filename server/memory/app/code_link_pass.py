@@ -83,16 +83,17 @@ class PassResult:
             "event_refs": self.event_refs,
             "event_written_fallback": self.event_written_fallback,
             "event_refs_dropped": self.event_refs_dropped,
-            "skipped": self.skipped[:5],
+            "skipped": len(self.skipped),
             "errors": len(self.errors),
         } | ({"revisions": self.revisions} if self.revisions is not None else {})
 
     def skip(self, leg: str, why: str) -> None:
         """A leg (one repository's link or recheck) not run because this host has no
         mirror to read (`why`, `code.mirror_gap`), or a range whose callees could not be
-        followed: named once in the pass's outcome and the log, and no failure of the pass.
-        The leg's links stay as they are for a pass on a host that has the mirror; those of
-        such a range are computed whole again."""
+        followed: counted in the pass's outcome, named once in the log, and no failure of
+        the pass. The outcome is stored and served as the worker's pass text, so it names no
+        repository. The leg's links stay as they are for a pass on a host that has the
+        mirror; those of such a range are computed whole again."""
         entry = f"{leg}: {why}"
         if entry not in self.skipped:
             self.skipped.append(entry)

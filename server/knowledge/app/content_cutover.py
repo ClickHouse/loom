@@ -5,6 +5,14 @@ of a shard lost before its backup are `content_cutover_run`'s. No path calls it 
 
 For a namespace it:
 
+0. gives each live document main keeps in ClickHouse with no head in Postgres a head at its
+   newest row (`pg_documents.first_heads`), its live addresses read `HEADLESS_PAGE` at a
+   time and the rows of those with no head a page of `content_cutover_page_documents` at a
+   time: a document written before its namespace had heads, which main's reads serve from
+   ClickHouse, such as a decided assistant rule's (`pg_learnings.rule_promoted`), is copied
+   as every other is, since step 9 drops main's rows. One whose address, keys or revision
+   Postgres cannot store stays headless and is not copied, and one whose `doc_id` the
+   erasure evidence names is left;
 1. makes its directory row, naming the served embedder's vectors cut to the content width
    (`settings.content_provider_model()`), or sets a row a stopped copy made to that model
    alone when it names anything else (another model, a switch, or a retired model), and
@@ -25,16 +33,19 @@ For a namespace it:
    (`vector_training.cover`), recomputes the trained centres, then rebuilds the bitmaps
    with their counts;
 5. recounts `term_df` and writes its rollup;
-6. writes the `held_keys` row of each copied version a document target of a hold active
-   on main names and wraps each source key a source or repository target keeps under its
-   hold's key (`content_holds`); makes the key of each active hold and copies every
-   original main's catalog holds of the namespace into `document_blobs`, sealed under the
-   namespace's source-0 sealing subkey, or, for one no stored version or head names while a
-   hold is active, once under each active hold's key with that hold's number; and carries
-   each `waiting` row of a user erasure in `loom.erasure_hold_waits` as a `hold_waits` row
-   per (hold, erasure, document). A waiting row of another scope refuses the namespace
-   before step 1 places it: no shard's release leg runs its step;
-7. verifies what the shard holds against what main holds, and records the namespace done.
+6. makes the key of each hold active on main, once, and wraps each source key a source or
+   repository target keeps under its hold's key; writes the `held_keys` row of each copied
+   version a document target names (`content_holds`); copies every original main's catalog
+   holds of the namespace into `document_blobs`, sealed under the namespace's source-0
+   sealing subkey, or, for one no stored version or head names while a hold is active, once
+   under each active hold's key with that hold's number; and carries each `waiting` row in
+   `loom.erasure_hold_waits` of a scope whose step a shard's release leg runs
+   (`content_holds.SHARD_SCOPES`: a user's, a namespace's, a list's or a label reach's) as a
+   `hold_waits` row per (hold, erasure, document) naming that scope and, but for a user's,
+   the versions its release ends. A waiting row of any other scope, or one that names no
+   hold, refuses the namespace before step 1 places it;
+7. verifies what the shard holds against what main holds, the waits by scope, and records
+   the namespace done.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first, and a row that names anything but the run's model alone
@@ -50,8 +61,9 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import batched
 from typing import Any, Final
 from uuid import UUID
 
@@ -67,7 +79,7 @@ from server.core import (
 from server.core.content_directory import Entry
 from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.vectors.prefix import parse_prefix_label
-from server.erasure.app import content_masking
+from server.erasure.app import content_masking, label_reach
 from server.knowledge.app import (
     content_holds,
     content_recount,
@@ -95,6 +107,7 @@ from server.knowledge.store import (
     document_text,
     hold_keys,
     pg_blobs,
+    pg_documents,
     shard_sync,
     shard_writes,
     source_keys,
@@ -113,8 +126,6 @@ CARRIED_TABLES: Final = tuple(
 )
 # The dataset catalog, which Postgres holds beside ClickHouse's projection of it.
 _DATASETS = "datasets"
-# The scope of the erasure waits a shard keeps: a user erasure's (`content_holds.wait_row`).
-_USER_WAIT = "user_id"
 # The one writer bucket a namespace's directory row starts with.
 _BUCKET = 0
 # The order a page's rows go in: the heads last, so a head never names rows that did not land.
@@ -135,12 +146,13 @@ _TEXT = ("content", "hidden_json", "hidden_visible", "hidden_reviewed", *cc.SEAL
 _WHO = ("agent", "user_id", "session_id")
 # The most addresses a refusal names.
 _NAMED = 5
+# The erasure scopes whose carried wait ends every version the copy wrote of its document.
+_WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
 
 
 class CutoverMismatch(RuntimeError):
-    """A namespace's copy did not verify: its shard holds other rows than main holds, or
-    main holds a head whose text the copy would not hold. The run raises it too for a
-    namespace main holds documents of with no verified copy once the copy ended."""
+    """The copy cannot carry a namespace onto its shard as main holds it; the message says
+    why."""
 
 
 @dataclass
@@ -150,7 +162,8 @@ class Expected:
     and deleted heads under main's content hashes, the documents, the segments (a chunk of
     each version copied), the vectors by model (the chunks of the live and deleted versions
     that hold one), a code row for each live one, the sync entries, each per-document
-    table's rows less those left out, the originals with their bytes, and the waits."""
+    table's rows less those left out, the originals with their bytes, and the waits by
+    scope."""
 
     heads: Counter[str] = field(default_factory=Counter)
     checksum: int = 0
@@ -161,7 +174,7 @@ class Expected:
     sync_entries: int = 0
     carried: dict[str, int] = field(default_factory=dict)
     originals: tuple[int, int] = (0, 0)
-    hold_waits: int = 0
+    hold_waits: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -202,9 +215,8 @@ async def cutover_org(org: str) -> list[str]:
 
 async def cutover_namespace(org: str, namespace: str) -> bool:
     """Copy one namespace to its shard and verify it; False for one already verified.
-    CutoverMismatch when a head's segments would not hold main's text, or when the shard
-    holds other rows than main holds. Its reads of main's document tables pass the guard
-    on them (`shard_replaced_tables.migrating`)."""
+    CutoverMismatch when the copy cannot carry it as main holds it. Its reads of main's
+    document tables pass the guard on them (`shard_replaced_tables.migrating`)."""
     with shard_replaced_tables.migrating():
         return await _cutover_namespace(org, namespace)
 
@@ -213,7 +225,8 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
     if await store.done(org, namespace):
         return False
     # Before the placement: a namespace its waits refuse is neither placed nor copied.
-    waiting = await user_waits(org, namespace)
+    waiting = await carried_waits(org, namespace)
+    await adopt_headless(org, namespace)
     entry, fresh = await _place(org, namespace)
     [shard] = entry.shard_ids()
     c = await content_directory.writer_client(shard)
@@ -233,8 +246,8 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
 async def copy_namespace(
     c: ch.ContentShardClient, entry: Entry, shard: int, waiting: Sequence[Mapping[str, Any]]
 ) -> None:
-    """Steps 2-7 of one namespace onto `shard`, behind `c`, with main's waiting user
-    erasures of it `waiting` (`user_waits`)."""
+    """Steps 2-7 of one namespace onto `shard`, behind `c`, with main's waiting erasures of
+    it `waiting` (`carried_waits`)."""
     expected = Expected()
     await _copy_documents(c, entry, expected)
     await _carry(c, entry, expected)
@@ -247,6 +260,37 @@ async def copy_namespace(
     await _waits(c, entry, waiting, expected)
     await verify(c, entry, expected)
     await _verify_holds(entry, holds)
+
+
+async def adopt_headless(org: str, namespace: str) -> int:
+    """Step 0: a head for each live document main keeps of the namespace in ClickHouse with
+    none in Postgres (`pg_documents.first_heads`), its addresses read a page of
+    `store.HEADLESS_PAGE` at a time and the rows of those with no head a page of
+    `content_cutover_page_documents`, as the copy reads texts. How many it gave one."""
+    made = unstorable = erased = headed = 0
+    after = ""
+    while True:
+        uris, after = await store.headless_page(org, namespace, after)
+        for part in batched(uris, settings.content_cutover_page_documents):
+            rows = await store.headless_rows(org, namespace, part)
+            found = await pg_documents.first_heads(org, namespace, rows)
+            made += len(found.made)
+            unstorable += found.unstorable
+            erased += found.erased
+            headed += found.headed
+        if not after:
+            break
+    if made or unstorable or erased or headed:
+        log.info(
+            "content cutover: %s: %d headless documents given a head; left headless: %d "
+            "Postgres cannot store, %d erased, %d a writer gave a head first",
+            quoted_scope(org, namespace),
+            made,
+            unstorable,
+            erased,
+            headed,
+        )
+    return made
 
 
 async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
@@ -818,17 +862,20 @@ async def _document_keys(
 
 
 async def _holds(c: ch.ContentShardClient, entry: Entry) -> content_holds.Holds:
-    """Write the `held_keys` row of each copied version a document target of a hold active
-    on main names, and wrap each source key a source or repository target keeps under its
-    hold's key, each hold's key made where it has none. The holds read."""
+    """Make the key of each hold active on main where it has none, once, for these writes,
+    `_originals` and `_verify_holds`, and in the same transaction wrap each source key a
+    source or repository target keeps under its hold's key; then write the `held_keys` row
+    of each copied version a document target names. The holds read."""
     holds = await content_holds.read(entry)
     if not holds.numbers:
         return holds
-    lacking = await content_holds.lacking_rows(entry, holds)
-    await shard_writes.insert(c, "held_keys", [r for rows in lacking.values() for r in rows])
     kept = await content_holds.kept_source_keys(entry, holds)
     async with pg.transaction() as conn:
-        await content_holds.rewrap(conn, entry, holds, kept)
+        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.numbers])
+        # A wrap joins its hold's key: made first, or it writes nothing.
+        await hold_keys.rewrap(conn, entry.org, kept)
+    lacking = await content_holds.lacking_rows(entry, holds)
+    await shard_writes.insert(c, "held_keys", [r for rows in lacking.values() for r in rows])
     return holds
 
 
@@ -899,7 +946,7 @@ async def _original_keys(
     entry: Entry, holds: content_holds.Holds
 ) -> tuple[content_seal.SealingKey, list[tuple[int, content_seal.SealingKey]]]:
     """The namespace's source-0 sealing subkey, and each active hold's number with its
-    sealing subkey (`hold_sealing_key`), the hold's key made where it has none."""
+    sealing subkey (`hold_sealing_key`) of the key `_holds` made."""
     address = (entry.namespace, content_seal.DIRECT)
     async with pg.transaction() as conn:
         found = await source_keys.writer_keys(conn, entry.org, [address], registered=True)
@@ -908,23 +955,34 @@ async def _original_keys(
     _, sealing = content_seal.subkeys(found[address][1])
     if not holds.numbers:
         return sealing, []
-    async with pg.transaction() as conn:
-        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.numbers])
+    async with pg.connection() as conn:
         keys = await hold_keys.unwrapped(conn, entry.org, holds.owner, list(holds.numbers))
     return sealing, [(n, content_seal.hold_sealing_key(keys[n])) for n in sorted(holds.numbers)]
 
 
-async def user_waits(org: str, namespace: str) -> list[dict[str, Any]]:
-    """Main's `waiting` rows of the namespace's erasures, each a user erasure's.
-    CutoverMismatch for a row of another scope (a namespace, speaker or label reach
-    erasure): a shard's wait is a user erasure's, and no shard's release leg runs the step
-    such a row waits to run."""
+async def carried_waits(org: str, namespace: str) -> list[dict[str, Any]]:
+    """Main's `waiting` rows of the namespace's erasures. CutoverMismatch for a row no
+    shard's release leg would finish, which step 9 would write done with its erasure never
+    run on the shard's copy: one that names no hold, which a restore's record writes for a
+    document no active hold covers and the cell's release runs on its next pass; and one of
+    a scope no shard runs a step of (`content_holds.SHARD_SCOPES`), such as a speaker
+    erasure's, or a label reach's at an address with held drafts
+    (`label_reach.DRAFT_WAIT_SCOPE`): the drafts stay in main, but the row also names the
+    held versions, which move to the shard."""
     waiting = await store.waiting(org, namespace)
-    other = Counter(str(r["scope_type"]) for r in waiting if r["scope_type"] != _USER_WAIT)
-    if other:
+    unrun = Counter(
+        str(r["scope_type"]) for r in waiting if r["scope_type"] not in content_holds.SHARD_SCOPES
+    )
+    if unrun:
         raise CutoverMismatch(
             f"{quoted_scope(org, namespace)}: erasures waiting on a legal hold whose step no "
-            f"content shard runs at the release, by scope: {dict(sorted(other.items()))}"
+            f"content shard runs at the release, by scope: {dict(sorted(unrun.items()))}"
+        )
+    unheld = Counter(str(r["scope_type"]) for r in waiting if not r["hold_ids"])
+    if unheld:
+        raise CutoverMismatch(
+            f"{quoted_scope(org, namespace)}: erasures waiting on no legal hold, which the "
+            f"cell's release runs on its next pass, by scope: {dict(sorted(unheld.items()))}"
         )
     return waiting
 
@@ -935,29 +993,71 @@ async def _waits(
     waiting: Sequence[Mapping[str, Any]],
     expected: Expected,
 ) -> None:
-    """Carry each of main's waiting user erasure rows `waiting` of the namespace as a
-    `hold_waits` row per (hold, erasure, document), its document keyed by its address.
-    Main's rows stay `waiting` until step 9, so a shard rebuilt before its backup verifies
-    reads them again."""
-    rows = []
+    """Carry each of main's waiting rows `waiting` of the namespace as a `hold_waits` row
+    per (hold, erasure, document), its document keyed by its address, naming the row's scope
+    and the versions the shard's release ends (`_carried_versions`), a page of
+    `content_cutover_page_documents` documents at a time, each page's versions read from the
+    heads the copy wrote. Main's rows stay `waiting` until step 9, so a shard rebuilt before
+    its backup verifies reads them again."""
+    by_doc: dict[bytes, list[Mapping[str, Any]]] = defaultdict(list)
     for r in waiting:
-        doc_key = content_seal.doc_address(str(r["source_uri"]))
-        erasure = UUID(str(r["erasure_id"]))
-        who = {"agent": str(r["agent"]), "session_id": str(r["session_id"])}
-        for hold in sorted({int(h) for h in r["hold_ids"]}):
-            row = content_holds.wait_row(
-                entry, hold, erasure, doc_key, str(r["user_id"]), done=False
-            )
-            rows.append({**row, **who})
-    await shard_writes.insert(c, "hold_waits", rows)
-    expected.hold_waits = await store.waiting_count(entry.org, entry.namespace)
+        by_doc[content_seal.doc_address(str(r["source_uri"]))].append(r)
+    docs = sorted(by_doc)
+    limit = settings.content_cutover_page_documents
+    for start in range(0, len(docs), limit):
+        page = docs[start : start + limit]
+        whole = [k for k in page if any(r["scope_type"] in _WHOLE_SCOPES for r in by_doc[k])]
+        copied = await store.version_keys(c, entry.org_id, entry.ns_id, whole)
+        rows = []
+        for doc_key in page:
+            versions = [v.content_version for v in copied.get(doc_key, [])]
+            for r in by_doc[doc_key]:
+                rows += _wait_rows(entry, doc_key, r, versions)
+        await shard_writes.insert(c, "hold_waits", rows)
+    expected.hold_waits = await store.waiting_counts(entry.org, entry.namespace)
+
+
+def _wait_rows(
+    entry: Entry, doc_key: bytes, row: Mapping[str, Any], copied: Collection[int]
+) -> list[dict[str, Any]]:
+    """The `hold_waits` rows of main's waiting row `row` of the document `doc_key`, whose
+    versions the copy wrote are `copied`: one per hold the row names."""
+    who = {"agent": str(row["agent"]), "session_id": str(row["session_id"])}
+    versions = _carried_versions(row, copied)
+    rows = []
+    for hold in sorted({int(h) for h in row["hold_ids"]}):
+        wait = content_holds.wait_row(
+            entry,
+            hold,
+            UUID(str(row["erasure_id"])),
+            doc_key,
+            str(row["user_id"]),
+            done=False,
+            scope_type=str(row["scope_type"]),
+            versions=versions,
+        )
+        rows.append({**wait, **who})
+    return rows
+
+
+def _carried_versions(row: Mapping[str, Any], copied: Collection[int]) -> Collection[int]:
+    """The versions the shard's release ends for main's waiting row `row`, whose document's
+    versions the copy wrote are `copied`: every one copied for a namespace's or a list's
+    (`_WHOLE_SCOPES`), which the cell's release takes whole; those a label reach's row names
+    (`label_reach.named_versions`); and none for a user's, whose step reads the heads then.
+    A version written on the shard after the copy is no erasure's and stays."""
+    if row["scope_type"] in _WHOLE_SCOPES:
+        return copied
+    if row["scope_type"] == label_reach.WAIT_SCOPE:
+        return label_reach.named_versions(row)
+    return ()
 
 
 async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
     """Compare the namespace's rows on its shard with what main holds (`Expected`): the
     heads by state, the checksum of the live and deleted heads, the documents, the
     segments, the vectors by model, a code row for each live vector, the sync entries, each
-    per-document table's rows, the originals with their bytes and the waits.
+    per-document table's rows, the originals with their bytes and the waits by scope.
     CutoverMismatch names what differs."""
     found = await store.counts(c, entry.org_id, entry.ns_id, CARRIED_TABLES)
     wanted = {
@@ -981,9 +1081,9 @@ __all__ = [
     "CARRIED_TABLES",
     "CutoverMismatch",
     "Expected",
+    "carried_waits",
     "copy_namespace",
     "cutover_namespace",
     "cutover_org",
-    "user_waits",
     "verify",
 ]

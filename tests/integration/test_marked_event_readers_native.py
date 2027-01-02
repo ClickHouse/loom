@@ -87,7 +87,7 @@ async def test_export_keeps_ordinary_rows_and_neutralizes_all_selected_protected
     client: CHClient, success: bool
 ) -> None:
     org = await insert(client, success=success)
-    rows = await exports.export_agent_events(org, "namespace", "notes", limit=20, ch=client)
+    rows, _ = await exports.export_agent_events(org, "namespace", "notes", limit=20, ch=client)
     assert len(rows) == 4
     ordinary = [r for r in rows if r["success"]]
     marked = [r for r in rows if not r["success"]]

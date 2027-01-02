@@ -257,23 +257,24 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
         return await ch.query_all(sql, params=params)
 
 
-# not a setting: bounds the label lists one read of the last activity judges; the docs state
-# it. The read answers each label list the actors' rows carry in the namespaces the caller
-# reads (`_activity_scope`), and at most one more than this, which tells that the bound was
-# passed. The count takes every list of those rows, served or not, so a read passes it or not
-# whatever labels the caller is served, and a row of a namespace it does not read counts for
-# nothing.
+# not a setting: bounds the label lists and namespaces of rows of one document one read of
+# the last activity judges; the docs state it. The read answers each label list or
+# namespace the actors' rows carry in the namespaces the caller reads (`_activity_scope`,
+# `audit_label.COUNTED_KEY_SQL`), and at most one more than this, which tells that the
+# bound was passed. The count takes every list and namespace of those rows, served or not,
+# so a read passes it or not whatever the caller is served, and a row of a namespace it
+# does not read counts for nothing.
 ACTIVITY_LABEL_LISTS_MAX: Final = 50_000
 
 
 class ActivityUnjudged(Exception):
     """The audit rows were not judged, so no last activity is answered: they carry more
-    than `ACTIVITY_LABEL_LISTS_MAX` label lists, or the label state cannot be read
-    (`reason`)."""
+    than `ACTIVITY_LABEL_LISTS_MAX` label lists and namespaces of rows of one document, or
+    the label state cannot be read (`reason`)."""
 
     def __init__(self, reason: object) -> None:
         # The reason goes to `degradations`, which summarises an error; the text names none.
-        super().__init__("the label lists of the audit rows were not judged")
+        super().__init__("the label lists and namespaces of the audit rows were not judged")
         self.reason = reason
 
 
@@ -307,11 +308,13 @@ async def _activity(
     namespaces and the collections the caller cannot read, without the erasure rows under
     `-` that name them.
 
-    The label lists the actors' rows carry (`audit_label.COUNTED_LABELS_SQL`) are read
-    first, and each is judged once, as `audit.list` judges the rows that carry it
-    (`audit_label.served_labels`). Then each actor's newest row is taken among those whose
-    list is served: a row the caller is not served, and the read of a per-item decision,
-    moves no actor's last event. The served lists travel as an external table. Raises
+    The keys the actors' rows carry (`audit_label.COUNTED_KEY_SQL`: their label lists, and
+    the namespaces of their rows of one document, which carry no label) are read first,
+    and each is judged once, as `audit.list` judges the rows that carry it
+    (`audit_label.served_keys`). Then each actor's newest row is taken among those whose
+    key is served: a row the caller is not served, a row of one document in a namespace
+    its label scope leaves a row of out, and the read of a per-item decision, move no
+    actor's last event. The served lists travel as an external table. Raises
     `ActivityUnjudged` past `ACTIVITY_LABEL_LISTS_MAX` lists, served or not, where a last
     event taken over the lists a cut kept could be one the caller is not served or miss one
     it is, and where the label state, the collections' included, cannot be read. A failed
@@ -324,21 +327,21 @@ async def _activity(
     if actors is not None:
         params["actors"] = actors
     lists = await ch.query_all(
-        f"SELECT DISTINCT {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
+        f"SELECT DISTINCT {audit_label.COUNTED_KEY_SQL} AS labels FROM loom.audit_log"
         f" WHERE {where} LIMIT {{lists:UInt32}}",
-        params={**params, "lists": ACTIVITY_LABEL_LISTS_MAX + 1},
+        params={**params, **audit_label.COUNTED_KEY_PARAMS, "lists": ACTIVITY_LABEL_LISTS_MAX + 1},
     )
     if len(lists) > ACTIVITY_LABEL_LISTS_MAX:
         raise ActivityUnjudged("past_bound")
     try:
-        shown = await audit_label.served_labels(org, (str(r["labels"]) for r in lists))
+        shown = await audit_label.served_keys(org, (str(r["labels"]) for r in lists))
     except LabelStateUnavailable as e:
         raise ActivityUnjudged(e) from e
     return await ch.query_all(
         "SELECT actor, max(ts) AS last_active FROM loom.audit_log"
-        f" WHERE {where} AND {audit_label.COUNTED_LABELS_SQL} IN (SELECT labels FROM served)"
+        f" WHERE {where} AND {audit_label.COUNTED_KEY_SQL} IN (SELECT labels FROM served)"
         " GROUP BY actor",
-        params=params,
+        params={**params, **audit_label.COUNTED_KEY_PARAMS},
         external_data=ExternalData(**ch_params.column_file("served", "labels", sorted(shown))),
     )
 

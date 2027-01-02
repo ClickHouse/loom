@@ -1407,15 +1407,18 @@ those of its new value. The read ends and deletes nothing: an edge row keeps its
 interval and its weight. With `as_of` the interval is tested at that time and the rows
 now: an observation with no recorded end needs the pair supported now, and one with a
 recorded end needs a row that named the pair, at any value, that is not deleted,
-rejected or an unaccepted proposal. A link at no value, which the relink worker writes
-for a pair a row's key names and the row does not hold, is no value of the row: another
-row of the key name would stand behind a pair it never named. So a pair that only a
-value written before rows were linked named is not read at a past time when that value
-was replaced before the worker linked its row. A namespace is read this way once a
-sweep of the relink worker that keys links has gone past it (`graph_support.applies`,
-read from the furthest of the worker's newest `loom.worker_status` rows and kept per
-process); before that it follows every open pair. A read of that row that fails fails the walk or the path, and the next
-one reads it again: a row that could not be read never answers as before the sweep.
+rejected or an unaccepted proposal. For both, a link of a version `loom.memory_versions`
+holds as redacted, or at or below its key's newest version an expiry anonymized, counts
+for nothing, by the read a relation's test makes of those versions (below). A link at no
+value, which the relink worker writes for a pair a row's key names and the row does not
+hold, is no value of the row: another row of the key name would stand behind a pair it
+never named. So a pair that only a value written before rows were linked named is not
+read at a past time when that value was replaced before the worker linked its row. A
+namespace is read this way once a sweep of the relink worker that keys links has gone
+past it (`graph_support.applies`, read from the furthest of the worker's newest
+`loom.worker_status` rows and kept per process); before that it follows every open pair.
+A read of that row that fails fails the walk or the path, and the next one reads it
+again: a row that could not be read never answers as before the sweep.
 A pass queues a status row with its cursor, dropped if its insert fails, and the table
 keeps a row for 30 days. A pass whose loop handed it no cursor reads the stored one
 before it starts a sweep at zero, and fails when that read fails: a cursor that could
@@ -1457,13 +1460,16 @@ now, or with `as_of` the rows that stated it. With `as_of` an observation with a
 recorded end needs a row that stated the triple, at any value, that is not deleted,
 rejected, an unaccepted proposal or `high`, and a link of a version
 `loom.memory_versions` holds as redacted, or at or below its key's newest version an
-expiry anonymized, counts for nothing. Those versions are read there by the links' sort
-keys, in the namespace itself and at a past time only: first the keys that hold a
-version with a redaction time or reason, each with its newest anonymized version by the
-aggregate the guards of a read at another time use (`ANONYMIZED_THROUGH_SQL`), then, of
-those keys, the versions a link names. `facts.list` and `facts.related` are sequential
-inside the replication window after the namespace's last graph write, as a walk is. A
-labeled `facts.path` reads every open triple.
+expiry anonymized, counts for nothing. That holds for a pair as for a triple, in every
+read with a date that places the test: `facts.list`, `facts.related`, a hop of
+`facts.traverse`, a frontier of `facts.path` over pairs and an expansion hop at the
+query's date. Those versions are read there by the links' sort keys, in the namespace
+itself and at a past time only: first the keys that hold a version with a redaction time
+or reason, each with its newest anonymized version by the aggregate the guards of a read
+at another time use (`ANONYMIZED_THROUGH_SQL`), then, of those keys, the versions a link
+names. `facts.list` and `facts.related` are sequential inside the replication window
+after the namespace's last graph write, as a walk is. A labeled `facts.path` reads every
+open triple and tests no row, at any time.
 
 The other readers of the graph place the same fragment, each in a statement of
 `server/memory/store/graph_reads.py` that also holds the form a namespace is read by
@@ -1475,7 +1481,8 @@ until `graph_support.applies` answers for it:
   and in the rows' sort key: a pair is tested in the namespace that stores it, and a
   pair of a namespace the sweep has not passed is followed on its interval. The search
   drops a hub from its seeds, so the pairs tested do not grow with the namespace. A hop
-  at the query's date tests a pair as a walk with `as_of` does.
+  at the query's date tests a pair as a walk with `as_of` does, against the versions of
+  the pair's own namespace.
 - The triple match (`triple_match_sql`) returns the keys of the rows that hold a
   matched relation at their current value, which the test's read of the rows gathers.
   A relation stored only as facet edges has no row and returns no key.
@@ -2438,7 +2445,7 @@ that drives them are in [entity identity](entity-identity.md).
 | `projection_repair`       | `memory_projection_failures` (Postgres: its jobs)            | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
 | `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
 | `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
-| `sensitivity_sweep`       | Recent rows that skipped detection; embedded `high` rows     | A labelled version; `high` rows' embedding rows tombstoned, and an embedded `high` row's chunks               | No  |
+| `sensitivity_sweep`       | Recent rows that skipped detection; `high` rows' leftovers   | A labelled version; `high` rows' embedding rows tombstoned, and the chunks a `high` row still has             | No  |
 | `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |
 | `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                                     | Yes |
 | `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                                      | Yes |
@@ -2828,8 +2835,8 @@ were last written at, `''` on a link they are not computed for.
   So when a force-push puts the branch back on that head, what a pass that stopped at a
   later one wrote stays until the indexed head moves again.
 - **A force-push.** A range that is no longer in the history, or starts at a head the mirror
-  no longer holds, is named in the pass outcome under `skipped`, and every link of the
-  repository is computed whole again. A mark made then names the new head when
+  no longer holds, is counted in the pass outcome under `skipped` and named in the server
+  log, and every link of the repository is computed whole again. A mark made then names the new head when
   `anchored_commit` is not in the new history.
 - **Failures.** A range git fails to read is read again by the next pass. A failure of the
   step is an error of the pass, and the policies still run.
@@ -5271,7 +5278,12 @@ both tables (`server/memory/app/webhook_boot.py`).
   review ([standing](#standing-of-a-retiring-row)). A write that names its row, a
   writer's keep in review of the rows it was shown it replaces, and a person's accept of
   a suggestion that one decision replaces another are not held to it.
-- A `high`-sensitivity row and a non-searchable type have no embedding row.
+- A `high`-sensitivity row and a non-searchable type have no embedding row, and the writer
+  of a `high`-sensitivity row has no live chunk of a long value at the row's key,
+  whichever session set it. The integrity census counts the `high` rows that break either
+  (`loom.integrity.high_with_embedding`, `loom.integrity.high_with_chunk`), and a chunk
+  left under a `high` row is answered as a missing one by `memory.get` and no `memory.ask`
+  chunk lookup puts it in its pool ([sensitivity](security.md#sensitivity)).
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM
   judge may run after it.

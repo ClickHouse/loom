@@ -2133,9 +2133,10 @@ async def test_a_repository_whose_mirror_is_not_on_this_host_is_skipped_not_fail
     monkeypatch,
 ) -> None:
     """Every step of a recheck reads the mirror. A host without one takes no lease and
-    rechecks nothing of that repository: the pass names it and why, rechecks the next,
-    and is a clean pass to the supervisor. So does the recheck `code.refresh` asks for.
-    The links stay at the head last checked, which `memory_links_behind` reads."""
+    rechecks nothing of that repository: the log names it and why, the pass's outcome
+    counts it, and the pass rechecks the next and is a clean pass to the supervisor. So
+    does the recheck `code.refresh` asks for. The links stay at the head last checked,
+    which `memory_links_behind` reads."""
     import itertools
     from contextlib import asynccontextmanager
 
@@ -2175,10 +2176,29 @@ async def test_a_repository_whose_mirror_is_not_on_this_host_is_skipped_not_fail
         pass_context.clear()
     assert ran == ["code-b"] and leased == [code_link_pass.lock_name("o", "code-b")]
     assert result.skipped == [f"recheck o/code-a: {gap}"] and not result.errors
-    assert result.as_dict()["skipped"] == result.skipped and ctx.count == 0
+    assert result.as_dict()["skipped"] == 1 and ctx.count == 0
     refreshed = await code_link_recheck.recheck_repository("o", "code-a")
     assert refreshed is not None and refreshed.skipped == result.skipped
     assert ran == ["code-b"] and len(leased) == 1
+
+
+def test_the_link_pass_outcome_counts_the_skipped_legs_and_names_none(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the outcome a link pass stores, which `workers.status` serves as the
+    worker's pass text, names a skipped repository or why it was skipped, or when the log
+    stops naming each once."""
+    result = code_link_pass.PassResult()
+    legs = ("recheck o/code-a", "link o/code-vault", "callees o/code-a")
+    with caplog.at_level(logging.INFO, logger=code_link_pass.log.name):
+        for leg in (*legs, legs[0]):
+            result.skip(leg, "no git mirror on this host")
+    outcome = result.as_dict()
+    assert outcome["skipped"] == 3
+    assert all(isinstance(v, int) for v in outcome.values())
+    assert [r.getMessage() for r in caplog.records if r.name == code_link_pass.log.name] == [
+        f"memory links: {leg} skipped: no git mirror on this host" for leg in legs
+    ]
 
 
 @pytest.mark.asyncio

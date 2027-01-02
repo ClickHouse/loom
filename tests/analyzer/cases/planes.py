@@ -38,6 +38,7 @@ from server.memory.domain.clean_up import GROUPS
 from server.tasks.store.rows import NONE_LEFT_OUT, LeftOut
 from tests.analyzer.cases._common import (
     AGENT,
+    LAPSED,
     MODEL,
     NS,
     ORG,
@@ -1966,13 +1967,26 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
             await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
 
 
+async def _audit_estimate(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A compliance pack's estimate of one namespace's audit section over a day: its rows
+    and bytes, without the rows of one document, which only some readers are served."""
+    from server.insights.domain.compliance import Window
+    from server.insights.store import compliance
+
+    scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
+    window = Window(_DT - _dt.timedelta(days=1), _DT)
+    await compliance.audit_estimate(ORG, **scope, window=window, row_bytes=200, ch=ch)
+
+
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
     `.removed` and `.deferred` rows name, the page of rows about one document, with and
-    without the rows that list their addresses, the page of one document's purges in a
-    namespace's mirrors, the ids of the sources whose copies live in a mirror, and the
-    team ids its Slack links resolve through (in Postgres mode the source rows and the
-    sync states' copies are read from Postgres, which this drive answers with none)."""
+    without the rows that list their addresses, that page without the rows of one document
+    either and a page of the namespace without them, as a reader whose label scope leaves a
+    row of the namespace out reads them, the page of one document's purges in a namespace's
+    mirrors, the ids of the sources whose copies live in a mirror, and the team ids its
+    Slack links resolve through (in Postgres mode the source rows and the sync states'
+    copies are read from Postgres, which this drive answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1991,6 +2005,18 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     # For a reader served the counts: no retirement row that names a removal entry it does
     # not hold.
     await A.list_page(ORG, **scope, document=document, listed_held=["a" * 16], limit=101, ch=ch)
+    # For a reader whose label scope leaves a row of the namespace itself out: neither those
+    # nor a row of one document.
+    await A.list_page(
+        ORG,
+        **scope,
+        document=document,
+        listed_deletes=False,
+        per_document=False,
+        limit=101,
+        ch=ch,
+    )
+    await A.list_page(ORG, **scope, per_document=False, limit=101, ch=ch)
     mirrors = {
         "scope_where": " AND namespace IN {mirrors:Array(String)}",
         "scope_params": {"mirrors": ["acl-" + "a" * 24]},
@@ -2048,32 +2074,57 @@ async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
-    run alone."""
+    run alone; the pages of where the rows lie, the first and one past it, among every
+    namespace and among those a token lists, and the runs of the namespaces kept; whether
+    namespaces past the bound of those the calls were made in, or of the runs, hold a
+    request of the caller's own; the memories served, and whether namespaces past the
+    bound of those served from hold one, to a caller every row is served and to one whose
+    labels may hide a row of a namespace; and the checks of the derived shadows' label
+    sets that tell those apart."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
+    from server.memory.store.receipt_reads import Judged
     from server.tasks.store import run_state, runs
 
     rows = SessionRows(ORG, "s1", ("r1",), (NS, "n2"), (NS,), ("ana@x",), _DT, _DT)
     connections = ["c1"] if c["connections"] else []
     window: dict[str, Any] = {"since": _DT, "until": _DT}
-    await runs.session_runs(ch, ORG, "s1")
+    await runs.session_run_namespaces(ch, ORG, "s1")
+    await runs.session_run_namespaces(ch, ORG, "s1", after=NS, among=[NS])
+    await runs.session_runs(ch, ORG, "s1", [NS])
     await runs.still_in_session(ch, ORG, "s1", [(NS, "r1")])
     await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
+    await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, after=NS, among=[NS], ch=ch)
     await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
-    await session_cost.shared_connections(rows, ["c1"], ch=ch)
-    await session_cost.ledger_cost(rows, connections, [], ch=ch)
+    await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, after=NS, among=[NS], ch=ch)
+    await session_cost.holds_own_call(rows, ch=ch)
+    await session_cost.holds_own_call(rows, every_run=True, ch=ch)
+    served = {"ledger_labels": [1]}
+    await session_cost.shared_connections(rows, ["c1"], served, ch=ch)
+    await session_cost.ledger_cost(rows, connections, [], served, ch=ch)
     await session_cost.turn_cost(rows, ch=ch)
-    await session_cost.call_facts(rows, ["q1"], ch=ch)
+    await session_cost.call_facts(rows, ["q1"], served, ch=ch)
+    hiding = LabelScope(targets=(NS, "n2"), unheld={NS: (LAPSED,)})
     await receipt_reads.session_servings(rows, ch=ch)
+    await receipt_reads.session_servings(rows, Judged(hiding, [NS]), ch=ch)
+    await receipt_reads.serves_any(rows, ch=ch)
+    await receipt_reads.serves_any(rows, Judged(hiding, [NS]), ch=ch)
+    await reads.memory_shadows_holding_other_sets(
+        ORG, {f"{NS}~derived": frozenset({7}), "n2~derived": frozenset()}, ch=ch
+    )
     await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
     await run_state.repo_namespaces(ch, ORG, ["r1"], ["human:ana@x"])
+    await run_state.repo_namespaces(ch, ORG, ["r1"], ["human:ana@x"], after=(0, NS), among=[NS])
     await run_state.recent_sessions(
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )
     await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
+    await receipt_reads.judged_served_counts(
+        ORG, ["s1"], Judged(hiding, [NS]), own_subjects=["ana@x"], since=_DT, ch=ch
+    )
 
 
 async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -6655,6 +6706,7 @@ def cases() -> list[Case]:
             _document_check,
             {"storage_authority": ("clickhouse", "postgres")},
         ),
+        Case("audit_estimate", "server.insights.store.compliance", _audit_estimate, {}),
         Case(
             "allowlist_remove",
             "server.memory.store.conflicts",

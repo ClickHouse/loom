@@ -581,6 +581,9 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     def cost(**kw: Any) -> None:
         w.cost_rows.append(kw)
 
+    async def marked_cost(**kw: Any) -> None:
+        w.cost_rows.append({**kw, "marked": True})
+
     async def after_mined(*a: Any) -> None:
         return None
 
@@ -659,6 +662,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (budget, "namespace_over_cap", over),
         (events, "get_emitter", lambda: _Emitter()),
         (cost_event, "emit_worker_cost_event_for", cost),
+        (cost_event, "write_marked_cost_event_for", marked_cost),
         (speaker_saga, "after_mined", after_mined),
         (metrics, "set_mining_held", lambda **kw: w.gauge.append((kw["notice"], kw["no_entry"]))),
     ]:
@@ -1017,8 +1021,9 @@ def test_a_document_is_mined_as_the_source_s_work(world: _World) -> None:
     [(uri, actor, attribution)] = world.mined
     assert (uri, actor) == ("u1", SYNC_WORKER_ACTOR)
     assert (attribution.org, attribution.namespace) == (ORG, NS)
-    assert [(r["namespace"], r["operation"]) for r in world.cost_rows] == [
-        (NS, "worker.decision_mining")
+    # A source shown to every reader books an unmarked row.
+    assert [(r["namespace"], r["operation"], r.get("marked")) for r in world.cost_rows] == [
+        (NS, "worker.decision_mining", None)
     ]
     row = world.table.of("u1")
     assert (row.state, row.mined_revision, row.tries) == ("mined", "r1", 0)
@@ -1964,7 +1969,8 @@ def test_a_per_item_chat_source_mines_its_mirror_copies_once_told_and_the_fleet_
     """Fails when a copy of a chat source kept for its channels' members, which lives in
     its namespace's mirror, is mined by the switch its registration row holds rather than
     the one in its controls, before its channel's members were told by a notice that names
-    mining, or before every live build reads a decision there through its item's list."""
+    mining, or before every live build reads a decision there through its item's list, or
+    when its run's ledger row is not marked."""
     from server.memory.app import decision_gates
 
     ready = False
@@ -2005,6 +2011,11 @@ def test_a_per_item_chat_source_mines_its_mirror_copies_once_told_and_the_fleet_
     world.run()
     assert world.uris_mined() == [copies[0]]
     assert {r.doc_namespace for r in world.table.rows.values()} == {MIRROR}
+    # Its run read a copy only some readers may read: its row, in the source's namespace,
+    # is marked.
+    assert [(r["namespace"], r["operation"], r.get("marked")) for r in world.cost_rows] == [
+        (src.namespace, "worker.decision_mining", True)
+    ]
 
 
 # --- Uploads ---
@@ -2037,8 +2048,8 @@ def test_a_namespace_s_uploads_mine_as_one_source_of_their_own(world: _World) ->
     )
     assert [k[1] for k in world.table.rows] == [UPLOADS]
     assert {(ns, sid) for _o, ns, sid, *_rest in world.spend} == {(NS, UPLOADS)}
-    assert [(r["namespace"], r["operation"]) for r in world.cost_rows] == [
-        (NS, "worker.decision_mining")
+    assert [(r["namespace"], r["operation"], r.get("marked")) for r in world.cost_rows] == [
+        (NS, "worker.decision_mining", None)
     ]
     assert result.mined == 1
     # Where the backfill stands is kept in the namespace, which its erasure reaches, and no

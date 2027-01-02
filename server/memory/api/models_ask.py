@@ -203,9 +203,10 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     recount: bool | None = None
     # Input budget for the synthesis window, in estimated tokens (at the prose
     # rate). None (default) = the fixed window of memory_ask_context_memories
-    # excerpts, unchanged. When set, the ranked window is cut from the tail so
-    # the memories the synthesizer reads fit the budget; the top memory is always
-    # kept. What was seen and cut rides the output as context_tokens_est /
+    # excerpts, unchanged. When set, the ranked window is packed so the
+    # memories the synthesizer reads fit the budget; the top memory is always
+    # kept, and a later memory is kept when the lines it adds still fit. What was
+    # seen and cut rides the output as context_tokens_est /
     # context_trimmed. Every other loom reader (context.pack, memory.stack,
     # code.ask) already takes such a budget.
     token_budget: int | None = Field(default=None, ge=256, le=32000)
@@ -290,6 +291,10 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # question naming a PR/issue number. None/True = on; False turns it off
     # for this call.
     gh_items_fallback: bool | None = None
+    # Where the answer writes citation markers. "inline" (the default) rewrites
+    # each marker to [key]. "none" removes markers from the answer; the keys
+    # stay in memory_keys.
+    citations: Literal["inline", "none"] = "inline"
 
 
 class MemoryAskOutput(AudienceEcho):

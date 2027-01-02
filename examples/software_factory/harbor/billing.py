@@ -1,4 +1,5 @@
-"""Attribute native MCP provider usage by the attempt's authenticated subject."""
+"""Attribute an attempt's Loom usage by its authenticated subject: the model's MCP tool
+calls, the plugin's own calls and the extraction of its sessions."""
 
 from __future__ import annotations
 
@@ -149,39 +150,11 @@ def audit_provider_costs(protocol, entries, *, ledger_loader=None):
                     row.get("org") != binding["org"]
                     or (not extraction_row(row) and row.get("subject") != binding["token_subject"])
                     or (extraction_row(row) and not extraction_in_scope(row, binding))
-                    or (
-                        row.get("namespace")
-                        not in {binding.get("code_namespace"), binding["memory_namespace"]}
-                        and not (
-                            row.get("namespace") == "-"
-                            and (
-                                (
-                                    row.get("operation") == "mcp.initialize"
-                                    and not slot.get("memory_enabled", False)
-                                )
-                                or (
-                                    row.get("success") is False
-                                    and row.get("error_code")
-                                    and row.get("transport") == "mcp"
-                                    and row.get("latency_ms") == 0
-                                    and all(
-                                        row.get(key) == "-"
-                                        for key in ("agent", "user_id", "session_id")
-                                    )
-                                    and all(
-                                        row.get(key) == 0
-                                        for key in (
-                                            "input_tokens",
-                                            "output_tokens",
-                                            "embedding_tokens",
-                                            "response_tokens",
-                                        )
-                                    )
-                                    and Decimal(str(row.get("upstream_cost_usd"))) == 0
-                                )
-                            )
-                        )
-                    )
+                    # The server files a call that names no namespace, such as the
+                    # plugin's `code.repos` lookup, under "-"; any other namespace is
+                    # outside the attempt's grants.
+                    or row.get("namespace")
+                    not in {binding.get("code_namespace"), binding["memory_namespace"], "-"}
                     for row in rows
                 ):
                     raise ValueError("Native ledger scope differs")
@@ -191,10 +164,12 @@ def audit_provider_costs(protocol, entries, *, ledger_loader=None):
                     result.get("captured_batches") or 0
                 ):
                     raise ExtractionRowsMissing("extraction_rows_missing")
+                # The model's tool calls reach Loom over MCP; the plugin's hooks call it
+                # over HTTP, so their rows never stand in for a missing tool call.
                 operations = [
                     row
                     for row in rows
-                    if row.get("operation") != "mcp.initialize" and not extraction_row(row)
+                    if row.get("transport") == "mcp" and row.get("operation") != "mcp.initialize"
                 ]
                 if (
                     result.get("loom_tool_calls") is None

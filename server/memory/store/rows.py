@@ -149,6 +149,8 @@ class MemoryRow(BaseModel):
     run_id: str = "-"
     source_trace: str = ""
     tags: list[str] = Field(default_factory=list)
+    # Empty keeps the row's user and namespace reach. A non-empty list replaces it.
+    readers: list[str] = Field(default_factory=list)
     entities: list[str] = Field(default_factory=list)
     status: str = "active"
     requires_review: bool = False
@@ -239,6 +241,8 @@ class MemoryRow(BaseModel):
     expire_reason: str = ""
     # From receipt of a tool observation. A scheduled demotion never sets a TTL.
     capture_demote_days: int | None = None
+    # Position in the run this memory was written under. None is unnumbered.
+    seq: int | None = None
     # Code-native facets: file paths the fact references + code concepts
     # (functions / symbols / libraries / error tokens).
     files: list[str] = Field(default_factory=list)
@@ -330,14 +334,20 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "verified_via",
             "confirmed_at",
             "capture_demote_days",
+            # Added after the hashes a delete stores: an unnumbered row hashes the same state.
+            "seq",
             # The row's label, which a build without the columns hashes as the same state.
             *HEAD_COLUMNS,
+            # Who may read the row. A build without the column hashes the same state.
+            "readers",
         }
     )
     # Preserve hashes made before the timer existed. A live timer is part
     # of the head even when a concurrent clear drew the same version.
     if row.capture_demote_days is not None:
         state["capture_demote_days"] = row.capture_demote_days
+    if row.seq is not None:
+        state["seq"] = row.seq
     state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
     return state
@@ -387,6 +397,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "created_at",
     "expires_at",
     "capture_demote_days",
+    "seq",
     "pinned",
     "pinned_by",
     "run_id",
@@ -446,6 +457,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "client_op_id",
     # The row's label, carried to every later version (`label_scope.HEAD_COLUMNS`).
     *HEAD_COLUMNS,
+    # Who may read the row. Empty keeps today's reach.
+    "readers",
 )
 
 
@@ -611,6 +624,7 @@ def build_memory_version_row(
             "concepts",
             "input_namespaces",
             "reach_removed",
+            "readers",
         ):
             val = list(val or [])
         elif col == "label_set_id":
@@ -753,12 +767,14 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "tombstoned_at": None,
     "expires_at": None,
     "capture_demote_days": None,
+    "seq": None,
     "pinned": 0,
     "pinned_by": "",
     "requires_review": 0,
     "run_id": "-",
     "entities": [],
     "tags": [],
+    "readers": [],
     "files": [],
     "concepts": [],
     "valid_at": None,
@@ -865,6 +881,8 @@ EMBEDDING_PERSISTED_COLS: dict[str, Any] = {
     # read of this row without its head applies.
     "label_set_id": 0,
     "reach_removed": [],
+    # The memory row's reader list, so a search finds a shared row of another user.
+    "readers": [],
 }
 
 
@@ -963,6 +981,7 @@ def search_document_row(
         tombstoned_at=None,
         created_at=naive_utc_now(),
         tags=list(memory_row.get("tags") or []),
+        readers=list(memory_row.get("readers") or []),
         files=memory_row["files"],
         entities=memory_row["entities"],
         source_resource_id=memory_row["source_resource_id"],
@@ -1235,6 +1254,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         ),
         content_sha256=hash_text(row.get("content_sha256")),
         tags=list(row.get("tags") or []),
+        readers=list(row.get("readers") or []),
         entities=list(row.get("entities") or []),
         recall_count=int(row.get("recall_count") or 0),
         last_recalled_at=row.get("last_recalled_at"),
@@ -1275,6 +1295,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         locked_at=row.get("locked_at"),
         on_expire=row.get("on_expire", "") or "",
         capture_demote_days=row.get("capture_demote_days"),
+        seq=int(row["seq"]) if row.get("seq") is not None else None,
         expire_reason=row.get("expire_reason", "") or "",
         client_op_id=row.get("client_op_id", "") or "",
         input_namespaces=[str(x) for x in (row.get("input_namespaces") or [])],

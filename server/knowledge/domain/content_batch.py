@@ -35,7 +35,14 @@ from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting, posting_rows
-from server.knowledge.domain.content_seal import DIRECT, DocumentKey, doc_address, place, seal
+from server.knowledge.domain.content_seal import (
+    DIRECT,
+    DocumentKey,
+    doc_address,
+    place,
+    seal,
+    unseal,
+)
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.segments import Segment, window_text
@@ -331,26 +338,50 @@ def seals(table: str, row: Mapping[str, Any]) -> bool:
     return table in PER_DOCUMENT and any(c.endswith(SEALED_SUFFIX) for c in row)
 
 
+def _places(table: str, row: Mapping[str, Any], org_id: int, ns_id: int) -> Callable[[str], bytes]:
+    """The place of each sealed column of `row` of `table`: the row's ids, document and
+    version and the rest of its sort key (`PER_DOCUMENT`), so a value opens in no other
+    row."""
+    rest = [
+        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
+    ]
+    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    return lambda column: place(table, column, org_id, ns_id, doc_key, version, *rest)
+
+
 def seal_carried(
     table: str, row: Mapping[str, Any], key: DocumentKey | None, org_id: int, ns_id: int
 ) -> dict[str, Any]:
     """`row` of `table`, its version's columns filled in, as its shard stores it: each
     sealed column of a per-document table, which an entry holds plain, sealed under its
-    version's document key `key` at its own place, the row's ids, document and version and
-    the rest of its sort key (`PER_DOCUMENT`), so it opens in no other row. ValueError for a
-    row with a sealed column and no key."""
+    version's document key `key` at its own place (`_places`). ValueError for a row with a
+    sealed column and no key."""
     if not seals(table, row):
         return dict(row)
     if key is None:
         raise ValueError(f"a {table} row seals its text under its version's document key")
-    rest = [
-        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
-    ]
-    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    at = _places(table, row, org_id, ns_id)
     out = dict(row)
     for c, value in row.items():
         if c.endswith(SEALED_SUFFIX):
-            out[c] = seal(value, key, place(table, c, org_id, ns_id, doc_key, version, *rest))
+            out[c] = seal(value, key, at(c))
+    return out
+
+
+def open_carried(
+    table: str, row: Mapping[str, Any], key: DocumentKey, org_id: int, ns_id: int
+) -> dict[str, Any]:
+    """`row` of `table` as its shard stores it, with each sealed column opened under its
+    plain name, the inverse of `seal_carried`: `row` holds the rest of the table's sort key
+    (`PER_DOCUMENT`), its document key and its version. SealBroken for a value sealed under
+    another key or at another place."""
+    at = _places(table, row, org_id, ns_id)
+    out: dict[str, Any] = {}
+    for c, value in row.items():
+        if c.endswith(SEALED_SUFFIX):
+            out[c.removesuffix(SEALED_SUFFIX)] = unseal(str(value), key, at(c))
+        else:
+            out[c] = value
     return out
 
 
@@ -384,7 +415,9 @@ class Entry:
     inserts after its heads; a `SYNC` carries them alone, its `source_uri` only choosing its
     writer bucket. `changed_at`: when the upstream last changed a write's document, which
     its org's embedding cap reads (`embed_controls`); None for a direct write, changed when
-    it is written."""
+    it is written. `retiring`: the live documents its op deletes after it (a move's copy,
+    its source), which the documents quota counts against what it adds, as main's
+    `org_quota.retiring` does."""
 
     source_uri: str
     op: Op
@@ -405,6 +438,7 @@ class Entry:
     rows: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     erasure: bool = False
     changed_at: datetime | None = None
+    retiring: int = 0
 
     def __post_init__(self) -> None:
         unknown = set(self.head) - HEAD_COLUMNS
@@ -1007,6 +1041,7 @@ def entry_to_wire(e: Entry) -> Any:
             "rows": {t: [dict(r) for r in found] for t, found in e.rows.items()},
             "erasure": e.erasure,
             "changed_at": e.changed_at,
+            "retiring": e.retiring,
         }
     )
 
@@ -1017,8 +1052,8 @@ def vector_to_wire(v: Embedded) -> Any:
 
 
 def vector_from_wire(value: Any) -> Embedded:
-    """A vector `vector_to_wire` wrote; ValueError, KeyError or TypeError for one that is
-    not."""
+    """A vector `vector_to_wire` wrote; ValueError, KeyError, TypeError or AttributeError
+    for one that is not."""
     d = _value(value)
     return Embedded(
         doc_key=bytes(d["doc_key"]),
@@ -1045,7 +1080,8 @@ def _known(d: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
 
 
 def entry_from_wire(value: Any) -> Entry:
-    """An entry `entry_to_wire` wrote; ValueError for one that is not."""
+    """An entry `entry_to_wire` wrote; ValueError, KeyError, TypeError or AttributeError
+    for one that is not."""
     d = _value(value)
     g = d["group"]
     return Entry(
@@ -1087,4 +1123,5 @@ def entry_from_wire(value: Any) -> Entry:
         rows={str(t): tuple(found) for t, found in d["rows"].items()},
         erasure=bool(d["erasure"]),
         changed_at=d["changed_at"],
+        retiring=int(d["retiring"]),
     )

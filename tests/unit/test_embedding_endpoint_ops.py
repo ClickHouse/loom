@@ -588,11 +588,14 @@ def test_the_route_problems_name_orgs_only_where_health_may(named: bool) -> None
         _embedding_route_problems,
     )
 
+    # a platform admin reads the orgs and their count; anyone else neither, as a count of
+    # routes or of orgs waiting is a count of orgs
     state = HealthState(
         env={},
         embedding_routes_failing=("acme (served)",),
         embedding_route_rebuild_waits_on=("acme", "delta"),
         embedding_route_names=named,
+        counts_shown=named,
     )
     failing, waiting = _embedding_route_problems(state)
     assert (failing.code, waiting.code) == (
@@ -600,7 +603,14 @@ def test_the_route_problems_name_orgs_only_where_health_may(named: bool) -> None
         "embedding_route_rebuild_waiting",
     )
     assert ("acme (served)" in failing.message) is named
-    assert ("delta" in waiting.message) is named and "2 org(s)" in waiting.message
+    assert ("delta" in waiting.message) is named
+    if named:
+        assert failing.message.startswith("1 org embedding route(s) failed verification")
+        assert "waits on 2 org(s) whose" in waiting.message
+    else:
+        assert failing.message.startswith("One or more org embedding routes failed verification")
+        assert "waits on one or more orgs whose" in waiting.message
+        assert not any(c.isdigit() for c in failing.message + waiting.message)
     assert {failing.code, waiting.code} <= NOT_DEPLOYMENT_FAULTS
 
 

@@ -353,11 +353,13 @@ async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_c
     calls: list[str] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
+        # The target's read binds its scope, which reads no shadow: it answers no shadow head.
         calls.append(sql)
         return [
             {"namespace": h["namespace"], "memory_id": MID, "deleted_at": None}
             | {"head_status": "active", "redacted": False}
             for h in heads
+            if len(calls) == 1 or h["namespace"] == NS
         ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -370,13 +372,15 @@ async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_c
 
 
 @pytest.mark.parametrize("unheld", [{}, {"other": (ENTRY,)}], ids=["plain", "narrowed"])
-async def test_an_id_resolution_serves_no_shadow_head(
+async def test_an_id_resolution_names_a_readable_shadow_head_as_stored(
     unheld: dict[str, tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the id resolution behind a read by id resolves an id to a shadow whose
-    label set its target's scope may read, in an org that holds a removal the caller
-    lacks or in one that holds none: an org-wide read serves no shadow row, so the answer
-    must not hang on an unrelated removal."""
+    """Fails when the store behind a read by id leaves out, or names by its target, the
+    head of an id in a shadow whose label set its target's scope may read, in an org that
+    holds a removal the caller lacks or in one that holds none: the store names the shadow
+    as stored, and the id resolution counts it as its target's
+    (`id_namespace.namespace_for_id`), so the answer must not hang on an unrelated
+    removal."""
     shadow = naming.shadow_of(NS)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -392,7 +396,38 @@ async def test_an_id_resolution_serves_no_shadow_head(
         for ns in (NS, shadow)
     ]
     ch = RecordingCH().on("argMax(memory_id", heads)
-    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+    # The shadow's head is read under its target's scope, which reads its label set.
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS, shadow]
+
+
+async def test_an_id_resolution_names_the_holders_whose_head_carries_a_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the store behind a read by id, asked which holders' heads carry a removal
+    entry, leaves out a target's head that carries one the caller holds, or names one that
+    carries none or a shadow's: such a head's row carries a label entry
+    (`audit_label.label_of`), which the ledger row of a read by id that fails before the
+    read noted it must stand for (`id_namespace.namespace_for_id`). The store learns it from
+    the column the lookup reads for a caller whose org-wide scope leaves a row out."""
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"other": (ENTRY,)}, shadows={shadow: (5,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    heads = [
+        {"namespace": ns, "id": MID, "deleted_at": None, "head_status": "active"}
+        | {"redacted": False, "reach_removed": removed, "label_set_id": label_set}
+        for ns, removed, label_set in (
+            (NS, ["held#0:x"], 0),
+            ("plain", [], 0),
+            (shadow, ["held#0:x"], 5),
+        )
+    ]
+    ch = RecordingCH().on("argMax(memory_id", heads)
+    found: set[str] = set()
+    names = await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch, removed=found)
+    assert names == sorted([NS, "plain", shadow]) and found == {NS}
 
 
 async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
@@ -455,7 +490,7 @@ async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entri
 
     monkeypatch.setattr(label_scope, "_loader", load)
     ch = RecordingCH().on("argMax(memory_id", named)
-    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [shadow]
     head["input_namespaces"] = [held, "other#1"]
     head["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == []
@@ -1109,13 +1144,16 @@ async def test_a_sets_chunks_carry_its_label_and_stand_over_a_hidden_head(
     """Fails when a set's chunks lack its row's label columns, which a read of the chunks
     alone applies, or when the writer's check that the key's head still serves reads
     through the caller's label scope: the head the set wrote above would read as absent,
-    and the set would retire the chunks it just wrote."""
+    and the set would retire the chunks it just wrote. The check's second read, of its
+    writer's `high` heads of the key under any session, finds none here."""
     from server.memory.app import set_chunks
 
     head = _hidden_head(memory_type="semantic")
     ch = RecordingCH(strict=False).on(
         "FROM loom.memory FINAL",
-        lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
+        lambda sql, _p: (
+            [] if "hasAny(reach_removed" in sql or "sensitivity = 'high'" in sql else [head]
+        ),
     )
 
     class Embedder:
@@ -1140,6 +1178,10 @@ async def test_a_sets_chunks_carry_its_label_and_stand_over_a_hidden_head(
     assert written == len(rows) > 0
     assert all((r["reach_removed"], r["label_set_id"]) == ([ENTRY], 0) for r in rows)
     assert hiding == []
+    # Both reads of the check name the namespace alone, with no label condition.
+    heads = [c for c in ch.calls if "FROM loom.memory FINAL" in c.sql]
+    assert len(heads) == 2 and not any("hasAny(reach_removed" in c.sql for c in heads)
+    assert heads[1].params["writers"] == [(NS, "bot", "-", "k")]
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])

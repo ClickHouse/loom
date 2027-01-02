@@ -6,9 +6,13 @@ row's place. A ClickHouse read asks one row past the page `WITH TIES`: `page_cut
 whole tie groups and the extra row says another page follows.
 
 Each key is its table's sort key after `org`, `request_id` closing the ledger's and the
-audit log's, so a page starts at its position in the primary index and reads in that
-order up to its LIMIT: a walk reads each row about once. A `user_id` scope is a key range
-of no table: its pages filter the org's rows in key order, each from its position.
+audit log's, so a page of a namespace scope starts at its position in the primary index
+and reads in that order up to about its LIMIT. A `user_id` scope is a key range of no
+table: its pages filter the org's rows in key order, each from its position, and a page
+reads on through about all of the org's rows past it. A ledger page first reads its reach
+(`_page_reach`), which stops at the 2,000th labelled row past its position: with fewer,
+the usual case, it reads the label column of every row of the scope past the position,
+so each page of a walk reads that column to the scope's end.
 """
 
 from __future__ import annotations
@@ -23,7 +27,21 @@ from typing import Any, cast
 from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
-from server.core.key_range import after_key_params, after_key_sql, key_from_json
+from server.core.event_source import (
+    LABEL_HASH,
+    LABELLED_EVENTS,
+    ROW_LABELS,
+    SERVED_PARAM,
+    label_hash_sql,
+    labelled_sql,
+)
+from server.core.key_range import (
+    after_key_params,
+    after_key_sql,
+    key_from_json,
+    upto_key_params,
+    upto_key_sql,
+)
 from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED, NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
@@ -38,6 +56,7 @@ from server.erasure.store.rows import (
 )
 from server.knowledge.domain import turn_liveness, turn_saves
 from server.memory.domain.sealed_memory import key_sql, open_row
+from server.observability.store import event_reads
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -105,6 +124,14 @@ class Key:
             return "", {}
         sql = after_key_sql([column for column, _ in self.columns], self.types)
         return f" AND {sql}", after_key_params(values)
+
+    def upto(self, values: Sequence[Any] | None) -> tuple[str, dict[str, Any]]:
+        """The rows at or before `values` in this order (`upto_key_sql`); ('', {}) for no
+        bound."""
+        if values is None:
+            return "", {}
+        sql = upto_key_sql([column for column, _ in self.columns], self.types)
+        return f" AND {sql}", upto_key_params(values)
 
     def of(self, row: Mapping[str, Any]) -> tuple[Any, ...]:
         return tuple(row[column] for column, _ in self.columns)
@@ -660,13 +687,22 @@ async def export_agent_events(
     after: Sequence[Any] | None = None,
     as_of: datetime | None = None,
     ch: _CHClient | None = None,
-) -> list[AgentEventExportRow]:
+) -> tuple[list[AgentEventExportRow], tuple[Any, ...] | None]:
     """Read masked event rows in one scope in `LEDGER_KEY` order past `after`, none
-    stamped after `as_of`."""
+    stamped after `as_of`, and the page's reach (`_page_reach`). A row filed through a row
+    the caller may not read is left out unless the caller is served that row, before the
+    LIMIT, so it never takes a served row's place; the page reads no row past its reach, so
+    it reaches no labelled row it did not judge, and the next page goes on past the reach
+    when the page ends before it. No row shows its labels, a column the page does not
+    select."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
     bound_sql, bound_params = _event_bounds(LEDGER_KEY, after, as_of)
+    where = f"org = {{org:String}} AND {scope_clause}{shown_sql}{bound_sql}"
+    scoped = {"org": org, **scope_params, **shown_params, **bound_params}
+    reach, labels = await _page_reach(org, where, scoped, ch)
+    upto_sql, upto_params = LEDGER_KEY.upto(reach)
     rows = await ch.query_all(
         f"""
         SELECT ts, org, namespace, agent, user_id, session_id, operation, request_id,
@@ -674,13 +710,43 @@ async def export_agent_events(
                output_tokens, embedding_tokens, upstream_cost_usd, bytes_written,
                success, error_code, kind, args
         FROM {MASKED_EVENTS}
-        WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{bound_sql}
+        WHERE {where}{upto_sql}
         ORDER BY {LEDGER_KEY.order()}
         LIMIT {{lim:UInt64}} WITH TIES
         """,
-        params={"org": org, "lim": int(limit), **scope_params, **shown_params, **bound_params},
+        params={"lim": int(limit), **scoped, **upto_params, **labels},
     )
-    return cast("list[AgentEventExportRow]", rows)
+    return cast("list[AgentEventExportRow]", rows), reach
+
+
+async def _page_reach(
+    org: str, where: str, params: Mapping[str, Any], ch: _CHClient
+) -> tuple[tuple[Any, ...] | None, dict[str, list[int]]]:
+    """How far a ledger page reads and the labels it serves: the labelled rows under
+    `where` (past the page's position), at most `LABELS_MAX` in `LEDGER_KEY` order with
+    those that tie with the last, their labels judged at once (`event_reads.judged_rows`),
+    and the key of the last of them when there are that many (None when the page judged
+    every labelled row past its position). However many label sets lie ahead, the page
+    judges every labelled row it can reach, so none it is served drops out and the cursor
+    never passes one unjudged. Outside a request no labelled row is served and nothing is
+    read.
+
+    The read stops only at its `LABELS_MAX`th labelled row, so with fewer past the position
+    it reads `row_labels` of every row of the scope past it. That column is mostly empty
+    and cheap to read: with no labelled row past it, the first page of a `user_id` scope
+    over an org's 24M rows read all of them in 14 ms, where the page read itself read them
+    all too, in 762 ms (docs/architecture/labels.md)."""
+    rows, served = await event_reads.judged_rows(
+        org,
+        f"SELECT {LEDGER_KEY.order()}, {ROW_LABELS}, {label_hash_sql()} AS {LABEL_HASH} "
+        f"FROM {LABELLED_EVENTS} AS raw "
+        f"WHERE {labelled_sql('raw')} AND {not_reserved_sql('raw.namespace')} "
+        f"AND ({where}) ORDER BY {LEDGER_KEY.order()} LIMIT {event_reads.LABELS_MAX} WITH TIES",
+        params,
+        ch=ch,
+    )
+    reach = LEDGER_KEY.of(rows[-1]) if len(rows) >= event_reads.LABELS_MAX else None
+    return reach, {SERVED_PARAM: served}
 
 
 async def export_audit_namespaces(

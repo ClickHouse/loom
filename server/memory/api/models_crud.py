@@ -41,6 +41,7 @@ from server.memory.api.models_common import (
     OlderNote,
     PastTimeItem,
     PrivateNoteOptional,
+    ReadersField,
     ReviewedVersion,
     _Identity,
     version_number,
@@ -281,6 +282,11 @@ class MemoryGetOutput(
     # `read_projection.GET_ALWAYS` (`GET_AT_ALWAYS` with a time field), or None = every
     # field. This row's own serializer first drops the fields a plain answer leaves out
     # while unset.
+    seq: int | None = Field(
+        default=None,
+        description="Position of this memory in its run, omitted when none was stored.",
+    )
+
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(
         self, handler: SerializerFunctionWrapHandler
@@ -290,6 +296,8 @@ class MemoryGetOutput(
         data: dict[str, Any] = handler(self)
         if self.canonical_key is None:
             data.pop("canonical_key", None)
+        if self.seq is None:
+            data.pop("seq", None)
         # `resolved_from` only on an answer given by another row.
         if self.resolved_from is None:
             data.pop("resolved_from", None)
@@ -707,6 +715,15 @@ class MemorySetInput(
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
+    seq: int | None = Field(
+        default=None,
+        ge=-(2**63),
+        le=2**63 - 1,
+        description=(
+            "Position of this memory in its run. Omit it to keep the stored position "
+            "on a revision, and to store none on a new row."
+        ),
+    )
     # Coarse classification axis (drives procedural memory + tag_registry
     # policy lookups). Prefer `tags` for finer-grained discrimination.
     memory_type: MemoryType = "semantic"
@@ -717,6 +734,17 @@ class MemorySetInput(
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Who may read this memory. Left out, a later version keeps the stored list.
+    readers: ReadersField = Field(
+        default=None,
+        max_length=64,
+        fail_fast=True,
+        description=(
+            "Principal ids allowed to read this memory: left out keeps the stored list, "
+            "empty keeps today's reach, and any other list replaces that reach so only "
+            "these ids can read it."
+        ),
+    )
     # Whether anyone decided it: `undecided` stores an idea nobody has settled, which a
     # search serves with that label and automatic recall leaves out. A pin decides, so
     # `undecided` with `pinned` is refused.
@@ -1098,7 +1126,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
-    # a merge or a dry run). Chunks are a second way to find the row, not a
+    # a merge, a dry run or a writer whose agent and user hold a `high` memory
+    # of the key). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
     # Notes on terms this write used that the namespace's vocabulary does not hold as
@@ -1324,7 +1353,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # `newest_wins_contradiction`, `subject_correction` (a correction of the same subject
+    # below the conflict threshold), `subject_revert` (an undo retired the live row behind
+    # the restored one), `value_update`, `kept_in_review` (its writer kept a
     # session memory that replaces it), `decision_supersedes` (a decision.record named it
     # in `supersedes`), or `clean_up_misleading` or `clean_up_unused` (the automatic clean-up
     # expired it: nothing replaced it).

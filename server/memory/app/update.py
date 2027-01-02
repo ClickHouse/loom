@@ -744,6 +744,7 @@ def _update_embedding_row(
         expires_at=getattr(existing, "expires_at", None),
         tags=memory_row["tags"],
         entities=list(memory_row["entities"]),
+        readers=list(memory_row.get("readers") or []),
         files=list(getattr(existing, "files", None) or []),
         concepts=memory_row["concepts"],
         temporal_anchor=getattr(existing, "temporal_anchor", None),
@@ -1027,6 +1028,9 @@ async def row_verdict(
             write_tags=tags,
             undecided=undecided,
             ended=ended,
+            # A revision of one key is not a correction of another subject, and a
+            # `reverts` verdict would refuse the update.
+            subject_peers=False,
             **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":

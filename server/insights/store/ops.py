@@ -13,7 +13,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import build_check
 from server.core.vectors.index.classes import sized_tables
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 # not a setting: the op whose own polls a request share must not count, since a client
 # polling it through an outage would dilute the failures it asks about
@@ -28,17 +28,26 @@ async def ping(*, ch: _CHClient | None = None) -> bool:
 
 
 async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The 20 loom tables with the most active parts, with their row counts."""
+    """Every loom table with active parts, the most active parts in one partition first
+    (`partition_parts`, the count ClickHouse compares with parts_to_throw_insert), each with
+    its active parts in all (`parts`, compared with max_parts_in_total) and its rows. A
+    table partitioned by org or namespace holds at least one part per partition, so its
+    total parts count them too. The schema holds a few hundred tables: the bound is far
+    past it, so no table near a limit is cut."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
             """
-            SELECT table, count() AS parts, sum(rows) AS rows
-            FROM system.parts
-            WHERE active AND database = currentDatabase()
+            SELECT table, max(n) AS partition_parts, sum(n) AS parts, sum(r) AS rows
+            FROM (
+                SELECT table, partition_id, count() AS n, sum(rows) AS r
+                FROM system.parts
+                WHERE active AND database = currentDatabase()
+                GROUP BY table, partition_id
+            )
             GROUP BY table
-            ORDER BY parts DESC
-            LIMIT 20
+            ORDER BY partition_parts DESC, table
+            LIMIT 1000
             """
         )
     )
@@ -58,6 +67,36 @@ async def capacity_class_reading(*, ch: _CHClient | None = None) -> capacity_cla
         sql = capacity_class.READING_SQL.replace("loom.namespaces FINAL", source)
         row = await ch.query_one(f"SELECT {sql}", params=params)
     return capacity_class.parse_reading(row or {})
+
+
+async def insert_limits(tables: list[str], *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """Each of `tables` (named without the database) that ClickHouse names, with its engine
+    and, for the two settings at which ClickHouse refuses an insert (parts_to_throw_insert,
+    in one partition, and max_parts_in_total, in the table), the value its SETTINGS clause
+    sets ('' for none) and the MergeTree and ReplicatedMergeTree servers' defaults, from
+    which `budget.limit_of` picks the one in force. One row per table: `system.tables` and
+    two settings rows each."""
+    ch = ch or _default_client()
+    return list(
+        await ch.query_all(
+            """
+            SELECT name AS table, engine,
+                extract(engine_full, ' parts_to_throw_insert = ([0-9]+)') AS own_throw,
+                (SELECT toUInt64OrZero(value) FROM system.merge_tree_settings
+                 WHERE name = 'parts_to_throw_insert') AS plain_throw,
+                (SELECT toUInt64OrZero(value) FROM system.replicated_merge_tree_settings
+                 WHERE name = 'parts_to_throw_insert') AS replicated_throw,
+                extract(engine_full, ' max_parts_in_total = ([0-9]+)') AS own_total,
+                (SELECT toUInt64OrZero(value) FROM system.merge_tree_settings
+                 WHERE name = 'max_parts_in_total') AS plain_total,
+                (SELECT toUInt64OrZero(value) FROM system.replicated_merge_tree_settings
+                 WHERE name = 'max_parts_in_total') AS replicated_total
+            FROM system.tables
+            WHERE database = currentDatabase() AND name IN {tables:Array(String)}
+            """,
+            {"tables": tables},
+        )
+    )
 
 
 async def failed_merges_15m(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
@@ -121,6 +160,16 @@ async def memory_op_counts(
     if namespace:
         ns_filter = "AND namespace = {ns:String}"
         params["ns"] = namespace
+    # A call filed through a row the caller may not read counts only for a caller that row
+    # is served to (`event_reads.served_labels`).
+    params.update(
+        await served_labels(
+            org,
+            f"org = {{org:String}} {ns_filter} AND ts > now() - INTERVAL {{days:UInt16}} DAY",
+            params,
+            ch=ch,
+        )
+    )
     return list(
         await ch.query_all(
             f"""

@@ -1530,6 +1530,57 @@ async def test_a_relation_read_with_as_of_binds_the_marker_its_support_test_name
 
 @pytest.mark.asyncio
 @pytest.mark.relink_cursor
+async def test_a_pair_read_with_as_of_binds_the_marker_its_support_test_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a walk or a path over pairs sends, with `as_of`, a support test that
+    # names a parameter the read does not bind, windowed or with every pair tested, or
+    # reads the stored versions by another prefix than the one an expiry stamps on the
+    # version it anonymizes; or when either reads the stored versions with no `as_of`.
+    from server.memory.api.models_facts import FactsPathInput, FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+    from server.memory.domain.graph_relink import Cursor
+    from server.workers import status_store
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        return [Cursor(0, "o", "p").text()]  # the first sweep is in namespace p
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+
+    class ShortWindows(StubCH):
+        """Answers each windowed read with a short parent, so the read that tests every
+        pair follows it."""
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            await super().query_all(sql, params)
+            return [{"src": "alice", "dst": "bob", "short": 1}] if " AS short" in sql else []
+
+    async def pair_reads(**dated: Any) -> list[tuple[str, dict[str, Any]]]:
+        ch = ShortWindows()
+        monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+        facts_handlers.reset_traverse_cache()
+        scope = {"org": "o", "namespace": "n", **dated}
+        await facts_handlers.handle_facts_traverse(FactsTraverseInput(**scope, seed_entity="alice"))
+        await facts_handlers.handle_facts_path(
+            FactsPathInput(**scope, entity_a="alice", entity_b="bob")
+        )
+        return [(sql, at) for sql, at in ch.query_all_calls if "frontier" in at]
+
+    dated = await pair_reads(as_of=datetime(2024, 6, 1, tzinfo=UTC))
+    # A walk's hop and a path's frontier, each windowed and then with every pair tested.
+    assert len({sql for sql, _ in dated}) == 4
+    for sql, at in dated:
+        assert "FROM loom.entity_edge_rows" in sql and "FROM loom.memory_versions" in sql
+        assert set(re.findall(r"\{(\w+):", sql)) <= at.keys()
+        assert "{anonymized:String}" in sql and at["anonymized"] == ANONYMIZED_REASON
+    undated = await pair_reads()
+    assert len({sql for sql, _ in undated}) == 4
+    assert not any("loom.memory_versions" in sql for sql, _ in undated)
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
 async def test_a_walk_and_a_path_over_pairs_test_support_once_the_sweep_has_passed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

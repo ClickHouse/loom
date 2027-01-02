@@ -14,11 +14,11 @@ under ClickHouse alone, a rebuild under the run's lease, a shard lost only when 
 without its tables or copies, whether it connects or queries first, the copy alone under the
 run's lease and the guard's `migrating()`, waiting for another process until it records the
 end or lets the lease go, the copy's end recorded once and final, a run taking steps 8 and 9
-after the copy, a run after the end backing up and leaving step 9 refused on a namespace
-main holds documents of with no verified copy, a rebuild's replay from the copy's end, its
-refusal a day before the batch logs may drop the rows it replays, and a stopped rebuild
-going on while they hold what it replays, step 8's check of the copies after each backup,
-and step 9's refusals."""
+after the copy, a run after the end backing up and leaving step 9 refused on a namespace a
+document head or a sync member of main names with no verified copy, a rebuild's replay from
+the copy's end, its refusal a day before the batch logs may drop the rows it replays, and a
+stopped rebuild going on while they hold what it replays, step 8's check of the copies after
+each backup, and step 9's refusals."""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ from typing import Any
 import pytest
 
 from server.core import (
+    ch,
     content_directory,
     content_placement,
     leases,
@@ -51,15 +52,27 @@ from server.core.content_directory import Entry
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
-from server.knowledge.app import content_cutover, content_cutover_run, content_restore
+from server.knowledge.app import (
+    content_cutover,
+    content_cutover_run,
+    content_holds,
+    content_restore,
+)
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_postings, segments
-from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.content_holds import ShardHolds
+from server.knowledge.domain.content_seal import DIRECT, HoldKey, SourceKey, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
 from server.knowledge.store import content_cutover as cutover_store
-from server.knowledge.store import content_restores, shard_writes
+from server.knowledge.store import (
+    content_restores,
+    hold_keys,
+    shard_holds,
+    shard_writes,
+    source_keys,
+)
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -479,8 +492,12 @@ async def test_a_restarted_copy_logs_its_namespace_quoted(
     async def no_waits(_org: str, _namespace: str) -> list[dict[str, Any]]:
         return []
 
+    async def none_headless(_org: str, _namespace: str) -> int:
+        return 0
+
     monkeypatch.setattr(cutover_store, "done", not_done)
     monkeypatch.setattr(cutover_store, "waiting", no_waits)
+    monkeypatch.setattr(content_cutover, "adopt_headless", none_headless)
     monkeypatch.setattr(content_cutover, "_place", made_before)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_restores, "delete_pairs", delete_pairs)
@@ -684,10 +701,110 @@ def test_a_row_of_a_document_with_no_copied_head_is_left_out() -> None:
     assert cc.carried_version({"revision": 1}, []) is None
 
 
-# -- the waits, the run, step 8 and step 9 -------------------------------------------------
+# -- the holds, the waits, the run, step 8 and step 9 --------------------------------------
 
 
-def _wait(scope_type: str) -> dict[str, Any]:
+async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a step after `_holds` makes the holds' keys again, each make a transaction
+    under the org's content key lock, or when a kept source key is wrapped before its
+    hold's key is made, where the wrap writes nothing. Hold 1 keeps a source key, hold 2 a
+    document, and hold 3 names nothing on the namespace, as a document-only hold does in a
+    mirror: the originals need its key too, so the one make is of every active hold, with
+    the wraps in its transaction, before the read of what lacks a `held_keys` row."""
+    calls: list[tuple[Any, ...]] = []
+    source = uuid.UUID(int=1)
+    made: set[int] = set()
+    wrapped: list[tuple[int, uuid.UUID, int]] = []
+    holds = content_holds.Holds(
+        "team", (1, 2, 3), ShardHolds(tags=(("source:s", 1),), docs=((b"a" * 16, 2),))
+    )
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        calls.append(("begin",))
+        yield "conn"
+        calls.append(("end",))
+
+    @asynccontextmanager
+    async def conn() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def read(_entry: Entry) -> content_holds.Holds:
+        return holds
+
+    async def writer_client(shard_id: int) -> str:
+        return f"shard{shard_id}"
+
+    async def lacking(*_a: Any) -> list[Any]:
+        calls.append(("lacking",))
+        return []
+
+    async def source_keys_read(*_a: Any) -> list[tuple[uuid.UUID, int, int]]:
+        calls.append(("source_keys",))
+        return [(source, 1, 1)]
+
+    async def insert(*_a: Any) -> None:
+        return None
+
+    async def make(_conn: Any, org: str, refs: Any) -> None:
+        calls.append(("make", sorted(refs)))
+        made.update(n for _, n in refs)
+
+    # A wrap and an unwrap join their hold's key, as `_REWRAP` and `_UNWRAPPED` do.
+    async def rewrap(_conn: Any, org: str, kept: Any) -> int:
+        calls.append(("rewrap", sorted(kept)))
+        for _, hold, _, source_id, key_no in kept:
+            if hold in made:
+                wrapped.append((hold, source_id, key_no))
+        return len(wrapped)
+
+    async def unwrapped(_conn: Any, org: str, owner: str, numbers: Any) -> dict[int, HoldKey]:
+        return {n: HoldKey(bytes(32)) for n in numbers if n in made}
+
+    async def kept_keys(*_a: Any) -> list[tuple[int, uuid.UUID, int]]:
+        return wrapped
+
+    async def writer_keys(_conn: Any, org: str, addresses: Any, **_kw: Any) -> dict[Any, Any]:
+        calls.append(("writer_keys",))
+        return {a: (0, SourceKey(bytes(32))) for a in addresses}
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "connection", conn)
+    monkeypatch.setattr(content_holds, "read", read)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(shard_holds, "lacking", lacking)
+    monkeypatch.setattr(shard_holds, "source_keys", source_keys_read)
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(hold_keys, "make", make)
+    monkeypatch.setattr(hold_keys, "rewrap", rewrap)
+    monkeypatch.setattr(hold_keys, "unwrapped", unwrapped)
+    monkeypatch.setattr(hold_keys, "kept_keys", kept_keys)
+    monkeypatch.setattr(source_keys, "writer_keys", writer_keys)
+    entry = _row((RUN_MODEL,))
+    # In `copy_namespace`'s order.
+    read_holds = await content_cutover._holds(None, entry)  # type: ignore[arg-type]
+    _, held = await content_cutover._original_keys(entry, read_holds)
+    await content_cutover._verify_holds(entry, read_holds)
+    assert calls == [
+        ("source_keys",),
+        ("begin",),
+        ("make", [("team", 1), ("team", 2), ("team", 3)]),
+        ("rewrap", [("team", 1, entry.namespace, source, 1)]),
+        ("end",),
+        ("lacking",),
+        ("begin",),
+        ("writer_keys",),
+        ("end",),
+        ("lacking",),
+        ("source_keys",),
+    ]
+    assert wrapped == [(1, source, 1)]
+    assert [n for n, _ in held] == [1, 2, 3]
+
+
+def _wait(scope_type: str, **row: Any) -> dict[str, Any]:
     return {
         "source_uri": "doc://a",
         "erasure_id": str(uuid.uuid4()),
@@ -696,61 +813,130 @@ def _wait(scope_type: str) -> dict[str, Any]:
         "session_id": "-",
         "scope_type": scope_type,
         "hold_ids": [1, 2],
+        "decision_keys": [],
+        **row,
     }
 
 
-async def test_a_user_erasures_wait_is_carried_per_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("wait", "versions"),
+    [
+        (_wait("user_id"), []),
+        # A namespace's decision keys name the decisions a purge confirms, no version: its
+        # wait takes every version the copy wrote of the document.
+        (_wait("namespace", decision_keys=["decision:d1"]), [4, 9]),
+        (_wait("namespace_list"), [4, 9]),
+        (_wait("label_reached", decision_keys=["version:12", "version:3", "version:12"]), [3, 12]),
+    ],
+)
+async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
+    monkeypatch: pytest.MonkeyPatch, wait: dict[str, Any], versions: list[int]
+) -> None:
+    """Fails when the copy carries a wait without its scope, so the shard runs a user
+    erasure of '-' for a namespace's or a label reach's; a label reach's without the
+    versions its row names; a namespace's or a list's without the versions the copy wrote of
+    the document, or by its address alone, so its release would end versions written on the
+    shard after the copy; or when the verify counts the waits without their scope."""
     inserted: list[dict[str, Any]] = []
-    wait = _wait("user_id")
+    read: list[bytes] = []
 
     async def waiting(_org: str, _namespace: str) -> list[dict[str, Any]]:
         return [wait]
 
-    async def waiting_count(_org: str, _namespace: str) -> int:
-        return 2
+    async def waiting_counts(_org: str, _namespace: str) -> dict[str, int]:
+        return {wait["scope_type"]: 2}
+
+    async def version_keys(
+        _c: Any, _org_id: int, _ns_id: int, keys: Sequence[bytes]
+    ) -> dict[bytes, list[cutover_store.VersionKey]]:
+        read.extend(keys)
+        return {k: [_copied_version(v) for v in (9, 4)] for k in keys}
 
     async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
         assert table == "hold_waits"
         inserted.extend(rows)
 
     monkeypatch.setattr(cutover_store, "waiting", waiting)
-    monkeypatch.setattr(cutover_store, "waiting_count", waiting_count)
+    monkeypatch.setattr(cutover_store, "waiting_counts", waiting_counts)
+    monkeypatch.setattr(cutover_store, "version_keys", version_keys)
     monkeypatch.setattr(shard_writes, "insert", insert)
     entry = _row((RUN_MODEL,))
     expected = content_cutover.Expected()
-    waits = await content_cutover.user_waits(entry.org, entry.namespace)
+    waits = await content_cutover.carried_waits(entry.org, entry.namespace)
     await content_cutover._waits(None, entry, waits, expected)  # type: ignore[arg-type]
-    assert [(r["hold"], str(r["erasure"]), r["user_id"]) for r in inserted] == [
-        (1, wait["erasure_id"], "ann"),
-        (2, wait["erasure_id"], "ann"),
+    carried = [
+        (r["hold"], str(r["erasure"]), r["user_id"], r["scope_type"], r["versions"], r["done"])
+        for r in inserted
     ]
-    assert expected.hold_waits == 2
+    assert carried == [
+        (hold, wait["erasure_id"], wait["user_id"], wait["scope_type"], versions, 0)
+        for hold in (1, 2)
+    ]
+    # Only a namespace's or a list's wait takes the versions the copy wrote: a user's step
+    # reads the heads at the release, and a label reach's row names its versions.
+    whole = wait["scope_type"] in ("namespace", "namespace_list")
+    assert read == ([KEY] if whole else [])
+    assert expected.hold_waits == {wait["scope_type"]: 2}
 
 
-@pytest.mark.parametrize(
-    "scope_type",
-    [
-        "namespace",
-        "namespace_list",
-        "speaker",
-        "label_reached",
-        "speaker_derived",
-        "speaker_derived_scrub",
-    ],
-)
-async def test_a_wait_of_another_scope_refuses_the_namespace_before_it_is_placed(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str
+def _copied_version(version: int) -> cutover_store.VersionKey:
+    return cutover_store.VersionKey(version, 1, uuid.UUID(int=0), 0, b"")
+
+
+async def test_the_waits_are_carried_a_page_of_documents_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the copy carries a wait whose step is no user erasure, where a shard's
-    release leg would run a user erasure of the row's '-' on the held document and step 9
-    would write main's row done; or when the refusal comes after the namespace is placed,
-    so every run places and copies it whole only to refuse it again."""
+    """Fails when the copy reads the copied versions of every waited document at once, so a
+    namespace erasure under a namespace-wide hold, which waits on every document of the
+    namespace, holds them all in memory; or when a page's rows take another page's
+    versions."""
+    uris = {doc_address(u): u for u in ("doc://a", "doc://b", "doc://c")}
+    keys = sorted(uris)
+    versions = {k: [_copied_version(n + 1)] for n, k in enumerate(keys)}
+    waiting = [_wait("namespace", source_uri=uris[k]) for k in keys]
+    # A second erasure waits on the first document: its rows go in with that document's page.
+    waiting.append(_wait("namespace_list", source_uri=uris[keys[0]]))
+    reads: list[list[bytes]] = []
+    inserts: list[list[tuple[bytes, str, list[int]]]] = []
+
+    async def version_keys(
+        _c: Any, _org_id: int, _ns_id: int, wanted: Sequence[bytes]
+    ) -> dict[bytes, list[cutover_store.VersionKey]]:
+        reads.append(list(wanted))
+        return {k: versions[k] for k in wanted}
+
+    async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
+        assert table == "hold_waits"
+        inserts.append(sorted((r["doc_key"], r["scope_type"], r["versions"]) for r in rows))
+
+    async def waiting_counts(_org: str, _namespace: str) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(settings, "content_cutover_page_documents", 2)
+    monkeypatch.setattr(cutover_store, "version_keys", version_keys)
+    monkeypatch.setattr(cutover_store, "waiting_counts", waiting_counts)
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    entry = _row((RUN_MODEL,))
+    await content_cutover._waits(None, entry, waiting, content_cutover.Expected())  # type: ignore[arg-type]
+    assert reads == [keys[:2], keys[2:]]
+    # A row per hold the wait names, (1, 2).
+    first = [
+        (keys[0], "namespace", [1]),
+        (keys[0], "namespace_list", [1]),
+        (keys[1], "namespace", [2]),
+    ]
+    assert inserts == [sorted(2 * first), 2 * [(keys[2], "namespace", [3])]]
+
+
+async def _refused_before_placing(monkeypatch: pytest.MonkeyPatch, *rows: Any) -> str:
+    """The refusal of a copy of a namespace whose waiting rows main holds are `rows`, which
+    fails when it comes after the namespace is placed."""
 
     async def not_done(_org: str, _namespace: str) -> bool:
         return False
 
     async def waiting(_org: str, _namespace: str) -> list[dict[str, Any]]:
-        return [_wait("user_id"), _wait(scope_type)]
+        return list(rows)
 
     async def place(*_: Any) -> Any:
         raise AssertionError("the namespace was placed")
@@ -760,8 +946,47 @@ async def test_a_wait_of_another_scope_refuses_the_namespace_before_it_is_placed
     monkeypatch.setattr(content_cutover, "_place", place)
     with pytest.raises(content_cutover.CutoverMismatch) as refused:
         await content_cutover.cutover_namespace("acme", "docs")
-    assert str(refused.value).startswith("'acme/docs': erasures waiting on a legal hold")
-    assert f"by scope: {{'{scope_type}': 1}}" in str(refused.value)
+    return str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "scope_type",
+    [
+        "speaker",
+        "speaker_derived",
+        "speaker_derived_scrub",
+        "speaker_added",
+        "speaker_added_below",
+        "label_reached_drafts",
+    ],
+)
+async def test_a_wait_no_shard_step_runs_refuses_the_namespace_before_it_is_placed(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Fails when the copy carries a wait whose step no shard runs at the release, which
+    step 9 would write done on main with its erasure never run on the shard's copy; or when
+    the refusal comes after the namespace is placed, so every run places and copies it whole
+    only to refuse it again."""
+    refusal = await _refused_before_placing(
+        monkeypatch, _wait("user_id"), _wait("namespace"), _wait(scope_type)
+    )
+    assert refusal.startswith("'acme/docs': erasures waiting on a legal hold")
+    assert f"by scope: {{'{scope_type}': 1}}" in refusal
+
+
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace", "namespace_list", "label_reached"])
+async def test_a_wait_that_names_no_hold_refuses_the_namespace_before_it_is_placed(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Fails when the copy takes a waiting row that names no hold, as a restore's record
+    writes for a document no active hold covers: it carries no shard row, the verify expects
+    none, and step 9 would write the row done with the document left on the shard, never
+    erased."""
+    refusal = await _refused_before_placing(
+        monkeypatch, _wait("user_id"), _wait(scope_type, hold_ids=[])
+    )
+    assert refusal.startswith("'acme/docs': erasures waiting on no legal hold")
+    assert f"by scope: {{'{scope_type}': 1}}" in refusal
 
 
 async def test_a_clickhouse_only_run_sends_no_statement_and_takes_no_lease(
@@ -946,15 +1171,16 @@ async def test_step_9_refuses_before_the_copy_ended_for_every_org(
 
 
 OWED_TEXT = (
-    "namespaces with documents on main and no verified copy after the copy ended, 1 in all: "
-    "'acme/later'; no run copies them, and main's tables stay, since main may hold documents "
-    "of them that no shard holds. Only a bug leaves one and no step clears it: report it to "
-    "Loom's maintainers on the bug form (`loom report --open` opens it), the names redacted if "
-    "they are private. The deployment serves meanwhile, and erasure still reaches main's tables"
+    "namespaces that a document head or a sync member of main names with no verified copy "
+    "after the copy ended, 1 in all: 'acme/later'; no run copies them, and main's tables stay, "
+    "since main may hold documents or sync state of them that no shard holds. Only a bug "
+    "leaves one and no step clears it: report it to Loom's maintainers on the bug form "
+    "(`loom report --open` opens it), the names redacted if they are private. The deployment "
+    "serves meanwhile, and erasure still reaches main's tables"
 )
 
 
-async def test_step_9_refuses_while_a_namespace_main_holds_documents_of_did_not_verify(
+async def test_step_9_refuses_while_a_namespace_main_names_did_not_verify(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when step 9 trusts the record that the copy ended once main took documents
@@ -994,6 +1220,24 @@ async def test_step_9_passes_its_checks_once_every_namespace_verified_and_backed
     with pytest.raises(RuntimeError, match="past the checks"):
         await content_cutover_run.finish()
     assert did == ["class_tables"]
+
+
+async def test_step_9_deletes_a_namespaces_documents_class_rows_through_mutate_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when step 9 sends its delete of the documents class's rows from a cell table
+    without `ch.mutate_org`, which checks the delete against a move of the org."""
+    sent: list[tuple[Any, ...]] = []
+
+    async def mutate_org(orgs: Any, sql: str, params: Any = None, **kwargs: Any) -> int:
+        sent.append((list(orgs), sql.split(" WHERE")[0], params, kwargs))
+        return 0
+
+    monkeypatch.setattr(ch, "mutate_org", mutate_org)
+    await cutover_store.delete_documents_class("loom.vector_centroids", "acme", ["b", "a"])
+    assert sent == [
+        (["acme"], "DELETE FROM loom.vector_centroids", {"org": "acme", "ns": ["a", "b"]}, {})
+    ]
 
 
 def _backups_of(
@@ -1063,18 +1307,15 @@ async def test_step_8_backs_up_each_shard_whose_backup_did_not_verify_yet(
     assert did == ["checked 2", "backup 2", "checked 2", f"recorded 2 {pg_cursors.DONE}"]
 
 
-def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, owed: list[tuple[str, str]]) -> list[str]:
-    """A cell with org acme whose copy ended at `copied` ('' for never), where main holds
-    documents of the namespaces `owed` names with no verified copy. What the run did."""
+def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, namespaces: list[str]) -> list[str]:
+    """A cell with org acme whose copy ended at `copied` ('' for never) and whose copy of
+    acme copies `namespaces`. What the run did."""
     did: list[str] = []
 
     async def record(name: str, key: str = "") -> str:
         assert name == cutover_store.COPIED
         did.append("read the end")
         return copied
-
-    async def unverified() -> list[tuple[str, str]]:
-        return owed
 
     async def orgs() -> list[str]:
         return ["acme"]
@@ -1084,26 +1325,16 @@ def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, owed: list[tuple[str, 
         table = min(shard_replaced_tables.GUARDED)
         await shard_replaced_tables.guard(f"SELECT 1 FROM {table}", None, None)
         did.append(f"copied {org}")
-        return [ns for _, ns in owed]
-
-    async def cutover_namespace(org: str, namespace: str) -> bool:
-        did.append(f"copied {org}/{namespace}")
-        return True
+        return namespaces
 
     async def set_record(name: str, position: str, key: str = "") -> None:
         assert name == cutover_store.COPIED
         did.append("recorded the end")
 
-    async def set_done(org: str, namespace: str) -> None:
-        did.append(f"marked {org}/{namespace}")
-
     monkeypatch.setattr(cutover_store, "record", record)
-    monkeypatch.setattr(cutover_store, "unverified", unverified)
     monkeypatch.setattr(cutover_store, "orgs", orgs)
     monkeypatch.setattr(cutover_store, "set_record", set_record)
-    monkeypatch.setattr(cutover_store, "set_done", set_done)
     monkeypatch.setattr(content_cutover, "cutover_org", cutover_org)
-    monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
     return did
 
 
@@ -1132,7 +1363,7 @@ async def test_the_copy_takes_every_org_under_the_lease_and_records_its_end(
 ) -> None:
     """Fails when the copy a boot runs before it serves copies outside the cutover's lease
     or the guard's `migrating()`, or does not record its end."""
-    did = _copies(monkeypatch, "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", ["docs"])
     _lease(monkeypatch, did)
     report = await content_cutover_run.copy()
     assert did == [
@@ -1164,7 +1395,7 @@ async def test_the_copy_waits_for_another_process_to_record_its_end(
 ) -> None:
     """Fails when a process that starts beside the one copying raises LeaseBusy, which
     would stop its start, or copies once the other recorded the end."""
-    did = _copies(monkeypatch, "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", ["docs"])
     _lease(monkeypatch, did, busy=5)
     ends = iter(["", "", COPIED_AT])
 
@@ -1184,7 +1415,7 @@ async def test_the_copy_takes_over_when_the_other_process_lets_the_lease_go(
 ) -> None:
     """Fails when a process waits for an end that the process holding the lease never
     records, such as one whose copy failed or that stopped."""
-    did = _copies(monkeypatch, "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", ["docs"])
     _lease(monkeypatch, did, busy=1)
     report = await content_cutover_run.copy()
     assert did == [
@@ -1204,7 +1435,7 @@ async def test_the_copy_raises_a_lease_it_takes_that_another_holds(
 ) -> None:
     """Fails when the copy's wait for another process takes in a LeaseBusy of another
     lease, raised inside the copy."""
-    did = _copies(monkeypatch, "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", ["docs"])
     _lease(monkeypatch, did)
     # A wait would find the end recorded and return, where the copy raises.
     ends = iter(["", "", COPIED_AT])
@@ -1269,10 +1500,11 @@ async def test_a_run_whose_copy_another_process_ended_takes_steps_8_and_9(
 async def test_a_run_after_the_copy_ended_backs_up_and_leaves_step_9_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a run after the copy ended copies a namespace main holds documents of
-    with no verified copy, or stops at the copy on it: a copy from main's tables deletes the
-    rows the deployment served on its shard since, and the shards that serve still need
-    step 8's backups. Step 8 runs, and step 9 refuses, naming the namespace."""
+    """Fails when a run after the copy ended copies a namespace a document head or a sync
+    member of main names with no verified copy, or stops at the copy on it: a copy from
+    main's tables deletes the rows the deployment served on its shard since, and the shards
+    that serve still need step 8's backups. Step 8 runs, and step 9 refuses, naming the
+    namespace."""
     did: list[str] = []
 
     async def record(name: str, key: str = "") -> str:

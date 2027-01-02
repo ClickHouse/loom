@@ -3,21 +3,28 @@
 The agent under test is a command. It reads one JSON document, the request, on
 standard input and writes one JSON document, the reply, on standard output:
 
-    request  {"contract": 1, "task": {...}, "endpoint": {...}, "budget": {...}}
+    request  {"contract": 1, "task": {...}, "endpoint": {...}, "budget": {...},
+              "usage_file": "..."}
     reply    {"contract": 1, "answer": {...}, "relied_on": [...], "models": [...],
               "configuration": {...}, "usage": {...}}
+
+A request that names a `usage_file` asks the command to write its usage there first, before
+anything else, and again after each model call, `{"models": [...], "usage": {...}}` in the
+reply's shape, so a run that ends with no reply can still be priced.
 
 `task` and `answer` belong to the caller: the contract passes them through and
 names no agent product and no provider. `docs/benchmarks/running.md` ("Run an
 agent as a command") describes every field; `bench/fixtures/agent_command/`
 holds one sample of each document, which any implementation tests against.
 
-    build_request(task, endpoint, budget)    the request document
+    build_request(task, endpoint, budget,    the request document
+        usage_file=None)
     child_environment(parent, held_tokens,   the command's environment: the agent's
         agent_token, base_url, org)          token and no token of the caller
     run_command(cmd, request, env,           runs the command once: a reply, an
         max_seconds, secrets=...)            `agent_error` or `over_budget`
     parse_reply(text)                        validates a reply
+    read_usage(path, secrets=...)            reads the usage file a command kept
 
 A token never reaches an argument or a document: `run_command` refuses a
 command line or a request that holds one before the command starts. The module
@@ -44,6 +51,8 @@ CONTRACT = 1
 MAX_OUTPUT_BYTES = 1 << 20
 # The end of standard error kept in a result's detail.
 STDERR_TAIL_CHARS = 2000
+# The start of a usage file outside the contract, quoted in the error that refuses it.
+USAGE_EXCERPT_CHARS = 200
 # Between the termination signal and the kill signal of a command past its budget.
 KILL_GRACE_S = 2.0
 # `LOOM_BASE_URL` of a task with no endpoint: an address that refuses connections.
@@ -85,9 +94,13 @@ def _is_count(value: Any) -> bool:
 
 
 def build_request(
-    task: Mapping[str, Any], endpoint: Mapping[str, Any] | None, budget: Mapping[str, Any]
+    task: Mapping[str, Any],
+    endpoint: Mapping[str, Any] | None,
+    budget: Mapping[str, Any],
+    usage_file: str | None = None,
 ) -> dict[str, Any]:
-    """The request document; `endpoint` None is a task with no access.
+    """The request document; `endpoint` None is a task with no access, and `usage_file`
+    the path the command keeps its usage in as it spends (`read_usage`), when given.
 
     Raises `ValueError` for a missing required key or a budget out of range.
     """
@@ -103,6 +116,8 @@ def build_request(
     if not _is_count(max_calls):
         raise ValueError("budget.max_calls is required: an integer, 0 or more")
     request["budget"] = {"max_seconds": max_seconds, "max_calls": max_calls}
+    if usage_file is not None:
+        request["usage_file"] = usage_file
     return request
 
 
@@ -152,6 +167,12 @@ def _usage(value: Any) -> dict[str, Any]:
     return usage
 
 
+def _models(value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(model, str) for model in value):
+        raise ReplyError("models is missing or not a list of model names")
+    return value
+
+
 def parse_reply(text: str) -> dict[str, Any]:
     """The reply in `text`, with `relied_on` and `configuration` filled in when absent.
 
@@ -170,9 +191,7 @@ def parse_reply(text: str) -> dict[str, Any]:
         raise ReplyError(f"contract is not {CONTRACT}")
     if not isinstance(document.get("answer"), dict):
         raise ReplyError("answer is missing or not an object")
-    models = document.get("models")
-    if not isinstance(models, list) or not all(isinstance(model, str) for model in models):
-        raise ReplyError("models is missing or not a list of model names")
+    models = _models(document.get("models"))
     return {
         "contract": CONTRACT,
         "answer": document["answer"],
@@ -181,6 +200,41 @@ def parse_reply(text: str) -> dict[str, Any]:
         "configuration": _configuration(document.get("configuration", {})),
         "usage": _usage(document.get("usage")),
     }
+
+
+def _usage_document(data: bytes) -> dict[str, Any]:
+    try:
+        # A UnicodeDecodeError is a ValueError, and a document nested too deep raises
+        # RecursionError.
+        document = json.loads(data.decode())
+    except (ValueError, RecursionError):
+        raise ReplyError("not one JSON document") from None
+    if not isinstance(document, dict):
+        raise ReplyError("not a JSON object")
+    return {"models": _models(document.get("models")), "usage": _usage(document.get("usage"))}
+
+
+def read_usage(path: str, secrets: Iterable[str] = ()) -> dict[str, Any] | None:
+    """The usage a command kept in the usage file its request named, `{"models", "usage"}`
+    read as a reply's are, and no more of it than of standard output; None when the command
+    wrote none. Raises `ReplyError` naming the file for one that holds anything else, and
+    quoting the start of one outside the reply's shape with each of `secrets` replaced."""
+    where = f"usage file {path}"
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_OUTPUT_BYTES + 1)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise ReplyError(f"{where}: {type(e).__name__}") from None
+    if len(data) > MAX_OUTPUT_BYTES:
+        raise ReplyError(f"{where}: more than {MAX_OUTPUT_BYTES} bytes")
+    try:
+        return _usage_document(data)
+    except ReplyError as e:
+        # Replaced before the cut, so no part of a token is left at its end.
+        text = _redacted(data.decode("utf-8", "replace"), [s for s in secrets if s])
+        raise ReplyError(f"{where}: {e}: it holds {text[:USAGE_EXCERPT_CHARS]!r}") from None
 
 
 def child_environment(

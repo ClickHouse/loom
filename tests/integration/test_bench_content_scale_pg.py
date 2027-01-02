@@ -10,31 +10,38 @@ found in the query log under its own tag; and, the term statistics refreshed ove
 namespace-wide documents, the exact hybrid truth's top 10 met by the search. A load over
 every namespace of the ladder, several writes in flight at the writers' default batch timer,
 starting from the server's default pool wait, which the loader raises while it writes,
-landing every document and vector. And a slice trained by its writer read as rung H1 reads
-one (`bench/content_scale_slices.py`): its lists and their rows, each query's ranking by the
-server's int8 score with the queries sent as a table larger than a form field holds, each
-reader's top 10 from it by the server's bitmap scoring as the exact top 10 over the
-documents the reader reads, its records over its own lists, and each content table's live
-rows of it with their compressed bytes; and a slice grown since its training, short of the
-retraining growth, trained by its writer on the rows it holds at the harness's call
-(`hosted.trained_at_rows`), settled once its earlier generation's code rows are deleted. A
-slice's rows in two parts that no merge picks, half of them deleted: their bytes are each
-part's compressed bytes weighed by the slice's live share of the rows the part counts. Rung
-L's writer, as its process runs it, timing each of its writes of one document beside its
-batches, and the writer's six steps within it in the order the write chain gate names them,
-its upserts landing as new versions over the live ones, and its readers' warm gets by
-address of the documents they read, both sections read by `judge` as measured. Rung L's run
-from a rig output whose generator check failed: its load_generator section recorded as load,
-its corpus loaded, its write_chain and get sections judged as measured, and, once its writer
-stopped, its keyed_reads and erasure_lookup sections judged as measured, its statements
-section counting every op's statements and its vector_layout the slices' parts. Rung H2's
-legs (`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and
-a neighbour org's spread over both, the neighbour holding the first documents the load
-writes and no others; the org leg's whole-org searches reaching both shards complete, each
-with its candidate statements' CPU from every replica's query log; and the latency leg's
-searches at a rate, each answer complete, with the search service's replicas counted and its
-busiest replica's CPU a second read from every replica's metric log, then the victim's
-beside the neighbour's load in a process of its own. Rung H2's lexical leg
+landing every document and vector. A hosted load over four loader processes
+(`bench/content_scale_loaders.py`), of the generator's documents and of a real corpus's
+long text at --batch 200 and the default Postgres statement timeout, leaving the rows one
+loader leaves, each loader's writes in flight set by its second batch's longest loop block,
+written alone, with its lag under its bound and peak RSS recorded; the load that ended read
+back from its saved figures (`loaded.json`), and a resume whose record lost a bucket's last
+documents writing them again, finding each landed, with no new version; and a loader's peak
+RSS after 4,000 documents within 20% of that after 800. And a slice trained by its writer
+read as rung H1 reads one (`bench/content_scale_slices.py`): its lists and their rows, each
+query's ranking by the server's int8 score with the queries sent as a table larger than a
+form field holds, each reader's top 10 from it by the server's bitmap scoring as the exact
+top 10 over the documents the reader reads, its records over its own lists, and each content
+table's live rows of it with their compressed bytes; and a slice grown since its training,
+short of the retraining growth, trained by its writer on the rows it holds at the harness's
+call (`hosted.trained_at_rows`), settled once its earlier generation's code rows are
+deleted. A slice's rows in two parts that no merge picks, half of them deleted: their bytes
+are each part's compressed bytes weighed by the slice's live share of the rows the part
+counts. Rung L's writer, as its process runs it, timing each of its writes of one document
+beside its batches, and the writer's six steps within it in the order the write chain gate
+names them, its upserts landing as new versions over the live ones, and its readers' warm
+gets by address of the documents they read, both sections read by `judge` as measured. Rung
+L's run from a rig output whose generator check failed: its load_generator section recorded
+as load, its corpus loaded, its write_chain and get sections judged as measured, and, once
+its writer stopped, its keyed_reads and erasure_lookup sections judged as measured, its
+statements section counting every op's statements and its vector_layout the slices' parts.
+Rung H2's legs (`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's
+namespaces and a neighbour org's spread over both, the neighbour holding the first documents
+the load writes and no others; the org leg's whole-org searches reaching both shards
+complete, each with its candidate statements' CPU from every replica's query log; and the
+latency leg's searches at a rate, each answer complete, with the search service's replicas
+counted and its busiest replica's CPU a second read from every replica's metric log, then
+the victim's beside the neighbour's load in a process of its own. Rung H2's lexical leg
 (`bench/content_scale_lexical.py`) on a shard whose every posting it reads, so no pair is
 read: each query's lexical top 10, with the pair reads at their setting and at 0, of the
 namespace alone and beside the two namespaces placed on its shard that its documents are
@@ -46,22 +53,29 @@ statement holds, recorded question by question; and with the commonest words cap
 exact top read from the chunk versions holding a drawn word the same as that of every
 posting. And a directory layout's documents, each in its directory's group, which a reader
 granted it reads with the namespace-wide documents alone. A resumed load after the last
-sections ended a search's page: the masking pass taking what is left of each ended
-version's code rows, postings and chunk terms, a pass cut short included, and the load
-writing their documents again, the search reading by key what it read before in as many
-rescoring rounds. Rung H1's own legs on one pooled shard, each writing the section its gate
-line reads with every check measured but the cache's."""
+sections ended a search's page: the masking pass taking what is left of each ended version's
+code rows, postings and chunk terms, a pass cut short included, and the load writing their
+documents again, the search reading by key what it read before in as many rescoring rounds.
+Rung H1's own legs on one pooled shard, each writing the section its gate line reads with
+every check measured but the cache's. And one loader over long text at the hosted defaults:
+its peak RSS while its documents 1,801 to 2,000 land within 20% of that while 201 to 400
+land, each from the RSS at its span's start."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import json
+import math
+import multiprocessing
+import platform
 import queue
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import asdict
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -74,6 +88,7 @@ from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_lexical as lexical
 from bench import content_scale_load as load
+from bench import content_scale_loaders as loaders
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from bench import content_scale_slices as slices
@@ -84,16 +99,18 @@ from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.store import shard_writes, vector_codes
-from server.settings import settings
+from server.settings import Settings, settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration._content_shards import Shards, settle_term_changes, writer_shards
 from tests.integration._resources import unique_org
 from tests.integration.test_content_writers_pg import _namespace
 from tests.integration.test_vector_training_pg import _train
+from tests.unit._content_scale import generator_batches
 
 pytestmark = pytest.mark.asyncio
 
 DOCUMENTS = 60
+LONG_WORDS = 1600  # a real document's words: about 10 windows
 GROUPS = 4
 WIDE_EVERY = 6  # about ten namespace-wide documents, which the term statistics count
 
@@ -374,6 +391,361 @@ async def test_a_load_over_every_namespace_lands_at_the_default_batch_timer(
     for d in docs:
         chunks[entries[load.namespace_of(d.index)].ns_id] += len(d.texts)
     assert {int(r["ns_id"]): int(r["n"]) for r in rows} == chunks
+
+
+# Each namespace's live heads, postings and vector rows, by its ns_id.
+_TABLE_ROWS = {
+    "heads": "SELECT ns_id, count() AS n FROM heads FINAL WHERE org_id = {o:UInt64} "
+    "AND state = 'live' GROUP BY ns_id",
+    "postings": "SELECT ns_id, count() AS n FROM postings WHERE org_id = {o:UInt64} GROUP BY ns_id",
+    "vectors": "SELECT ns_id, count() AS n FROM vectors WHERE org_id = {o:UInt64} GROUP BY ns_id",
+}
+
+
+async def _table_rows(
+    shard: int, entries: Mapping[str, content_directory.Entry]
+) -> dict[str, dict[str, int]]:
+    """Each table's rows of the org of `entries`, by namespace."""
+    client = await content_directory.writer_client(shard)
+    names = {e.ns_id: ns for ns, e in entries.items()}
+    org_id = entries[load.NAMESPACES[0]].org_id
+    out: dict[str, dict[str, int]] = {}
+    for table, sql in _TABLE_ROWS.items():
+        rows = await client.query_all(sql, {"o": org_id})
+        out[table] = {names[int(r["ns_id"])]: int(r["n"]) for r in rows}
+    return out
+
+
+def _real_corpus(path: Path, lines: int) -> None:
+    """A real corpus's file of `lines` documents of random words, each under one of seven
+    directories: about 11 KB and 10 windows a document, in sentences and paragraphs, as a
+    long web page."""
+    rng = np.random.default_rng(3)
+    words = [f"word{k}" for k in range(300)]
+    with path.open("w", encoding="utf-8") as f:
+        for i in range(lines):
+            drawn = rng.choice(words, LONG_WORDS)
+            said = [" ".join(drawn[k : k + 14]) + "." for k in range(0, LONG_WORDS, 14)]
+            text = "\n\n".join(" ".join(said[k : k + 8]) for k in range(0, len(said), 8))
+            f.write(json.dumps({"text": text, "path": f"repo/d{i % 7}/f{i}.md"}) + "\n")
+
+
+async def _no_mark(n: int) -> None:
+    return None
+
+
+def _h1_args(
+    shards: Shards, out: Path, *, documents: int, corpus: str, **changes: Any
+) -> argparse.Namespace:
+    """A rung H1 run's arguments for one loader of `documents` from `corpus` at the hosted
+    defaults (`--batch` 200, writes in flight from the second batch, 8 embedding calls at
+    once) on the test's services, with `changes` over them: each names one of them."""
+    args = {
+        "rung": "H1",
+        "leg": None,
+        "corpus": corpus,
+        "rig": None,
+        "texts": None,
+        "documents": documents,
+        "queries": 2,
+        "seed": 0,
+        "writer": shards.writer,
+        "search": shards.search,
+        "database": shards.databases[0],
+        "out": str(out),
+        "deal_dir": None,
+        "resume": False,
+        "loaders": 1,
+        "batch": 200,
+        "in_flight": None,
+        "neighbour_documents": 0,
+        "training_wait": 120.0,
+        "embed_concurrency": 8,
+    }
+    assert changes.keys() <= args.keys(), changes.keys() - args.keys()
+    return argparse.Namespace(**(args | changes))
+
+
+@pytest.mark.parametrize("generated", [True, False], ids=["generator", "real"])
+async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_load(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, generated: bool
+) -> None:
+    """2,000 of the generator's documents, or 1,000 of the real corpus's long ones, loaded
+    over four loader processes (`loaders.load_over_processes`) leave each namespace the live
+    heads, postings and vectors one loader leaves, and the legs the same counts. The real
+    corpus's long documents go at --batch 200 and the default Postgres statement timeout:
+    each loader's writes in flight come from its second batch's longest loop block, its
+    loop's lag stays under half the timeout, and its peak RSS is recorded. The checkpoint
+    between trains the first namespace's slice on every row the loaders wrote before it;
+    each bucket's record and live heads hold its documents; a resume of the load that ended
+    reads it back from its saved figures, and one whose record lost a bucket's last
+    documents writes them again, finding each landed, with no new version."""
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-loaders"))
+    # The loaders' checks a moment apart, each ending within the wait; the checkpoint
+    # trains lists of 8 rows with the send bound waited out short.
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    monkeypatch.setattr(settings, "content_list_rows", 8)
+    monkeypatch.setattr(settings, "content_list_min_rows", 2)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
+    # Sixteen connections a process, so five processes' inserts fit the test's server.
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 16)
+    timeout_ms = Settings.model_fields["pg_statement_timeout_ms"].default
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", timeout_ms)
+    # A long document holds five times the generator's rows: half as many of them, so the
+    # test's server holds the inserts of two loads.
+    shard, total, queries = shards.pooled[0], 2000 if generated else 1000, 2
+    one = await load.place(shard)
+    fixed = hosted.FIXED
+    model = one[fixed].models[0]
+    spec = corpus.Spec(seed=5, dims=load.width(one[fixed]), topics=8, words=20, chunks_mean=2.0)
+    rig_out, texts = tmp_path / "rig.json", tmp_path / "corpus.jsonl"
+    rig_out.write_text(json.dumps({"spec": asdict(spec), "generator_check": []}))
+    _real_corpus(texts, total + 10)
+
+    async def source() -> hosted.Source:
+        if generated:
+            return hosted.generator_source(spec, queries)
+        return await hosted.real_source(texts, model, queries)
+
+    args = _h1_args(
+        shards,
+        tmp_path / "h1.json",
+        documents=total,
+        corpus="generator" if generated else "real",
+        rig=str(rig_out),
+        texts=str(texts),
+        queries=queries,
+        loaders=4,
+        batch=50 if generated else 200,
+        embed_concurrency=2,
+    )
+    marked: list[tuple[int, int, int]] = []
+    alone = argparse.Namespace(**{**vars(args), "loaders": 1, "out": str(tmp_path / "one.json")})
+
+    async with load.writing():
+        single = hosted.Run(alone, one, hosted.layouts(total), await source(), exhaustive_rows=0)
+        by_one = await loaders.load_over_processes(single, total, [], _no_mark)
+        four = await load.place(shard, org=load.neighbour(1))
+        run = hosted.Run(args, four, hosted.layouts(total), await source(), exhaustive_rows=0)
+
+        async def at_mark(n: int) -> None:
+            entry = run.entries[fixed]
+            with hosted.overridden("content_exhaustive_rows", 0):
+                await hosted.trained_at_rows(run, [fixed])
+            _, writer = await hosted._clients(run)
+            trained = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
+            marked.append((n, run.rows[fixed], trained.rows))
+
+        half = [single.rows[fixed] // 2]
+        loaded = await loaders.load_over_processes(run, total, half, at_mark)
+
+    assert (loaded["documents"], loaded["refused"], loaded["vectors_dropped"]) == (total, 0, 0)
+    assert loaded["loaders"] == 4 and loaded["cpu_s_a_document"] > 0
+    assert by_one["loaders"] == 1 and by_one["documents"] == total
+    # Each loader's writes in flight, 2.5 s over four times its second batch's longest loop
+    # block, from 1 to 8; its loop's lag under half the default Postgres statement timeout,
+    # past which the load stops; and its peak RSS. The one loader's second batch holds 200.
+    assert loaded["lag_bound_s"] == timeout_ms / 2000 == 2.5
+    assert by_one["by_loader"][0]["longest_block_s"] is not None
+    for figures in (by_one, loaded):
+        assert len(figures["by_loader"]) == figures["loaders"]
+        for one_loader in figures["by_loader"]:
+            longest = one_loader["longest_block_s"]
+            if longest is None:  # a loader of one batch
+                assert one_loader["in_flight"] is None
+            else:
+                assert 0 < longest < 2.5
+                want = min(8, max(1, math.floor(2.5 / (4 * longest))))
+                assert one_loader["in_flight"] == want
+            assert one_loader["lag_p99_s"] < 2.5
+            assert one_loader["peak_rss_mb"] > 0
+    # Its 3 documents in 10 over 6 buckets and each other's 1 in 10 over 2: 20 buckets, 5 a
+    # loader.
+    assert run.entries[fixed].writer_buckets == 6
+    assert (run.rows, run.wide_rows, run.group_rows) == (
+        single.rows,
+        single.wide_rows,
+        single.group_rows,
+    )
+    assert (run.ended, dict(run.directories)) == (sorted(single.ended), dict(single.directories))
+    rows = await _table_rows(shard, one)
+    assert await _table_rows(shard, run.entries) == rows
+    assert rows["heads"] == dict(hosted.dealt(total))
+    assert rows["vectors"] == dict(single.rows)
+    # The checkpoint once every loader drained: its slice trained on every row they wrote.
+    [(n, at, trained)] = marked
+    assert at >= n and trained == at
+    folder = tmp_path / "h1.deal"
+    sizes = {(ns, b): n for ns, b, n in run.results["deal"]["sizes"]}
+    assert sum(sizes.values()) == total
+    for (ns, b), n in sizes.items():
+        record = loaders.read_record(folder, (ns, b))
+        assert (record.written, record.sent) == (n, n)
+        assert await load.live_heads(run.entries[ns], b) == n
+
+    # A record that lost a bucket's last five documents: they are written again, finding
+    # each landed, so nothing is sent and no version added.
+    args.resume = True
+    source_again = await source()
+
+    def resumed() -> hosted.Run:
+        return hosted.Run(
+            args,
+            run.entries,
+            hosted.layouts(total),
+            source_again,
+            results=run.results,
+            exhaustive_rows=0,
+        )
+
+    # The load ended: a resume reads it back, with no loader started.
+    read_back = resumed()
+    assert await loaders.load_over_processes(read_back, total, [], _no_mark) == loaded
+    assert (read_back.rows, read_back.group_rows) == (single.rows, single.group_rows)
+
+    # A record that lost a bucket's last five documents, its figures not saved: they are
+    # written again, finding each landed, so nothing is sent and no version added.
+    (folder / loaders.LOADED).unlink()
+    key = max(sizes, key=lambda k: sizes[k])
+    before = loaders.read_record(folder, key)
+    job = loaders.Job(
+        number=0,
+        buckets=(key,),
+        entries=dict(run.entries),
+        total=total,
+        folder=str(folder),
+        batch=50,
+        in_flight=None,
+        training_wait=120.0,
+        spec=spec if generated else None,
+        texts=str(texts),
+        model=model,
+    )
+    with loaders.reading(job) as reader:
+        last = list(reader.counted(loaders.dealt_pairs(folder, key)))[-5:]
+    lost = loaders.Record(before.written - 5, before.rows - sum(c for _, _, c in last), before.sent)
+    loaders.record_path(folder, key).write_text(json.dumps(asdict(lost)))
+    again = resumed()
+
+    async with load.writing():
+        reloaded = await loaders.load_over_processes(again, total, [], _no_mark)
+
+    assert reloaded["documents"] == total and again.rows == single.rows
+    assert loaders.read_record(folder, key) == before
+    assert await _table_rows(shard, run.entries) == rows
+
+
+async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that_after_800(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A loader's peak RSS after 4,000 documents within 20% of its peak after 800, each load
+    in a loader of its own: nothing is kept for a document once its batch lands. Five times
+    the documents, as many as the test's ClickHouse holds the rows of."""
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-rss"))
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 16)
+    shard = shards.pooled[0]
+    peaks = []
+    for k, total in enumerate((800, 4000)):
+        entries = await load.place(shard, org=load.neighbour(k + 1))
+        spec = corpus.Spec(
+            seed=5, dims=load.width(entries[hosted.FIXED]), topics=8, words=20, chunks_mean=1.0
+        )
+        rig_out = tmp_path / f"rig-{total}.json"
+        rig_out.write_text(json.dumps({"spec": asdict(spec), "generator_check": []}))
+        args = _h1_args(
+            shards,
+            tmp_path / f"h1-{total}.json",
+            documents=total,
+            corpus="generator",
+            rig=str(rig_out),
+            in_flight=2,
+            embed_concurrency=2,
+        )
+        source = hosted.generator_source(spec, 2)
+        run = hosted.Run(args, entries, hosted.layouts(total), source, exhaustive_rows=0)
+        async with load.writing():
+            loaded = await loaders.load_over_processes(run, total, [], _no_mark)
+        assert loaded["documents"] == total
+        peaks.append(loaded["peak_rss_mb"])
+
+    few, many = peaks
+    assert many <= 1.2 * few, peaks
+
+
+def _peaks_while_landing(
+    run: hosted.Run, spans: Sequence[tuple[int, int]], stop: threading.Event
+) -> dict[int, int]:
+    """The peak RSS in MB of the one loader process the load starts while each span of
+    documents lands, as its buckets' records say, by the span's last count. For a span
+    `(first, last)` its high-water mark is set back to its RSS once `first` documents landed
+    and read once `last` did, every 0.2 s from outside until `stop` is set."""
+    earlier = {p.pid for p in multiprocessing.active_children()}
+    # The load deals the documents, then starts exactly one child process: the loader.
+    # Listing the children reaps one that already exited; the load still reads its exitcode.
+    started: list[int] = []
+    while not started:
+        if stop.wait(0.2):
+            return {}
+        children = multiprocessing.active_children()
+        started = [p.pid for p in children if p.pid is not None and p.pid not in earlier]
+    [pid] = started
+    folder = loaders.deal_folder(run.args)
+    buckets = [(ns, b) for ns, b, _ in run.results["deal"]["sizes"]]
+
+    def waited(n: int) -> bool:
+        while sum(loaders.read_record(folder, key).written for key in buckets) < n:
+            if stop.wait(0.2):
+                return False
+        return True
+
+    peaks: dict[int, int] = {}
+    for first, last in spans:
+        if not waited(first):
+            break
+        Path(f"/proc/{pid}/clear_refs").write_text("5")
+        if not waited(last):
+            break
+        peaks[last] = loaders.high_water_mb(pid)
+    return peaks
+
+
+@pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="the arena cap is glibc's")
+async def test_a_loaders_peak_rss_on_long_text_while_documents_1801_to_2000_land_is_within_a_fifth_of_201_to_400(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One loader over documents of about 10 windows at the hosted defaults: `--batch` 200,
+    writes in flight from its second batch and 8 embedding calls at once. Its peak RSS while
+    documents 1,801 to 2,000 land is within 20% of its peak while documents 201 to 400 land.
+    Each peak counts from the RSS at its span's start, so each covers one batch, and the
+    first batch, which opens its connections and starts its threads, is not counted. A glibc
+    malloc arena keeps what was freed in it, so without the loader's cap on arenas
+    (`fewer_arenas`) each thread's arena holds what its batches built and the RSS grows with
+    the documents written. The load writes a batch past 2,000, so its process still runs
+    when the later peak is read."""
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-rss-long"))
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    batch, few, many = 200, 400, 2000
+    total = many + batch
+    entries = await load.place(shards.pooled[0])
+    texts = tmp_path / "corpus.jsonl"
+    _real_corpus(texts, total + 10)
+    args = _h1_args(
+        shards, tmp_path / "h1.json", documents=total, corpus="real", texts=str(texts), batch=batch
+    )
+    source = await hosted.real_source(texts, entries[hosted.FIXED].models[0], 2)
+    run = hosted.Run(args, entries, hosted.layouts(total), source, exhaustive_rows=0)
+    stop = threading.Event()
+    spans = [(few - batch, few), (many - batch, many)]
+    watch = asyncio.create_task(asyncio.to_thread(_peaks_while_landing, run, spans, stop))
+    try:
+        async with load.writing():
+            loaded = await loaders.load_over_processes(run, total, [], _no_mark)
+    finally:
+        stop.set()
+        peaks = await watch
+    assert loaded["documents"] == total
+    assert peaks[many] <= 1.2 * peaks[few], peaks
 
 
 async def test_a_trained_slice_gives_each_reader_its_exact_top_and_records_over_its_lists(
@@ -755,12 +1127,12 @@ async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
         rung="H2",
         latency_queries=2,
         in_flight=2,
-        neighbour_documents=total // 2,
+        batch=total // 2,
         neighbour_concurrency=1,
         peak_rate=4.0,
         peak_seconds=1.0,
     )
-    source = hosted.generator_source(spec, total, 4, total // 2)
+    source = hosted.generator_source(spec, 4)
     run = hosted.Run(
         args,
         entries,
@@ -768,9 +1140,11 @@ async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
         source,
         neighbours=neighbours,
         exhaustive_rows=settings.content_exhaustive_rows,
+        copy_below=total // 2,
     )
+    feed = generator_batches(spec, total, total // 2)
 
-    loaded = await hosted.load_corpus(run, [1], lambda n: hosted.org_point(run, n))
+    loaded = await hosted.load_corpus(run, feed, [1], lambda n: hosted.org_point(run, n))
 
     assert (loaded["documents"], loaded["left_out"]) == (total, 0)
     assert run.mirrored == {neighbour: total // 2}
@@ -854,14 +1228,14 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
     entries = await hosted.placed(shards.pooled[:1])
     spec = corpus.Spec(seed=7, dims=load.width(entries[hosted.FIXED]), topics=8, words=30)
     total = 8 * len(load.DEAL)
-    args = SimpleNamespace(rung="H1", in_flight=2, neighbour_documents=0, batch=8)
-    source = hosted.generator_source(spec, total, 4, total // 2)
+    args = SimpleNamespace(rung="H1", in_flight=2, batch=8)
+    source = hosted.generator_source(spec, 4)
     exhaustive = settings.content_exhaustive_rows
     h1 = hosted.Run(args, entries, hosted.layouts(total), source, exhaustive_rows=exhaustive)
     _, writer = await hosted._clients(h1)
 
     async with load.writing():
-        await hosted.load_corpus(h1, [], _no_mark)
+        await hosted.load_corpus(h1, generator_batches(spec, total, total // 2), [], _no_mark)
         await hosted.settle_queue(h1)
         [queued] = await writer.query_all("SELECT count() AS n FROM embed_queue")
         assert int(queued["n"]) == 0
@@ -882,6 +1256,7 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
 
     seen = results["visibility"]
     assert (seen["documents"], seen["unseen"], seen["refused"]) == (12, 0, 0)
+    assert seen["drain_failed_passes"] == 0
     assert seen["writes_timed"] >= 1 and seen["write_p99_ms"] > 0
     assert seen["holder_killed"]["code"] == "writer_starting"
     assert seen["holder_killed"]["refused_s"] < gates.WRITER_STARTING_S
@@ -889,7 +1264,7 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
     assert set(results["statements"]) == set(run.STATEMENT_OPS)
     assert all(n >= 1 for n in results["statements"].values())
     erased = results["erasure_passes"]
-    assert erased["ended"] == {"deleted": 4, "superseded": 4}
+    assert erased["ended"] == {"deleted": 4, "superseded": 4, "refused": 0}
     assert {h["table"] for h in erased["hours"]} >= {"vectors", "chunk_terms", "vector_codes"}
     assert all(h["table"] not in ("postings", "pair_postings") for h in erased["hours"])
     assert erased["masking_cpu_s"] > 0 and erased["daily_mask_cpu_s"] > 0
