@@ -32,7 +32,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.nesting_transports import wire
 
-# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
+# The summary's cut keeps every row of the nine operations of work on a source's items.
 pytestmark = pytest.mark.usefixtures("no_item_work_cut")
 
 

@@ -40928,7 +40928,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
       migration, no setting, no stored form; on the wire, one value added: `mirrored` `true`
       on the answer of a `knowledge.source.worker.*` call that proves a turn of a source
-      assigned with mirrored access, and on its replay; `source_worker_turns.booked_to`,
+      assigned with mirrored access, and on its replay; `source_worker_turns._booked_to`,
       `source_worker_turns._given_back_untold`, `decision_rederive._source`,
       `decision_rederive._call`, `gates.idempotency_check`, `mining.ITEM_WORK_OPERATIONS`,
       `source_names.spend_kept`, `source_names.rederive_kept`, `sources.registered_in`,
@@ -40952,9 +40952,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ends undelivered (that write failed, the status is not 2xx, or the server cancelled
       the response), where N-1's holds them until the lease lapses; a dropped connection and
       a handler error the MCP tool channel answers with status 200 read as delivered, so
-      under both builds such a claim holds them until they lapse. N replays a stored answer
-      that carries `mirrored` as a marked request, where N-1 books the replay as an ordinary
-      row naming no source. N books the re-derivation worker's call as a marked worker row
+      under both builds such a claim holds them until they lapse. In an MCP batch of more
+      than one entry N runs each `commit`, `renew` and `stored` it newly marks and answers
+      that it must be sent alone, as it does any marked call, though what the call wrote has
+      landed, where N-1 answers it; both builds refuse a claim and the uploads in such a
+      batch before they run. N replays a stored answer that carries `mirrored` as a marked
+      request, where N-1 books the replay as an ordinary row naming no source. N books the
+      re-derivation worker's call as a marked worker row
       (`cost_event.write_marked_cost_event_for`) booked to a per-item source, mirrored or
       observed, whenever one of the sources it reads is one, and a call that reads uploads
       alone to the uploads of the first upload's namespace; N-1 books an ordinary row to the

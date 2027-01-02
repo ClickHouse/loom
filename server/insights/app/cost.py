@@ -136,40 +136,40 @@ async def _source_cut(
     uploads (`source_names.spend_kept`), and the re-derivation rows booked to such a source
     or uploads wherever they are registered (`source_names.rederive_kept`), since a
     re-derivation books in the decision's namespace a source of its documents' namespace.
-    Every other row of those operations
-    goes only where marked spend goes: a per-item source's copies are each read by the
-    people its item's list admits, so what work on them spent, and how long it took, goes
-    to an org admin of the org, and into complete namespace-day totals, as marked spend
-    does (`_marked_costs_allowed`); any other summary leaves the rows out of its rows and
-    its totals alike. Their compute goes to an org admin alone, as a marked call's does,
-    so complete totals that measure compute take the cut for their compute. None for an
-    org admin, for an operation filter that holds no such row, and for complete totals
-    that do not measure compute.
+    Every other row of those operations goes only where marked spend goes: a per-item
+    source's copies are each read by the people its item's list admits, so what work on them
+    spent, and how long it took, goes to an org admin of the org, and into complete
+    namespace-day totals, as marked spend does (`_marked_costs_allowed`); any other summary
+    leaves the rows out of its rows and its totals alike. Their compute goes to an org admin
+    alone, as a marked call's does, so complete totals that measure compute take the cut for
+    their compute. None for an org admin, for an operation filter that holds no such row,
+    and for complete totals that do not measure compute.
 
     The worker marks such a run's row and a source worker's call of such a turn is marked
     (`source_names.spend_marked`), which the roll-up then folds as marked spend; the cut is
-    for the rows booked before they were, which the roll-up folded as any other. The
-    roll-up holds no source, so the cut leaves every row of those operations out of it and
-    reads the rows it keeps from the events (`cost_store.source_cut`): such a summary
-    counts them only while the ledger keeps its rows.
+    for the rows booked before they were, which the roll-up folded as any other. The roll-up
+    holds no source, so the cut leaves every row of those operations out of it and reads the
+    rows it keeps from the events (`cost_store.source_cut`): such a summary counts them only
+    while the ledger keeps its rows.
 
-    Whether the cut applies follows the request alone, and so does what it reads: a
-    summary of one namespace, or of the namespaces its scope lists, reads the registry of
-    those namespaces; an org-wide summary whose scope lists none first reads which
-    namespaces the window's rows of those operations are in
+    Whether the cut applies follows the request alone. Which statements it sends follows the
+    window as well. A summary of one namespace, or of the namespaces its scope lists, reads
+    the registry of those namespaces; an org-wide summary whose scope lists none first reads
+    which namespaces the window's rows of those operations are in
     (`cost_store.namespaces_worked`), which reads no row's source, and past that read's
-    bound keeps none of those rows. One that may hold a re-derivation row reads the sources
-    the window's re-derivation rows book to (`cost_store.sources_rederived`) and their
-    registry rows. It sends one registry statement for its namespaces whatever they are,
-    none or past the bound included. A summary the roll-up answers
-    keeps its shape (`_rollup_summary_sql`), and its store parts are held back whatever the
-    cut leaves out, so neither the answer's fields nor `Server-Timing` tells whether a
-    per-item source was worked on. The label judgement (`cost_store.served_labels`) holds
-    them back before the summary's first read (`event_reads.judging`); the cut holds them
-    itself as well, so it does not depend on running after that judgement. These reads are
-    decision statements, since their answer decides which rows the caller reads; the
-    registry reads count in no figure, and while the registry cannot be read such a summary
-    fails, whatever its window holds."""
+    bound keeps none of those rows and reads no re-derivation source. Within the bound, a
+    summary that may hold a re-derivation row reads the sources the window's re-derivation
+    rows book to (`cost_store.sources_rederived`), then the registry rows of those sources
+    when there are any. The registry statement for its namespaces alone is sent whatever the
+    window holds: one, for no namespace and past the bound too. A summary the roll-up
+    answers keeps its shape (`_rollup_summary_sql`), and its store parts are held back
+    whatever the cut leaves out, so neither the answer's fields nor `Server-Timing` tells
+    whether a per-item source was worked on. The label judgement
+    (`cost_store.served_labels`) holds them back before the summary's first read
+    (`event_reads.judging`); the cut holds them itself as well, so it does not depend on
+    running after that judgement. These reads are decision statements, since their answer
+    decides which rows the caller reads; the registry reads count in no figure, and while
+    the registry cannot be read such a summary fails, whatever its window holds."""
     from server.knowledge.app.source_names import rederive_kept, spend_kept
     from server.knowledge.domain.mining import ITEM_WORK_OPERATIONS
     from server.memory.domain.decision_rederive import OPERATION as REDERIVE
@@ -188,9 +188,8 @@ async def _source_cut(
         namespaces = list(scope.names)
     else:
         namespaces = None
-    # The ids the window's re-derivation rows book to, then those of them the cut keeps.
+    # The ids the window's re-derivation rows book to, None past their bound.
     booked: list[str] | None = []
-    rederived: list[str] | None = []
     with decision_reads():
         if namespaces is None:
             namespaces = await cost_store.namespaces_worked(
@@ -203,10 +202,8 @@ async def _source_cut(
             # One registry statement, for no namespace too, so that the summary fails while
             # the registry cannot be read, whatever its window holds.
             held = await spend_kept(input.org, namespaces or [])
-            if booked:
-                rederived = await rederive_kept(input.org, booked)
-            elif booked is None:
-                rederived = None
+            # Those of the ids the cut keeps; no id sends no statement.
+            rederived = None if booked is None else await rederive_kept(input.org, booked)
     kept = None if namespaces is None else held
     return cost_store.source_cut(
         ITEM_WORK_OPERATIONS, kept, rederive_op=REDERIVE, rederived=rederived

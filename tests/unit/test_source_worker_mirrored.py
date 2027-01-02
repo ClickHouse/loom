@@ -981,7 +981,7 @@ def test_a_marked_claim_over_mcp_whose_ledger_row_fails_gives_its_lease_and_shar
     key = BudgetKey(ops.ORG, credential, upstream)
     dispatch = ledger._dispatch_event
     wired = wire(monkeypatch, [op], [], tail=True)
-    # The marked row goes where it goes in service; the stand-in keeps every other row.
+    # The marked row goes where it goes in service; the stand-in drops every other row.
     monkeypatch.setattr(
         ledger, "_dispatch_event", lambda event: event.mirror_marked and dispatch(event)
     )
@@ -1016,3 +1016,69 @@ def test_a_marked_claim_over_mcp_whose_ledger_row_fails_gives_its_lease_and_shar
     assert answered.status_code >= 500, answered.text
     assert "claim" not in answered.text
     assert world.leases == {} and not upstream_budgets.holds(key)
+
+
+def test_a_claim_in_an_mcp_batch_is_refused_before_it_takes_a_lease(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    upstream_budgets: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The MCP transport withholds the result of a marked call in a batch of more than one
+    entry, but refuses a claim there before it runs, as every call that retains no payload
+    is: a claim of a per-item source in such a batch takes no turn lease and no budget
+    share, so none waits for the transport to give it back. Fails when the claim runs, or
+    when its result goes out."""
+    from unittest.mock import AsyncMock
+
+    from server.core.upstream_budget import BudgetKey
+    from server.knowledge.api.ops_source_worker import knowledge_source_worker_claim as op
+    from server.knowledge.app import source_draw
+    from server.observability import events, ledger
+    from server.transport import mcp
+    from tests.unit.nesting_transports import wire
+
+    src = _mirrored(world)
+    credential, upstream = source_draw.key_parts(world.rows[src.name])
+    key = BudgetKey(ops.ORG, credential, upstream)
+    dispatch = ledger._dispatch_event
+    wired = wire(monkeypatch, [op], [], tail=True)
+    # The marked row goes where it goes in service; the stand-in drops every other row.
+    monkeypatch.setattr(
+        ledger, "_dispatch_event", lambda event: event.mirror_marked and dispatch(event)
+    )
+    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=ops._worker()))
+    written: list[str] = []
+
+    async def write(event: Any) -> None:
+        written.append(event.operation)
+
+    monkeypatch.setattr(events, "write_marked_request_event", write)
+    # The sources whose turn lease a claim tried to take.
+    ran: list[str] = []
+    take = turns._take
+
+    async def took(src: Any, kind: Any) -> str:
+        ran.append(src.name)
+        return await take(src, kind)
+
+    monkeypatch.setattr(turns, "_take", took)
+    body = {
+        "org": ops.ORG,
+        "readers": ["pages"],
+        "profile_digests": [ops.DIGEST],
+        "budget_want_rps": 1.0,
+    }
+    answered = wired.frames(op, body, batch=True)
+    assert answered.status_code == 200, answered.text
+    claim, ping = answered.json()
+    assert claim["error"]["message"] == mcp._SEND_ALONE and "result" not in claim
+    assert ping["result"] == {}
+    assert ran == written == [] and world.leases == {} and not upstream_budgets.holds(key)
+    # Sent alone, the same claim runs, marked, and takes both.
+    alone = wired.frames(op, body, batch=False)
+    assert alone.status_code == 200 and "error" not in alone.json(), alone.text
+    assert (ran, written) == ([src.name], [op.name])
+    assert world.leases and upstream_budgets.holds(key)

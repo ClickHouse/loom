@@ -125,10 +125,10 @@ def no_blacklisted_values(monkeypatch):
 
 @pytest.fixture
 def no_item_work_cut(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cost summary leaves no row of work on a source's items out
-    (`test_cost_summary_item_work_withheld.py` checks which it does): its cut keeps every
-    row of the operations, and the registry, the namespaces and the re-derivations' sources
-    it reads hold none, for a fake client that answers every statement alike."""
+    """A cost summary's cut keeps every row of the nine operations of work on a source's
+    items (`mining.ITEM_WORK_OPERATIONS`; `test_cost_summary_item_work_withheld.py` checks
+    which rows it keeps), and its registry read, namespace probe and re-derivation probe
+    answer none without a statement, over a fake client or clickhouse-local alike."""
     import dataclasses
 
     from server.insights.store import cost as cost_store

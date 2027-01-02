@@ -875,7 +875,7 @@ async def _first_started(
             request_work.mark_mirrored()
         started = await start(found, claim)
         if started is not None:
-            booked_to(src)
+            _booked_to(src)
             _given_back_untold(claim, started, kind)
             return _claimed(claim, now, started, kind=kind)
         # No longer due, and nobody was told this claim: a request cancelled here still
@@ -897,7 +897,10 @@ def _given_back_untold(claim: str, started: _Started, kind: TurnKind) -> None:
     otherwise hold the source's turns until the lease lapses and its share until the
     budget's lease ends. A client that drops the connection reads as delivered, and so does
     a handler error the MCP tool channel answers in a response of status 200: such a claim
-    keeps both until they lapse. Outside a response's tail nothing is registered."""
+    keeps both until they lapse. The MCP transport refuses a claim in a batch of more than
+    one entry before it runs (the op retains no payload), so it never withholds a claim's
+    result as it does a marked call's in such a batch. Outside a response's tail nothing is
+    registered."""
     src, holder = started.found.src, _holder(claim)
 
     async def ended(delivered: bool) -> None:
@@ -1595,7 +1598,7 @@ async def current(
         # The state decides, not the lease row: a release that failed leaves the row
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
-            booked_to(src)
+            _booked_to(src)
             return turn
         raise _lost()
     try:
@@ -1605,11 +1608,11 @@ async def current(
         raise _lost() from None
     if row is None or row.holder != holder or row.stale:
         raise _lost()
-    booked_to(src)
+    _booked_to(src)
     return turn._replace(claimed_at=row.acquired_at)
 
 
-def booked_to(src: KnowledgeSource) -> None:
+def _booked_to(src: KnowledgeSource) -> None:
     """The call's ledger row books to `src`, the source whose turn it proved
     (`source_context.note`). A per-item source's call is marked as well
     (`source_names.spend_marked`, `request_work.mark_mirrored`): it reads or writes copies

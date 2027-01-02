@@ -338,8 +338,8 @@ async def judged_by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, A
 
 async def _judged(org: str, where: str, values: Sequence[str]) -> list[dict[str, Any]]:
     """The org's rows `where` keeps for `values` ($2), with the columns a source's spend is
-    judged by, in one statement, sent for no storable value too; none without one for an
-    org no row can hold."""
+    judged by, in one statement, sent for no storable value too; none, with no statement,
+    for an org Postgres cannot store."""
     held = _names(values)
     if not _held(org):
         return []
